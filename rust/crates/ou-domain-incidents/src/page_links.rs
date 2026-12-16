@@ -103,3 +103,42 @@ pub fn sign_page_link_token(
     )
     .ok()
 }
+
+/// Canonical URL for the branded Acknowledge page (`OnCallPageLinks.getAcknowledgePageUrl`, `#14415`).
+pub fn acknowledge_page_url(base_url: &str, timeline_id: &str, page_token: Option<&str>) -> String {
+    let base = base_url.trim_end_matches('/');
+    match page_token.filter(|t| !t.is_empty()) {
+        Some(tok) => format!(
+            "{base}/api/user-notification-log-timeline/acknowledge-page/{timeline_id}?{PAGE_LINK_TOKEN_PARAM}={tok}"
+        ),
+        None => format!("{base}/api/user-notification-log-timeline/acknowledge-page/{timeline_id}"),
+    }
+}
+
+/// Canonical URL for the branded Escalate / Pass-On page (`OnCallPageLinks.getPassOnPageUrl`, `#14415`).
+pub fn pass_on_page_url(base_url: &str, timeline_id: &str, page_token: Option<&str>) -> String {
+    let base = base_url.trim_end_matches('/');
+    match page_token.filter(|t| !t.is_empty()) {
+        Some(tok) => format!(
+            "{base}/api/user-notification-log-timeline/pass-on-page/{timeline_id}?{PAGE_LINK_TOKEN_PARAM}={tok}"
+        ),
+        None => format!("{base}/api/user-notification-log-timeline/pass-on-page/{timeline_id}"),
+    }
+}
+
+/// Canonical URL for a phone call's `<Gather>` DTMF keypad callback
+/// (`OnCallPageLinks.getCallAskAgainUrl` / `UserOnCallLogTimelineAPI`, `#14415`).
+pub fn call_gather_input_url(base_url: &str, timeline_id: &str, keypad_token: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let encoded: String = url::form_urlencoded::byte_serialize(keypad_token.as_bytes()).collect();
+    format!(
+        "{base}/api/user-notification-log-timeline/call/gather-input/{timeline_id}?{}={encoded}",
+        crate::call_keypad::KEYPAD_TOKEN_PARAM
+    )
+}
+
+/// Canonical public short-link URL matching ingress rewrite `/l/:shortId` ->
+/// `/api/short-link/redirect-to-shortlink/:shortId`.
+pub fn short_link_url(base_url: &str, short_id: &str) -> String {
+    format!("{}/l/{short_id}", base_url.trim_end_matches('/'))
+}

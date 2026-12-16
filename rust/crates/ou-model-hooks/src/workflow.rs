@@ -16,13 +16,15 @@ use crate::js;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
-    PgRow, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// Prefix required on Standard Webhooks signing secrets.
@@ -53,6 +55,811 @@ struct WorkflowCreateCarry {
     webhook_secret_key: String,
     run_as: String,
     graph_trigger: Option<(Option<String>, Value)>,
+}
+
+/// Pre-save snapshot of one workflow whose graph is being updated, carried from
+/// `on_before_update` to `on_update_success` so `WorkflowVersion` history can record an
+/// `Earlier` baseline (if none exists yet) and the new saved version.
+#[derive(Debug, Clone)]
+struct GraphSaveSnapshot {
+    workflow_id: Uuid,
+    project_id: String,
+    previous_graph: Value,
+}
+
+#[derive(Debug, Clone)]
+struct WorkflowUpdateCarry {
+    graph_saves: Vec<GraphSaveSnapshot>,
+    new_graph: Value,
+}
+
+/// How many of a workflow's versions are kept (`WORKFLOW_VERSIONS_KEPT`).
+const WORKFLOW_VERSIONS_KEPT: i64 = 100;
+
+/// Grouping window in milliseconds for consecutive edits by the same person
+/// (`WORKFLOW_VERSION_GROUPING_WINDOW_IN_MS` = 10 minutes).
+const WORKFLOW_VERSION_GROUPING_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// Maximum change description lines kept on one `WorkflowVersion` row.
+const MAX_VERSION_CHANGE_LINES: usize = 25;
+
+/// Canvas-only keys stripped from a React Flow node before storing/fingerprinting.
+const CARD_KEYS_NOT_SAVED: &[&str] = &[
+    "selected",
+    "dragging",
+    "positionAbsolute",
+    "width",
+    "height",
+    "resizing",
+];
+
+/// Canvas-only keys stripped from `node.data` before storing/fingerprinting.
+const STEP_KEYS_NOT_SAVED: &[&str] = &["metadata", "error", "onClick", "issueSummary"];
+
+/// Canvas-only keys stripped from React Flow edges before storing/fingerprinting.
+const CONNECTION_KEYS_NOT_SAVED: &[&str] = &["type", "style", "markerEnd", "selected", "animated"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkflowVersionSeen {
+    id: String,
+    version_number: i64,
+    version_type: String,
+    graph_fingerprint: String,
+    saved_by_user_id: Option<String>,
+    saved_through: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WorkflowVersionWrite {
+    Nothing,
+    TakeIntoNewest {
+        id: String,
+        version_number: i64,
+    },
+    Add {
+        version_number: i64,
+        version_type: &'static str,
+        restored_from_version_number: Option<i64>,
+    },
+}
+
+fn read_graph_object(graph: &Value) -> Option<Map<String, Value>> {
+    match graph {
+        Value::Object(obj) => Some(obj.clone()),
+        Value::String(s) => serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().cloned()),
+        _ => None,
+    }
+}
+
+fn copy_without(record: &Map<String, Value>, omit: &[&str]) -> Map<String, Value> {
+    record
+        .iter()
+        .filter(|(k, _)| !omit.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn is_placeholder_node(node: &Map<String, Value>) -> bool {
+    node.get("data")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("nodeType"))
+        .and_then(Value::as_str)
+        == Some("PlaceholderNode")
+}
+
+/// Strips transient React Flow canvas state from a workflow graph (`toSavedWorkflowGraph`).
+fn to_saved_workflow_graph(graph: &Value) -> Value {
+    let Some(obj) = read_graph_object(graph) else {
+        return json!({ "nodes": [], "edges": [] });
+    };
+    let nodes: Vec<Value> = obj
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|node| {
+            let mut copy = copy_without(node, CARD_KEYS_NOT_SAVED);
+            if let Some(data_obj) = copy.get("data").and_then(Value::as_object) {
+                copy.insert(
+                    "data".to_string(),
+                    Value::Object(copy_without(data_obj, STEP_KEYS_NOT_SAVED)),
+                );
+            }
+            Value::Object(copy)
+        })
+        .collect();
+    let edges: Vec<Value> = obj
+        .get("edges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|edge| Value::Object(copy_without(edge, CONNECTION_KEYS_NOT_SAVED)))
+        .collect();
+    json!({ "nodes": nodes, "edges": edges })
+}
+
+/// Deterministic JSON serialization with object keys sorted lexicographically (`stableStringify`).
+fn stable_stringify(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+            let mut out = String::from("{");
+            for (idx, (k, v)) in sorted.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                let encoded_key = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
+                out.push_str(&encoded_key);
+                out.push(':');
+                out.push_str(&stable_stringify(v));
+            }
+            out.push('}');
+            out
+        }
+        Value::Array(items) => {
+            let mut out = String::from("[");
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&stable_stringify(item));
+            }
+            out.push(']');
+            out
+        }
+        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+    }
+}
+
+fn read_position(node: &Map<String, Value>) -> Value {
+    let Some(pos) = node.get("position").and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    let x = pos
+        .get("x")
+        .filter(|v| v.is_number())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let y = pos
+        .get("y")
+        .filter(|v| v.is_number())
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({ "x": x, "y": y })
+}
+
+/// Canonical graph key matching Node's `getWorkflowGraphKey`.
+fn get_workflow_graph_key(graph: &Value, ignore_positions: bool) -> String {
+    let obj = read_graph_object(graph);
+    let mut cards: Vec<(String, Value)> = obj
+        .as_ref()
+        .and_then(|o| o.get("nodes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|n| !is_placeholder_node(n))
+        .map(|node| {
+            let id = node
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let node_type = node
+                .get("type")
+                .and_then(Value::as_str)
+                .map_or(Value::Null, |s| Value::String(s.to_string()));
+            let data = node
+                .get("data")
+                .and_then(Value::as_object)
+                .map(|d| Value::Object(copy_without(d, STEP_KEYS_NOT_SAVED)))
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            let mut card = Map::new();
+            card.insert("id".to_string(), Value::String(id.clone()));
+            card.insert("type".to_string(), node_type);
+            card.insert("data".to_string(), data);
+            if !ignore_positions {
+                card.insert("position".to_string(), read_position(node));
+            }
+            (id, Value::Object(card))
+        })
+        .collect();
+    cards.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let card_ids: BTreeSet<&str> = cards.iter().map(|(id, _)| id.as_str()).collect();
+    let mut connections: Vec<String> = obj
+        .as_ref()
+        .and_then(|o| o.get("edges"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|edge| {
+            let src = edge.get("source").and_then(Value::as_str).unwrap_or_default();
+            let dst = edge.get("target").and_then(Value::as_str).unwrap_or_default();
+            card_ids.contains(src) && card_ids.contains(dst)
+        })
+        .map(|edge| {
+            let conn = json!({
+                "source": edge.get("source").and_then(Value::as_str).unwrap_or_default(),
+                "sourceHandle": edge.get("sourceHandle").and_then(Value::as_str).unwrap_or_default(),
+                "target": edge.get("target").and_then(Value::as_str).unwrap_or_default(),
+                "targetHandle": edge.get("targetHandle").and_then(Value::as_str).unwrap_or_default(),
+            });
+            stable_stringify(&conn)
+        })
+        .collect();
+    connections.sort();
+
+    let card_values: Vec<Value> = cards.into_iter().map(|(_, v)| v).collect();
+    let conn_values: Vec<Value> = connections.into_iter().map(Value::String).collect();
+    stable_stringify(&json!({
+        "nodes": card_values,
+        "edges": conn_values,
+    }))
+}
+
+/// SHA-256 hex fingerprint matching `WorkflowVersionService.getGraphFingerprint`.
+fn graph_fingerprint(graph: &Value) -> String {
+    let key = get_workflow_graph_key(graph, false);
+    let mut hasher = Sha256::new();
+    hasher.update(key.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn step_label(node: &Map<String, Value>) -> String {
+    let data = node.get("data").and_then(Value::as_object);
+    let title = data
+        .and_then(|d| {
+            d.get("title")
+                .or_else(|| d.get("id"))
+                .or_else(|| d.get("metadataId"))
+        })
+        .and_then(Value::as_str)
+        .map(js::trim)
+        .filter(|s| !s.is_empty());
+    title
+        .or_else(|| node.get("id").and_then(Value::as_str))
+        .unwrap_or("step")
+        .to_string()
+}
+
+/// Summarizes what changed between `before` and `after` graphs as plain lines (max 25) and total count.
+fn describe_graph_changes(
+    before: &Value,
+    after: &Value,
+    include_moves: bool,
+) -> (Vec<String>, i64) {
+    let collect_nodes = |g: &Value| -> BTreeMap<String, Map<String, Value>> {
+        read_graph_object(g)
+            .and_then(|o| o.get("nodes").and_then(Value::as_array).cloned())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_object().cloned())
+            .filter(|n| !is_placeholder_node(n))
+            .filter_map(|n| {
+                let id = n.get("id").and_then(Value::as_str)?.to_string();
+                Some((id, n))
+            })
+            .collect()
+    };
+    let collect_edges =
+        |g: &Value, ids: &BTreeSet<&str>| -> BTreeSet<(String, String, String, String)> {
+            read_graph_object(g)
+                .and_then(|o| o.get("edges").and_then(Value::as_array).cloned())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_object().cloned())
+                .filter_map(|e| {
+                    let src = e.get("source").and_then(Value::as_str)?.to_string();
+                    let dst = e.get("target").and_then(Value::as_str)?.to_string();
+                    if !ids.contains(src.as_str()) || !ids.contains(dst.as_str()) {
+                        return None;
+                    }
+                    let sh = e
+                        .get("sourceHandle")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let th = e
+                        .get("targetHandle")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    Some((src, sh, dst, th))
+                })
+                .collect()
+        };
+
+    let before_nodes = collect_nodes(before);
+    let after_nodes = collect_nodes(after);
+    let mut lines: Vec<String> = Vec::new();
+    let mut moved_count: usize = 0;
+
+    for (id, node) in &after_nodes {
+        if !before_nodes.contains_key(id) {
+            lines.push(format!("Added {}", step_label(node)));
+        }
+    }
+    for (id, node) in &before_nodes {
+        if !after_nodes.contains_key(id) {
+            lines.push(format!("Removed {}", step_label(node)));
+        }
+    }
+    for (id, after_node) in &after_nodes {
+        let Some(before_node) = before_nodes.get(id) else {
+            continue;
+        };
+        let before_data = before_node
+            .get("data")
+            .and_then(Value::as_object)
+            .map(|d| Value::Object(copy_without(d, STEP_KEYS_NOT_SAVED)))
+            .unwrap_or(Value::Null);
+        let after_data = after_node
+            .get("data")
+            .and_then(Value::as_object)
+            .map(|d| Value::Object(copy_without(d, STEP_KEYS_NOT_SAVED)))
+            .unwrap_or(Value::Null);
+        if stable_stringify(&before_data) != stable_stringify(&after_data) {
+            lines.push(format!("Updated {}", step_label(after_node)));
+        } else if include_moves
+            && stable_stringify(&read_position(before_node))
+                != stable_stringify(&read_position(after_node))
+        {
+            moved_count += 1;
+        }
+    }
+
+    let before_ids: BTreeSet<&str> = before_nodes.keys().map(String::as_str).collect();
+    let after_ids: BTreeSet<&str> = after_nodes.keys().map(String::as_str).collect();
+    let before_edges = collect_edges(before, &before_ids);
+    let after_edges = collect_edges(after, &after_ids);
+
+    for edge in after_edges.difference(&before_edges) {
+        let src_label = after_nodes
+            .get(&edge.0)
+            .map(step_label)
+            .unwrap_or_else(|| edge.0.clone());
+        let dst_label = after_nodes
+            .get(&edge.2)
+            .map(step_label)
+            .unwrap_or_else(|| edge.2.clone());
+        lines.push(format!("Connected {src_label} to {dst_label}"));
+    }
+    for edge in before_edges.difference(&after_edges) {
+        let src_label = before_nodes
+            .get(&edge.0)
+            .map(step_label)
+            .unwrap_or_else(|| edge.0.clone());
+        let dst_label = before_nodes
+            .get(&edge.2)
+            .map(step_label)
+            .unwrap_or_else(|| edge.2.clone());
+        lines.push(format!("Disconnected {src_label} from {dst_label}"));
+    }
+
+    if include_moves && moved_count > 0 && lines.is_empty() {
+        lines.push(if moved_count == 1 {
+            "Moved 1 step".to_string()
+        } else {
+            format!("Moved {moved_count} steps")
+        });
+    }
+
+    let total = i64::try_from(lines.len()).unwrap_or(i64::MAX);
+    lines.truncate(MAX_VERSION_CHANGE_LINES);
+    (lines, total)
+}
+
+/// Pure decision function matching `WorkflowVersionPolicy.decideWorkflowVersionWrite`.
+fn decide_workflow_version_write(
+    newest: Option<&WorkflowVersionSeen>,
+    fingerprint: &str,
+    earlier_with_same_graph: Option<i64>,
+    saved_by_user_id: Option<&str>,
+    saved_through: Option<&str>,
+    now: DateTime<Utc>,
+) -> WorkflowVersionWrite {
+    let Some(newest) = newest else {
+        return WorkflowVersionWrite::Add {
+            version_number: 1,
+            version_type: "Changed",
+            restored_from_version_number: None,
+        };
+    };
+
+    if newest.graph_fingerprint == fingerprint {
+        return WorkflowVersionWrite::Nothing;
+    }
+
+    if let Some(earlier_num) = earlier_with_same_graph {
+        return WorkflowVersionWrite::Add {
+            version_number: newest.version_number + 1,
+            version_type: "Restored",
+            restored_from_version_number: Some(earlier_num),
+        };
+    }
+
+    let can_take_in = newest.version_type == "Changed"
+        && saved_through.is_none()
+        && newest.saved_through.is_none()
+        && saved_by_user_id.is_some()
+        && newest.saved_by_user_id.as_deref() == saved_by_user_id
+        && newest.created_at.is_some_and(|created| {
+            let age_ms = (now - created).num_milliseconds();
+            (0..WORKFLOW_VERSION_GROUPING_WINDOW_MS).contains(&age_ms)
+        });
+
+    if can_take_in {
+        return WorkflowVersionWrite::TakeIntoNewest {
+            id: newest.id.clone(),
+            version_number: newest.version_number,
+        };
+    }
+
+    WorkflowVersionWrite::Add {
+        version_number: newest.version_number + 1,
+        version_type: "Changed",
+        restored_from_version_number: None,
+    }
+}
+
+fn oldest_version_kept(newest_version_number: i64) -> i64 {
+    (newest_version_number - WORKFLOW_VERSIONS_KEPT + 1).max(1)
+}
+
+fn parse_rfc3339_utc(val: Option<&Value>) -> Option<DateTime<Utc>> {
+    val.and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_workflow_version(
+    service: &PgService,
+    workflow_id: &str,
+    project_id: &str,
+    version_number: i64,
+    version_type: &str,
+    restored_from_version_number: Option<i64>,
+    graph: &Value,
+    changes: &[String],
+    change_count: i64,
+    user_id: Option<&str>,
+) -> Result<(), DbError> {
+    let Some(table) = find_table("WorkflowVersion") else {
+        return Ok(());
+    };
+    let mut row = Map::new();
+    row.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    row.insert(
+        "workflowId".to_string(),
+        Value::String(workflow_id.to_string()),
+    );
+    row.insert("versionNumber".to_string(), Value::from(version_number));
+    row.insert(
+        "versionType".to_string(),
+        Value::String(version_type.to_string()),
+    );
+    row.insert("graph".to_string(), graph.clone());
+    row.insert(
+        "graphFingerprint".to_string(),
+        Value::String(graph_fingerprint(graph)),
+    );
+    row.insert(
+        "changes".to_string(),
+        Value::Array(changes.iter().cloned().map(Value::String).collect()),
+    );
+    row.insert("changeCount".to_string(), Value::from(change_count));
+    if let Some(restored) = restored_from_version_number {
+        row.insert(
+            "restoredFromVersionNumber".to_string(),
+            Value::from(restored),
+        );
+    }
+    if let Some(uid) = user_id.filter(|s| !s.is_empty()) {
+        row.insert(
+            "createdByUserId".to_string(),
+            Value::String(uid.to_string()),
+        );
+    }
+    service
+        .create(table, row, &root_no_hooks(), Vec::new())
+        .await?;
+    Ok(())
+}
+
+async fn record_workflow_created_version(
+    service: &PgService,
+    workflow_id: &str,
+    project_id: &str,
+    raw_graph: &Value,
+    user_id: Option<&str>,
+) -> Result<(), DbError> {
+    let graph = to_saved_workflow_graph(raw_graph);
+    let empty = json!({ "nodes": [], "edges": [] });
+    let (changes, change_count) = describe_graph_changes(&empty, &graph, false);
+    write_workflow_version(
+        service,
+        workflow_id,
+        project_id,
+        1,
+        "Created",
+        None,
+        &graph,
+        &changes,
+        change_count,
+        user_id,
+    )
+    .await
+}
+
+async fn find_newest_version(
+    service: &PgService,
+    workflow_id: &str,
+) -> Result<Option<(WorkflowVersionSeen, Value)>, DbError> {
+    let Some(table) = find_table("WorkflowVersion") else {
+        return Ok(None);
+    };
+    let query = Map::from_iter([(
+        "workflowId".to_string(),
+        Value::String(workflow_id.to_string()),
+    )]);
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("versionNumber".to_string(), Value::Bool(true)),
+        ("versionType".to_string(), Value::Bool(true)),
+        ("graphFingerprint".to_string(), Value::Bool(true)),
+        ("graph".to_string(), Value::Bool(true)),
+        ("createdByUserId".to_string(), Value::Bool(true)),
+        ("savedThrough".to_string(), Value::Bool(true)),
+        ("createdAt".to_string(), Value::Bool(true)),
+    ]);
+    let sort = Map::from_iter([(
+        "versionNumber".to_string(),
+        Value::String("DESC".to_string()),
+    )]);
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            Some(&sort),
+            0,
+            1,
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    let Some(row) = found.rows.into_iter().next() else {
+        return Ok(None);
+    };
+    let seen = WorkflowVersionSeen {
+        id: row
+            .get("_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        version_number: row
+            .get("versionNumber")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        version_type: row
+            .get("versionType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        graph_fingerprint: row
+            .get("graphFingerprint")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        saved_by_user_id: row
+            .get("createdByUserId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        saved_through: row
+            .get("savedThrough")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        created_at: parse_rfc3339_utc(row.get("createdAt")),
+    };
+    let graph = row
+        .get("graph")
+        .cloned()
+        .unwrap_or_else(|| json!({ "nodes": [], "edges": [] }));
+    Ok(Some((seen, graph)))
+}
+
+async fn record_workflow_graph_save(
+    service: &PgService,
+    snapshot: &GraphSaveSnapshot,
+    raw_new_graph: &Value,
+    user_id: Option<&str>,
+) -> Result<(), DbError> {
+    let Some(table) = find_table("WorkflowVersion") else {
+        return Ok(());
+    };
+    let workflow_id = snapshot.workflow_id.to_string();
+    let newest_opt = find_newest_version(service, &workflow_id).await?;
+
+    // If a pre-existing workflow has no version history yet, record its pre-save graph as v1 (`Earlier`).
+    let (newest, newest_graph) = match newest_opt {
+        Some((seen, graph)) => (Some(seen), graph),
+        None => {
+            let earlier_graph = to_saved_workflow_graph(&snapshot.previous_graph);
+            write_workflow_version(
+                service,
+                &workflow_id,
+                &snapshot.project_id,
+                1,
+                "Earlier",
+                None,
+                &earlier_graph,
+                &[],
+                0,
+                None,
+            )
+            .await?;
+            match find_newest_version(service, &workflow_id).await? {
+                Some((seen, graph)) => (Some(seen), graph),
+                None => (None, earlier_graph),
+            }
+        }
+    };
+
+    let saved_graph = to_saved_workflow_graph(raw_new_graph);
+    let fingerprint = graph_fingerprint(&saved_graph);
+
+    let earlier_match = if let Some(ref newest_seen) = newest {
+        if newest_seen.graph_fingerprint != fingerprint {
+            let query = Map::from_iter([
+                ("workflowId".to_string(), Value::String(workflow_id.clone())),
+                (
+                    "graphFingerprint".to_string(),
+                    Value::String(fingerprint.clone()),
+                ),
+                (
+                    "versionNumber".to_string(),
+                    json!({ "_type": "LessThan", "value": newest_seen.version_number }),
+                ),
+            ]);
+            let select = Map::from_iter([("versionNumber".to_string(), Value::Bool(true))]);
+            let sort = Map::from_iter([(
+                "versionNumber".to_string(),
+                Value::String("DESC".to_string()),
+            )]);
+            service
+                .find_by(
+                    table,
+                    query,
+                    Some(&select),
+                    Some(&sort),
+                    0,
+                    1,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows
+                .first()
+                .and_then(|r| r.get("versionNumber"))
+                .and_then(Value::as_i64)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let decision = decide_workflow_version_write(
+        newest.as_ref(),
+        &fingerprint,
+        earlier_match,
+        user_id.filter(|s| !s.is_empty()),
+        None,
+        Utc::now(),
+    );
+
+    match decision {
+        WorkflowVersionWrite::Nothing => Ok(()),
+        WorkflowVersionWrite::TakeIntoNewest { id, version_number } => {
+            let prev_query = Map::from_iter([
+                ("workflowId".to_string(), Value::String(workflow_id.clone())),
+                (
+                    "versionNumber".to_string(),
+                    json!({ "_type": "LessThan", "value": version_number }),
+                ),
+            ]);
+            let prev_select = Map::from_iter([("graph".to_string(), Value::Bool(true))]);
+            let prev_sort = Map::from_iter([(
+                "versionNumber".to_string(),
+                Value::String("DESC".to_string()),
+            )]);
+            let previous_graph = service
+                .find_by(
+                    table,
+                    prev_query,
+                    Some(&prev_select),
+                    Some(&prev_sort),
+                    0,
+                    1,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?
+                .rows
+                .into_iter()
+                .next()
+                .and_then(|r| r.get("graph").cloned())
+                .unwrap_or_else(|| json!({ "nodes": [], "edges": [] }));
+
+            let (changes, change_count) =
+                describe_graph_changes(&previous_graph, &saved_graph, true);
+            let mut patch = Map::new();
+            patch.insert("graph".to_string(), saved_graph);
+            patch.insert("graphFingerprint".to_string(), Value::String(fingerprint));
+            patch.insert(
+                "changes".to_string(),
+                Value::Array(changes.into_iter().map(Value::String).collect()),
+            );
+            patch.insert("changeCount".to_string(), Value::from(change_count));
+            let mut update = UpdateBy::new(
+                Map::from_iter([("_id".to_string(), Value::String(id))]),
+                patch,
+                root_no_hooks(),
+            );
+            update.limit = 1;
+            service.update_by(table, update).await?;
+            Ok(())
+        }
+        WorkflowVersionWrite::Add {
+            version_number,
+            version_type,
+            restored_from_version_number,
+        } => {
+            let (changes, change_count) = describe_graph_changes(&newest_graph, &saved_graph, true);
+            write_workflow_version(
+                service,
+                &workflow_id,
+                &snapshot.project_id,
+                version_number,
+                version_type,
+                restored_from_version_number,
+                &saved_graph,
+                &changes,
+                change_count,
+                user_id,
+            )
+            .await?;
+
+            // Prune versions older than the newest WORKFLOW_VERSIONS_KEPT (100).
+            let oldest = oldest_version_kept(version_number);
+            if oldest > 1 {
+                let delete_query = Map::from_iter([
+                    ("workflowId".to_string(), Value::String(workflow_id)),
+                    (
+                        "versionNumber".to_string(),
+                        json!({ "_type": "LessThan", "value": oldest }),
+                    ),
+                ]);
+                let mut delete = DeleteBy::new(delete_query, root_no_hooks());
+                delete.limit = 10_000;
+                let _ = service.delete_by(table, delete).await;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Model hooks for `Workflow`.
@@ -343,6 +1150,35 @@ impl ModelHooks for WorkflowHooks {
         Ok(())
     }
 
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let workflow_id = created.get("_id").and_then(Value::as_str);
+        let project_id = created.get("projectId").and_then(Value::as_str);
+        if let (Some(wf_id), Some(proj_id)) = (workflow_id, project_id) {
+            let graph = created
+                .get("graph")
+                .or_else(|| on_create.create_by.data.get("graph"))
+                .cloned()
+                .unwrap_or_else(|| json!({ "nodes": [], "edges": [] }));
+            let user_id = on_create.create_by.props.user_id.as_deref();
+            if let Err(err) =
+                record_workflow_created_version(ctx.service, wf_id, proj_id, &graph, user_id).await
+            {
+                tracing::error!(
+                    workflow_id = wf_id,
+                    project_id = proj_id,
+                    %err,
+                    "Could not record the first version of created workflow"
+                );
+            }
+        }
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
@@ -402,9 +1238,12 @@ impl ModelHooks for WorkflowHooks {
             .map(parse_expected_graph_revision)
             .transpose()?;
 
+        let mut graph_saves: Vec<GraphSaveSnapshot> = Vec::new();
         if updates_graph || custom_role_needs_existing_check {
             let select = Map::from_iter([
                 ("_id".to_string(), Value::Bool(true)),
+                ("projectId".to_string(), Value::Bool(true)),
+                ("graph".to_string(), Value::Bool(true)),
                 ("graphRevision".to_string(), Value::Bool(true)),
                 ("runAsCustomRoleId".to_string(), Value::Bool(true)),
             ]);
@@ -449,7 +1288,34 @@ impl ModelHooks for WorkflowHooks {
                         }
                     }
                 }
+                for row in &rows {
+                    let id_str = row.get("_id").and_then(Value::as_str);
+                    let project_id = row.get("projectId").and_then(Value::as_str);
+                    if let (Some(id_str), Some(project_id)) = (id_str, project_id) {
+                        if let Ok(workflow_id) = Uuid::parse_str(id_str) {
+                            graph_saves.push(GraphSaveSnapshot {
+                                workflow_id,
+                                project_id: project_id.to_string(),
+                                previous_graph: row
+                                    .get("graph")
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({ "nodes": [], "edges": [] })),
+                            });
+                        }
+                    }
+                }
             }
+        }
+
+        if let Some(new_graph) = update_by.data.get("graph").cloned() {
+            let carry = WorkflowUpdateCarry {
+                graph_saves,
+                new_graph,
+            };
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(carry),
+            ));
         }
 
         Ok(OnUpdate::new(update_by))
@@ -460,12 +1326,7 @@ impl ModelHooks for WorkflowHooks {
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        if let Some(secret_val) = update_by.data.get("webhookSigningSecret") {
-            update_by.data.insert(
-                "isWebhookSigningSecretSet".to_string(),
-                Value::Bool(!secret_val.is_null()),
-            );
-        }
+        apply_signing_secret_update_flags(&mut update_by.data);
 
         if let Some(run_as) = update_by
             .data
@@ -522,5 +1383,238 @@ impl ModelHooks for WorkflowHooks {
         }
 
         Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update
+            .carry_forward
+            .get::<WorkflowUpdateCarry>()
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let user_id = on_update.update_by.props.user_id.as_deref();
+        for snapshot in &carry.graph_saves {
+            if !updated_ids.contains(&snapshot.workflow_id) {
+                continue;
+            }
+            if let Err(err) =
+                record_workflow_graph_save(ctx.service, snapshot, &carry.new_graph, user_id).await
+            {
+                tracing::error!(
+                    workflow_id = %snapshot.workflow_id,
+                    project_id = %snapshot.project_id,
+                    %err,
+                    "Could not record a version of updated workflow"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn apply_signing_secret_update_flags(data: &mut Map<String, Value>) {
+    if let Some(secret_val) = data.get("webhookSigningSecret") {
+        let is_set = !secret_val.is_null();
+        data.insert("isWebhookSigningSecretSet".to_string(), Value::Bool(is_set));
+        // Saving a new signing secret clears any prior refusal left by the old/missing
+        // secret so the trigger's panel immediately returns to "waiting" (Node's
+        // `WorkflowService.onUpdateSuccess` `signingSecretSaved` handling, E2E
+        // `HuntressIncidents.spec.ts:444`).
+        if is_set {
+            data.insert("lastWebhookError".to_string(), Value::Null);
+            data.insert("lastWebhookErrorAt".to_string(), Value::Null);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn sample_graph(title: &str, x: i64, selected: bool) -> Value {
+        json!({
+            "nodes": [
+                {
+                    "id": "n1",
+                    "type": "node",
+                    "position": { "x": x, "y": 50 },
+                    "selected": selected,
+                    "width": 200,
+                    "data": {
+                        "id": "manual-1",
+                        "metadataId": "manual",
+                        "componentType": "Trigger",
+                        "nodeType": "Node",
+                        "title": title,
+                        "metadata": { "heavy": true },
+                        "arguments": {}
+                    }
+                }
+            ],
+            "edges": []
+        })
+    }
+
+    #[test]
+    fn graph_fingerprint_ignores_canvas_selection_and_metadata() {
+        let g1 = sample_graph("Manual", 100, false);
+        let g2 = sample_graph("Manual", 100, true);
+        assert_eq!(graph_fingerprint(&g1), graph_fingerprint(&g2));
+
+        let saved = to_saved_workflow_graph(&g2);
+        assert!(saved["nodes"][0].get("selected").is_none());
+        assert!(saved["nodes"][0].get("width").is_none());
+        assert!(saved["nodes"][0]["data"].get("metadata").is_none());
+    }
+
+    #[test]
+    fn graph_fingerprint_changes_when_step_changes() {
+        let g1 = sample_graph("Manual", 100, false);
+        let g2 = sample_graph("Webhook", 100, false);
+        assert_ne!(graph_fingerprint(&g1), graph_fingerprint(&g2));
+    }
+
+    #[test]
+    fn describe_changes_reports_add_update_and_move() {
+        let empty = json!({ "nodes": [], "edges": [] });
+        let g1 = sample_graph("Manual", 100, false);
+        let (lines, count) = describe_graph_changes(&empty, &g1, false);
+        assert_eq!(count, 1);
+        assert_eq!(lines, vec!["Added Manual".to_string()]);
+
+        let g_moved = sample_graph("Manual", 240, false);
+        let (move_lines, move_count) = describe_graph_changes(&g1, &g_moved, true);
+        assert_eq!(move_count, 1);
+        assert_eq!(move_lines, vec!["Moved 1 step".to_string()]);
+
+        let g_changed = sample_graph("Manual Updated", 100, false);
+        let (upd_lines, upd_count) = describe_graph_changes(&g1, &g_changed, true);
+        assert_eq!(upd_count, 1);
+        assert_eq!(upd_lines, vec!["Updated Manual Updated".to_string()]);
+    }
+
+    #[test]
+    fn version_policy_handles_identical_restore_grouping_and_new_version() {
+        let now = Utc::now();
+        let newest = WorkflowVersionSeen {
+            id: "v2".to_string(),
+            version_number: 2,
+            version_type: "Changed".to_string(),
+            graph_fingerprint: "fp-2".to_string(),
+            saved_by_user_id: Some("u1".to_string()),
+            saved_through: None,
+            created_at: Some(now - Duration::minutes(3)),
+        };
+
+        // 1. Same fingerprint -> Nothing
+        assert_eq!(
+            decide_workflow_version_write(Some(&newest), "fp-2", None, Some("u1"), None, now),
+            WorkflowVersionWrite::Nothing
+        );
+
+        // 2. Matches earlier version -> Restored
+        assert_eq!(
+            decide_workflow_version_write(Some(&newest), "fp-1", Some(1), Some("u1"), None, now),
+            WorkflowVersionWrite::Add {
+                version_number: 3,
+                version_type: "Restored",
+                restored_from_version_number: Some(1),
+            }
+        );
+
+        // 3. Same user within 10-minute window -> TakeIntoNewest
+        assert_eq!(
+            decide_workflow_version_write(Some(&newest), "fp-3", None, Some("u1"), None, now),
+            WorkflowVersionWrite::TakeIntoNewest {
+                id: "v2".to_string(),
+                version_number: 2,
+            }
+        );
+
+        // 4. Different user -> new Changed version
+        assert_eq!(
+            decide_workflow_version_write(Some(&newest), "fp-3", None, Some("u2"), None, now),
+            WorkflowVersionWrite::Add {
+                version_number: 3,
+                version_type: "Changed",
+                restored_from_version_number: None,
+            }
+        );
+
+        // 5. Past 10-minute grouping window -> new Changed version
+        let old_newest = WorkflowVersionSeen {
+            created_at: Some(now - Duration::minutes(11)),
+            ..newest.clone()
+        };
+        assert_eq!(
+            decide_workflow_version_write(Some(&old_newest), "fp-3", None, Some("u1"), None, now),
+            WorkflowVersionWrite::Add {
+                version_number: 3,
+                version_type: "Changed",
+                restored_from_version_number: None,
+            }
+        );
+
+        // 6. Ask AI save is never folded into user's burst
+        assert_eq!(
+            decide_workflow_version_write(
+                Some(&newest),
+                "fp-3",
+                None,
+                Some("u1"),
+                Some("AskAi"),
+                now
+            ),
+            WorkflowVersionWrite::Add {
+                version_number: 3,
+                version_type: "Changed",
+                restored_from_version_number: None,
+            }
+        );
+
+        // 7. Retention cutoff keeps newest 100 versions
+        assert_eq!(oldest_version_kept(100), 1);
+        assert_eq!(oldest_version_kept(101), 2);
+        assert_eq!(oldest_version_kept(150), 51);
+    }
+
+    #[test]
+    fn webhook_signing_secret_validation_matches_standard_webhooks() {
+        let valid_secret = format!("whsec_{}", BASE64_STANDARD.encode([7u8; 32]));
+        assert!(validate_webhook_signing_secret(&valid_secret).is_ok());
+        assert!(validate_webhook_signing_secret("not_whsec").is_err());
+        assert!(validate_webhook_signing_secret("whsec_").is_err());
+        assert!(validate_webhook_signing_secret("whsec_c2hvcnQ=").is_err());
+    }
+
+    #[test]
+    fn saving_signing_secret_clears_prior_webhook_refusal_for_huntress_panel() {
+        let valid_secret = format!("whsec_{}", BASE64_STANDARD.encode([9u8; 32]));
+        let mut save_data = Map::from_iter([(
+            "webhookSigningSecret".to_string(),
+            Value::String(valid_secret),
+        )]);
+        apply_signing_secret_update_flags(&mut save_data);
+        assert_eq!(
+            save_data.get("isWebhookSigningSecretSet"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(save_data.get("lastWebhookError"), Some(&Value::Null));
+        assert_eq!(save_data.get("lastWebhookErrorAt"), Some(&Value::Null));
+
+        let mut clear_data = Map::from_iter([("webhookSigningSecret".to_string(), Value::Null)]);
+        apply_signing_secret_update_flags(&mut clear_data);
+        assert_eq!(
+            clear_data.get("isWebhookSigningSecretSet"),
+            Some(&Value::Bool(false))
+        );
+        assert!(clear_data.get("lastWebhookError").is_none());
     }
 }

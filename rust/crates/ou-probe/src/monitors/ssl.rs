@@ -7,7 +7,8 @@
 
 use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::network::{
-    connect_host, describe_attempts, HostConnectError, HostResolver, SystemResolver,
+    connect_host, describe_attempts, strip_ipv6_brackets, HostConnectError, HostResolver,
+    SystemResolver,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::outbound_proxy::ProbeProxy;
@@ -23,7 +24,8 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
+    ClientConfig, DigitallySignedStruct, Error as RustlsError, NamedGroup, RootCertStore,
+    SignatureScheme,
 };
 use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
@@ -438,7 +440,7 @@ pub fn parse_x509_der(der: &[u8]) -> Result<ParsedX509Certificate, X509Error> {
 // ---------------------------------------------------------------------------
 
 /// Default timeout for live OCSP/CRL revocation checks (`DEFAULT_REVOCATION_CHECK_TIMEOUT_IN_MS`).
-const DEFAULT_REVOCATION_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const DEFAULT_REVOCATION_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 /// Maximum CRL response size read (16 MiB).
 const MAX_CRL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum OCSP response size read (1 MiB).
@@ -485,7 +487,8 @@ impl ServerCertVerifier for StrictCapturingVerifier {
         match strict_res {
             Ok(verified) => Ok(verified),
             Err(err) => {
-                let code = map_rustls_error_code(&err, end_entity.as_ref());
+                let code =
+                    map_rustls_error_code_with_chain(&err, end_entity.as_ref(), intermediates);
                 guard.validation_error = Some((code, err.to_string()));
                 Err(err)
             }
@@ -1146,7 +1149,19 @@ fn ssl_timeout_message(timeout: Duration) -> String {
 }
 
 /// Maps a rustls verification error to the Node.js TLS error code the platform keys off.
+#[cfg_attr(not(test), allow(dead_code))]
 fn map_rustls_error_code(err: &RustlsError, leaf_der: &[u8]) -> String {
+    map_rustls_error_code_with_chain(err, leaf_der, &[])
+}
+
+/// Maps a rustls verification error to Node/OpenSSL's error code, distinguishing a self-signed
+/// leaf (`DEPTH_ZERO_SELF_SIGNED_CERT`) from an untrusted self-signed CA root presented in the
+/// certificate chain (`SELF_SIGNED_CERT_IN_CHAIN`).
+fn map_rustls_error_code_with_chain(
+    err: &RustlsError,
+    leaf_der: &[u8],
+    intermediates: &[CertificateDer<'_>],
+) -> String {
     use rustls::CertificateError as Cert;
     // WebPKI failures arrive as the `*Context` variants, whose messages differ from the
     // variant names.
@@ -1163,9 +1178,107 @@ fn map_rustls_error_code(err: &RustlsError, leaf_der: &[u8]) -> String {
         _ if parse_x509_der(leaf_der).is_ok_and(|c| c.is_self_signed) => {
             "DEPTH_ZERO_SELF_SIGNED_CERT"
         }
+        _ if intermediates
+            .iter()
+            .any(|cert| parse_x509_der(cert.as_ref()).is_ok_and(|c| c.is_self_signed)) =>
+        {
+            "SELF_SIGNED_CERT_IN_CHAIN"
+        }
         _ => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
     };
     code.to_string()
+}
+
+/// Maps a negotiated rustls `NamedGroup` to Node's post-quantum hybrid group label
+/// (`PQC_HYBRID_GROUPS` in `SslMonitor.ts`).
+fn pqc_group_name(group: NamedGroup) -> Option<&'static str> {
+    match group {
+        NamedGroup::X25519MLKEM768 => Some("X25519MLKEM768"),
+        NamedGroup::secp256r1MLKEM768 => Some("SecP256r1MLKEM768"),
+        NamedGroup::secp384r1MLKEM1024 => Some("SecP384r1MLKEM1024"),
+        _ => None,
+    }
+}
+
+/// Maximum duration each post-quantum probe handshake may wait (`DEFAULT_PQC_PROBE_TIMEOUT_IN_MS`).
+const DEFAULT_PQC_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Minimum remaining budget to attempt a PQC probe handshake (`MIN_PQC_PROBE_TIMEOUT_IN_MS`).
+const MIN_PQC_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Probes whether a TLS 1.3 server accepts any post-quantum hybrid ML-KEM key exchange group
+/// (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), returning
+/// `(supports_post_quantum_key_exchange, post_quantum_key_exchange_group)`.
+/// Returns `(None, None)` when the probe is indeterminate (timeout / connection error).
+async fn probe_post_quantum_key_exchange(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> (Option<bool>, Option<String>) {
+    let clean_host = strip_ipv6_brackets(host);
+    let probe_timeout = cap_attempt_timeout(timeout.min(DEFAULT_PQC_PROBE_TIMEOUT), Duration::ZERO);
+    if probe_timeout < MIN_PQC_PROBE_TIMEOUT {
+        return (None, None);
+    }
+    let server_name = if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        ServerName::IpAddress(ip.into())
+    } else if let Ok(sn) = ServerName::try_from(clean_host.to_string()) {
+        sn
+    } else {
+        return (None, None);
+    };
+
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        aws_lc_rs::kx_group::X25519MLKEM768,
+        aws_lc_rs::kx_group::SECP256R1MLKEM768,
+        aws_lc_rs::kx_group::SECP384R1MLKEM1024,
+    ];
+    let provider = Arc::new(provider);
+    let captured = Arc::new(Mutex::new(CapturedTlsState::default()));
+    let verifier = Arc::new(LenientCapturingVerifier {
+        captured,
+        provider: Arc::clone(&provider),
+    });
+    let Ok(cfg_builder) = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+    else {
+        return (None, None);
+    };
+    let tls_config = cfg_builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+
+    let deadline = tokio::time::Instant::now() + probe_timeout;
+    let Ok(conn) = connect_host(resolver, clean_host, port, deadline).await else {
+        return (None, None);
+    };
+    let connector = TlsConnector::from(Arc::new(tls_config));
+    match tokio::time::timeout_at(deadline, connector.connect(server_name, conn.stream)).await {
+        Ok(Ok(stream)) => {
+            let (_, tls_conn) = stream.get_ref();
+            let group = tls_conn
+                .negotiated_key_exchange_group()
+                .and_then(|g| pqc_group_name(g.name()))
+                .map(ToString::to_string);
+            (Some(group.is_some()), group)
+        }
+        Ok(Err(io_err)) => {
+            // A TLS alert/handshake rejection means the peer refused all ML-KEM groups.
+            let is_tls_rejection = io_err.kind() == std::io::ErrorKind::InvalidData
+                || io_err
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<RustlsError>())
+                    .is_some();
+            if is_tls_rejection {
+                (Some(false), None)
+            } else {
+                (None, None)
+            }
+        }
+        Err(_) => (None, None),
+    }
 }
 
 /// Why a check read no certificate: what it says, and whether it ran out of time.
@@ -1324,10 +1437,30 @@ async fn check_certificate_with(
             tokio::time::sleep(RETRY_PAUSE).await;
             continue;
         }
-        return SslCheckOutcome {
+        let mut final_outcome = SslCheckOutcome {
             probe_attempts: attempts,
             ..outcome
         };
+        // If TLS 1.3 succeeded with a classical group (primary handshake didn't already confirm
+        // PQC), probe once for ML-KEM support after retries settle (`SslMonitor.ts:297`), never
+        // bypassing a configured HTTP/HTTPS proxy.
+        if final_outcome.is_online
+            && final_outcome
+                .ssl_response
+                .supports_post_quantum_key_exchange
+                .is_none()
+            && final_outcome.ssl_response.tls_protocol.as_deref() == Some("TLSv1.3")
+        {
+            if let Route::Direct(resolver) = route {
+                let (supports_pqc, pqc_group) =
+                    probe_post_quantum_key_exchange(resolver, host, port, timeout).await;
+                final_outcome
+                    .ssl_response
+                    .supports_post_quantum_key_exchange = supports_pqc;
+                final_outcome.ssl_response.post_quantum_key_exchange_group = pqc_group;
+            }
+        }
+        return final_outcome;
     }
 }
 
@@ -1437,10 +1570,11 @@ async fn check_ssl_via_opts(
             .ok()
             .ok_or(SslCheckFailure::new("failed to build WebPKI verifier"))?;
 
-    let server_name = if let Ok(ip) = host.parse::<IpAddr>() {
+    let clean_host = strip_ipv6_brackets(host);
+    let server_name = if let Ok(ip) = clean_host.parse::<IpAddr>() {
         ServerName::IpAddress(ip.into())
     } else {
-        ServerName::try_from(host.to_string())
+        ServerName::try_from(clean_host.to_string())
             .map_err(|e| SslCheckFailure::new(format!("invalid TLS server name '{host}': {e}")))?
     };
 
@@ -1460,105 +1594,128 @@ async fn check_ssl_via_opts(
         .with_no_client_auth();
 
     let deadline = tokio::time::Instant::now() + timeout;
-    let tcp = open_ssl_transport(route, host, port, timeout, deadline, extra_roots).await?;
+    let tcp = open_ssl_transport(route, clean_host, port, timeout, deadline, extra_roots).await?;
     let strict_connector = TlsConnector::from(Arc::new(strict_tls_config));
     let strict_handshake =
         tokio::time::timeout(timeout, strict_connector.connect(server_name.clone(), tcp))
             .await
             .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?;
 
-    let (tls_protocol, tls_cipher, leaf_der, intermediates_der, stapled_ocsp, validation_error) =
-        match strict_handshake {
-            Ok(tls_stream) => {
-                let (_, conn) = tls_stream.get_ref();
-                let suite = conn.negotiated_cipher_suite();
-                let tls_protocol = suite.map(|cs| {
-                    match cs {
-                        rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
-                        rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
-                    }
-                    .to_string()
-                });
-                let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
-                let state = strict_captured.lock();
-                let leaf = state
-                    .leaf_der
-                    .clone()
-                    .ok_or(SslCheckFailure::new("TLS peer presented no certificate"))?;
-                (
-                    tls_protocol,
-                    tls_cipher,
-                    leaf,
-                    state.intermediates_der.clone(),
-                    state.stapled_ocsp.clone(),
-                    None,
-                )
-            }
-            Err(strict_err) => {
-                let captured_err = strict_captured.lock().validation_error.clone();
-                let Some((code, msg)) = captured_err else {
-                    // Non-certificate handshake failure (e.g. plaintext server, EOF, protocol error):
-                    // do NOT perform a lenient second pass.
-                    return Err(SslCheckFailure::new(format!(
-                        "TLS handshake with {host}:{port} failed: {strict_err}"
-                    )));
-                };
+    let (
+        tls_protocol,
+        tls_cipher,
+        negotiated_pqc_group,
+        leaf_der,
+        intermediates_der,
+        stapled_ocsp,
+        validation_error,
+    ) = match strict_handshake {
+        Ok(tls_stream) => {
+            let (_, conn) = tls_stream.get_ref();
+            let suite = conn.negotiated_cipher_suite();
+            let tls_protocol = suite.map(|cs| {
+                match cs {
+                    rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
+                    rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
+                }
+                .to_string()
+            });
+            let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
+            let negotiated_pqc_group = conn
+                .negotiated_key_exchange_group()
+                .and_then(|g| pqc_group_name(g.name()))
+                .map(ToString::to_string);
+            let state = strict_captured.lock();
+            let leaf = state
+                .leaf_der
+                .clone()
+                .ok_or(SslCheckFailure::new("TLS peer presented no certificate"))?;
+            (
+                tls_protocol,
+                tls_cipher,
+                negotiated_pqc_group,
+                leaf,
+                state.intermediates_der.clone(),
+                state.stapled_ocsp.clone(),
+                None,
+            )
+        }
+        Err(strict_err) => {
+            let captured_err = strict_captured.lock().validation_error.clone();
+            let Some((code, msg)) = captured_err else {
+                // Non-certificate handshake failure (e.g. plaintext server, EOF, protocol error):
+                // do NOT perform a lenient second pass.
+                return Err(SslCheckFailure::new(format!(
+                    "TLS handshake with {clean_host}:{port} failed: {strict_err}"
+                )));
+            };
 
-                // Pass 2: Lenient handshake (`rejectUnauthorized: false`) to inspect cert details,
-                // negotiated protocol, and cipher after Pass 1 rejected the certificate.
-                let lenient_captured = Arc::new(Mutex::new(CapturedTlsState::default()));
-                let lenient_verifier = Arc::new(LenientCapturingVerifier {
-                    captured: Arc::clone(&lenient_captured),
-                    provider: Arc::clone(&provider),
-                });
-                let lenient_tls_config = ClientConfig::builder_with_provider(provider)
-                    .with_safe_default_protocol_versions()
-                    .ok()
-                    .ok_or(SslCheckFailure::new("TLS config error"))?
-                    .dangerous()
-                    .with_custom_certificate_verifier(lenient_verifier)
-                    .with_no_client_auth();
+            // Pass 2: Lenient handshake (`rejectUnauthorized: false`) to inspect cert details,
+            // negotiated protocol, and cipher after Pass 1 rejected the certificate.
+            let lenient_captured = Arc::new(Mutex::new(CapturedTlsState::default()));
+            let lenient_verifier = Arc::new(LenientCapturingVerifier {
+                captured: Arc::clone(&lenient_captured),
+                provider: Arc::clone(&provider),
+            });
+            let lenient_tls_config = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .ok()
+                .ok_or(SslCheckFailure::new("TLS config error"))?
+                .dangerous()
+                .with_custom_certificate_verifier(lenient_verifier)
+                .with_no_client_auth();
 
-                let lenient_deadline = tokio::time::Instant::now() + timeout;
-                let lenient_tcp =
-                    open_ssl_transport(route, host, port, timeout, lenient_deadline, extra_roots)
-                        .await?;
-                let lenient_connector = TlsConnector::from(Arc::new(lenient_tls_config));
-                let lenient_stream = tokio::time::timeout(
-                    timeout,
-                    lenient_connector.connect(server_name, lenient_tcp),
-                )
-                .await
-                .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
-                .map_err(|e| {
-                    SslCheckFailure::new(format!("TLS handshake with {host}:{port} failed: {e}"))
-                })?;
+            let lenient_deadline = tokio::time::Instant::now() + timeout;
+            let lenient_tcp = open_ssl_transport(
+                route,
+                clean_host,
+                port,
+                timeout,
+                lenient_deadline,
+                extra_roots,
+            )
+            .await?;
+            let lenient_connector = TlsConnector::from(Arc::new(lenient_tls_config));
+            let lenient_stream =
+                tokio::time::timeout(timeout, lenient_connector.connect(server_name, lenient_tcp))
+                    .await
+                    .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
+                    .map_err(|e| {
+                        SslCheckFailure::new(format!(
+                            "TLS handshake with {clean_host}:{port} failed: {e}"
+                        ))
+                    })?;
 
-                let (_, conn) = lenient_stream.get_ref();
-                let suite = conn.negotiated_cipher_suite();
-                let tls_protocol = suite.map(|cs| {
-                    match cs {
-                        rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
-                        rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
-                    }
-                    .to_string()
-                });
-                let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
-                let state = lenient_captured.lock();
-                let leaf = state
-                    .leaf_der
-                    .clone()
-                    .ok_or(SslCheckFailure::new("TLS peer presented no certificate"))?;
-                (
-                    tls_protocol,
-                    tls_cipher,
-                    leaf,
-                    state.intermediates_der.clone(),
-                    state.stapled_ocsp.clone(),
-                    Some((code, msg)),
-                )
-            }
-        };
+            let (_, conn) = lenient_stream.get_ref();
+            let suite = conn.negotiated_cipher_suite();
+            let tls_protocol = suite.map(|cs| {
+                match cs {
+                    rustls::SupportedCipherSuite::Tls12(_) => "TLSv1.2",
+                    rustls::SupportedCipherSuite::Tls13(_) => "TLSv1.3",
+                }
+                .to_string()
+            });
+            let tls_cipher = suite.map(|cs| format!("{:?}", cs.suite()));
+            let negotiated_pqc_group = conn
+                .negotiated_key_exchange_group()
+                .and_then(|g| pqc_group_name(g.name()))
+                .map(ToString::to_string);
+            let state = lenient_captured.lock();
+            let leaf = state
+                .leaf_der
+                .clone()
+                .ok_or(SslCheckFailure::new("TLS peer presented no certificate"))?;
+            (
+                tls_protocol,
+                tls_cipher,
+                negotiated_pqc_group,
+                leaf,
+                state.intermediates_der.clone(),
+                state.stapled_ocsp.clone(),
+                Some((code, msg)),
+            )
+        }
+    };
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let parsed = parse_x509_der(&leaf_der).map_err(|e| SslCheckFailure::new(e.to_string()))?;
@@ -1567,6 +1724,23 @@ async fn check_ssl_via_opts(
         None => (true, None, None),
         Some((code, msg)) => (false, Some(code), Some(msg)),
     };
+
+    // Matches `SslMonitor.ts`: self-signed covers both DEPTH_ZERO_SELF_SIGNED_CERT and
+    // SELF_SIGNED_CERT_IN_CHAIN (private CA root presented in the chain).
+    let is_self_signed = parsed.is_self_signed
+        || matches!(
+            err_code.as_deref(),
+            Some("DEPTH_ZERO_SELF_SIGNED_CERT" | "SELF_SIGNED_CERT_IN_CHAIN")
+        );
+
+    let (supports_post_quantum_key_exchange, post_quantum_key_exchange_group) =
+        if let Some(group) = negotiated_pqc_group {
+            (Some(true), Some(group))
+        } else if tls_protocol.as_deref().is_some_and(|p| p != "TLSv1.3") {
+            (Some(false), None)
+        } else {
+            (None, None)
+        };
 
     // Revocation check runs only when strict validation passed and revocation checking is enabled.
     let revocation = if check_revocation && is_valid {
@@ -1593,7 +1767,7 @@ async fn check_ssl_via_opts(
         is_valid_certificate: Some(is_valid),
         certificate_validation_error: err_msg,
         certificate_validation_error_code: err_code,
-        is_self_signed: Some(parsed.is_self_signed),
+        is_self_signed: Some(is_self_signed),
         revocation_status: revocation.as_ref().map(|r| r.status.clone()),
         revocation_check_method: revocation.as_ref().and_then(|r| r.method.clone()),
         revoked_at: revocation.as_ref().and_then(|r| r.revoked_at),
@@ -1619,6 +1793,8 @@ async fn check_ssl_via_opts(
         tls_protocol,
         tls_cipher,
         public_key_algorithm: parsed.public_key_algorithm,
+        supports_post_quantum_key_exchange,
+        post_quantum_key_exchange_group,
         response_time_in_ms: Some(elapsed_ms),
     })
 }
@@ -3126,6 +3302,61 @@ mod tests {
         .await;
         assert_eq!(crl_good.status, "Not Revoked");
         assert_eq!(crl_good.method.as_deref(), Some("CRL"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssl_reports_self_signed_cert_in_chain_and_post_quantum_key_exchange() -> TestResult {
+        let ca = TestCa::new()?;
+        let (leaf_cert, leaf_key) = localhost_leaf(&ca)?;
+        // Present [leaf, private_ca_root] so the untrusted self-signed root is in the chain.
+        let chain = vec![CertificateDer::from(leaf_cert), ca.cert.clone()];
+        let tls_cfg = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(chain, leaf_key)?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+        let server = tokio::spawn(async move {
+            // Strict pass fails certificate verification; lenient pass completes.
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await?;
+                let _ = acceptor.accept(stream).await;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+
+        let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await?;
+        joined(server).await??;
+
+        assert_eq!(res.is_valid_certificate, Some(false));
+        assert_eq!(
+            res.certificate_validation_error_code.as_deref(),
+            Some("SELF_SIGNED_CERT_IN_CHAIN")
+        );
+        assert_eq!(res.is_self_signed, Some(true));
+        // aws-lc-rs TLS 1.3 default provider negotiates X25519MLKEM768.
+        assert_eq!(res.supports_post_quantum_key_exchange, Some(true));
+        assert_eq!(
+            res.post_quantum_key_exchange_group.as_deref(),
+            Some("X25519MLKEM768")
+        );
+
+        // TLS 1.2 cannot use post-quantum hybrid ML-KEM key exchange -> Some(false).
+        static TLS12_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12];
+        let (tls12_port, tls12_server) = start_tls_server(TLS12_ONLY, localhost_leaf(&ca)?).await?;
+        let tls12_res = check_ssl(
+            "127.0.0.1",
+            tls12_port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+        joined(tls12_server).await??;
+        assert_eq!(tls12_res.tls_protocol.as_deref(), Some("TLSv1.2"));
+        assert_eq!(tls12_res.supports_post_quantum_key_exchange, Some(false));
+        assert_eq!(tls12_res.post_quantum_key_exchange_group, None);
         Ok(())
     }
 }

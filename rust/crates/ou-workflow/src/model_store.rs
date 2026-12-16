@@ -12,17 +12,17 @@
 //! Not as Node: the records a step changes or deletes are found first, then changed or
 //! deleted by their ids, rather than in one statement narrowed by what the caller reaches.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_db_pg::{find_table, CreateBy, DeleteBy, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::BaseModelStore;
+use crate::components::{BaseModelStore, StoredWorkflowFile};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::types::{IncidentSeveritySummary, WorkflowError};
@@ -245,16 +245,251 @@ impl BaseModelStore for PgBaseModelStore {
         principal: &RunPrincipal,
         data: Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
+        self.create_one_with_misc(table_name, principal, data, Map::new())
+            .await
+    }
+
+    async fn create_one_with_misc(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        data: Map<String, Value>,
+        misc_data_props: Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Create, &grant)?;
         self.hold_to_private_records(table, &data).await?;
-        let created = self
+        let template_id_to_stamp = misc_data_props
+            .get("createdIncidentTemplateId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let mut create_by = CreateBy::new(data, props);
+        create_by.misc_data_props = misc_data_props;
+        let mut created = self
             .service
-            .create(table, data, &props, Vec::new())
+            .create_with(table, create_by)
             .await
             .map_err(stored)?;
+        if table_name == "Incident" {
+            if let (Some(tpl_id), Some(inc_id)) = (
+                template_id_to_stamp,
+                created
+                    .record
+                    .get("_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s).ok()),
+            ) {
+                let _ = sqlx::query(
+                    "UPDATE \"Incident\" SET \"createdIncidentTemplateId\" = $2 \
+                     WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+                )
+                .bind(inc_id)
+                .bind(&tpl_id)
+                .execute(&self.pool)
+                .await;
+                created.record.insert(
+                    "createdIncidentTemplateId".to_string(),
+                    Value::String(tpl_id),
+                );
+            }
+        }
         Ok(Value::Object(created.record))
+    }
+
+    async fn update_many_merging_custom_fields(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        query: &Map<String, Value>,
+        data: &Map<String, Value>,
+        written_custom_fields: &Map<String, Value>,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        let table = table_of(table_name)?;
+        let (grant, props) = Self::caller(principal)?;
+        Self::hold_write(table, StepWrite::Update, &grant)?;
+        let fetch_limit = skip.saturating_add(limit);
+        let all_ids = self
+            .reachable_ids(table, &props, query, fetch_limit)
+            .await?;
+        let target_ids: Vec<Value> = all_ids.into_iter().skip(skip).take(limit).collect();
+        if target_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target_uuids: Vec<Uuid> = target_ids
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+        if target_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // First apply any non-`customFields` columns via `PgService::update_by` so all
+        // validations, hooks, and workflow triggers run normally.
+        let mut other_data = data.clone();
+        other_data.remove("customFields");
+        let count = u32::try_from(target_ids.len()).unwrap_or(u32::MAX);
+        let id_query = by_ids(target_ids);
+        if !other_data.is_empty() {
+            let mut update = UpdateBy::new(id_query.clone(), other_data, props.clone());
+            update.limit = count;
+            self.service
+                .update_by(table, update)
+                .await
+                .map_err(stored)?;
+        }
+
+        // Atomically merge `customFields` in PostgreSQL in one statement (`#4469`), preserving
+        // every other custom field key on each row even under concurrent writers.
+        let patch_val = Value::Object(written_custom_fields.clone());
+        let sql = format!(
+            "UPDATE \"{table_name}\" \
+             SET \"customFields\" = COALESCE(\"customFields\", '{{}}'::jsonb) || $2::jsonb, \
+                 \"updatedAt\" = CURRENT_TIMESTAMP \
+             WHERE \"_id\" = ANY($1) AND \"deletedAt\" IS NULL",
+            table_name = table.table_name
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&target_uuids)
+            .bind(sqlx::types::Json(patch_val))
+            .execute(&self.pool)
+            .await
+            .map_err(stored)?;
+
+        let select = self.readable_columns(table, &props);
+        let rows = self
+            .service
+            .find_by(
+                table,
+                id_query,
+                Some(&select),
+                None,
+                0,
+                count,
+                &props,
+                false,
+            )
+            .await
+            .map_err(stored)?
+            .rows;
+        Ok(rows.into_iter().map(Value::Object).collect())
+    }
+
+    async fn resolve_project_member_user_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+        emails: &[String],
+    ) -> Result<Vec<String>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(Vec::new());
+        };
+        let mut candidate_uuids: Vec<Uuid> = user_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+            .collect();
+        let lower_emails: Vec<String> = emails
+            .iter()
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !lower_emails.is_empty() {
+            let by_email: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT \"_id\" FROM \"User\" \
+                 WHERE LOWER(\"email\") = ANY($1) AND \"deletedAt\" IS NULL",
+            )
+            .bind(&lower_emails)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(stored)?;
+            candidate_uuids.extend(by_email);
+        }
+        if candidate_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let member_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT \"userId\"::text FROM \"TeamMember\" \
+             WHERE \"projectId\" = $1 AND \"userId\" = ANY($2) \
+             AND \"hasAcceptedInvitation\" = true AND \"deletedAt\" IS NULL",
+        )
+        .bind(project_uuid)
+        .bind(&candidate_uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(stored)?;
+        let member_set: BTreeSet<String> = member_ids.iter().map(|id| id.to_lowercase()).collect();
+        let mut ordered = Vec::new();
+        let mut seen = BTreeSet::new();
+        for uuid in candidate_uuids {
+            let s = uuid.to_string();
+            let lower = s.to_lowercase();
+            if member_set.contains(&lower) && seen.insert(lower) {
+                ordered.push(s);
+            }
+        }
+        Ok(ordered)
+    }
+
+    async fn load_file_by_id(
+        &self,
+        project_id: &str,
+        file_id: &str,
+    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+        let Ok(uuid) = Uuid::parse_str(file_id.trim()) else {
+            return Ok(None);
+        };
+        let row: Option<(String, Option<String>, Option<String>, Option<Vec<u8>>)> =
+            sqlx::query_as(
+                "SELECT \"_id\"::text, \"name\", \"fileType\", \"file\" FROM \"File\" \
+                 WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
+            )
+            .bind(uuid)
+            .bind(project_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(stored)?;
+        Ok(row.map(|(id, name, file_type, bytes)| StoredWorkflowFile {
+            id,
+            name: name.unwrap_or_else(|| "file".to_string()),
+            mime_type: file_type.unwrap_or_else(|| "application/octet-stream".to_string()),
+            bytes: bytes.unwrap_or_default(),
+        }))
+    }
+
+    async fn load_file_by_access_token(
+        &self,
+        project_id: &str,
+        access_token: &str,
+    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+        let token = access_token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let row: Option<(String, Option<String>, Option<String>, Option<Vec<u8>>)> =
+            sqlx::query_as(
+                "SELECT \"_id\"::text, \"name\", \"fileType\", \"file\" FROM \"File\" \
+                 WHERE \"accessToken\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
+            )
+            .bind(token)
+            .bind(project_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(stored)?;
+        Ok(row.map(|(id, name, file_type, bytes)| StoredWorkflowFile {
+            id,
+            name: name.unwrap_or_else(|| "file".to_string()),
+            mime_type: file_type.unwrap_or_else(|| "application/octet-stream".to_string()),
+            bytes: bytes.unwrap_or_default(),
+        }))
     }
 
     async fn find_many(

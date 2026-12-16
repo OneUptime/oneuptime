@@ -19,11 +19,12 @@
 //!    project as `Unknown`.
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::Slug;
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -539,18 +540,47 @@ pub trait TelemetryServiceStore: Send + Sync {
         _signal: Option<TelemetryPillar>,
     ) {
     }
+
+    /// Best-effort catalog indexing for ingested metric names, metadata, and services
+    /// (`TelemetryUtil.indexMetricNameServiceNameMap`).
+    async fn index_metrics(&self, _project_id: &str, _metrics: &[MetricTypeEntry]) {}
 }
 
 /// The `Service` (and non-service resource) store in OneUptime's Postgres database.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgTelemetryServiceStore {
     pool: PgPool,
+    pg_service: Arc<PgService>,
+    valkey: Option<Arc<ValkeyCacheBackend>>,
+}
+
+impl std::fmt::Debug for PgTelemetryServiceStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgTelemetryServiceStore")
+            .field("has_valkey", &self.valkey.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PgTelemetryServiceStore {
     /// A store over `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        Self {
+            pool,
+            pg_service,
+            valkey: None,
+        }
+    }
+
+    /// Attaches a Valkey backend for distributed metric-catalog fencing and
+    /// catalog-generation cache invalidation.
+    pub fn with_valkey(mut self, valkey: Option<Arc<ValkeyCacheBackend>>) -> Self {
+        self.valkey = valkey;
+        self
     }
 
     async fn ensure_label_ids(&self, project_id: &str, labels: &[String]) -> Vec<String> {
@@ -879,6 +909,20 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                 .await;
         }
     }
+
+    async fn index_metrics(&self, project_id: &str, metrics: &[MetricTypeEntry]) {
+        if metrics.is_empty() {
+            return;
+        }
+        index_metric_name_service_name_map(
+            &self.pool,
+            &self.pg_service,
+            self.valkey.as_deref(),
+            project_id,
+            metrics,
+        )
+        .await;
+    }
 }
 
 /// Files each resource's telemetry under its entity, finding or creating its service
@@ -958,6 +1002,14 @@ impl TelemetryServiceResolver {
         self.resolve_primary_entity(project_id, attributes, filing, None)
             .await
             .map(|resolved| resolved.entity)
+    }
+
+    /// Indexes ingested metric names, metadata, and service associations in the
+    /// PostgreSQL `MetricType` catalog (non-fatal best-effort).
+    pub async fn index_metrics(&self, project_id: &str, metrics: &[MetricTypeEntry]) {
+        if !metrics.is_empty() {
+            self.store.index_metrics(project_id, metrics).await;
+        }
     }
 
     /// Resolves the primary entity (`Service`, `RumApplication`, `KubernetesCluster`,

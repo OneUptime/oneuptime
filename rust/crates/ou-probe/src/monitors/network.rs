@@ -172,6 +172,112 @@ pub(crate) struct HostConnection {
     pub(crate) first_attempt_at: Instant,
 }
 
+/// Strips surrounding `[...]` brackets from an IPv6 literal (`HostAddressUtil.stripBrackets`).
+pub(crate) fn strip_ipv6_brackets(host: &str) -> &str {
+    host.trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .filter(|inner| inner.parse::<Ipv6Addr>().is_ok())
+        .unwrap_or_else(|| host.trim())
+}
+
+/// Maps a `std::io::Error` to Node/POSIX's standard symbolic error code (e.g. `"ECONNREFUSED"`),
+/// falling back to `"OS_<errno>"` only for unrecognized OS error numbers.
+pub(crate) fn io_error_code(error: &std::io::Error) -> Option<String> {
+    if error.raw_os_error() == Some(EAFNOSUPPORT) {
+        return Some("EAFNOSUPPORT".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    if error.raw_os_error() == Some(100) {
+        return Some("ENETDOWN".to_string());
+    }
+    #[cfg(not(target_os = "linux"))]
+    if error.raw_os_error() == Some(50) {
+        return Some("ENETDOWN".to_string());
+    }
+    let sym = match error.kind() {
+        std::io::ErrorKind::ConnectionRefused => Some("ECONNREFUSED"),
+        std::io::ErrorKind::ConnectionReset => Some("ECONNRESET"),
+        std::io::ErrorKind::ConnectionAborted => Some("ECONNABORTED"),
+        std::io::ErrorKind::BrokenPipe => Some("EPIPE"),
+        std::io::ErrorKind::TimedOut => Some("ETIMEDOUT"),
+        std::io::ErrorKind::AddrNotAvailable => Some("EADDRNOTAVAIL"),
+        std::io::ErrorKind::NetworkUnreachable => Some("ENETUNREACH"),
+        std::io::ErrorKind::HostUnreachable => Some("EHOSTUNREACH"),
+        _ => None,
+    };
+    sym.map(ToString::to_string)
+        .or_else(|| error.raw_os_error().map(|c| format!("OS_{c}")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeSideKind {
+    NoSourceAddress,
+    AddressFamilyNotSupported,
+    NetworkUnreachable,
+}
+
+fn classify_probe_side_io_error(error: &std::io::Error) -> Option<ProbeSideKind> {
+    if error.raw_os_error() == Some(EAFNOSUPPORT) {
+        return Some(ProbeSideKind::AddressFamilyNotSupported);
+    }
+    match error.kind() {
+        std::io::ErrorKind::AddrNotAvailable => Some(ProbeSideKind::NoSourceAddress),
+        std::io::ErrorKind::NetworkUnreachable => Some(ProbeSideKind::NetworkUnreachable),
+        _ => None,
+    }
+}
+
+/// Formats Node's `ProbeNetworkFailureUtil.describe` sentence when a socket error shows the
+/// failure happened on the probe itself (e.g. a probe with no usable IPv6).
+pub(crate) fn describe_probe_network_failure(
+    host: &str,
+    error: &std::io::Error,
+    target_addr: Option<SocketAddr>,
+    is_tcp: bool,
+) -> Option<String> {
+    let kind = classify_probe_side_io_error(error)?;
+    let is_certain = !is_tcp || !matches!(kind, ProbeSideKind::NetworkUnreachable);
+    let is_cause_ambiguous = is_tcp && matches!(kind, ProbeSideKind::NoSourceAddress);
+    let is_ipv6 = target_addr.map_or_else(
+        || strip_ipv6_brackets(host).parse::<Ipv6Addr>().is_ok(),
+        |sa| sa.is_ipv6(),
+    );
+    let detail_raw = error.to_string();
+    let detail = detail_raw.trim().trim_end_matches('.');
+    let detail = if detail.len() > 200 {
+        &detail[..200]
+    } else {
+        detail
+    };
+    if is_ipv6 {
+        if is_certain && is_cause_ambiguous {
+            return Some(format!(
+                "This probe could not open an IPv6 connection from its own side ({detail}), so {host} was never contacted. This usually means the probe has no usable IPv6 address or route (less often, that it has run out of local ports); this says nothing about whether {host} is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity."
+            ));
+        }
+        if is_certain {
+            return Some(format!(
+                "This probe cannot send IPv6 traffic ({detail}), so {host} was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether {host} is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity."
+            ));
+        }
+        return Some(format!(
+            "This probe could not reach {host} over IPv6 ({detail}). Most likely this probe has no IPv6 route rather than {host} being down. Monitor IPv6 destinations from a probe that has IPv6 connectivity."
+        ));
+    }
+    if matches!(kind, ProbeSideKind::NetworkUnreachable) {
+        if !is_certain {
+            return Some(format!(
+                "This probe may have no route to {host} ({detail}); {host} itself may also be down."
+            ));
+        }
+        return Some(format!("This probe has no route to {host}: {detail}."));
+    }
+    Some(format!(
+        "This probe could not send traffic to {host} ({detail}), so {host} was never contacted. The failure is on the probe, not on {host}."
+    ))
+}
+
 /// Connects to `host` (an IP literal, or a name resolved through `resolver`) on `port` by
 /// `deadline`, trying its addresses as Node's `net.connect` does.
 pub(crate) async fn connect_host(
@@ -180,13 +286,16 @@ pub(crate) async fn connect_host(
     port: u16,
     deadline: tokio::time::Instant,
 ) -> Result<HostConnection, HostConnectError> {
-    let (addrs, resolved_at) = match host.parse::<IpAddr>() {
+    let clean_host = strip_ipv6_brackets(host);
+    let (addrs, resolved_at) = match clean_host.parse::<IpAddr>() {
         Ok(ip) => (vec![SocketAddr::new(ip, port)], None),
-        Err(_) => match tokio::time::timeout_at(deadline, resolver.lookup(host, port)).await {
-            Ok(Ok(addrs)) => (addrs, Some(Instant::now())),
-            Ok(Err(e)) => return Err(HostConnectError::Lookup(e)),
-            Err(_) => return Err(HostConnectError::LookupTimedOut),
-        },
+        Err(_) => {
+            match tokio::time::timeout_at(deadline, resolver.lookup(clean_host, port)).await {
+                Ok(Ok(addrs)) => (addrs, Some(Instant::now())),
+                Ok(Err(e)) => return Err(HostConnectError::Lookup(e)),
+                Err(_) => return Err(HostConnectError::LookupTimedOut),
+            }
+        }
     };
     let order = connection_order(&addrs);
     if order.is_empty() {
@@ -258,9 +367,32 @@ pub async fn check_port(
     .await
 }
 
+/// [`check_port`] with the cloud SMTP fallback flag (`treat_port_25_timeout_as_online`):
+/// when a probe cannot ping (cloud provider blocking ICMP & outbound SMTP), a port-25
+/// deadline counts as online (`PortMonitor.ts:381-545`).
+pub(crate) async fn check_port_with_options(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    treat_port_25_timeout_as_online: bool,
+) -> PortMonitorOutcome {
+    check_port_with_flag(
+        &SystemResolver,
+        host,
+        port,
+        timeout,
+        retries,
+        SLOW_CONNECT_RETRY_AFTER,
+        treat_port_25_timeout_as_online,
+    )
+    .await
+}
+
 /// Why one port-check attempt did not connect.
 struct PortFailure {
     cause: String,
+    raw_error_message: Option<String>,
     is_timeout: bool,
     phase: RequestFailedPhase,
     error_code: Option<String>,
@@ -269,54 +401,102 @@ struct PortFailure {
 impl PortFailure {
     /// The attempt's failure for `error`, connecting to `host:port`.
     fn new(host: &str, port: u16, error: HostConnectError) -> Self {
-        let timed_out = |cause: String| Self {
+        let timed_out = |cause: String, raw: Option<String>| Self {
             cause,
+            raw_error_message: raw,
             is_timeout: true,
             phase: RequestFailedPhase::RequestTimeout,
             error_code: Some("ETIMEDOUT".to_string()),
         };
-        let dns_failure = |cause: String| Self {
+        let dns_failure = |cause: String, raw: Option<String>, code: Option<String>| Self {
             cause,
+            raw_error_message: raw,
             is_timeout: false,
             phase: RequestFailedPhase::DnsResolution,
-            error_code: None,
+            error_code: code,
         };
         match error {
             HostConnectError::Lookup(e) => {
-                dns_failure(format!("DNS resolution failed for '{host}': {e}"))
+                let raw = e.to_string();
+                let code = io_error_code(&e).or_else(|| Some("ENOTFOUND".to_string()));
+                dns_failure(
+                    format!("DNS resolution failed for '{host}': {raw}"),
+                    Some(raw),
+                    code,
+                )
             }
             HostConnectError::NoAddresses => {
-                dns_failure(format!("DNS returned no addresses for '{host}'"))
+                let msg = format!("DNS returned no addresses for '{host}'");
+                dns_failure(msg.clone(), Some(msg), Some("ENOTFOUND".to_string()))
             }
-            HostConnectError::LookupTimedOut => Self {
-                error_code: None,
-                ..timed_out(format!("DNS resolution timed out for '{host}'"))
-            },
-            HostConnectError::TimedOut { addrs } => timed_out(format!(
-                "TCP connect to {} timed out",
-                target(host, port, &addrs)
-            )),
+            HostConnectError::LookupTimedOut => {
+                let msg = format!("DNS resolution timed out for '{host}'");
+                Self {
+                    error_code: None,
+                    ..timed_out(msg.clone(), Some(msg))
+                }
+            }
+            HostConnectError::TimedOut { addrs } => {
+                let msg = format!("TCP connect to {} timed out", target(host, port, &addrs));
+                timed_out(msg.clone(), Some(msg))
+            }
             HostConnectError::Refused(errors) => {
-                let cause = match errors.as_slice() {
+                let default_cause = match errors.as_slice() {
                     [only] => format!("TCP connect to {} failed: {}", only.addr, only.error),
                     _ => format!(
                         "TCP connect to {host}:{port} failed on every address: {}",
                         describe_attempts(&errors)
                     ),
                 };
+                // Check if every attempt failed on the probe side (`ProbeNetworkFailureUtil`).
+                let all_probe_side = !errors.is_empty()
+                    && errors
+                        .iter()
+                        .all(|a| classify_probe_side_io_error(&a.error).is_some());
+                let probe_side_sentence = if all_probe_side {
+                    // Use the least-certain failure as representative (matching Node).
+                    let rep = errors
+                        .iter()
+                        .find(|a| {
+                            matches!(
+                                classify_probe_side_io_error(&a.error),
+                                Some(ProbeSideKind::NetworkUnreachable)
+                            )
+                        })
+                        .or_else(|| errors.first());
+                    let single_family = errors.first().is_some_and(|first| {
+                        errors
+                            .iter()
+                            .all(|a| a.addr.is_ipv6() == first.addr.is_ipv6())
+                    });
+                    rep.and_then(|a| {
+                        describe_probe_network_failure(
+                            host,
+                            &a.error,
+                            single_family.then_some(a.addr),
+                            true,
+                        )
+                    })
+                } else {
+                    None
+                };
+                let cause = probe_side_sentence.unwrap_or_else(|| default_cause.clone());
+                let raw = match errors.as_slice() {
+                    [only] => Some(only.error.to_string()),
+                    _ => Some(describe_attempts(&errors)),
+                };
                 // The first attempt's error stands for them all, as Node's AggregateError
                 // classification takes its first child's.
                 let first = errors.first().map(|attempt| &attempt.error);
                 if first.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
-                    timed_out(cause)
+                    timed_out(cause, raw)
                 } else {
                     Self {
                         cause,
+                        raw_error_message: raw,
                         is_timeout: false,
                         phase: RequestFailedPhase::TcpConnection,
-                        error_code: first
-                            .and_then(std::io::Error::raw_os_error)
-                            .map(|c| format!("OS_{c}")),
+                        error_code: first.and_then(io_error_code),
                     }
                 }
             }
@@ -371,6 +551,18 @@ async fn check_port_with(
     retries: u32,
     slow_after: Duration,
 ) -> PortMonitorOutcome {
+    check_port_with_flag(resolver, host, port, timeout, retries, slow_after, false).await
+}
+
+async fn check_port_with_flag(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    slow_after: Duration,
+    treat_port_25_timeout_as_online: bool,
+) -> PortMonitorOutcome {
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
     loop {
@@ -406,6 +598,28 @@ async fn check_port_with(
                     total_attempts: attempt_number,
                 };
             }
+            Err(failure) if port == 25 && treat_port_25_timeout_as_online && failure.is_timeout => {
+                let timeout_ms = whole_ms(attempt_timeout);
+                attempts.push(ProbeAttempt {
+                    attempt_number,
+                    attempted_at,
+                    response_received_at: Utc::now(),
+                    response_time_in_ms: Some(timeout_ms),
+                    response_code: None,
+                    is_online: true,
+                    failure_cause: None,
+                });
+                return PortMonitorOutcome {
+                    is_online: true,
+                    is_timeout: false,
+                    response_time_in_ms: Some(timeout_ms),
+                    port_timings: None,
+                    failure_cause: String::new(),
+                    request_failed_details: None,
+                    probe_attempts: attempts,
+                    total_attempts: attempt_number,
+                };
+            }
             Err(failure) => {
                 attempts.push(ProbeAttempt {
                     attempt_number,
@@ -431,7 +645,7 @@ async fn check_port_with(
                         failed_phase: failure.phase,
                         error_code: failure.error_code,
                         error_description: failure.cause,
-                        raw_error_message: None,
+                        raw_error_message: failure.raw_error_message,
                     }),
                     probe_attempts: attempts,
                     total_attempts: attempt_number,
@@ -768,7 +982,13 @@ async fn check_ntp_with(
 ) -> NtpMonitorResponse {
     match ntp_exchange(resolver, host, port, timeout).await {
         Ok(response) => response,
-        Err(failure) => ntp_error_response(failure.cause, failure.is_timeout, failure.phase),
+        Err(failure) => ntp_error_response(
+            failure.cause,
+            failure.is_timeout,
+            failure.phase,
+            failure.error_code,
+            failure.raw_error_message,
+        ),
     }
 }
 
@@ -777,6 +997,8 @@ struct NtpFailure {
     cause: String,
     is_timeout: bool,
     phase: RequestFailedPhase,
+    error_code: Option<String>,
+    raw_error_message: Option<String>,
     /// The request could not leave this probe (`EADDRNOTAVAIL`, `EAFNOSUPPORT`,
     /// `ENETUNREACH`): the only failure the TS `NtpMonitor` tries another address after.
     could_not_send: bool,
@@ -784,10 +1006,14 @@ struct NtpFailure {
 
 impl NtpFailure {
     fn new(cause: String, is_timeout: bool, phase: RequestFailedPhase) -> Self {
+        let error_code = is_timeout.then(|| "ETIMEDOUT".to_string());
+        let raw_error_message = Some(cause.clone());
         Self {
             cause,
             is_timeout,
             phase,
+            error_code,
+            raw_error_message,
             could_not_send: false,
         }
     }
@@ -913,11 +1139,15 @@ async fn ntp_exchange(
         match tokio::time::timeout_at(deadline, resolver.lookup(host, port)).await {
             Ok(Ok(addrs)) => (addrs, Some(started.elapsed().as_secs_f64() * 1000.0)),
             Ok(Err(e)) => {
-                return Err(NtpFailure::new(
-                    format!("DNS resolution failed for '{host}': {e}"),
+                let raw = e.to_string();
+                let mut f = NtpFailure::new(
+                    format!("DNS resolution failed for '{host}': {raw}"),
                     false,
                     RequestFailedPhase::DnsResolution,
-                ));
+                );
+                f.error_code = io_error_code(&e).or_else(|| Some("ENOTFOUND".to_string()));
+                f.raw_error_message = Some(raw);
+                return Err(f);
             }
             Err(_) => {
                 return Err(NtpFailure::new(
@@ -933,15 +1163,17 @@ async fn ntp_exchange(
     };
     let candidates = ntp_candidates(&addrs);
     if candidates.is_empty() {
-        return Err(NtpFailure::new(
+        let mut f = NtpFailure::new(
             format!("DNS returned no addresses for '{host}'"),
             false,
             RequestFailedPhase::DnsResolution,
-        ));
+        );
+        f.error_code = Some("ENOTFOUND".to_string());
+        return Err(f);
     }
     let target_label = format_host_and_port(host, port);
     first_answer(host, port, timeout, &candidates, deadline, |target| {
-        ntp_exchange_with(target, &target_label, timeout, deadline, dns_ms)
+        ntp_exchange_with(host, target, &target_label, timeout, deadline, dns_ms)
     })
     .await
 }
@@ -950,6 +1182,7 @@ async fn ntp_exchange(
 /// `NtpMonitor`: the kernel then delivers only the server's datagrams, and reports an ICMP
 /// port unreachable as a refusal instead of leaving the check to wait out its time.
 async fn ntp_exchange_with(
+    host: &str,
     target: SocketAddr,
     target_label: &str,
     full_timeout: Duration,
@@ -958,11 +1191,11 @@ async fn ntp_exchange_with(
 ) -> Result<NtpMonitorResponse, NtpFailure> {
     let socket = UdpSocket::bind(wildcard_bind_addr(target))
         .await
-        .map_err(ntp_socket_error("bind", target))?;
+        .map_err(ntp_socket_error(host, "bind", target))?;
     socket
         .connect(target)
         .await
-        .map_err(ntp_socket_error("connect", target))?;
+        .map_err(ntp_socket_error(host, "connect", target))?;
 
     let nonce = NtpPacket::random_transmit_nonce();
     let req_bytes = NtpPacket::build_client_request(nonce);
@@ -972,7 +1205,7 @@ async fn ntp_exchange_with(
     socket
         .send(&req_bytes)
         .await
-        .map_err(ntp_socket_error("send", target))?;
+        .map_err(ntp_socket_error(host, "send", target))?;
 
     let mut recv_buf = [0u8; 256];
     let mut ignored_replies: Vec<String> = Vec::new();
@@ -986,7 +1219,7 @@ async fn ntp_exchange_with(
                     RequestFailedPhase::RequestTimeout,
                 )
             })?
-            .map_err(ntp_socket_error("recv", target))?;
+            .map_err(ntp_socket_error(host, "recv", target))?;
         let t4_ms = Utc::now().timestamp_millis() as f64;
         let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         match NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
@@ -1012,20 +1245,30 @@ async fn ntp_exchange_with(
 /// Maps a UDP socket error during `step` (`bind`, `connect`, `send`, `recv`) with `target` to
 /// an NTP failure.
 fn ntp_socket_error(
+    host: &str,
     step: &'static str,
     target: SocketAddr,
 ) -> impl FnOnce(std::io::Error) -> NtpFailure {
+    let host_owned = host.to_string();
     move |e| {
+        let raw = e.to_string();
+        let error_code = io_error_code(&e);
         let cause = if e.kind() == std::io::ErrorKind::ConnectionRefused {
             format!(
                 "{target} refused the request: nothing is listening for NTP on UDP port {} there (ICMP port unreachable)",
                 target.port()
             )
+        } else if let Some(probe_side) =
+            describe_probe_network_failure(&host_owned, &e, Some(target), false)
+        {
+            probe_side
         } else {
-            format!("UDP {step} failed: {e}")
+            format!("UDP {step} failed: {raw}")
         };
         NtpFailure {
             could_not_send: could_not_send(&e),
+            error_code,
+            raw_error_message: Some(raw),
             ..NtpFailure::new(cause, false, RequestFailedPhase::NetworkError)
         }
     }
@@ -1035,6 +1278,8 @@ fn ntp_error_response(
     cause: String,
     is_timeout: bool,
     phase: RequestFailedPhase,
+    error_code: Option<String>,
+    raw_error_message: Option<String>,
 ) -> NtpMonitorResponse {
     NtpMonitorResponse {
         is_online: false,
@@ -1044,9 +1289,9 @@ fn ntp_error_response(
         is_timeout: Some(is_timeout),
         request_failed_details: Some(RequestFailedDetails {
             failed_phase: phase,
-            error_code: None,
+            error_code,
             error_description: cause,
-            raw_error_message: None,
+            raw_error_message,
         }),
         server_address: None,
         port: None,
@@ -1525,7 +1770,8 @@ mod tests {
             .request_failed_details
             .ok_or("missing failure details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
-        assert_eq!(details.error_code.as_deref(), Some("OS_111"));
+        assert_eq!(details.error_code.as_deref(), Some("ECONNREFUSED"));
+        assert!(details.raw_error_message.is_some());
         Ok(())
     }
 
@@ -1584,7 +1830,53 @@ mod tests {
             .request_failed_details
             .ok_or("missing failure details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
-        assert_eq!(details.error_code.as_deref(), Some("OS_111"));
+        assert_eq!(details.error_code.as_deref(), Some("ECONNREFUSED"));
+        assert!(details.raw_error_message.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn port_25_timeout_counts_online_when_fallback_enabled_and_ipv6_probe_side_errors_worded(
+    ) -> TestResult {
+        let (silent, _queued) = saturated_listener().await?;
+        let silent_port = silent.local_addr()?.port();
+        // Port 25 timeout when treat_port_25_timeout_as_online=true reports online.
+        let smtp_ok = check_port_with_flag(
+            &FakeResolver::hanging(),
+            "mail.example",
+            25,
+            Duration::from_millis(60),
+            0,
+            SLOW_CONNECT_RETRY_AFTER,
+            true,
+        )
+        .await;
+        assert!(smtp_ok.is_online);
+        assert!(!smtp_ok.is_timeout);
+        assert!(smtp_ok.response_time_in_ms.is_some());
+        // Non-25 port still times out offline even when flag is true.
+        let non_smtp = check_port_with_flag(
+            &FakeResolver::answering(&[LOOPBACK]),
+            "web.example",
+            silent_port,
+            Duration::from_millis(60),
+            0,
+            SLOW_CONNECT_RETRY_AFTER,
+            true,
+        )
+        .await;
+        assert!(!non_smtp.is_online);
+        assert!(non_smtp.is_timeout);
+
+        // IPv6 probe-side EADDRNOTAVAIL produces Node's ProbeNetworkFailureUtil sentence.
+        let err = std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "Cannot assign requested address",
+        );
+        let msg = describe_probe_network_failure("2001:db8::1", &err, None, true)
+            .ok_or("expected probe-side IPv6 message")?;
+        assert!(msg.starts_with("This probe could not open an IPv6 connection"));
+        assert_eq!(io_error_code(&err).as_deref(), Some("EADDRNOTAVAIL"));
         Ok(())
     }
 

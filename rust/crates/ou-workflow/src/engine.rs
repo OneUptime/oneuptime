@@ -21,7 +21,7 @@ use crate::components::{
     BaseModelStore, ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry,
     ComponentRunContext, InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
 };
-use crate::principal::RunPrincipal;
+use crate::principal::{RunAsGrant, RunPrincipal};
 use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
@@ -137,10 +137,12 @@ impl PgWorkflowQueue {
     pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
         // Text, flags and JSON values only, so the request always serializes.
         let data = serde_json::to_value(&job.request).unwrap_or_default();
+        let delay_i64 = i64::try_from(job.delay_ms).unwrap_or(i64::MAX);
+        let due_at = Utc::now() + chrono::Duration::milliseconds(delay_i64);
         let payload = serde_json::json!({
             "jobName": crate::WORKFLOW_RUN_JOB_NAME,
             "isScheduledRun": false,
-            "dueAt": Utc::now().to_rfc3339(),
+            "dueAt": due_at.to_rfc3339(),
             "data": data,
         });
         let mut enq = ou_jobs::EnqueueJob::new(WORKFLOW_QUEUE_NAME, payload);
@@ -302,6 +304,153 @@ pub trait WorkflowStore: Send + Sync + Debug {
     async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, WorkflowError> {
         Ok(false)
     }
+
+    /// Lists all enabled, non-archived workflows configured with `triggerId = 'schedule'`.
+    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        Ok(Vec::new())
+    }
+
+    /// Checks whether `project_id`'s subscription plan refuses a new workflow run right now
+    /// (`QueueWorkflow.checkPlan`), returning `Some(reason)` when refused.
+    async fn check_plan_refusal(&self, _project_id: &str) -> Result<Option<String>, WorkflowError> {
+        Ok(None)
+    }
+
+    /// Resolves the active [`RunAsGrant`] for `workflow` when a run starts or resumes
+    /// (`WorkflowRunAsAuthority.resolveForRun`).
+    async fn resolve_run_as_grant(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<RunAsGrant, WorkflowError> {
+        Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as))
+    }
+}
+
+/// Outcome of queueing a new workflow run through [`enqueue_workflow_run`]
+/// (`QueueWorkflow.addWorkflowToQueue`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnqueuedWorkflowRun {
+    /// A `Scheduled` `WorkflowLog` row was created and a `Workflow:Run` job was queued.
+    Scheduled {
+        /// Identifier of the newly created `WorkflowLog` row.
+        workflow_log_id: String,
+    },
+    /// The project's plan refused the run; a `Workflow Count Exceeded` log row was written.
+    RefusedByPlan {
+        /// Identifier of the `WorkflowLog` row recording the refusal.
+        workflow_log_id: String,
+        /// Human-readable refusal reason.
+        refusal: String,
+    },
+}
+
+/// Unified `QueueWorkflow.addWorkflowToQueue` entrypoint for manual, webhook, Huntress,
+/// incoming-email, model-trigger, child-workflow, and scheduled runs:
+/// validates archived / enabled / blocked-project / plan gates, creates the initial
+/// `WorkflowLog` row (`Scheduled` or `Workflow Count Exceeded`), and enqueues a `Workflow:Run`
+/// job carrying that `workflowLogId`.
+pub async fn enqueue_workflow_run(
+    store: &dyn WorkflowStore,
+    queue: &dyn WorkflowQueue,
+    mut request: ExecuteWorkflowRequest,
+    idempotency_key: Option<String>,
+) -> Result<EnqueuedWorkflowRun, WorkflowError> {
+    let wf = store
+        .get_workflow(&request.workflow_id)
+        .await?
+        .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
+
+    if wf.is_archived {
+        return Err(WorkflowError::BadData(
+            crate::run_queue::WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE.to_string(),
+        ));
+    }
+    if !wf.is_enabled && !request.is_test_run {
+        return Err(WorkflowError::BadData(
+            WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
+    if store.is_project_blocked(&wf.project_id).await? {
+        return Err(WorkflowError::ProjectBlocked(
+            crate::run_queue::PROJECT_BLOCKED_MESSAGE.to_string(),
+        ));
+    }
+
+    let now = Utc::now();
+    let log_id = request
+        .workflow_log_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let trigger_values = kept_trigger_values(&request);
+
+    if let Some(refusal) = store.check_plan_refusal(&wf.project_id).await? {
+        let log_line = format!("{}: {refusal}", crate::run_queue::run_log_time(now));
+        store
+            .save_log(WorkflowLogRecord {
+                id: log_id.clone(),
+                project_id: wf.project_id.clone(),
+                workflow_id: wf.id.clone(),
+                workflow_status: WorkflowStatus::WorkflowCountExceeded,
+                logs: log_line,
+                step_trace: Vec::new(),
+                trigger_values,
+                resume_data: None,
+                resume_at: None,
+                created_at: now,
+                started_at: None,
+                updated_at: now,
+                completed_at: Some(now),
+                started_by_user_id: request.started_by_user_id.clone(),
+                run_as: wf.run_as.clone(),
+                is_test_run: request.is_test_run,
+                is_dry_run: request.is_dry_run,
+            })
+            .await?;
+        return Ok(EnqueuedWorkflowRun::RefusedByPlan {
+            workflow_log_id: log_id,
+            refusal,
+        });
+    }
+
+    let scheduled_line = format!(
+        "{}: Workflow {} Scheduled.",
+        crate::run_queue::run_log_time(now),
+        wf.id
+    );
+    store
+        .save_log(WorkflowLogRecord {
+            id: log_id.clone(),
+            project_id: wf.project_id.clone(),
+            workflow_id: wf.id.clone(),
+            workflow_status: WorkflowStatus::Scheduled,
+            logs: scheduled_line,
+            step_trace: Vec::new(),
+            trigger_values,
+            resume_data: None,
+            resume_at: None,
+            created_at: now,
+            started_at: None,
+            updated_at: now,
+            completed_at: None,
+            started_by_user_id: request.started_by_user_id.clone(),
+            run_as: wf.run_as.clone(),
+            is_test_run: request.is_test_run,
+            is_dry_run: request.is_dry_run,
+        })
+        .await?;
+
+    request.workflow_log_id = Some(log_id.clone());
+    queue
+        .enqueue(QueuedWorkflowJob {
+            request,
+            delay_ms: 0,
+            idempotency_key: idempotency_key.or_else(|| Some(log_id.clone())),
+        })
+        .await?;
+
+    Ok(EnqueuedWorkflowRun::Scheduled {
+        workflow_log_id: log_id,
+    })
 }
 
 /// Minimum interval between writes of the same webhook error reason
@@ -574,6 +723,18 @@ impl WorkflowStore for InMemoryWorkflowStore {
 
     async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
         Ok(self.blocked_projects.lock().contains(project_id))
+    }
+
+    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        Ok(self
+            .workflows
+            .lock()
+            .values()
+            .filter(|wf| {
+                wf.is_enabled && !wf.is_archived && wf.trigger_id.as_deref() == Some("schedule")
+            })
+            .cloned()
+            .collect())
     }
 }
 
@@ -935,13 +1096,35 @@ impl WorkflowEngine {
             queue: Arc::clone(&self.queue),
         });
 
-        // Who its steps act as. What a workflow given more than the default acts with is
-        // checked against its giver when the run starts; until then it acts with nothing more.
+        // Resolve Run-As authority grant (`WorkflowRunAsAuthority.resolveForRun`) so workflows
+        // acting as Project Owner or a Custom Role carry a verified grant into every step.
+        let resolved_grant = match self.store.resolve_run_as_grant(&workflow).await {
+            Ok(grant) => grant,
+            Err(err) => {
+                raw_logs.push(err.to_string());
+                let all_redaction_texts = combine_redaction_texts(&secrets, &sensitive_values);
+                let joined_logs = raw_logs.join("\n");
+                let redacted_logs = redact_secrets_from_string(&joined_logs, &all_redaction_texts);
+                let capped_logs = cap_workflow_logs_text(&redacted_logs, self.config.max_log_chars);
+                let finished_now = Utc::now();
+                log_record.workflow_status = WorkflowStatus::Error;
+                log_record.logs = capped_logs;
+                log_record.step_trace = step_trace;
+                log_record.updated_at = finished_now;
+                log_record.resume_data = None;
+                log_record.resume_at = None;
+                log_record.completed_at = Some(finished_now);
+                self.store.save_log(log_record.clone()).await?;
+                return Ok(log_record);
+            }
+        };
+
         let principal = RunPrincipal {
             project_id: workflow.project_id.clone(),
             workflow_id: workflow.id.clone(),
             workflow_name: Some(workflow.name.clone()),
             run_as: workflow.run_as.clone(),
+            grant: Some(resolved_grant),
             ..RunPrincipal::default()
         };
 
@@ -1167,14 +1350,35 @@ impl WorkflowEngine {
                             .insert(node_id.clone(), outcome.return_values.clone());
                         // A test of one step runs nothing after it (Node takes its
                         // ports away), so a failure there is not handled.
+                        let effective_port = if node.is_trigger && node.component_id == "manual" {
+                            if !workflow
+                                .graph
+                                .outgoing_targets(&node_id, "success")
+                                .is_empty()
+                            {
+                                "success".to_string()
+                            } else {
+                                outcome.execute_port.clone()
+                            }
+                        } else if node.is_trigger && node.component_id == "schedule" {
+                            if !workflow
+                                .graph
+                                .outgoing_targets(&node_id, "execute")
+                                .is_empty()
+                            {
+                                "execute".to_string()
+                            } else {
+                                outcome.execute_port.clone()
+                            }
+                        } else {
+                            outcome.execute_port.clone()
+                        };
                         let targets = if req.run_only_component_id.is_some() {
                             Vec::new()
                         } else {
-                            workflow
-                                .graph
-                                .outgoing_targets(&node_id, &outcome.execute_port)
+                            workflow.graph.outgoing_targets(&node_id, &effective_port)
                         };
-                        if outcome.execute_port == "error" && targets.is_empty() {
+                        if effective_port == "error" && targets.is_empty() {
                             // Unhandled error port: record failure, continue draining unrelated pending branches!
                             unhandled_step_failures.push(UnhandledStepFailure {
                                 node_id: node.id.clone(),
@@ -1235,10 +1439,24 @@ impl WorkflowEngine {
 
                         let resume_at =
                             Utc::now() + chrono::Duration::milliseconds(suspend_ms as i64);
+                        let joined_logs = raw_logs.join("\n");
+                        let redacted_logs =
+                            redact_secrets_from_string(&joined_logs, &all_redaction_texts);
+                        let capped_logs =
+                            cap_workflow_logs_text(&redacted_logs, self.config.max_log_chars);
+                        let suspended_now = Utc::now();
+                        log_record.workflow_status = WorkflowStatus::Waiting;
+                        log_record.logs = capped_logs;
+                        log_record.step_trace = step_trace.clone();
                         log_record.resume_data = Some(resume_json);
                         log_record.resume_at = Some(resume_at);
+                        log_record.updated_at = suspended_now;
                         final_status = WorkflowStatus::Waiting;
                         suspended = true;
+
+                        // Persist `Waiting` + `resumeData` BEFORE enqueuing the wakeup job so a
+                        // fast worker can never claim the resume job before the row is committed.
+                        self.store.save_log(log_record.clone()).await?;
 
                         self.queue
                             .enqueue(QueuedWorkflowJob {
@@ -1339,6 +1557,10 @@ impl WorkflowEngine {
             final_status = WorkflowStatus::Error;
         }
 
+        if suspended {
+            return Ok(log_record);
+        }
+
         // Apply final redaction + 512 KiB head+tail truncation across all logs and traces.
         let all_redaction_texts = combine_redaction_texts(&secrets, &sensitive_values);
         let joined_logs = raw_logs.join("\n");
@@ -1350,11 +1572,9 @@ impl WorkflowEngine {
         log_record.logs = capped_logs;
         log_record.step_trace = step_trace;
         log_record.updated_at = finished_now;
-        if !suspended {
-            log_record.resume_data = None;
-            log_record.resume_at = None;
-            log_record.completed_at = Some(finished_now);
-        }
+        log_record.resume_data = None;
+        log_record.resume_at = None;
+        log_record.completed_at = Some(finished_now);
 
         self.store.save_log(log_record.clone()).await?;
         Ok(log_record)

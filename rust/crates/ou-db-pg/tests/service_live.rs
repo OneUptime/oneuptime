@@ -1450,3 +1450,206 @@ async fn archiving_stamps_and_clears_archived_at_and_preserves_unturned_rows() -
 
     Ok(())
 }
+
+/// Regression test for #14404 & #14405:
+/// 1. Reading `LlmProvider`, `ExternalMcpServer`, and `InventoryItem` with default `select` (None)
+///    computes all 8 `@VirtualColumn` fields in PostgreSQL without 500s.
+/// 2. Creating a record missing a required column returns `400 BadData` naming the field.
+/// 3. Updating a record with an empty string `""` for a secret column preserves the existing
+///    encrypted secret and its lookup hash.
+#[tokio::test]
+async fn virtual_columns_required_fields_and_empty_secret_update_hold_on_live_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let project_id = PROJECT;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let root = InteractionProps::root();
+
+    // 1. LlmProvider.hasAdditionalParams computed on live PG (default select = None).
+    let llm_table = table("LlmProvider")?;
+    let llm = service
+        .create(
+            llm_table,
+            object(json!({
+                "projectId": project_id,
+                "name": "OpenAI Prod",
+                "llmType": "OpenAI",
+                "additionalParams": { "reasoning_effort": "high" },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let llm_id = Uuid::parse_str(llm["_id"].as_str().ok_or("llm _id")?)?;
+    let read_llm = service
+        .find_one_by_id(llm_table, llm_id, None, &root)
+        .await?
+        .ok_or("llm row")?;
+    assert_eq!(read_llm.get("hasAdditionalParams"), Some(&json!(true)));
+
+    // 2. ExternalMcpServer.headerNames computed on live PG (default select = None).
+    let mcp_table = table("ExternalMcpServer")?;
+    let mcp = service
+        .create(
+            mcp_table,
+            object(json!({
+                "projectId": project_id,
+                "name": "Prod MCP",
+                "url": "https://mcp.example.com",
+                "transport": "StreamableHTTP",
+                "authType": "CustomHeaders",
+                "headers": { "X-Api-Key": "secret-1", "Authorization": "Bearer xyz" },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let mcp_id = Uuid::parse_str(mcp["_id"].as_str().ok_or("mcp _id")?)?;
+    let read_mcp = service
+        .find_one_by_id(mcp_table, mcp_id, None, &root)
+        .await?
+        .ok_or("mcp row")?;
+    assert_eq!(
+        read_mcp.get("headerNames"),
+        Some(&json!("Authorization, X-Api-Key"))
+    );
+
+    // 3. InventoryItem virtual columns + count_by_group on live PG.
+    let inv_table = table("InventoryItem")?;
+    let inv = service
+        .create(
+            inv_table,
+            object(json!({
+                "projectId": project_id,
+                "entityKey": "vmware.vm:vm-101",
+                "entityType": "vmware.vm",
+                "name": "checkout-vm-1",
+                "source": "discovered",
+                "lastSeenAt": chrono::Utc::now().to_rfc3339(),
+                "descriptiveAttributes": {
+                    "vcenter.cluster.name": "  cluster-alpha  ",
+                    "vcenter.host.name": "esx-node-07",
+                    "vcenter.datacenter.name": "dc-us-east",
+                    "android.os.security_patch": "2020-01-01",
+                    "oneuptime.agent.permissions.missing": "none",
+                },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let inv_id = Uuid::parse_str(inv["_id"].as_str().ok_or("inv _id")?)?;
+    let read_inv = service
+        .find_one_by_id(inv_table, inv_id, None, &root)
+        .await?
+        .ok_or("inv row")?;
+    assert_eq!(read_inv.get("inventoryStatus"), Some(&json!("live")));
+    assert_eq!(
+        read_inv.get("placementCluster"),
+        Some(&json!("cluster-alpha"))
+    );
+    assert_eq!(read_inv.get("placementHost"), Some(&json!("esx-node-07")));
+    assert_eq!(
+        read_inv.get("placementDatacenter"),
+        Some(&json!("dc-us-east"))
+    );
+    assert_eq!(
+        read_inv.get("securityPatchStatus"),
+        Some(&json!("outOfDate"))
+    );
+    assert_eq!(
+        read_inv.get("agentPermissionsStatus"),
+        Some(&json!("granted"))
+    );
+
+    let grouped = service
+        .count_by_group(
+            inv_table,
+            object(json!({ "projectId": project_id }))?,
+            &["placementCluster".to_string()],
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(grouped.groups.len(), 1);
+    assert_eq!(
+        grouped.groups[0].values.get("placementCluster"),
+        Some(&json!("cluster-alpha"))
+    );
+    assert_eq!(grouped.groups[0].count, 1);
+
+    // 4. Missing required field returns 400 BadData naming the column (not 500 PG 23502).
+    let label_table = table("Label")?;
+    let missing_err = service
+        .create(
+            label_table,
+            object(json!({ "projectId": project_id, "color": "#22c55e" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected missing required field error")?;
+    match missing_err {
+        DbError::BadData(msg) => {
+            assert!(msg.contains("name is required"), "unexpected msg: {msg}");
+        }
+        other => return Err(format!("expected BadData, got {other:?}").into()),
+    }
+
+    // 5. Empty secret "" on update preserves the stored secret and its lookup hash (#14405).
+    let key_table = table("TelemetryIngestionKey")?;
+    let raw_secret = Uuid::new_v4().to_string();
+    let created_key = service
+        .create(
+            key_table,
+            object(json!({
+                "projectId": project_id,
+                "name": "Prod Ingest Key",
+                "secretKey": raw_secret,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let key_id = Uuid::parse_str(created_key["_id"].as_str().ok_or("key _id")?)?;
+    let before_hash: Option<String> = sqlx::query_scalar(
+        r#"SELECT "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1"#,
+    )
+    .bind(key_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(before_hash.as_deref().is_some_and(|h| !h.is_empty()));
+
+    service
+        .update_one_by_id(
+            key_table,
+            key_id,
+            object(json!({ "name": "Prod Ingest Key v2", "secretKey": "" }))?,
+            None,
+            &root,
+        )
+        .await?;
+    let after_hash: Option<String> = sqlx::query_scalar(
+        r#"SELECT "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1"#,
+    )
+    .bind(key_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after_hash, before_hash);
+    let read_key = service
+        .find_one_by_id(key_table, key_id, None, &root)
+        .await?
+        .ok_or("key row")?;
+    assert_eq!(read_key.get("name"), Some(&json!("Prod Ingest Key v2")));
+    assert_eq!(read_key.get("secretKey"), Some(&json!(raw_secret)));
+
+    Ok(())
+}

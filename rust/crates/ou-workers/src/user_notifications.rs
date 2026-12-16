@@ -1477,7 +1477,7 @@ impl ChannelDispatcher {
                     self.twilio_base_url.clone(),
                 );
                 client
-                    .make_call(to_number, steps, language, None, None, effective_voice)
+                    .make_call(to_number, steps, language, effective_voice, None, None)
                     .await
                     .map_err(|e| e.to_string())
             } else {
@@ -1491,7 +1491,7 @@ impl ChannelDispatcher {
                 self.twilio_base_url.clone(),
             );
             client
-                .make_call(to_number, steps, language, None, None, voice)
+                .make_call(to_number, steps, language, voice, None, None)
                 .await
                 .map_err(|e| e.to_string())
         } else {

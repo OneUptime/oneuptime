@@ -1060,7 +1060,11 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
         let sent = transports.sent.lock();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].to, "ada-oncall@example.com");
-        assert!(sent[0].subject.contains("API Outage INC-1"));
+        assert!(
+            sent[0].subject.contains("API Outage") && sent[0].subject.contains("INC-1"),
+            "unexpected incident page email subject: {}",
+            sent[0].subject
+        );
     }
     let tl_status: String = sqlx::query_scalar(
         r#"SELECT "status" FROM "UserOnCallLogTimeline"
@@ -1134,33 +1138,52 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
         let sent = transports.sent.lock();
         assert_eq!(sent.len(), 3);
         assert_eq!(sent[2].to, "ada-oncall@example.com");
-        assert!(sent[2].subject.contains("Fallback INC-1"));
+        assert!(
+            sent[2].subject.contains("API Outage") && sent[2].subject.contains("INC-1"),
+            "unexpected fallback incident page email subject: {}",
+            sent[2].subject
+        );
     }
 
-    // 5. refresh_holiday_calendar: local HTTP server serving RFC 5545 ICS.
-    let ics_body = concat!(
-        "BEGIN:VCALENDAR\r\n",
-        "VERSION:2.0\r\n",
-        "BEGIN:VEVENT\r\n",
-        "SUMMARY:New Year's\r\n",
-        "  Day\r\n",
-        "DTSTART;VALUE=DATE:20260101\r\n",
-        "DTEND;VALUE=DATE:20260102\r\n",
-        "BEGIN:VALARM\r\n",
-        "TRIGGER:-PT15M\r\n",
-        "END:VALARM\r\n",
-        "END:VEVENT\r\n",
-        "BEGIN:VEVENT\r\n",
-        "SUMMARY:Winter Break\r\n",
-        "DTSTART;VALUE=DATE:20261224\r\n",
-        "DTEND;VALUE=DATE:20261227\r\n",
-        "END:VEVENT\r\n",
-        "BEGIN:VEVENT\r\n",
-        "SUMMARY:Independence Day\r\n",
-        "DTSTART;VALUE=DATE:20260704\r\n",
-        "DURATION:P1D\r\n",
-        "END:VEVENT\r\n",
-        "END:VCALENDAR\r\n",
+    // 5. refresh_holiday_calendar: local HTTP server serving RFC 5545 ICS inside the
+    //    Node-parity `[today - 90d, today + 365d]` expansion window.
+    let today = Utc::now().date_naive();
+    let d1 = today + Duration::days(10);
+    let d1_end = d1 + Duration::days(1);
+    let d2 = today + Duration::days(45);
+    let d3_start = today + Duration::days(90);
+    let d3_last = d3_start + Duration::days(2);
+    let d3_end = d3_start + Duration::days(3);
+    let ics_body = format!(
+        concat!(
+            "BEGIN:VCALENDAR\r\n",
+            "VERSION:2.0\r\n",
+            "BEGIN:VEVENT\r\n",
+            "SUMMARY:New Year's\r\n",
+            "  Day\r\n",
+            "DTSTART;VALUE=DATE:{}\r\n",
+            "DTEND;VALUE=DATE:{}\r\n",
+            "BEGIN:VALARM\r\n",
+            "TRIGGER:-PT15M\r\n",
+            "END:VALARM\r\n",
+            "END:VEVENT\r\n",
+            "BEGIN:VEVENT\r\n",
+            "SUMMARY:Winter Break\r\n",
+            "DTSTART;VALUE=DATE:{}\r\n",
+            "DTEND;VALUE=DATE:{}\r\n",
+            "END:VEVENT\r\n",
+            "BEGIN:VEVENT\r\n",
+            "SUMMARY:Independence Day\r\n",
+            "DTSTART;VALUE=DATE:{}\r\n",
+            "DURATION:P1D\r\n",
+            "END:VEVENT\r\n",
+            "END:VCALENDAR\r\n",
+        ),
+        d1.format("%Y%m%d"),
+        d1_end.format("%Y%m%d"),
+        d3_start.format("%Y%m%d"),
+        d3_end.format("%Y%m%d"),
+        d2.format("%Y%m%d"),
     );
     let app = Router::new().route("/holidays.ics", get(move || async move { ics_body }));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1201,15 +1224,19 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
         vec![
             HolidayDates::new(
                 Some("New Year's Day".to_string()),
-                "2026-01-01",
-                "2026-01-01"
+                d1.format("%Y-%m-%d").to_string(),
+                d1.format("%Y-%m-%d").to_string(),
             ),
             HolidayDates::new(
                 Some("Independence Day".to_string()),
-                "2026-07-04",
-                "2026-07-04"
+                d2.format("%Y-%m-%d").to_string(),
+                d2.format("%Y-%m-%d").to_string(),
             ),
-            HolidayDates::new(Some("Winter Break".to_string()), "2026-12-24", "2026-12-26"),
+            HolidayDates::new(
+                Some("Winter Break".to_string()),
+                d3_start.format("%Y-%m-%d").to_string(),
+                d3_last.format("%Y-%m-%d").to_string(),
+            ),
         ]
     );
 

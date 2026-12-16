@@ -2,7 +2,7 @@
 //! catalog job of Node's name, reading and writing through the worker's stores
 //! ([`ExecutorDeps`]). The server puts them on its executors with [`register_executors`].
 
-use crate::live_notifications::LiveNotificationDispatcher;
+use crate::live_notifications::{parse_calendar_read_error, LiveNotificationDispatcher};
 use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
 use crate::policy_runs::ai_holds::{
     review_ai_first_responder_holds, ReviewAiHoldsDeps, REVIEW_AI_FIRST_RESPONDER_HOLDS,
@@ -14,6 +14,12 @@ use crate::policy_runs::page_again::{
     page_again_after_ack_timeout, PageAgainDeps, PAGE_AGAIN_AFTER_ACK_TIMEOUT,
 };
 use crate::policy_runs::run_message::RunMessageConfig;
+use crate::policy_runs::schedule_roster::{
+    run_backfill_notification_rules_for_new_severities, run_refresh_handoff_time,
+    run_send_shift_reminders, run_tell_layer_changes, run_weekly_readiness_digest,
+    BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
+    TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
+};
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
 use crate::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, settle_stuck_user_on_call_timelines, UserOnCallPendingDeps,
@@ -79,6 +85,26 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         REFRESH_HOLIDAY_CALENDARS,
         Arc::new(RefreshHolidayCalendars { deps: deps.clone() }),
     );
+    registry.register_job(
+        REFRESH_HANDOFF_TIME,
+        Arc::new(RefreshHandoffTime { deps: deps.clone() }),
+    );
+    registry.register_job(
+        SEND_SHIFT_REMINDERS,
+        Arc::new(SendShiftReminders { deps: deps.clone() }),
+    );
+    registry.register_job(
+        TELL_LAYER_CHANGES,
+        Arc::new(TellLayerChanges { deps: deps.clone() }),
+    );
+    registry.register_job(
+        BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES,
+        Arc::new(BackfillNotificationRulesForNewSeverities { deps: deps.clone() }),
+    );
+    registry.register_job(
+        WEEKLY_READINESS_DIGEST,
+        Arc::new(WeeklyReadinessDigest { deps: deps.clone() }),
+    );
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
@@ -117,12 +143,9 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     )
     .with_billing_enabled(deps.billing_enabled)
     .with_public_base_url(deps.public_base_url())
-    .with_signing_key(
-        deps.env
-            .get_non_empty("TOKEN_SIGNING_KEY")
-            .unwrap_or(secret),
-    )
     .with_env((*deps.env).clone());
+    // Signing key is resolved by LiveNotificationDispatcher from PostgreSQL
+    // `InstanceTokenSigningKey` or `ENCRYPTION_SECRET` (never a separate env var).
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -561,22 +584,35 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                         .await
                         .map_err(failed)?;
                         tx.commit().await.map_err(failed)?;
+                        // Mark every schedule attached to this holiday calendar for roster refresh (#14417).
+                        let _ = sqlx::query(
+                            r#"UPDATE "OnCallDutyPolicySchedule"
+                               SET "rosterRefreshDueAt" = LEAST(COALESCE("rosterRefreshDueAt", $2), $2),
+                                   "updatedAt" = NOW()
+                               WHERE "holidayCalendarId" = $1
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(cal_id)
+                        .bind(now)
+                        .execute(&self.deps.pool)
+                        .await;
                     }
                 }
                 Err(err) => {
-                    let msg: String = err.to_string().chars().take(100).collect();
+                    let (code, http_status) = parse_calendar_read_error(&err);
                     let next_read = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_RETRY_MINUTES);
                     let _ = sqlx::query(
                         r#"UPDATE "HolidayCalendar"
                            SET "lastReadError" = $2,
-                               "lastReadHttpStatus" = NULL,
-                               "nextReadAt" = $3,
+                               "lastReadHttpStatus" = $3,
+                               "nextReadAt" = $4,
                                "updatedAt" = NOW(),
                                "version" = "version" + 1
                            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                     )
                     .bind(cal_id)
-                    .bind(&msg)
+                    .bind(code.as_str())
+                    .bind(http_status.map(i32::from))
                     .bind(next_read)
                     .execute(&self.deps.pool)
                     .await;
@@ -590,6 +626,160 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
             summary: format!(
                 "{REFRESH_HOLIDAY_CALENDARS}: refreshed {processed} holiday calendar(s)"
             ),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct RefreshHandoffTime {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for RefreshHandoffTime {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
+        let mail = self.deps.effective_mail_service();
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let count = run_refresh_handoff_time(
+            &self.deps.pool,
+            oncall_store.as_ref(),
+            Some(&mail),
+            &self.deps.public_base_url(),
+            Utc::now(),
+            &has_passed,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!("{REFRESH_HANDOFF_TIME}: refreshed {count} schedule(s)"),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct SendShiftReminders {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for SendShiftReminders {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let mail = self.deps.effective_mail_service();
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let count = run_send_shift_reminders(
+            &self.deps.pool,
+            Some(&mail),
+            &self.deps.public_base_url(),
+            Utc::now(),
+            &has_passed,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!("{SEND_SHIFT_REMINDERS}: sent {count} shift reminder(s)"),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct TellLayerChanges {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for TellLayerChanges {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
+        let mail = self.deps.effective_mail_service();
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let count = run_tell_layer_changes(
+            &self.deps.pool,
+            oncall_store.as_ref(),
+            Some(&mail),
+            &self.deps.public_base_url(),
+            Utc::now(),
+            &has_passed,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!("{TELL_LAYER_CHANGES}: refreshed {count} schedule(s)"),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct BackfillNotificationRulesForNewSeverities {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for BackfillNotificationRulesForNewSeverities {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let count =
+            run_backfill_notification_rules_for_new_severities(&self.deps.pool, &has_passed)
+                .await
+                .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!(
+                "{BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES}: backfilled {count} rule(s)"
+            ),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct WeeklyReadinessDigest {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for WeeklyReadinessDigest {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let mail = self.deps.effective_mail_service();
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let count = run_weekly_readiness_digest(
+            &self.deps.pool,
+            Some(&mail),
+            &self.deps.public_base_url(),
+            &has_passed,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!("{WEEKLY_READINESS_DIGEST}: sent {count} digest email(s)"),
         })
     }
 }

@@ -5,14 +5,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
-use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
+use ou_workers::cron::{CronOptions, HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
 
-use crate::engine::WorkflowEngine;
+use crate::engine::{TimeoutJobsSweeper, WorkflowEngine};
 use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
+use crate::scheduler::{WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME};
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, WorkflowError, WorkflowRunAs, DEFAULT_WORKFLOW_TIMEOUT_MS,
 };
@@ -47,8 +49,15 @@ impl WorkflowJobExecutor {
         self
     }
 
-    /// Registers this executor on `runtime` for [`WORKFLOW_RUN_JOB_NAME`] (`"Workflow:Run"`)
-    /// and the queue name fallback (`"Workflow"`), and marks [`QueueName::Workflow`] as worked.
+    /// Registers this executor on `runtime` for:
+    /// - [`WORKFLOW_RUN_JOB_NAME`] (`"Workflow:Run"`) and `"Workflow"` queue fallback
+    /// - [`WORKFLOW_TIMEOUT_JOB_NAME`] (`"Workflow:TimeoutJobs"`), replacing the raw SQL handler
+    ///   with [`TimeoutJobsSweeper`] (`#14457` Finding 4)
+    /// - [`WORKFLOW_SCHEDULE_JOB_NAME`] (`"Workflow:RunScheduledWorkflows"`), a 1-minute cron
+    ///   job on [`QueueName::Workflow`] that evaluates and enqueues due scheduled workflows
+    ///   (`#14457` Finding 2)
+    ///
+    /// Also marks [`QueueName::Workflow`] as worked.
     pub fn register_on(self: &Arc<Self>, runtime: &WorkerRuntime) {
         runtime.dictionary().register_handler(
             WORKFLOW_RUN_JOB_NAME,
@@ -59,6 +68,31 @@ impl WorkflowJobExecutor {
             crate::engine::WORKFLOW_QUEUE_NAME,
             Some(self.timeout_ms),
             Arc::clone(self) as Arc<dyn WorkerJobHandler>,
+        );
+        let timeout_handler: Arc<dyn WorkerJobHandler> = Arc::new(WorkflowTimeoutJobsHandler {
+            engine: Arc::clone(&self.engine),
+            workflow_timeout_ms: self.timeout_ms,
+        });
+        runtime.dictionary().register_handler(
+            WORKFLOW_TIMEOUT_JOB_NAME,
+            Some(300_000),
+            timeout_handler,
+        );
+        let schedule_handler: Arc<dyn WorkerJobHandler> = Arc::new(WorkflowScheduleTickHandler {
+            engine: Arc::clone(&self.engine),
+        });
+        let mut cron_opts = CronOptions::new("* * * * *");
+        cron_opts.queue_name = Some(QueueName::Workflow);
+        cron_opts.timeout_ms = Some(60_000);
+        cron_opts.allow_overlap = false;
+        cron_opts.domain = "Workflow".to_string();
+        runtime.dictionary().register_cron(
+            WORKFLOW_SCHEDULE_JOB_NAME,
+            cron_opts,
+            schedule_handler,
+            runtime.config().disable_queue_workers,
+            &runtime.config().worker_queues,
+            false,
         );
         runtime.also_work(QueueName::Workflow);
     }
@@ -225,6 +259,80 @@ impl DomainJobExecutor for WorkflowJobExecutor {
             records_processed: 1,
             summary,
         })
+    }
+}
+
+/// Runs [`TimeoutJobsSweeper`] as the `Workflow:TimeoutJobs` handler (`#14457` Finding 4).
+#[derive(Debug)]
+struct WorkflowTimeoutJobsHandler {
+    engine: Arc<WorkflowEngine>,
+    workflow_timeout_ms: u64,
+}
+
+#[async_trait]
+impl WorkerJobHandler for WorkflowTimeoutJobsHandler {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Err(HandlerError::Timeout(
+                "Workflow:TimeoutJobs deadline passed before sweep started".to_owned(),
+            ));
+        }
+        let sweeper = TimeoutJobsSweeper {
+            workflow_timeout_ms: self.workflow_timeout_ms,
+            ..TimeoutJobsSweeper::default()
+        };
+        let report = sweeper
+            .run_once(self.engine.store.as_ref(), Utc::now())
+            .await
+            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        let total =
+            report.scheduled_timed_out + report.waiting_timed_out + report.running_timed_out;
+        if total > 0 {
+            tracing::info!(
+                scheduled = report.scheduled_timed_out,
+                waiting = report.waiting_timed_out,
+                running = report.running_timed_out,
+                "Workflow:TimeoutJobs swept stuck workflow runs"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Runs [`WorkflowScheduler::tick`] every minute as `Workflow:RunScheduledWorkflows`
+/// (`#14457` Finding 2).
+#[derive(Debug)]
+struct WorkflowScheduleTickHandler {
+    engine: Arc<WorkflowEngine>,
+}
+
+#[async_trait]
+impl WorkerJobHandler for WorkflowScheduleTickHandler {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Err(HandlerError::Timeout(
+                "Workflow:RunScheduledWorkflows deadline passed before tick started".to_owned(),
+            ));
+        }
+        let report = WorkflowScheduler::tick(
+            self.engine.store.as_ref(),
+            self.engine.queue.as_ref(),
+            Utc::now(),
+        )
+        .await
+        .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        if report.enqueued > 0 || report.failed > 0 || report.refused_by_plan > 0 {
+            tracing::info!(
+                evaluated = report.evaluated,
+                due = report.due,
+                enqueued = report.enqueued,
+                refused_by_plan = report.refused_by_plan,
+                skipped_invalid_cron = report.skipped_invalid_cron,
+                failed = report.failed,
+                "Workflow:RunScheduledWorkflows tick completed"
+            );
+        }
+        Ok(())
     }
 }
 

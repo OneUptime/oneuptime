@@ -9,8 +9,7 @@ use crate::components::{
     PRIVATE_RECORD_TABLES,
 };
 use crate::engine::{
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, QueuedWorkflowJob, WorkflowEngine, WorkflowQueue,
-    WorkflowStore,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowEngine, WorkflowQueue, WorkflowStore,
 };
 use crate::huntress::ParsedWebhook;
 use crate::principal::RunPrincipal;
@@ -738,17 +737,17 @@ fn run_request(workflow_id: String, data: Value) -> ExecuteWorkflowRequest {
     }
 }
 
-/// Queues `request` to run now.
+/// Queues `request` to run now through `enqueue_workflow_run` (`QueueWorkflow.addWorkflowToQueue`),
+/// enforcing archived / enabled / blocked-project / plan gates and writing the `Scheduled`
+/// `WorkflowLog` row before putting the `Workflow:Run` job on the queue.
 async fn enqueue_run(
     state: &WorkflowState,
     request: ExecuteWorkflowRequest,
 ) -> Result<(), Response> {
-    let job = QueuedWorkflowJob {
-        request,
-        delay_ms: 0,
-        idempotency_key: None,
-    };
-    state.queue.enqueue(job).await.map_err(error_answer)
+    crate::engine::enqueue_workflow_run(state.store.as_ref(), state.queue.as_ref(), request, None)
+        .await
+        .map(|_| ())
+        .map_err(error_answer)
 }
 
 /// `{ "status": "Scheduled" }`: a run was queued.
@@ -1842,29 +1841,28 @@ async fn handle_public_webhook_trigger(
         "request-body": parsed_body
     });
 
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: return_values,
-                is_test_run: false,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: None,
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
+    if let Err(e) = crate::engine::enqueue_workflow_run(
+        state.store.as_ref(),
+        state.queue.as_ref(),
+        ExecuteWorkflowRequest {
+            workflow_id: wf.id,
+            workflow_log_id: None,
+            data: return_values,
+            is_test_run: false,
+            is_dry_run: false,
+            call_chain: Vec::new(),
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            timeout_ms: None,
+        },
+        None,
+    )
+    .await
     {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        return error_answer(e);
     }
 
     (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
@@ -2133,27 +2131,26 @@ async fn handle_huntress_webhook(
     }
 
     let received_at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id.clone(),
-                workflow_log_id: None,
-                data: report.delivery_values(&received_at),
-                is_test_run: false,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: None,
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
+    if let Err(e) = crate::engine::enqueue_workflow_run(
+        state.store.as_ref(),
+        state.queue.as_ref(),
+        ExecuteWorkflowRequest {
+            workflow_id: wf.id.clone(),
+            workflow_log_id: None,
+            data: report.delivery_values(&received_at),
+            is_test_run: false,
+            is_dry_run: false,
+            call_chain: Vec::new(),
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            timeout_ms: None,
+        },
+        None,
+    )
+    .await
     {
         // Not started: the delivery Huntress sends again must start it (forgetDelivery).
         if let Err(error) = state.huntress_deliveries.release(&delivery).await {

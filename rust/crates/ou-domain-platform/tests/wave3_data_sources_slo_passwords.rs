@@ -594,7 +594,7 @@ async fn project_metrics_promql_runs_against_live_clickhouse_via_for_server() ->
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.text()?);
     let body = resp.json()?;
     assert_eq!(body["resultKind"], "TimeSeries");
-    let points = body["data"]
+    let points = body["result"]["data"]
         .as_array()
         .ok_or("expected array of TimeSeries points")?;
     assert!(
@@ -603,7 +603,7 @@ async fn project_metrics_promql_runs_against_live_clickhouse_via_for_server() ->
     );
     // Verify svc_b (777) and staging (999) were excluded by serviceIds + seriesLabels!
     for pt in points {
-        assert_eq!(pt["env"], "prod");
+        assert_eq!(pt["attributes"]["env"], "prod");
         let val = pt["value"].as_f64().unwrap_or(-1.0);
         assert!(
             val != 999.0 && val != 777.0,
@@ -617,12 +617,12 @@ async fn project_metrics_promql_runs_against_live_clickhouse_via_for_server() ->
         Method::POST,
         &format!("/api/dashboard/promql-query/{dash_id}"),
         &[],
-        &json!({ "widgetId": "w-prom" }),
+        &json!({ "componentId": "w-prom", "queryIndex": 0 }),
     )
     .await?;
     assert_eq!(pub_resp.status, StatusCode::OK, "{}", pub_resp.text()?);
     let pub_body = pub_resp.json()?;
-    assert_eq!(pub_body["executedStoredQuery"], true);
+    assert_eq!(pub_body["resultKind"], "TimeSeries");
     let pub_points = pub_body["result"]["data"]
         .as_array()
         .ok_or("expected public promql points")?;
@@ -845,7 +845,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
         })
         .await?;
     assert_eq!(prom_ts.result_kind, "TimeSeries");
-    assert_eq!(prom_ts.data.as_array().map(Vec::len), Some(2));
+    assert_eq!(prom_ts.result["data"].as_array().map(Vec::len), Some(2));
+    assert_eq!(prom_ts.result["truncated"], false);
 
     let prom_tbl = exec
         .execute_query(DataSourceQueryRequest {
@@ -861,7 +862,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
         })
         .await?;
     assert_eq!(prom_tbl.result_kind, "Table");
-    assert_eq!(prom_tbl.data["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(prom_tbl.result["rows"].as_array().map(Vec::len), Some(1));
 
     // -- Loki --
     let loki_ds = DataSourceRecord {
@@ -886,7 +887,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(loki_ts.data.as_array().map(Vec::len), Some(1));
+    assert_eq!(loki_ts.result["data"].as_array().map(Vec::len), Some(1));
     let loki_tbl = exec
         .execute_query(DataSourceQueryRequest {
             project_id: &loki_ds.project_id,
@@ -900,7 +901,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(loki_tbl.data["rows"][0]["line"], "order failed");
+    assert_eq!(loki_tbl.result["rows"][0]["line"], "order failed");
 
     // -- Elasticsearch --
     let es_ds = DataSourceRecord {
@@ -926,8 +927,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(es_ts.data[0]["value"], 12.0);
-    assert_eq!(es_ts.data[0]["series"], "api");
+    assert_eq!(es_ts.result["data"][0]["value"], 12.0);
+    assert_eq!(es_ts.result["data"][0]["attributes"]["series"], "api");
     let es_tbl = exec
         .execute_query(DataSourceQueryRequest {
             project_id: &es_ds.project_id,
@@ -941,7 +942,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(es_tbl.data["rows"][0]["msg"], "boom");
+    assert_eq!(es_tbl.result["rows"][0]["msg"], "boom");
 
     // -- REST API --
     let rest_ds = DataSourceRecord {
@@ -966,9 +967,9 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(rest_ts.data.as_array().map(Vec::len), Some(2));
-    assert_eq!(rest_ts.data[1]["value"], 21.0);
-    assert_eq!(rest_ts.data[1]["series"], "us-east");
+    assert_eq!(rest_ts.result["data"].as_array().map(Vec::len), Some(2));
+    assert_eq!(rest_ts.result["data"][1]["value"], 21.0);
+    assert_eq!(rest_ts.result["data"][1]["attributes"]["series"], "us-east");
 
     // Absolute URL in REST path is refused (SSRF protection).
     let abs_err = exec
@@ -1039,8 +1040,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 series_labels: None,
             })
             .await?;
-        assert_eq!(pg_tbl.data["rows"][0]["answer"], 42);
-        assert_eq!(pg_tbl.data["rows"][0]["range_s"], 3600);
+        assert_eq!(pg_tbl.result["rows"][0]["answer"], 42);
+        assert_eq!(pg_tbl.result["rows"][0]["range_s"], 3600);
 
         // Read-only SQL guard refuses destructive SQL before reaching PostgreSQL.
         let write_err = exec
@@ -1089,7 +1090,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 series_labels: None,
             })
             .await?;
-        assert_eq!(ch_tbl.data["rows"][0]["lucky"], 7);
+        assert_eq!(ch_tbl.result["rows"][0]["lucky"], 7);
         assert!(validate_read_only_sql("DROP TABLE SloHistory").is_err());
     }
 

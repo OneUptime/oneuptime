@@ -776,7 +776,7 @@ fn sanitize_variable(raw: &Value) -> Option<Value> {
     let var_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
     let extra_fields: &[&str] = match var_type {
         "TelemetryAttribute" | "Telemetry Attribute" => &["attributeKey", "resourceScope"],
-        "ProjectLabel" | "Project Label" => &["labelOptions"],
+        "ProjectLabel" | "Project Label" | "Project Labels" => &["labelOptions"],
         _ => &["customListValues"],
     };
     for &field in extra_fields {
@@ -994,11 +994,24 @@ pub fn get_drawn_view_config(raw: &Value) -> Value {
     sanitized
 }
 
-/// Extracts stored `oneuptime-metrics` PromQL queries keyed by the drawn widget
-/// ID (`StoredDashboardViewConfig.assignIds` 1-based derived UUIDs), so public
-/// `/promql-query` executes only stored queries on project-metrics widgets.
-pub fn extract_stored_promql_queries(raw: &Value) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+/// One drawn `DataSource*` widget that reads only the built-in project metrics
+/// source (`oneuptime-metrics`), preserving all its stored queries in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrawnDataSourceWidget {
+    /// Drawn component ID (explicit or deterministic derived UUID).
+    pub component_id: String,
+    /// Widget type (`DataSourceChart`, `DataSourceValue`, `DataSourceGauge`, `DataSourceTable`).
+    pub component_type: String,
+    /// Stored PromQL query texts in order (`queryIndex`).
+    pub queries: Vec<String>,
+    /// `"Table"` for `DataSourceTable`, otherwise `"TimeSeries"`.
+    pub result_kind: &'static str,
+}
+
+/// Extracts every drawn project-metrics `DataSource*` widget with all of its
+/// stored queries in order (`PublicDashboardViewConfig.getDrawnDataSourceWidgets`).
+pub fn extract_drawn_data_source_widgets(raw: &Value) -> Vec<DrawnDataSourceWidget> {
+    let mut out = Vec::new();
     let Some(config_obj) = unwrap_stored_config(raw) else {
         return out;
     };
@@ -1058,12 +1071,92 @@ pub fn extract_stored_promql_queries(raw: &Value) -> BTreeMap<String, String> {
             continue;
         }
         let args = read_arguments_object(entry);
-        let queries = read_configured_data_source_queries(comp_type, &args);
-        if let Some((_, _, first_query, _)) = queries.into_iter().next() {
-            out.insert(comp_id, first_query);
+        let queries: Vec<String> = read_configured_data_source_queries(comp_type, &args)
+            .into_iter()
+            .map(|(_, _, q, _)| q)
+            .collect();
+        if !queries.is_empty() {
+            out.push(DrawnDataSourceWidget {
+                component_id: comp_id,
+                component_type: comp_type.to_string(),
+                queries,
+                result_kind: if comp_type == "DataSourceTable" {
+                    "Table"
+                } else {
+                    "TimeSeries"
+                },
+            });
         }
     }
     out
+}
+
+/// Extracts stored `oneuptime-metrics` PromQL queries keyed by the drawn widget
+/// ID (`StoredDashboardViewConfig.assignIds` 1-based derived UUIDs), so public
+/// `/promql-query` executes only stored queries on project-metrics widgets.
+pub fn extract_stored_promql_queries(raw: &Value) -> BTreeMap<String, String> {
+    extract_drawn_data_source_widgets(raw)
+        .into_iter()
+        .filter_map(|w| w.queries.into_iter().next().map(|q| (w.component_id, q)))
+        .collect()
+}
+
+/// Interpolates resolved dashboard variable selections into a stored PromQL query
+/// (`{{varName}}` and `$varName`), rejecting control characters or nested tokens.
+pub fn interpolate_dashboard_promql_variables(
+    query: &str,
+    variables: &[Value],
+) -> Result<String, PlatformError> {
+    let mut result = query.to_string();
+    for var in variables {
+        let Some(obj) = var.as_object() else {
+            continue;
+        };
+        let Some(name) = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(val) = obj
+            .get("selectedValue")
+            .or_else(|| obj.get("defaultValue"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if val.contains("{{") || val.contains("}}") || val.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(PlatformError::BadData(format!(
+                "This dashboard's {name} variable does not offer this value."
+            )));
+        }
+        let braces = format!("{{{{{name}}}}}");
+        let dollar = format!("${name}");
+        result = result.replace(&braces, val).replace(&dollar, val);
+    }
+    Ok(result)
+}
+
+/// Collects the allowlist of telemetry attribute keys configured on this dashboard's
+/// variables (`DashboardAPI.collectDashboardVariableAttributeKeys`).
+pub fn collect_dashboard_variable_attribute_keys(drawn_config: &Value) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let Some(vars) = drawn_config.get("variables").and_then(Value::as_array) else {
+        return keys;
+    };
+    for var in vars {
+        if let Some(key) = var
+            .get("attributeKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            keys.insert(key.to_string());
+        }
+    }
+    keys
 }
 
 fn collect_metric_names_recursive(val: &Value, out: &mut BTreeSet<String>) {

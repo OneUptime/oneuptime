@@ -1,0 +1,528 @@
+//! Structured `WorkflowLog.stepTrace` serialization and deserialization matching
+//! `packages/Common/Types/Workflow/StepTrace.ts` (`parseTrace`, `truncateTraceValues`,
+//! `sampleTraceValues`, `appendTraceStep`).
+//!
+//! Node and the Dashboard expect `WorkflowLog.stepTrace` to be a JSON object:
+//! `{ "steps": [ { "componentId", "metadataId", "title", "status", "startedAt",
+//! "completedAt", "durationInMs", "argumentValues", "returnValues", "returnValueSamples",
+//! "executedPort", "errorMessage", "warnings", "isDryRunSimulated" } ],
+//! "truncated", "isDryRun", "runErrorMessage", "resumesAt" }`.
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{json, Map, Value};
+
+use crate::components::ComponentRegistry;
+use crate::types::{WorkflowLogRecord, WorkflowStatus, WorkflowStepTraceEntry};
+
+/// Maximum number of steps retained in a persisted `WorkflowLog.stepTrace` (`MAX_TRACE_STEPS`).
+pub const MAX_TRACE_STEPS: usize = 100;
+
+/// Maximum serialized length (in chars) of any single trace value (`MAX_TRACE_VALUE_LENGTH`).
+pub const MAX_TRACE_VALUE_LENGTH: usize = 4_000;
+
+/// Suffix appended when a trace value is cut to fit (`TRUNCATED_VALUE_SUFFIX`).
+pub const TRUNCATED_VALUE_SUFFIX: &str = "… (truncated)";
+
+const TRACE_REDACTED_MARKER: &str = "[REDACTED]";
+
+#[derive(Debug, Clone, Copy)]
+struct TraceSampleLevel {
+    max_string_length: usize,
+    max_list_items: usize,
+    max_object_keys: usize,
+    max_depth: usize,
+}
+
+const TRACE_SAMPLE_LEVELS: [TraceSampleLevel; 6] = [
+    TraceSampleLevel {
+        max_string_length: 120,
+        max_list_items: 2,
+        max_object_keys: 200,
+        max_depth: 8,
+    },
+    TraceSampleLevel {
+        max_string_length: 60,
+        max_list_items: 1,
+        max_object_keys: 100,
+        max_depth: 6,
+    },
+    TraceSampleLevel {
+        max_string_length: 30,
+        max_list_items: 1,
+        max_object_keys: 60,
+        max_depth: 6,
+    },
+    TraceSampleLevel {
+        max_string_length: 16,
+        max_list_items: 1,
+        max_object_keys: 40,
+        max_depth: 5,
+    },
+    TraceSampleLevel {
+        max_string_length: 8,
+        max_list_items: 1,
+        max_object_keys: 25,
+        max_depth: 4,
+    },
+    TraceSampleLevel {
+        max_string_length: 0,
+        max_list_items: 1,
+        max_object_keys: 15,
+        max_depth: 3,
+    },
+];
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+/// Shrinks one trace value to fit within `MAX_TRACE_VALUE_LENGTH` (`truncateTraceValue`).
+pub fn truncate_trace_value(value: &Value) -> Value {
+    match value {
+        Value::String(s) => {
+            if s.chars().count() <= MAX_TRACE_VALUE_LENGTH {
+                Value::String(s.clone())
+            } else {
+                Value::String(format!(
+                    "{}{}",
+                    truncate_chars(s, MAX_TRACE_VALUE_LENGTH),
+                    TRUNCATED_VALUE_SUFFIX
+                ))
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        Value::Array(_) | Value::Object(_) => {
+            let serialized = value.to_string();
+            if serialized.chars().count() <= MAX_TRACE_VALUE_LENGTH {
+                value.clone()
+            } else {
+                Value::String(format!(
+                    "{}{}",
+                    truncate_chars(&serialized, MAX_TRACE_VALUE_LENGTH),
+                    TRUNCATED_VALUE_SUFFIX
+                ))
+            }
+        }
+    }
+}
+
+/// Truncates every value in a JSON object for trace persistence (`truncateTraceValues`).
+pub fn truncate_trace_values(value: &Value) -> Map<String, Value> {
+    let Some(obj) = value.as_object() else {
+        return Map::new();
+    };
+    obj.iter()
+        .map(|(k, v)| (k.clone(), truncate_trace_value(v)))
+        .collect()
+}
+
+fn cut_down(value: &Value, level: TraceSampleLevel, depth: usize) -> Value {
+    match value {
+        Value::String(s) => {
+            if s.chars().count() <= level.max_string_length || s == TRACE_REDACTED_MARKER {
+                Value::String(s.clone())
+            } else {
+                Value::String(format!("{}…", truncate_chars(s, level.max_string_length)))
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        Value::Array(items) => {
+            if depth >= level.max_depth {
+                return Value::Array(Vec::new());
+            }
+            Value::Array(
+                items
+                    .iter()
+                    .take(level.max_list_items)
+                    .map(|item| cut_down(item, level, depth + 1))
+                    .collect(),
+            )
+        }
+        Value::Object(map) => {
+            if depth >= level.max_depth {
+                return Value::Object(Map::new());
+            }
+            let cut: Map<String, Value> = map
+                .iter()
+                .take(level.max_object_keys)
+                .map(|(k, v)| (k.clone(), cut_down(v, level, depth + 1)))
+                .collect();
+            Value::Object(cut)
+        }
+    }
+}
+
+/// Produces a structural sample of a large object/array that exceeded `MAX_TRACE_VALUE_LENGTH`
+/// (`sampleTraceValue`), so the Builder can suggest fields of large webhook payloads.
+pub fn sample_trace_value(value: &Value) -> Option<Value> {
+    if !matches!(value, Value::Object(_) | Value::Array(_)) {
+        return None;
+    }
+    let serialized = value.to_string();
+    if serialized.chars().count() <= MAX_TRACE_VALUE_LENGTH {
+        return None;
+    }
+    for level in TRACE_SAMPLE_LEVELS {
+        let cut = cut_down(value, level, 0);
+        if cut.to_string().chars().count() <= MAX_TRACE_VALUE_LENGTH {
+            return Some(cut);
+        }
+    }
+    None
+}
+
+/// Runs [`sample_trace_value`] over every key of `value` (`sampleTraceValues`).
+pub fn sample_trace_values(value: &Value) -> Map<String, Value> {
+    let Some(obj) = value.as_object() else {
+        return Map::new();
+    };
+    let mut out = Map::new();
+    for (k, v) in obj {
+        if let Some(sample) = sample_trace_value(v) {
+            out.insert(k.clone(), sample);
+        }
+    }
+    out
+}
+
+fn format_iso(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn component_title(component_id: &str) -> String {
+    ComponentRegistry::new()
+        .get(component_id)
+        .map(|desc| desc.title.clone())
+        .unwrap_or_else(|| component_id.to_string())
+}
+
+/// Converts a [`WorkflowLogRecord`]'s step trace into Node's exact `WorkflowStepTrace` JSON
+/// wrapper object expected by `packages/Common/Types/Workflow/StepTrace.ts` (`parseTrace`).
+pub fn serialize_step_trace(log: &WorkflowLogRecord) -> Value {
+    let truncated = log.step_trace.len() > MAX_TRACE_STEPS;
+    let slice_start = log.step_trace.len().saturating_sub(MAX_TRACE_STEPS);
+    let kept = &log.step_trace[slice_start..];
+
+    let steps: Vec<Value> = kept
+        .iter()
+        .map(|entry| {
+            let is_dry_run_simulated = entry.status == "DryRunSimulated";
+            let status = if entry.status == "Error" {
+                "Error"
+            } else {
+                "Success"
+            };
+            let timestamp = format_iso(entry.finished_at);
+            let argument_values = truncate_trace_values(&entry.arguments);
+            let return_values = truncate_trace_values(&entry.return_values);
+            let return_value_samples = sample_trace_values(&entry.return_values);
+            let executed_port = if entry.execute_port.is_empty() {
+                Value::Null
+            } else {
+                Value::String(entry.execute_port.clone())
+            };
+
+            let mut obj = Map::new();
+            obj.insert(
+                "componentId".to_string(),
+                Value::String(entry.node_id.clone()),
+            );
+            obj.insert(
+                "metadataId".to_string(),
+                Value::String(entry.component_id.clone()),
+            );
+            obj.insert(
+                "title".to_string(),
+                Value::String(component_title(&entry.component_id)),
+            );
+            obj.insert("status".to_string(), Value::String(status.to_string()));
+            obj.insert("startedAt".to_string(), Value::String(timestamp.clone()));
+            obj.insert("completedAt".to_string(), Value::String(timestamp));
+            obj.insert("durationInMs".to_string(), Value::from(0));
+            obj.insert("argumentValues".to_string(), Value::Object(argument_values));
+            obj.insert("returnValues".to_string(), Value::Object(return_values));
+            if !return_value_samples.is_empty() {
+                obj.insert(
+                    "returnValueSamples".to_string(),
+                    Value::Object(return_value_samples),
+                );
+            }
+            obj.insert("executedPort".to_string(), executed_port);
+            if let Some(ref err) = entry.error_message {
+                if !err.is_empty() {
+                    obj.insert("errorMessage".to_string(), Value::String(err.clone()));
+                }
+            }
+            if !entry.warnings.is_empty() {
+                let warnings: Vec<Value> = entry
+                    .warnings
+                    .iter()
+                    .map(|msg| json!({ "message": msg }))
+                    .collect();
+                obj.insert("warnings".to_string(), Value::Array(warnings));
+            }
+            if is_dry_run_simulated {
+                obj.insert("isDryRunSimulated".to_string(), Value::Bool(true));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+
+    let mut wrapper = Map::new();
+    wrapper.insert("steps".to_string(), Value::Array(steps));
+    if truncated {
+        wrapper.insert("truncated".to_string(), Value::Bool(true));
+    }
+    if log.is_dry_run {
+        wrapper.insert("isDryRun".to_string(), Value::Bool(true));
+    }
+    if log.workflow_status == WorkflowStatus::Waiting {
+        if let Some(resumes_at) = log.resume_at {
+            wrapper.insert(
+                "resumesAt".to_string(),
+                Value::String(format_iso(resumes_at)),
+            );
+        }
+    }
+    if matches!(
+        log.workflow_status,
+        WorkflowStatus::Error | WorkflowStatus::Timeout
+    ) && kept.last().is_none_or(|s| s.status != "Error")
+    {
+        if let Some(last_line) = log.logs.lines().rev().find(|line| !line.trim().is_empty()) {
+            wrapper.insert(
+                "runErrorMessage".to_string(),
+                Value::String(last_line.trim().to_string()),
+            );
+        }
+    }
+    Value::Object(wrapper)
+}
+
+/// Parsed result of reading `WorkflowLog.stepTrace` from PostgreSQL: the step list and whether
+/// the wrapper marked `isDryRun: true`.
+#[derive(Debug, Default)]
+pub struct ParsedStepTrace {
+    /// Steps in execution order.
+    pub steps: Vec<WorkflowStepTraceEntry>,
+    /// Whether the trace wrapper recorded `isDryRun: true`.
+    pub is_dry_run: bool,
+}
+
+fn parse_timestamp(value: Option<&Value>) -> DateTime<Utc> {
+    value
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(Utc::now)
+}
+
+fn parse_node_step_entry(step: &Map<String, Value>) -> Option<WorkflowStepTraceEntry> {
+    // Node shape: componentId = canvas node id, metadataId = component catalog id.
+    let node_id = step.get("componentId").and_then(Value::as_str)?.to_string();
+    let component_id = step
+        .get("metadataId")
+        .and_then(Value::as_str)
+        .unwrap_or(&node_id)
+        .to_string();
+    let raw_status = step
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("Success");
+    let status = if step.get("isDryRunSimulated") == Some(&Value::Bool(true)) {
+        "DryRunSimulated".to_string()
+    } else {
+        raw_status.to_string()
+    };
+    let execute_port = step
+        .get("executedPort")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let arguments = step
+        .get("argumentValues")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let return_values = step
+        .get("returnValues")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let warnings = step
+        .get("warnings")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Object(map) => map
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let error_message = step
+        .get("errorMessage")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let finished_at = parse_timestamp(step.get("completedAt").or_else(|| step.get("startedAt")));
+
+    Some(WorkflowStepTraceEntry {
+        node_id,
+        component_id,
+        status,
+        execute_port,
+        arguments,
+        return_values,
+        warnings,
+        error_message,
+        finished_at,
+    })
+}
+
+/// Reads `WorkflowLog.stepTrace` back from PostgreSQL, accepting BOTH Node's `{ steps: [...] }`
+/// wrapper object (preserving steps written by Node or Rust across resumes) AND legacy bare
+/// `WorkflowStepTraceEntry[]` arrays. Tolerates malformed values by returning empty steps.
+pub fn deserialize_step_trace(value: &Value) -> ParsedStepTrace {
+    match value {
+        Value::Object(wrapper) => {
+            let Some(steps_val) = wrapper.get("steps").and_then(Value::as_array) else {
+                return ParsedStepTrace::default();
+            };
+            let is_dry_run = wrapper.get("isDryRun") == Some(&Value::Bool(true));
+            let steps = steps_val
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    if obj.contains_key("nodeId") {
+                        serde_json::from_value::<WorkflowStepTraceEntry>(item.clone()).ok()
+                    } else {
+                        parse_node_step_entry(obj)
+                    }
+                })
+                .collect();
+            ParsedStepTrace { steps, is_dry_run }
+        }
+        Value::Array(_) => {
+            let steps = serde_json::from_value::<Vec<WorkflowStepTraceEntry>>(value.clone())
+                .unwrap_or_default();
+            ParsedStepTrace {
+                steps,
+                is_dry_run: false,
+            }
+        }
+        _ => ParsedStepTrace::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::WorkflowRunAs;
+
+    fn sample_log(entries: Vec<WorkflowStepTraceEntry>) -> WorkflowLogRecord {
+        let now = Utc::now();
+        WorkflowLogRecord {
+            id: "log-1".to_string(),
+            project_id: "proj-1".to_string(),
+            workflow_id: "wf-1".to_string(),
+            workflow_status: WorkflowStatus::Success,
+            logs: String::new(),
+            step_trace: entries,
+            trigger_values: json!({}),
+            resume_data: None,
+            resume_at: None,
+            created_at: now,
+            started_at: Some(now),
+            updated_at: now,
+            completed_at: Some(now),
+            started_by_user_id: None,
+            run_as: WorkflowRunAs::Default,
+            is_test_run: false,
+            is_dry_run: false,
+        }
+    }
+
+    #[test]
+    fn serializes_node_wrapper_shape_and_roundtrips() {
+        let now = Utc::now();
+        let entry = WorkflowStepTraceEntry {
+            node_id: "api-get-1".to_string(),
+            component_id: "api-get".to_string(),
+            status: "Success".to_string(),
+            execute_port: "success".to_string(),
+            arguments: json!({ "url": "https://example.com" }),
+            return_values: json!({ "response-status": 200 }),
+            warnings: vec!["Empty value: foo".to_string()],
+            error_message: None,
+            finished_at: now,
+        };
+        let log = sample_log(vec![entry]);
+        let serialized = serialize_step_trace(&log);
+
+        assert!(serialized.is_object());
+        let steps = serialized["steps"].as_array();
+        assert!(steps.is_some_and(|s| s.len() == 1));
+        let step = &serialized["steps"][0];
+        assert_eq!(step["componentId"], "api-get-1");
+        assert_eq!(step["metadataId"], "api-get");
+        assert_eq!(step["title"], "API Get (JSON)");
+        assert_eq!(step["status"], "Success");
+        assert_eq!(step["executedPort"], "success");
+        assert_eq!(step["argumentValues"]["url"], "https://example.com");
+        assert_eq!(step["returnValues"]["response-status"], 200);
+        assert_eq!(step["warnings"][0]["message"], "Empty value: foo");
+        assert!(step["startedAt"].is_string());
+        assert!(step["completedAt"].is_string());
+        assert!(step["durationInMs"].is_number());
+
+        let parsed = deserialize_step_trace(&serialized);
+        assert_eq!(parsed.steps.len(), 1);
+        assert_eq!(parsed.steps[0].node_id, "api-get-1");
+        assert_eq!(parsed.steps[0].component_id, "api-get");
+        assert_eq!(parsed.steps[0].execute_port, "success");
+        assert_eq!(
+            parsed.steps[0].warnings,
+            vec!["Empty value: foo".to_string()]
+        );
+    }
+
+    #[test]
+    fn truncates_over_100_steps_keeping_newest_and_samples_large_values() {
+        let now = Utc::now();
+        let entries: Vec<WorkflowStepTraceEntry> = (0..105)
+            .map(|idx| WorkflowStepTraceEntry {
+                node_id: format!("step-{idx}"),
+                component_id: "log".to_string(),
+                status: "Success".to_string(),
+                execute_port: "out".to_string(),
+                arguments: json!({}),
+                return_values: json!({ "big": { "payload": "x".repeat(5_000) } }),
+                warnings: Vec::new(),
+                error_message: None,
+                finished_at: now,
+            })
+            .collect();
+        let mut log = sample_log(entries);
+        log.is_dry_run = true;
+        let serialized = serialize_step_trace(&log);
+        assert_eq!(serialized["truncated"], true);
+        assert_eq!(serialized["isDryRun"], true);
+        let steps = serialized["steps"].as_array();
+        assert_eq!(steps.map(Vec::len), Some(MAX_TRACE_STEPS));
+        assert_eq!(serialized["steps"][0]["componentId"], "step-5");
+        assert_eq!(serialized["steps"][99]["componentId"], "step-104");
+        assert!(serialized["steps"][99]["returnValueSamples"]["big"].is_object());
+    }
+
+    #[test]
+    fn malformed_step_trace_returns_empty() {
+        assert!(deserialize_step_trace(&json!({ "steps": 1 }))
+            .steps
+            .is_empty());
+        assert!(deserialize_step_trace(&Value::Null).steps.is_empty());
+    }
+}

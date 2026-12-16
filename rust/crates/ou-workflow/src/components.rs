@@ -5,6 +5,7 @@
 use crate::principal::RunPrincipal;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner, TokioDnsLookup};
@@ -200,6 +201,37 @@ pub trait IntegrationBackend: Send + Sync + Debug {
         project_id: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, WorkflowError>;
+
+    /// Full step-level execution hook with access to [`ComponentRunContext`] (model store,
+    /// principal, workflow metadata, logs, and remaining execution budget) so multi-port
+    /// integrations (`opened`/`updated`/`unchanged`, `healthy`/`regressed`, `out`/`success`/`error`)
+    /// can return their exact [`ComponentRunOutcome`].
+    ///
+    /// Defaults to delegating to [`Self::execute_integration`] so recording/stub backends only
+    /// need to implement one method.
+    async fn execute_step(
+        &self,
+        component_id: &str,
+        args: &Map<String, Value>,
+        ctx: &mut ComponentRunContext<'_>,
+    ) -> Result<ComponentRunOutcome, WorkflowError> {
+        let done_port = if component_id == "runbook-run" {
+            "out"
+        } else {
+            "success"
+        };
+        match self
+            .execute_integration(component_id, ctx.project_id, args)
+            .await
+        {
+            Ok(answer) => Ok(ComponentRunOutcome::ok(done_port, answer)),
+            Err(err) => {
+                let error = err.to_string();
+                ctx.logs.push(format!("{component_id} failed: {error}"));
+                Ok(ComponentRunOutcome::ok("error", json!({ "error": error })))
+            }
+        }
+    }
 }
 
 /// Default in-memory recording `IntegrationBackend` used in tests and dry/stub deployments.
@@ -319,6 +351,90 @@ pub trait BaseModelStore: Send + Sync + Debug {
         Ok(Vec::new())
     }
 
+    /// Creates one record in `table_name` with optional `misc_data_props` (such as
+    /// `ownerUsers` / `ownerTeams` and `createdIncidentTemplateId`). Defaults to [`Self::create_one`].
+    async fn create_one_with_misc(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        data: Map<String, Value>,
+        _misc_data_props: Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        self.create_one(table_name, principal, data).await
+    }
+
+    /// Updates matching records while merging `written_custom_fields` into each record's existing
+    /// `customFields` JSON object (`#4469`), preserving every other custom field key.
+    #[allow(clippy::too_many_arguments)]
+    async fn update_many_merging_custom_fields(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        query: &Map<String, Value>,
+        data: &Map<String, Value>,
+        written_custom_fields: &Map<String, Value>,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        let fetch_limit = skip.saturating_add(limit);
+        let found = self
+            .find_many(table_name, principal, query, fetch_limit)
+            .await?;
+        let mut updated = Vec::new();
+        for rec in found.into_iter().skip(skip).take(limit) {
+            let Some(id) = rec.get("_id").cloned() else {
+                continue;
+            };
+            let mut merged_cf = rec
+                .get("customFields")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in written_custom_fields {
+                merged_cf.insert(k.clone(), v.clone());
+            }
+            let mut row_patch = data.clone();
+            row_patch.insert("customFields".to_string(), Value::Object(merged_cf));
+            let by_id = Map::from_iter([("_id".to_string(), id)]);
+            let rows = self
+                .update_many(table_name, principal, &by_id, &row_patch, 1)
+                .await?;
+            updated.extend(rows);
+        }
+        Ok(updated)
+    }
+
+    /// Resolves project-member user IDs from candidate user UUIDs and email addresses
+    /// (used by `Create One` `ownerUsers` and `Page Users`).
+    async fn resolve_project_member_user_ids(
+        &self,
+        _project_id: &str,
+        user_ids: &[String],
+        _emails: &[String],
+    ) -> Result<Vec<String>, WorkflowError> {
+        Ok(user_ids.to_vec())
+    }
+
+    /// Loads a stored `"File"` row belonging to `project_id` by file ID for
+    /// `get-files-from-markdown` and `get-attachments-from-record`.
+    async fn load_file_by_id(
+        &self,
+        _project_id: &str,
+        _file_id: &str,
+    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
+        Ok(None)
+    }
+
+    /// Loads a stored `"File"` row belonging to `project_id` by its `accessToken`
+    /// (`/file/image/access-token/<token>`) for `get-files-from-markdown`.
+    async fn load_file_by_access_token(
+        &self,
+        _project_id: &str,
+        _access_token: &str,
+    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
+        Ok(None)
+    }
+
     /// Finds an existing `Label` in `project_id` matching `label_name` (case-insensitively,
     /// trimmed) or creates one with a deterministic distinct color (as root, matching
     /// `LabelService.findOrCreateLabelsByNames`).
@@ -329,6 +445,19 @@ pub trait BaseModelStore: Send + Sync + Debug {
     ) -> Result<Option<String>, WorkflowError> {
         Ok(None)
     }
+}
+
+/// Binary file record loaded from the `"File"` table for workflow file/attachment steps.
+#[derive(Debug, Clone)]
+pub struct StoredWorkflowFile {
+    /// File UUID.
+    pub id: String,
+    /// Original file name.
+    pub name: String,
+    /// MIME type (`fileType`).
+    pub mime_type: String,
+    /// Raw file bytes (`file` column).
+    pub bytes: Vec<u8>,
 }
 
 /// Thread-safe in-memory `BaseModelStore` enforcing project isolation and private-record refusal.
@@ -369,9 +498,36 @@ impl InMemoryBaseModelStore {
     fn matches_query(record: &Map<String, Value>, query: &Map<String, Value>) -> bool {
         for (k, expected) in query {
             let key = if k == "id" { "_id" } else { k.as_str() };
-            match record.get(key) {
-                Some(actual) if actual == expected => {}
-                _ => return false,
+            let Some(actual) = record.get(key) else {
+                return false;
+            };
+            if let Some(op_obj) = expected.as_object() {
+                if op_obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+                    let allowed = op_obj
+                        .get("value")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.contains(actual))
+                        .unwrap_or(false);
+                    if !allowed {
+                        return false;
+                    }
+                    continue;
+                }
+                if key == "customFields" {
+                    let Some(actual_obj) = actual.as_object() else {
+                        return false;
+                    };
+                    let all_match = op_obj
+                        .iter()
+                        .all(|(cf_k, cf_v)| actual_obj.get(cf_k) == Some(cf_v));
+                    if !all_match {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            if actual != expected {
+                return false;
             }
         }
         true
@@ -561,6 +717,164 @@ impl BaseModelStore for InMemoryBaseModelStore {
         Ok(severities)
     }
 
+    async fn create_one_with_misc(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        mut data: Map<String, Value>,
+        misc_data_props: Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        if let Some(tpl_id) = misc_data_props
+            .get("createdIncidentTemplateId")
+            .and_then(Value::as_str)
+        {
+            data.insert(
+                "createdIncidentTemplateId".to_string(),
+                Value::String(tpl_id.to_string()),
+            );
+        }
+        let created = self.create_one(table_name, principal, data).await?;
+        let created_id = created
+            .get("_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if !created_id.is_empty() {
+            let (owner_user_tbl, owner_team_tbl, record_col) = match table_name {
+                "Incident" => (
+                    Some("IncidentOwnerUser"),
+                    Some("IncidentOwnerTeam"),
+                    "incidentId",
+                ),
+                "Alert" => (Some("AlertOwnerUser"), Some("AlertOwnerTeam"), "alertId"),
+                "Monitor" => (
+                    Some("MonitorOwnerUser"),
+                    Some("MonitorOwnerTeam"),
+                    "monitorId",
+                ),
+                _ => (None, None, ""),
+            };
+            if let (Some(tbl), Some(users)) = (
+                owner_user_tbl,
+                misc_data_props.get("ownerUsers").and_then(Value::as_array),
+            ) {
+                for user in users {
+                    let uid = user
+                        .as_str()
+                        .or_else(|| user.get("_id").and_then(Value::as_str))
+                        .unwrap_or_default();
+                    if !uid.is_empty() {
+                        let mut link = Map::new();
+                        link.insert(record_col.to_string(), Value::String(created_id.clone()));
+                        link.insert("userId".to_string(), Value::String(uid.to_string()));
+                        let _ = self.create_one(tbl, principal, link).await;
+                    }
+                }
+            }
+            if let (Some(tbl), Some(teams)) = (
+                owner_team_tbl,
+                misc_data_props.get("ownerTeams").and_then(Value::as_array),
+            ) {
+                for team in teams {
+                    let tid = team
+                        .as_str()
+                        .or_else(|| team.get("_id").and_then(Value::as_str))
+                        .unwrap_or_default();
+                    if !tid.is_empty() {
+                        let mut link = Map::new();
+                        link.insert(record_col.to_string(), Value::String(created_id.clone()));
+                        link.insert("teamId".to_string(), Value::String(tid.to_string()));
+                        let _ = self.create_one(tbl, principal, link).await;
+                    }
+                }
+            }
+        }
+        Ok(created)
+    }
+
+    async fn resolve_project_member_user_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+        emails: &[String],
+    ) -> Result<Vec<String>, WorkflowError> {
+        let records = self.records.lock();
+        let mut found = Vec::new();
+        let mut seen = BTreeSet::new();
+        let any_seeded_users = records.keys().any(|(tbl, _)| tbl == "User");
+        for uid in user_ids {
+            let has_user = records.iter().any(|((tbl, id), rec)| {
+                tbl == "User"
+                    && id.eq_ignore_ascii_case(uid)
+                    && rec
+                        .get("projectId")
+                        .and_then(Value::as_str)
+                        .is_none_or(|p| p == project_id)
+            });
+            if (has_user || !any_seeded_users) && seen.insert(uid.to_lowercase()) {
+                found.push(uid.clone());
+            }
+        }
+        for email in emails {
+            let wanted = email.trim().to_lowercase();
+            for ((tbl, id), rec) in records.iter() {
+                if tbl == "User"
+                    && rec
+                        .get("email")
+                        .and_then(Value::as_str)
+                        .is_some_and(|e| e.trim().to_lowercase() == wanted)
+                    && seen.insert(id.to_lowercase())
+                {
+                    found.push(id.clone());
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    async fn load_file_by_id(
+        &self,
+        project_id: &str,
+        file_id: &str,
+    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
+        let records = self.records.lock();
+        for ((tbl, id), rec) in records.iter() {
+            if tbl == "File" && id.eq_ignore_ascii_case(file_id) {
+                if let Some(file_proj) = rec.get("projectId").and_then(Value::as_str) {
+                    if !file_proj.eq_ignore_ascii_case(project_id) {
+                        return Ok(None);
+                    }
+                }
+                return Ok(Some(stored_file_from_record(id, rec)));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn load_file_by_access_token(
+        &self,
+        project_id: &str,
+        access_token: &str,
+    ) -> Result<Option<StoredWorkflowFile>, WorkflowError> {
+        let records = self.records.lock();
+        for ((tbl, id), rec) in records.iter() {
+            if tbl == "File"
+                && rec
+                    .get("accessToken")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tok| tok == access_token)
+            {
+                if let Some(file_proj) = rec.get("projectId").and_then(Value::as_str) {
+                    if !file_proj.eq_ignore_ascii_case(project_id) {
+                        return Ok(None);
+                    }
+                }
+                return Ok(Some(stored_file_from_record(id, rec)));
+            }
+        }
+        Ok(None)
+    }
+
     async fn find_or_create_project_label(
         &self,
         project_id: &str,
@@ -597,6 +911,34 @@ impl BaseModelStore for InMemoryBaseModelStore {
         );
         records.insert(("Label".to_string(), id.clone()), rec);
         Ok(Some(id))
+    }
+}
+
+fn stored_file_from_record(id: &str, rec: &Map<String, Value>) -> StoredWorkflowFile {
+    let name = rec
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("file")
+        .to_string();
+    let mime_type = rec
+        .get("fileType")
+        .and_then(Value::as_str)
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let bytes = rec
+        .get("file")
+        .and_then(Value::as_str)
+        .map(|s| {
+            base64::engine::general_purpose::STANDARD
+                .decode(s)
+                .unwrap_or_else(|_| s.as_bytes().to_vec())
+        })
+        .unwrap_or_default();
+    StoredWorkflowFile {
+        id: id.to_string(),
+        name,
+        mime_type,
+        bytes,
     }
 }
 
@@ -1239,7 +1581,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             DataAiAndIntegrations,
             false,
             false,
-            &["success", "error"],
+            &["healthy", "regressed"],
             &[],
             &[],
             &[],
@@ -1272,7 +1614,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             DataAiAndIntegrations,
             false,
             false,
-            &["success", "error"],
+            &["opened", "updated", "unchanged", "error"],
             &["custom-fields"],
             &[],
             &[],
@@ -1283,7 +1625,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             DataAiAndIntegrations,
             false,
             false,
-            &["success", "error"],
+            &["opened", "updated", "unchanged", "error"],
             &["custom-fields"],
             &[],
             &[],
@@ -1305,7 +1647,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             DataAiAndIntegrations,
             false,
             false,
-            &["success", "error"],
+            &["updated", "unchanged", "error"],
             &[],
             &["api-token"],
             &[],

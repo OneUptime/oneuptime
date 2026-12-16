@@ -29,6 +29,24 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Hook called by `RecordCreatedFollowUp` to evaluate on-call rules and start
+/// real `OnCallDutyPolicyExecutionLog` runs for a newly created `Incident`,
+/// `Alert`, `IncidentEpisode`, or `AlertEpisode` (#14413).
+///
+/// Kept as a trait in `ou-workers` so `ou-app` can wire `ou-domain-incidents`'s
+/// `schedule_on_call_policies_for_record` without creating a circular crate edge.
+#[async_trait]
+pub trait RecordOnCallPolicyStarter: Send + Sync {
+    /// Evaluates project on-call rules and starts executions for `(record_type, project_id, record_id)`,
+    /// stamping `onCallPoliciesStartedAt` only after scheduling runs.
+    async fn start_policies_for_record(
+        &self,
+        record_type: &str,
+        project_id: Uuid,
+        record_id: Uuid,
+    ) -> Result<(), String>;
+}
+
 /// The stores and clients the real executors read and write through.
 ///
 /// `service` is the server's own [`PgService`], with every record's hooks
@@ -65,6 +83,10 @@ pub struct ExecutorDeps {
     /// warnings, rollups). When `None`, [`Self::effective_mail_service`] builds
     /// a live `MailService` from `service`, `cache`, and `env`.
     pub mail_service: Option<Arc<MailService>>,
+    /// Optional on-call policy starter used by `RecordCreatedFollowUp` to
+    /// evaluate on-call rules and schedule real policy executions before
+    /// `onCallPoliciesStartedAt` is stamped (#14413).
+    pub on_call_policy_starter: Option<Arc<dyn RecordOnCallPolicyStarter>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -76,6 +98,10 @@ impl fmt::Debug for ExecutorDeps {
             .field("has_clickhouse", &self.clickhouse.is_some())
             .field("has_valkey", &self.valkey.is_some())
             .field("has_mail_service", &self.mail_service.is_some())
+            .field(
+                "has_on_call_policy_starter",
+                &self.on_call_policy_starter.is_some(),
+            )
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .finish_non_exhaustive()
@@ -98,6 +124,7 @@ impl ExecutorDeps {
             env: Arc::new(EnvSource::default()),
             billing_enabled: false,
             mail_service: None,
+            on_call_policy_starter: None,
         }
     }
 
@@ -147,6 +174,16 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
         self.mail_service = Some(mail_service);
+        self
+    }
+
+    /// The same stores, starting on-call policies for newly created records via `starter`.
+    #[must_use]
+    pub fn with_on_call_policy_starter(
+        mut self,
+        starter: Arc<dyn RecordOnCallPolicyStarter>,
+    ) -> Self {
+        self.on_call_policy_starter = Some(starter);
         self
     }
 

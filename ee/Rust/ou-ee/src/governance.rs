@@ -879,6 +879,15 @@ pub(crate) fn stealth_not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not Found").into_response()
 }
 
+/// Standard HTTP 402 Payment Required refusal with Node's Enterprise license message
+/// (`EnterpriseEdition.assertFeatureAvailable`, `#14478`).
+pub(crate) fn license_required_response() -> Response {
+    thrown(
+        StatusCode::PAYMENT_REQUIRED,
+        ou_app::licensing::LICENSE_REQUIRED_MESSAGE,
+    )
+}
+
 async fn branding_get_settings(
     State(state): State<Arc<GovernanceApiState>>,
     Extension(caller): Extension<Caller>,
@@ -1032,7 +1041,7 @@ async fn audit_export_project_test(
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
@@ -1058,7 +1067,7 @@ async fn audit_export_project_lost_at(
         .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     // Only the caller's project's entries: a project learns nothing of
     // another's audit log (Node reads the project's own export).
@@ -1092,7 +1101,7 @@ async fn audit_export_instance_test(
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
@@ -1198,7 +1207,7 @@ async fn session_length_preview_handler(
         .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     let lengths = match parse_session_length_preview(&raw_body) {
         Ok(lengths) => lengths,
@@ -1290,7 +1299,7 @@ async fn help_and_support_post_handler(
         .can_configure_feature(EnterpriseFeature::HelpAndSupport, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     *state.help_and_support.write() = body.clone();
     (StatusCode::OK, Json(body)).into_response()
@@ -1323,11 +1332,11 @@ async fn backup_run_now_handler(
         .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     let run = serde_json::json!({
         "id": Uuid::new_v4().to_string(),
-        "status": "scheduled",
+        "status": "queued",
         "startedAt": Utc::now(),
     });
     state.backup_runs.write().push(run.clone());
@@ -1346,7 +1355,7 @@ async fn backup_action_handler(
         .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {
-        return StatusCode::FORBIDDEN.into_response();
+        return license_required_response();
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
@@ -1412,7 +1421,7 @@ async fn require_instance_health(state: &GovernanceApiState) -> Result<(), Respo
         .is_feature_active(EnterpriseFeature::InstanceHealth, Utc::now())
         .await
     {
-        return Err(StatusCode::FORBIDDEN.into_response());
+        return Err(license_required_response());
     }
     Ok(())
 }

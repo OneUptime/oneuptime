@@ -9,25 +9,36 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const USAGE_RETENTION_DAYS: i64 = 90;
+const DEFAULT_METRIC_RETENTION_DAYS: i64 = 15;
 const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
 const RELATIONSHIP_TTL_DAYS: i64 = 30;
 const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: i64 = 15;
 const MERGE_BACK_SPLITS_MIGRATION_NAME: &str = "MergeBackExceptionsSplitByFailedLookups";
 const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
+const RECORDING_RULE_MAX_SERIES_PER_MINUTE: usize = 1000;
+const RECORDING_RULE_EXPR_MAX_DEPTH: usize = 32;
 const BUDGET_NOTICE_DEDUPE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
+const PA_DEFAULT_RETENTION_MONTHS: i32 = 13;
+const PA_MAX_TTL_MONTHS: i32 = 25;
+const PA_VALID_RETENTION_MONTHS: [i32; 4] = [3, 6, 13, 25];
+const SESSION_REPLAY_ENDED_GRACE_SECS: i64 = 60;
+const SESSION_REPLAY_MAX_CHUNKS_PER_TAB: i64 = 480;
+const SESSION_REPLAY_PIN_FAR_FUTURE_DAYS: i64 = 3650;
+const SESSION_REPLAY_DEFAULT_RETENTION_DAYS: i64 = 7;
 
 /// Per-entity-type discovered TTLs matching `PruneStaleEntities.ts`.
 const ENTITY_TTL_HOURS: [(&str, i64); 25] = [
@@ -138,13 +149,13 @@ impl DomainJobExecutor for TelemetryExecutor {
                 enforce_product_analytics_retention(&self.deps, &ctx.deadline).await?
             }
             "Rum:FinalizeEndedSessions" => {
-                finalize_rum_sessions(&self.deps, 5, "IdleTimeout", &ctx.deadline).await?
+                finalize_rum_sessions(&self.deps, FinalizeMode::Ended, &ctx.deadline).await?
             }
             "Rum:FinalizeSessions" => {
-                finalize_rum_sessions(&self.deps, 30, "SessionTimeout", &ctx.deadline).await?
+                finalize_rum_sessions(&self.deps, FinalizeMode::IdleTimeout, &ctx.deadline).await?
             }
             "Rum:SweepNeverFinalizedSessions" => {
-                finalize_rum_sessions(&self.deps, 24 * 60, "OrphanSweep", &ctx.deadline).await?
+                finalize_rum_sessions(&self.deps, FinalizeMode::OrphanSweep, &ctx.deadline).await?
             }
             "Rum:MaterializePinnedSessions" => {
                 materialize_pinned_sessions(&self.deps, &ctx.deadline).await?
@@ -382,6 +393,149 @@ async fn meter_telemetry_usage(
     Ok(metered)
 }
 
+fn escape_ch_lit(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// Resolves ` ON CLUSTER '<name>'` when ClickHouse has the configured cluster,
+/// or an empty string on standalone single-node ClickHouse instances.
+async fn clickhouse_on_cluster_clause(
+    deps: &ExecutorDeps,
+    ch: &ou_db_ch::ClickHouseClient,
+) -> String {
+    let cluster_name = deps
+        .env
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
+    let escaped = escape_ch_lit(&cluster_name);
+    #[derive(Debug, Deserialize)]
+    struct ClusterCnt {
+        cnt: u64,
+    }
+    let has_cluster = ch
+        .query_readonly_json_rows::<ClusterCnt>(
+            &format!("SELECT count() AS cnt FROM system.clusters WHERE cluster = '{escaped}'"),
+            5,
+        )
+        .await
+        .ok()
+        .and_then(|v| v.first().map(|r| r.cnt > 0))
+        .unwrap_or(false);
+    if has_cluster {
+        format!(" ON CLUSTER '{escaped}'")
+    } else {
+        String::new()
+    }
+}
+
+/// Ensures derived/internal metric names exist in PostgreSQL `"MetricType"` so they
+/// appear immediately in Metrics discovery, pickers, and dashboards (#14437).
+async fn ensure_metric_type_catalog_entries(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    entries: &[(&str, Option<&str>, Option<&str>)],
+) {
+    for &(raw_name, description, unit) in entries {
+        let name: String = raw_name.trim().chars().take(100).collect();
+        if name.is_empty() {
+            continue;
+        }
+        let unit_clean: Option<String> = unit
+            .map(|u| u.trim().chars().take(100).collect::<String>())
+            .filter(|s| !s.is_empty());
+        let desc_clean: Option<String> = description
+            .map(|d| d.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let existing = sqlx::query(
+            r#"SELECT "_id", "description", "unit"
+               FROM "MetricType"
+               WHERE "projectId" = $1 AND "name" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&name)
+        .fetch_optional(pool)
+        .await;
+
+        match existing {
+            Ok(Some(row)) => {
+                let id: Result<Uuid, _> = row.try_get("_id");
+                let cur_desc: Option<String> = row.try_get("description").ok().flatten();
+                let cur_unit: Option<String> = row.try_get("unit").ok().flatten();
+                let need_desc =
+                    cur_desc.as_deref().unwrap_or("").is_empty() && desc_clean.is_some();
+                let need_unit =
+                    cur_unit.as_deref().unwrap_or("").is_empty() && unit_clean.is_some();
+                if let (Ok(row_id), true) = (id, need_desc || need_unit) {
+                    let _ = sqlx::query(
+                        r#"UPDATE "MetricType"
+                           SET "description" = COALESCE(NULLIF("description", ''), $2),
+                               "unit" = COALESCE(NULLIF("unit", ''), $3),
+                               "updatedAt" = NOW()
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(row_id)
+                    .bind(desc_clean.as_deref())
+                    .bind(unit_clean.as_deref())
+                    .execute(pool)
+                    .await;
+                }
+            }
+            Ok(None) => {
+                if let Err(err) = sqlx::query(
+                    r#"INSERT INTO "MetricType" (
+                           "_id", "createdAt", "updatedAt", "version", "projectId",
+                           "name", "description", "unit", "createdByActorType"
+                       ) VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'System')"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(&name)
+                .bind(desc_clean.as_deref())
+                .bind(unit_clean.as_deref())
+                .execute(pool)
+                .await
+                {
+                    tracing::warn!(
+                        project_id = %project_id,
+                        metric_name = %name,
+                        error = %err,
+                        "Failed to register derived metric in MetricType catalog"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    project_id = %project_id,
+                    metric_name = %name,
+                    error = %err,
+                    "Failed to query MetricType catalog"
+                );
+            }
+        }
+    }
+}
+
+async fn fetch_project_metric_retention_days(pool: &sqlx::PgPool, project_id: Uuid) -> i64 {
+    let raw: Option<i32> = sqlx::query_scalar(
+        r#"SELECT "maxTelemetryRetentionInDays"
+           FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    raw.map(i64::from)
+        .filter(|&d| d > 0)
+        .map(|d| d.min(DEFAULT_METRIC_RETENTION_DAYS))
+        .unwrap_or(DEFAULT_METRIC_RETENTION_DAYS)
+}
+
 async fn insert_derived_metric_rows(
     ch: &ou_db_ch::ClickHouseClient,
     rows: &[Value],
@@ -391,7 +545,7 @@ async fn insert_derived_metric_rows(
     }
     let mut inserted = 0u64;
     for chunk in rows.chunks(RECORDING_RULE_INSERT_BATCH) {
-        let mut buf = Vec::with_capacity(chunk.len() * 160);
+        let mut buf = Vec::with_capacity(chunk.len() * 256);
         for item in chunk {
             let line = serde_json::to_vec(item).map_err(|e| e.to_string())?;
             buf.extend_from_slice(&line);
@@ -405,28 +559,58 @@ async fn insert_derived_metric_rows(
     Ok(inserted)
 }
 
-fn build_gauge_metric_row(
+/// Builds a ClickHouse `MetricItemV3` Gauge row with a valid `retentionDate`
+/// (NEVER defaulting to 1970-01-01!), proper `primaryEntityId`/`primaryEntityType`,
+/// and string-typed `attributes` map (`#14437`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_gauge_metric_row_full(
     project_id: Uuid,
     name: &str,
     value: f64,
     ts: DateTime<Utc>,
     attrs: Map<String, Value>,
+    unit: Option<&str>,
+    retention_days: i64,
+    primary_entity_id: Uuid,
+    primary_entity_type: &str,
 ) -> Value {
     let nanos = ts.timestamp_nanos_opt().unwrap_or(0);
-    let keys: Vec<String> = attrs.keys().cloned().collect();
+    let safe_days = retention_days.max(1);
+    let retention_dt = ts + ChronoDuration::days(safe_days);
+    let mut string_attrs = Map::with_capacity(attrs.len());
+    for (k, v) in attrs {
+        let s = match v {
+            Value::String(s) => s,
+            other => other.to_string(),
+        };
+        string_attrs.insert(k, Value::String(s));
+    }
+    let mut keys: Vec<String> = string_attrs.keys().cloned().collect();
+    keys.sort();
     json!({
         "_id": Uuid::new_v4().to_string(),
         "createdAt": ts.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
         "projectId": project_id.to_string(),
+        "primaryEntityId": primary_entity_id.to_string(),
+        "primaryEntityType": primary_entity_type,
         "name": name,
+        "unit": unit.unwrap_or(""),
         "metricPointType": "Gauge",
+        "isMonotonic": false,
+        "aggregationTemporality": "",
         "time": ts.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
         "startTime": ts.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
         "timeUnixNano": nanos,
         "startTimeUnixNano": nanos,
         "value": value,
-        "attributes": Value::Object(attrs),
+        "count": 0,
+        "sum": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "attributes": Value::Object(string_attrs),
         "attributeKeys": keys,
+        "entityKeys": [],
+        "retentionDate": retention_dt.format("%Y-%m-%d %H:%M:%S").to_string(),
     })
 }
 
@@ -505,19 +689,33 @@ async fn publish_telemetry_usage_metrics(
                 .unwrap_or(0.0);
             let mut attrs = Map::new();
             attrs.insert("signal".to_string(), json!(signal));
-            rows_to_write.push(build_gauge_metric_row(
+            rows_to_write.push(build_gauge_metric_row_full(
                 pid,
                 "oneuptime.telemetry.usage.bytes",
                 bytes.max(0.0),
                 now,
                 attrs,
+                Some("By"),
+                DEFAULT_METRIC_RETENTION_DAYS,
+                pid,
+                "Unknown",
             ));
         }
+        ensure_metric_type_catalog_entries(
+            &deps.pool,
+            pid,
+            &[(
+                "oneuptime.telemetry.usage.bytes",
+                Some("Telemetry bytes ingested per 5-minute interval"),
+                Some("By"),
+            )],
+        )
+        .await;
     }
 
     let written = insert_derived_metric_rows(ch, &rows_to_write)
         .await
-        .unwrap_or(0);
+        .map_err(HandlerError::Failed)?;
     Ok(written)
 }
 
@@ -630,20 +828,45 @@ async fn publish_ingestion_budget_metrics(
             let pct = (total_gb / budget_gb) * 100.0;
             let mut attrs = Map::new();
             attrs.insert("scope".to_string(), json!("total"));
-            metric_rows.push(build_gauge_metric_row(
+            metric_rows.push(build_gauge_metric_row_full(
                 pid,
                 "oneuptime.telemetry.budget.used_gb",
                 total_gb,
                 now,
                 attrs.clone(),
+                Some("GiBy"),
+                DEFAULT_METRIC_RETENTION_DAYS,
+                pid,
+                "Unknown",
             ));
-            metric_rows.push(build_gauge_metric_row(
+            metric_rows.push(build_gauge_metric_row_full(
                 pid,
                 "oneuptime.telemetry.budget.limit_gb",
                 budget_gb,
                 now,
                 attrs,
+                Some("GiBy"),
+                DEFAULT_METRIC_RETENTION_DAYS,
+                pid,
+                "Unknown",
             ));
+            ensure_metric_type_catalog_entries(
+                &deps.pool,
+                pid,
+                &[
+                    (
+                        "oneuptime.telemetry.budget.used_gb",
+                        Some("Daily telemetry ingestion budget used in GB"),
+                        Some("GiBy"),
+                    ),
+                    (
+                        "oneuptime.telemetry.budget.limit_gb",
+                        Some("Daily telemetry ingestion budget limit in GB"),
+                        Some("GiBy"),
+                    ),
+                ],
+            )
+            .await;
 
             let level = if pct >= 100.0 {
                 Some("exhausted")
@@ -1316,9 +1539,765 @@ impl RecordingRuleSource {
     }
 }
 
+/// Recursive-descent arithmetic expression evaluator matching
+/// `Common/Utils/Metrics/RecordingRuleExpression.ts`:
+/// `expr := term (('+' | '-') term)*`
+/// `term := factor (('*' | '/') factor)*`
+/// `factor := number | identifier | '(' expr ')' | '-' factor`
+/// Returns `None` on parse error, missing binding, division by zero, or non-finite output.
+pub fn parse_and_eval_recording_expression(
+    input: &str,
+    bindings: &HashMap<String, f64>,
+) -> Option<f64> {
+    #[derive(Debug, Clone)]
+    enum Tok {
+        Num(f64),
+        Ident(String),
+        Plus,
+        Minus,
+        Star,
+        Slash,
+        LParen,
+        RParen,
+    }
+
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    let mut tokens = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'+' => {
+                tokens.push(Tok::Plus);
+                i += 1;
+            }
+            b'-' => {
+                tokens.push(Tok::Minus);
+                i += 1;
+            }
+            b'*' => {
+                tokens.push(Tok::Star);
+                i += 1;
+            }
+            b'/' => {
+                tokens.push(Tok::Slash);
+                i += 1;
+            }
+            b'(' => {
+                tokens.push(Tok::LParen);
+                i += 1;
+            }
+            b')' => {
+                tokens.push(Tok::RParen);
+                i += 1;
+            }
+            b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b'.' {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+                let raw = std::str::from_utf8(&bytes[start..i]).ok()?;
+                let num = raw.parse::<f64>().ok()?;
+                tokens.push(Tok::Num(num));
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let ident = std::str::from_utf8(&bytes[start..i]).ok()?.to_string();
+                tokens.push(Tok::Ident(ident));
+            }
+            _ => return None,
+        }
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+
+    struct Parser<'a> {
+        tokens: &'a [Tok],
+        pos: usize,
+        bindings: &'a HashMap<String, f64>,
+    }
+
+    impl<'a> Parser<'a> {
+        fn peek(&self) -> Option<&Tok> {
+            self.tokens.get(self.pos)
+        }
+        fn parse_expr(&mut self, depth: usize) -> Option<f64> {
+            if depth > RECORDING_RULE_EXPR_MAX_DEPTH {
+                return None;
+            }
+            let mut left = self.parse_term(depth)?;
+            while let Some(tok) = self.peek() {
+                match tok {
+                    Tok::Plus => {
+                        self.pos += 1;
+                        let right = self.parse_term(depth)?;
+                        left += right;
+                    }
+                    Tok::Minus => {
+                        self.pos += 1;
+                        let right = self.parse_term(depth)?;
+                        left -= right;
+                    }
+                    _ => break,
+                }
+                if !left.is_finite() {
+                    return None;
+                }
+            }
+            Some(left)
+        }
+        fn parse_term(&mut self, depth: usize) -> Option<f64> {
+            if depth > RECORDING_RULE_EXPR_MAX_DEPTH {
+                return None;
+            }
+            let mut left = self.parse_factor(depth)?;
+            while let Some(tok) = self.peek() {
+                match tok {
+                    Tok::Star => {
+                        self.pos += 1;
+                        let right = self.parse_factor(depth)?;
+                        left *= right;
+                    }
+                    Tok::Slash => {
+                        self.pos += 1;
+                        let right = self.parse_factor(depth)?;
+                        if right == 0.0 || !right.is_finite() {
+                            return None;
+                        }
+                        left /= right;
+                    }
+                    _ => break,
+                }
+                if !left.is_finite() {
+                    return None;
+                }
+            }
+            Some(left)
+        }
+        fn parse_factor(&mut self, depth: usize) -> Option<f64> {
+            if depth > RECORDING_RULE_EXPR_MAX_DEPTH {
+                return None;
+            }
+            match self.peek()? {
+                Tok::Num(n) => {
+                    let v = *n;
+                    self.pos += 1;
+                    v.is_finite().then_some(v)
+                }
+                Tok::Ident(name) => {
+                    let v = *self.bindings.get(name.as_str())?;
+                    self.pos += 1;
+                    v.is_finite().then_some(v)
+                }
+                Tok::Minus => {
+                    self.pos += 1;
+                    let v = -self.parse_factor(depth + 1)?;
+                    v.is_finite().then_some(v)
+                }
+                Tok::LParen => {
+                    self.pos += 1;
+                    let v = self.parse_expr(depth + 1)?;
+                    match self.peek() {
+                        Some(Tok::RParen) => {
+                            self.pos += 1;
+                            Some(v)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+    }
+
+    let mut parser = Parser {
+        tokens: &tokens,
+        pos: 0,
+        bindings,
+    };
+    let val = parser.parse_expr(0)?;
+    if parser.pos != tokens.len() || !val.is_finite() {
+        return None;
+    }
+    Some(val)
+}
+
+fn is_safe_attr_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 256
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+}
+
+fn ch_metric_agg_expr(agg_type: &str) -> &'static str {
+    match agg_type {
+        "Sum" | "sum" => "toFloat64(sum(value))",
+        "Avg" | "avg" => "toFloat64(avg(value))",
+        "Count" | "count" => "toFloat64(count())",
+        "Min" | "min" => "toFloat64(min(value))",
+        "Max" | "max" => "toFloat64(max(value))",
+        _ => "toFloat64(sum(value))",
+    }
+}
+
+fn ch_trace_agg_expr(agg_type: &str) -> (&'static str, bool) {
+    match agg_type {
+        "Count" => ("toFloat64(count())", false),
+        "ErrorCount" => ("toFloat64(count())", true),
+        "AvgDurationSeconds" => ("toFloat64(avg(toFloat64(durationUnixNano) / 1e9))", false),
+        "MinDurationSeconds" => ("toFloat64(min(toFloat64(durationUnixNano) / 1e9))", false),
+        "MaxDurationSeconds" => ("toFloat64(max(toFloat64(durationUnixNano) / 1e9))", false),
+        "P50DurationSeconds" => (
+            "toFloat64(quantile(0.5)(toFloat64(durationUnixNano) / 1e9))",
+            false,
+        ),
+        "P90DurationSeconds" => (
+            "toFloat64(quantile(0.9)(toFloat64(durationUnixNano) / 1e9))",
+            false,
+        ),
+        "P95DurationSeconds" => (
+            "toFloat64(quantile(0.95)(toFloat64(durationUnixNano) / 1e9))",
+            false,
+        ),
+        "P99DurationSeconds" => (
+            "toFloat64(quantile(0.99)(toFloat64(durationUnixNano) / 1e9))",
+            false,
+        ),
+        _ => ("toFloat64(count())", false),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_log_recording_rule(
+    ch: &ou_db_ch::ClickHouseClient,
+    project_id: Uuid,
+    rule_id: Uuid,
+    output_name: &str,
+    def: Option<&Value>,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+    retention_days: i64,
+) -> Result<(Vec<Value>, Option<String>), String> {
+    let pid_str = project_id.to_string();
+    let s_str = window_start.format("%Y-%m-%d %H:%M:%S").to_string();
+    let e_str = window_end.format("%Y-%m-%d %H:%M:%S").to_string();
+    let db = ch.database();
+
+    let agg_type = def
+        .and_then(|d| d.get("aggregationType"))
+        .and_then(Value::as_str)
+        .unwrap_or("Count");
+    let value_attr = def
+        .and_then(|d| d.get("valueAttribute"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| is_safe_attr_key(s));
+    let unit = def
+        .and_then(|d| d.get("unit"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let group_by: Vec<String> = def
+        .and_then(|d| d.get("groupByAttributes"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|k| is_safe_attr_key(k) && !k.starts_with("oneuptime.derived."))
+                .take(5)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut where_clauses = vec![
+        format!("projectId = '{pid_str}'"),
+        format!("time >= '{s_str}'"),
+        format!("time < '{e_str}'"),
+        "retentionDate >= now()".to_string(),
+    ];
+
+    if let Some(filter) = def.and_then(|d| d.get("filter")).and_then(Value::as_object) {
+        if let Some(svc_ids) = filter.get("telemetryServiceIds").and_then(Value::as_array) {
+            let ids: Vec<String> = svc_ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(100)
+                .map(|s| format!("'{}'", escape_ch_lit(s)))
+                .collect();
+            if !ids.is_empty() {
+                where_clauses.push(format!("primaryEntityId IN ({})", ids.join(", ")));
+            }
+        }
+        if let Some(sevs) = filter.get("severityTexts").and_then(Value::as_array) {
+            let vals: Vec<String> = sevs
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("'{}'", escape_ch_lit(s)))
+                .collect();
+            if !vals.is_empty() {
+                where_clauses.push(format!("severityText IN ({})", vals.join(", ")));
+            }
+        }
+        if let Some(body_sub) = filter
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            where_clauses.push(format!(
+                "positionCaseInsensitive(body, '{}') > 0",
+                escape_ch_lit(body_sub)
+            ));
+        }
+        if let Some(attr_filters) = filter.get("attributeFilters").and_then(Value::as_array) {
+            for af in attr_filters.iter().take(10) {
+                if let Some(obj) = af.as_object() {
+                    let k = obj.get("key").and_then(Value::as_str).map(str::trim);
+                    let v = obj.get("value").and_then(Value::as_str);
+                    if let (Some(key), Some(val)) = (k, v) {
+                        if is_safe_attr_key(key) {
+                            where_clauses.push(format!(
+                                "attributes['{}'] = '{}'",
+                                escape_ch_lit(key),
+                                escape_ch_lit(val)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let agg_expr = if agg_type == "Count" {
+        "toFloat64(count())".to_string()
+    } else if let Some(vattr) = value_attr {
+        let num_expr = format!("toFloat64OrNull(attributes['{}'])", escape_ch_lit(vattr));
+        where_clauses.push(format!("isNotNull({num_expr})"));
+        match agg_type {
+            "Sum" => format!("toFloat64(sum({num_expr}))"),
+            "Avg" => format!("toFloat64(avg({num_expr}))"),
+            "Min" => format!("toFloat64(min({num_expr}))"),
+            "Max" => format!("toFloat64(max({num_expr}))"),
+            "P50" => format!("toFloat64(quantile(0.5)({num_expr}))"),
+            "P75" => format!("toFloat64(quantile(0.75)({num_expr}))"),
+            "P90" => format!("toFloat64(quantile(0.9)({num_expr}))"),
+            "P95" => format!("toFloat64(quantile(0.95)({num_expr}))"),
+            "P99" => format!("toFloat64(quantile(0.99)({num_expr}))"),
+            _ => "toFloat64(count())".to_string(),
+        }
+    } else {
+        "toFloat64(count())".to_string()
+    };
+
+    let mut select_cols = vec![
+        "toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch".to_string(),
+        format!("{agg_expr} AS val"),
+        "count() AS series_cnt".to_string(),
+    ];
+    let mut group_cols = vec!["bucket_epoch".to_string()];
+    for (idx, gk) in group_by.iter().enumerate() {
+        select_cols.push(format!("attributes['{}'] AS g{idx}", escape_ch_lit(gk)));
+        group_cols.push(format!("g{idx}"));
+    }
+
+    let sql = format!(
+        "SELECT {} FROM {db}.LogItemV3 WHERE {} GROUP BY {} ORDER BY bucket_epoch ASC, series_cnt DESC",
+        select_cols.join(", "),
+        where_clauses.join(" AND "),
+        group_cols.join(", ")
+    );
+
+    let rows = ch
+        .query_readonly_json_rows::<Value>(&sql, 30)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut per_minute_counts: HashMap<i64, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(obj) = row.as_object() else {
+            continue;
+        };
+        let bucket_epoch = obj
+            .get("bucket_epoch")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .unwrap_or(0);
+        let val = obj
+            .get("val")
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+            })
+            .unwrap_or(f64::NAN);
+        if !val.is_finite() || bucket_epoch <= 0 {
+            continue;
+        }
+        let slot = per_minute_counts.entry(bucket_epoch).or_insert(0);
+        if *slot >= RECORDING_RULE_MAX_SERIES_PER_MINUTE {
+            continue;
+        }
+        *slot += 1;
+
+        let Some(ts) = DateTime::from_timestamp(bucket_epoch, 0) else {
+            continue;
+        };
+        let mut attrs = Map::new();
+        attrs.insert(
+            "oneuptime.derived.log_rule_id".to_string(),
+            json!(rule_id.to_string()),
+        );
+        for (idx, gk) in group_by.iter().enumerate() {
+            let gval = obj
+                .get(&format!("g{idx}"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            attrs.insert(gk.clone(), json!(gval));
+        }
+        out.push(build_gauge_metric_row_full(
+            project_id,
+            output_name,
+            val,
+            ts,
+            attrs,
+            unit.as_deref(),
+            retention_days,
+            project_id,
+            "Unknown",
+        ));
+    }
+
+    Ok((out, unit))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_metric_or_trace_recording_rule(
+    ch: &ou_db_ch::ClickHouseClient,
+    source_kind: RecordingRuleSource,
+    project_id: Uuid,
+    rule_id: Uuid,
+    output_name: &str,
+    def: Option<&Value>,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+    retention_days: i64,
+) -> Result<(Vec<Value>, Option<String>), String> {
+    let pid_str = project_id.to_string();
+    let s_str = window_start.format("%Y-%m-%d %H:%M:%S").to_string();
+    let e_str = window_end.format("%Y-%m-%d %H:%M:%S").to_string();
+    let db = ch.database();
+
+    let sources = def
+        .and_then(|d| d.get("sources"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let group_by_attr = def
+        .and_then(|d| d.get("groupByAttribute"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| is_safe_attr_key(k) && !k.starts_with("oneuptime.derived."))
+        .map(ToString::to_string);
+    let unit = def
+        .and_then(|d| d.get("unit"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let expression = def
+        .and_then(|d| d.get("expression"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("A")
+        .to_string();
+
+    // If a legacy rule has no `sources` array, synthesize a single source "A".
+    let effective_sources: Vec<Value> = if sources.is_empty() {
+        vec![json!({
+            "alias": "A",
+            "aggregationType": def.and_then(|d| d.get("aggregationType")).and_then(Value::as_str).unwrap_or("Count"),
+        })]
+    } else {
+        sources.into_iter().take(4).collect()
+    };
+
+    // Map (bucket_epoch, group_val) -> { alias -> value }
+    let mut joined: BTreeMap<(i64, String), HashMap<String, f64>> = BTreeMap::new();
+
+    for src in &effective_sources {
+        let Some(src_obj) = src.as_object() else {
+            continue;
+        };
+        let alias = src_obj
+            .get("alias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("A")
+            .to_string();
+
+        let sql = match source_kind {
+            RecordingRuleSource::Metrics => {
+                let metric_name = src_obj
+                    .get("metricName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let agg_type = src_obj
+                    .get("aggregationType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Sum");
+                let agg_expr = ch_metric_agg_expr(agg_type);
+                let mut where_parts = vec![
+                    format!("projectId = '{pid_str}'"),
+                    format!("time >= '{s_str}'"),
+                    format!("time < '{e_str}'"),
+                    "retentionDate >= now()".to_string(),
+                ];
+                if !metric_name.is_empty() {
+                    where_parts.push(format!("name = '{}'", escape_ch_lit(metric_name)));
+                }
+                if let (Some(fk), Some(fv)) = (
+                    src_obj
+                        .get("filterAttributeKey")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|k| is_safe_attr_key(k)),
+                    src_obj
+                        .get("filterAttributeValue")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.is_empty()),
+                ) {
+                    where_parts.push(format!(
+                        "attributes['{}'] = '{}'",
+                        escape_ch_lit(fk),
+                        escape_ch_lit(fv)
+                    ));
+                }
+                if let Some(ref gk) = group_by_attr {
+                    format!(
+                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, \
+                         attributes['{}'] AS gval, {agg_expr} AS val \
+                         FROM {db}.MetricItemV3 WHERE {} \
+                         GROUP BY bucket_epoch, gval ORDER BY bucket_epoch ASC",
+                        escape_ch_lit(gk),
+                        where_parts.join(" AND ")
+                    )
+                } else {
+                    format!(
+                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, \
+                         '' AS gval, {agg_expr} AS val \
+                         FROM {db}.MetricItemV3 WHERE {} \
+                         GROUP BY bucket_epoch ORDER BY bucket_epoch ASC",
+                        where_parts.join(" AND ")
+                    )
+                }
+            }
+            RecordingRuleSource::Traces => {
+                let agg_type = src_obj
+                    .get("aggregationType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Count");
+                let (agg_expr, force_errors) = ch_trace_agg_expr(agg_type);
+                let only_errors = force_errors
+                    || src_obj.get("onlyErrors").and_then(Value::as_bool) == Some(true);
+                let mut where_parts = vec![
+                    format!("projectId = '{pid_str}'"),
+                    format!("startTime >= '{s_str}'"),
+                    format!("startTime < '{e_str}'"),
+                    "retentionDate >= now()".to_string(),
+                ];
+                if only_errors {
+                    where_parts.push("statusCode = 2".to_string());
+                }
+                if let Some(regex) = src_obj
+                    .get("spanNameRegex")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    where_parts.push(format!("match(name, '{}')", escape_ch_lit(regex)));
+                }
+                if let Some(kind) = src_obj
+                    .get("spanKind")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    where_parts.push(format!("kind = '{}'", escape_ch_lit(kind)));
+                }
+                let mut seen_attr_keys = HashSet::new();
+                if let Some(arr) = src_obj.get("filterAttributes").and_then(Value::as_array) {
+                    for af in arr.iter().take(10) {
+                        if let Some(ao) = af.as_object() {
+                            if let (Some(k), Some(v)) = (
+                                ao.get("key")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|k| is_safe_attr_key(k)),
+                                ao.get("value").and_then(Value::as_str),
+                            ) {
+                                if seen_attr_keys.insert(k.to_string()) {
+                                    where_parts.push(format!(
+                                        "attributes['{}'] = '{}'",
+                                        escape_ch_lit(k),
+                                        escape_ch_lit(v)
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let (Some(fk), Some(fv)) = (
+                    src_obj
+                        .get("filterAttributeKey")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|k| is_safe_attr_key(k)),
+                    src_obj
+                        .get("filterAttributeValue")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.is_empty()),
+                ) {
+                    if seen_attr_keys.insert(fk.to_string()) {
+                        where_parts.push(format!(
+                            "attributes['{}'] = '{}'",
+                            escape_ch_lit(fk),
+                            escape_ch_lit(fv)
+                        ));
+                    }
+                }
+
+                if let Some(ref gk) = group_by_attr {
+                    format!(
+                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(startTime))) AS bucket_epoch, \
+                         attributes['{}'] AS gval, {agg_expr} AS val \
+                         FROM {db}.SpanItemV3 WHERE {} \
+                         GROUP BY bucket_epoch, gval ORDER BY bucket_epoch ASC",
+                        escape_ch_lit(gk),
+                        where_parts.join(" AND ")
+                    )
+                } else {
+                    format!(
+                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(startTime))) AS bucket_epoch, \
+                         '' AS gval, {agg_expr} AS val \
+                         FROM {db}.SpanItemV3 WHERE {} \
+                         GROUP BY bucket_epoch ORDER BY bucket_epoch ASC",
+                        where_parts.join(" AND ")
+                    )
+                }
+            }
+            RecordingRuleSource::Logs => unreachable!(),
+        };
+
+        let rows = ch
+            .query_readonly_json_rows::<Value>(&sql, 30)
+            .await
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            let Some(obj) = r.as_object() else {
+                continue;
+            };
+            let bucket_epoch = obj
+                .get("bucket_epoch")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(0);
+            let gval = obj
+                .get("gval")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let val = obj
+                .get("val")
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                })
+                .unwrap_or(f64::NAN);
+            if bucket_epoch > 0 && val.is_finite() {
+                joined
+                    .entry((bucket_epoch, gval))
+                    .or_default()
+                    .insert(alias.clone(), val);
+            }
+        }
+    }
+
+    let rule_attr_key = match source_kind {
+        RecordingRuleSource::Metrics => "oneuptime.derived.rule_id",
+        RecordingRuleSource::Traces => "oneuptime.derived.trace_rule_id",
+        RecordingRuleSource::Logs => "oneuptime.derived.log_rule_id",
+    };
+
+    let mut per_minute_counts: HashMap<i64, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for ((bucket_epoch, gval), bindings) in joined {
+        let Some(computed) = parse_and_eval_recording_expression(&expression, &bindings) else {
+            continue;
+        };
+        let slot = per_minute_counts.entry(bucket_epoch).or_insert(0);
+        if *slot >= RECORDING_RULE_MAX_SERIES_PER_MINUTE {
+            continue;
+        }
+        *slot += 1;
+
+        let Some(ts) = DateTime::from_timestamp(bucket_epoch, 0) else {
+            continue;
+        };
+        let mut attrs = Map::new();
+        attrs.insert(rule_attr_key.to_string(), json!(rule_id.to_string()));
+        if let Some(ref gk) = group_by_attr {
+            attrs.insert(gk.clone(), json!(gval));
+        }
+        out.push(build_gauge_metric_row_full(
+            project_id,
+            output_name,
+            computed,
+            ts,
+            attrs,
+            unit.as_deref(),
+            retention_days,
+            project_id,
+            "Unknown",
+        ));
+    }
+
+    Ok((out, unit))
+}
+
 /// Evaluates enabled Log/Metric/Trace recording rules over 1-minute ClickHouse
 /// windows, claiming `computedUntil` via CAS (capped at 60m catch-up), writing
-/// derived `MetricItemV3` rows, and rolling back `computedUntil` on ClickHouse failure.
+/// derived `MetricItemV3` rows with valid `retentionDate`, registering output
+/// metric names in `"MetricType"`, and rolling back `computedUntil` on failure.
 async fn compute_recording_rules(
     deps: &ExecutorDeps,
     source: RecordingRuleSource,
@@ -1328,7 +2307,6 @@ async fn compute_recording_rules(
         return Ok(0);
     }
     let now = Utc::now();
-    // Align window end to the start of the current minute.
     let window_end = DateTime::from_timestamp((now.timestamp() / 60) * 60, 0).unwrap_or(now);
     let table = source.pg_table();
 
@@ -1350,12 +2328,6 @@ async fn compute_recording_rules(
 
     if rows.is_empty() {
         return Ok(0);
-    }
-
-    #[derive(Debug, Deserialize)]
-    struct BucketAgg {
-        bucket_epoch: i64,
-        val: f64,
     }
 
     let mut processed = 0u64;
@@ -1397,77 +2369,39 @@ async fn compute_recording_rules(
         }
 
         if let (Some(ref ch), false) = (&deps.clickhouse, output_name.trim().is_empty()) {
-            let pid_str = project_id.to_string();
-            let s_str = window_start.format("%Y-%m-%d %H:%M:%S").to_string();
-            let e_str = window_end.format("%Y-%m-%d %H:%M:%S").to_string();
-
-            let agg_sql = match source {
-                RecordingRuleSource::Logs => format!(
-                    "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, \
-                            toFloat64(count()) AS val \
-                     FROM LogItemV3 \
-                     WHERE projectId = '{pid_str}' AND time >= '{s_str}' AND time < '{e_str}' \
-                     GROUP BY bucket_epoch ORDER BY bucket_epoch ASC"
-                ),
-                RecordingRuleSource::Traces => {
-                    let is_error_only = def
-                        .as_ref()
-                        .and_then(|v| v.get("aggregationType"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("ErrorCount"));
-                    let extra = if is_error_only {
-                        " AND statusCode = 2"
-                    } else {
-                        ""
-                    };
-                    format!(
-                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(startTime))) AS bucket_epoch, \
-                                toFloat64(count()) AS val \
-                         FROM SpanItemV3 \
-                         WHERE projectId = '{pid_str}' AND startTime >= '{s_str}' AND startTime < '{e_str}'{extra} \
-                         GROUP BY bucket_epoch ORDER BY bucket_epoch ASC"
+            let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
+            let eval_res = match source {
+                RecordingRuleSource::Logs => {
+                    evaluate_log_recording_rule(
+                        ch,
+                        project_id,
+                        rule_id,
+                        output_name.trim(),
+                        def.as_ref(),
+                        window_start,
+                        window_end,
+                        retention_days,
                     )
+                    .await
                 }
-                RecordingRuleSource::Metrics => {
-                    let source_metric = def
-                        .as_ref()
-                        .and_then(|v| v.get("sources"))
-                        .and_then(Value::as_array)
-                        .and_then(|arr| arr.first())
-                        .and_then(|s| s.get("metricName"))
-                        .and_then(Value::as_str)
-                        .map(|s| s.replace('\'', "''"));
-                    let name_filter = match source_metric {
-                        Some(m) if !m.is_empty() => format!(" AND name = '{m}'"),
-                        _ => String::new(),
-                    };
-                    format!(
-                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, \
-                                toFloat64(avg(value)) AS val \
-                         FROM MetricItemV3 \
-                         WHERE projectId = '{pid_str}' AND time >= '{s_str}' AND time < '{e_str}'{name_filter} \
-                         GROUP BY bucket_epoch ORDER BY bucket_epoch ASC"
+                RecordingRuleSource::Metrics | RecordingRuleSource::Traces => {
+                    evaluate_metric_or_trace_recording_rule(
+                        ch,
+                        source,
+                        project_id,
+                        rule_id,
+                        output_name.trim(),
+                        def.as_ref(),
+                        window_start,
+                        window_end,
+                        retention_days,
                     )
+                    .await
                 }
             };
 
-            match ch.query_readonly_json_rows::<BucketAgg>(&agg_sql, 30).await {
-                Ok(buckets) => {
-                    let metric_rows: Vec<Value> = buckets
-                        .into_iter()
-                        .filter_map(|b| {
-                            let ts = DateTime::from_timestamp(b.bucket_epoch, 0)?;
-                            let mut attrs = Map::new();
-                            attrs.insert("recordingRuleId".to_string(), json!(rule_id.to_string()));
-                            Some(build_gauge_metric_row(
-                                project_id,
-                                &output_name,
-                                b.val,
-                                ts,
-                                attrs,
-                            ))
-                        })
-                        .collect();
+            match eval_res {
+                Ok((metric_rows, unit)) => {
                     if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
                         tracing::warn!(rule_id = %rule_id, error = %err, "Recording rule write failed; rolling back watermark");
                         let rb_sql = format!(
@@ -1479,6 +2413,18 @@ async fn compute_recording_rules(
                             .execute(&deps.pool)
                             .await;
                         continue;
+                    }
+                    if !metric_rows.is_empty() {
+                        ensure_metric_type_catalog_entries(
+                            &deps.pool,
+                            project_id,
+                            &[(
+                                output_name.trim(),
+                                Some("Derived metric computed by recording rule"),
+                                unit.as_deref(),
+                            )],
+                        )
+                        .await;
                     }
                 }
                 Err(err) => {
@@ -1570,7 +2516,90 @@ async fn cleanup_stale_rum_resources(
     Ok(res.rows_affected())
 }
 
-/// Enforces per-application product analytics retention in ClickHouse.
+/// Normalizes a Product Analytics retention tier to the valid set `{3, 6, 13, 25}`,
+/// defaulting to `13` months (`RumProductAnalyticsRetention.ts`).
+pub fn normalize_pa_retention_months(raw: Option<i32>) -> i32 {
+    match raw {
+        Some(m) if PA_VALID_RETENTION_MONTHS.contains(&m) => m,
+        _ => PA_DEFAULT_RETENTION_MONTHS,
+    }
+}
+
+/// Subtracts exact calendar months in UTC, clamping the day to the target month's
+/// last day (e.g. March 31 - 1 month = Feb 28/29), matching JS `setUTCMonth`.
+pub fn subtract_calendar_months(now: DateTime<Utc>, months: i32) -> DateTime<Utc> {
+    let total_months = now.year() * 12 + (now.month() as i32 - 1) - months.max(1);
+    let target_year = total_months.div_euclid(12);
+    let target_month = (total_months.rem_euclid(12) + 1) as u32;
+    let max_day = days_in_month(target_year, target_month);
+    let day = now.day().min(max_day);
+    let date =
+        NaiveDate::from_ymd_opt(target_year, target_month, day).unwrap_or_else(|| now.date_naive());
+    let naive_dt = date.and_time(now.time());
+    DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_y, next_m) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_y, next_m, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(28)
+}
+
+/// Retention bucket: either specific custom-retention apps (`Only`) or every app
+/// except the custom-retention ones (`AllBut`, covering default + disabled + deleted apps).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaRetentionBucket {
+    /// Enforce `months` only on these `(project_id, app_id)` pairs.
+    Only {
+        /// Retention in calendar months.
+        months: i32,
+        /// Matching application IDs.
+        app_ids: Vec<String>,
+    },
+    /// Enforce default `13` months on every application NOT in `excluded_app_ids`
+    /// (including disabled and soft-deleted `RumApplication` rows).
+    AllBut {
+        /// Retention in calendar months (13).
+        months: i32,
+        /// Application IDs with explicit non-default retention.
+        excluded_app_ids: Vec<String>,
+    },
+}
+
+/// Groups non-deleted `RumApplication` rows into retention buckets, skipping the
+/// 25-month tier (which ClickHouse's table TTL already drops automatically).
+pub fn build_pa_retention_buckets(apps: &[(Uuid, Option<i32>)]) -> Vec<PaRetentionBucket> {
+    let mut by_tier: BTreeMap<i32, Vec<String>> = BTreeMap::new();
+    let mut non_default_ids: Vec<String> = Vec::new();
+    for &(app_id, raw_months) in apps {
+        let months = normalize_pa_retention_months(raw_months);
+        if months != PA_DEFAULT_RETENTION_MONTHS {
+            let aid = app_id.to_string();
+            non_default_ids.push(aid.clone());
+            if months < PA_MAX_TTL_MONTHS {
+                by_tier.entry(months).or_default().push(aid);
+            }
+        }
+    }
+    let mut buckets: Vec<PaRetentionBucket> = by_tier
+        .into_iter()
+        .map(|(months, app_ids)| PaRetentionBucket::Only { months, app_ids })
+        .collect();
+    buckets.push(PaRetentionBucket::AllBut {
+        months: PA_DEFAULT_RETENTION_MONTHS,
+        excluded_app_ids: non_default_ids,
+    });
+    buckets
+}
+
+/// Enforces per-application (and deleted/disabled default-13m) Product Analytics
+/// retention on `*Local ON CLUSTER` ClickHouse tables (`#14441`).
 async fn enforce_product_analytics_retention(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1578,15 +2607,15 @@ async fn enforce_product_analytics_retention(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let apps: Vec<(Uuid, Uuid, i32)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", COALESCE("productAnalyticsRetentionInMonths", 12)
+    // Read ALL non-deleted RumApplication rows (including disabled ones) so custom
+    // tiers are respected and the default 13-month AllBut bucket also cleans
+    // deleted & disabled apps.
+    let apps: Vec<(Uuid, Option<i32>)> = sqlx::query_as(
+        r#"SELECT "_id", "productAnalyticsRetentionInMonths"
            FROM "RumApplication"
            WHERE "deletedAt" IS NULL
-             AND COALESCE("isProductAnalyticsEnabled", FALSE) = TRUE
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
+           ORDER BY "_id" ASC"#,
     )
-    .bind(BATCH_LIMIT)
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
@@ -1595,37 +2624,125 @@ async fn enforce_product_analytics_retention(
         return Ok(0);
     };
 
+    let db = ch.database();
+    let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
     let now = Utc::now();
-    let mut enforced = 0u64;
-    for (app_id, project_id, months) in apps {
+    let buckets = build_pa_retention_buckets(&apps);
+    let mut mutations_issued = 0u64;
+
+    #[derive(Debug, Deserialize)]
+    struct ProbeRow {
+        #[allow(dead_code)]
+        found: u8,
+    }
+
+    for bucket in buckets {
         if deadline.has_passed() {
             break;
         }
-        let cutoff = (now - ChronoDuration::days(i64::from(months.max(1)) * 30))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let pid = project_id.to_string();
-        let aid = app_id.to_string();
-        for (tbl, time_col) in [
-            ("RumProductAnalyticsEventV1", "time"),
-            ("RumProductAnalyticsSessionV1", "startTime"),
-            ("RumProductAnalyticsUserV1", "lastSeenAt"),
-        ] {
-            let sql = format!(
-                "ALTER TABLE {tbl} DELETE WHERE projectId = '{pid}' AND rumApplicationId = '{aid}' AND {time_col} < '{cutoff}'"
+        let (months, app_predicate) = match bucket {
+            PaRetentionBucket::Only { months, app_ids } => {
+                if app_ids.is_empty() {
+                    continue;
+                }
+                let list = app_ids
+                    .iter()
+                    .map(|id| format!("'{}'", escape_ch_lit(id)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (months, format!("rumApplicationId IN ({list})"))
+            }
+            PaRetentionBucket::AllBut {
+                months,
+                excluded_app_ids,
+            } => {
+                if excluded_app_ids.is_empty() {
+                    (months, "1 = 1".to_string())
+                } else {
+                    let list = excluded_app_ids
+                        .iter()
+                        .map(|id| format!("'{}'", escape_ch_lit(id)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (months, format!("rumApplicationId NOT IN ({list})"))
+                }
+            }
+        };
+
+        let cutoff_dt = subtract_calendar_months(now, months);
+        let cutoff_ts = cutoff_dt.format("%Y-%m-%d %H:%M:%S").to_string();
+        // RumProductAnalyticsUserV1Local stores `month` (DateTime at 1st of month 00:00:00 UTC).
+        let cutoff_month = cutoff_dt.format("%Y-%m-01 00:00:00").to_string();
+
+        let targets = [
+            (
+                "RumProductAnalyticsEventV1",
+                "RumProductAnalyticsEventV1Local",
+                format!("time < '{cutoff_ts}'"),
+            ),
+            (
+                "RumProductAnalyticsSessionV1",
+                "RumProductAnalyticsSessionV1Local",
+                format!("startTime < '{cutoff_ts}'"),
+            ),
+            (
+                "RumProductAnalyticsUserV1",
+                "RumProductAnalyticsUserV1Local",
+                format!("month < '{cutoff_month}'"),
+            ),
+        ];
+
+        for (dist_table, local_table, time_pred) in targets {
+            if deadline.has_passed() {
+                break;
+            }
+            let probe_sql = format!(
+                "SELECT 1 AS found FROM {db}.{dist_table} WHERE {app_predicate} AND {time_pred} LIMIT 1"
             );
-            let _ = ch.execute(&sql).await;
+            let rows = ch
+                .query_readonly_json_rows::<ProbeRow>(&probe_sql, 30)
+                .await
+                .map_err(failed)?;
+            if rows.is_empty() {
+                continue;
+            }
+            let delete_sql = format!(
+                "ALTER TABLE {db}.{local_table}{cluster_clause} DELETE WHERE {app_predicate} AND {time_pred}"
+            );
+            ch.execute(&delete_sql).await.map_err(failed)?;
+            mutations_issued = mutations_issued.saturating_add(1);
         }
-        enforced += 1;
     }
-    Ok(enforced)
+
+    Ok(mutations_issued)
 }
 
-/// Finalizes ended/idle/orphaned `RumSessionV1` rows in ClickHouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinalizeMode {
+    /// Every tab has ended (`isFinal` or max chunk index >= 479) and 60s grace elapsed.
+    Ended,
+    /// No chunk arrived for 10 minutes (`IdleTimeout`).
+    IdleTimeout,
+    /// Unfinalized session older than 24h (`OrphanSweep` / `recording-lost` if 0 chunks).
+    OrphanSweep,
+}
+
+impl FinalizeMode {
+    const fn sealed_reason(self) -> &'static str {
+        match self {
+            Self::Ended => "ended",
+            Self::IdleTimeout => "idle-timeout",
+            Self::OrphanSweep => "orphan-sweep",
+        }
+    }
+}
+
+/// Finalizes ended/idle/orphaned `RumSessionV1` headers by computing real aggregate
+/// stats from `RumSessionChunkV1` and inserting a finalized `ReplacingMergeTree` row
+/// into `RumSessionV1` (NEVER `ALTER TABLE` on a Distributed table; propagates errors).
 async fn finalize_rum_sessions(
     deps: &ExecutorDeps,
-    idle_minutes: i64,
-    sealed_reason: &str,
+    mode: FinalizeMode,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
@@ -1634,42 +2751,379 @@ async fn finalize_rum_sessions(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
-    let cutoff = (Utc::now() - ChronoDuration::minutes(idle_minutes))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
+    let db = ch.database();
+    let now = Utc::now();
 
     #[derive(Debug, Deserialize)]
-    struct CntRow {
-        cnt: u64,
+    struct CandidateSession {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        #[serde(rename = "rumApplicationId")]
+        rum_application_id: String,
+        #[serde(rename = "sessionId")]
+        session_id: String,
     }
 
-    let pending = ch
-        .query_readonly_json_rows::<CntRow>(
-            &format!(
-                "SELECT count() AS cnt FROM RumSessionV1 \
-                 WHERE isFinalized = false AND startTime < '{cutoff}'"
-            ),
-            15,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.first().map(|r| r.cnt))
-        .unwrap_or(0);
+    let candidate_sql = match mode {
+        FinalizeMode::Ended => {
+            let grace_cutoff = (now - ChronoDuration::seconds(SESSION_REPLAY_ENDED_GRACE_SECS))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            let max_idx_cap = SESSION_REPLAY_MAX_CHUNKS_PER_TAB - 1;
+            // Sessions currently unfinalized whose every tab has sealed and newest chunk is older than 60s.
+            format!(
+                "SELECT s.projectId AS projectId, s.rumApplicationId AS rumApplicationId, s.sessionId AS sessionId \
+                 FROM ( \
+                   SELECT projectId, rumApplicationId, sessionId \
+                   FROM {db}.RumSessionV1 \
+                   WHERE retentionDate >= now() \
+                   GROUP BY projectId, rumApplicationId, sessionId \
+                   HAVING argMax(isFinalized, version) = false \
+                 ) AS s \
+                 INNER JOIN ( \
+                   SELECT projectId, rumApplicationId, sessionId \
+                   FROM ( \
+                     SELECT projectId, rumApplicationId, sessionId, tabId, \
+                            max(isFinal) AS tabFinal, max(chunkIndex) AS tabMaxIdx, max(createdAt) AS tabLastAt \
+                     FROM {db}.RumSessionChunkV1 \
+                     WHERE retentionDate >= now() \
+                     GROUP BY projectId, rumApplicationId, sessionId, tabId \
+                   ) \
+                   GROUP BY projectId, rumApplicationId, sessionId \
+                   HAVING min(if(tabFinal = true OR tabMaxIdx >= {max_idx_cap}, 1, 0)) = 1 \
+                      AND max(tabLastAt) <= '{grace_cutoff}' \
+                 ) AS c \
+                 ON s.projectId = c.projectId AND s.rumApplicationId = c.rumApplicationId AND s.sessionId = c.sessionId \
+                 LIMIT 200"
+            )
+        }
+        FinalizeMode::IdleTimeout => {
+            let cutoff = (now - ChronoDuration::minutes(10))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            format!(
+                "SELECT projectId, rumApplicationId, sessionId \
+                 FROM {db}.RumSessionV1 \
+                 WHERE retentionDate >= now() \
+                 GROUP BY projectId, rumApplicationId, sessionId \
+                 HAVING argMax(isFinalized, version) = false \
+                    AND greatest(argMax(endTime, version), argMax(startTime, version)) <= '{cutoff}' \
+                 LIMIT 200"
+            )
+        }
+        FinalizeMode::OrphanSweep => {
+            let cutoff = (now - ChronoDuration::hours(24))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            format!(
+                "SELECT projectId, rumApplicationId, sessionId \
+                 FROM {db}.RumSessionV1 \
+                 WHERE retentionDate >= now() \
+                 GROUP BY projectId, rumApplicationId, sessionId \
+                 HAVING argMax(isFinalized, version) = false \
+                    AND argMax(startTime, version) <= '{cutoff}' \
+                 LIMIT 200"
+            )
+        }
+    };
 
-    if pending == 0 {
+    let candidates = ch
+        .query_readonly_json_rows::<CandidateSession>(&candidate_sql, 30)
+        .await
+        .map_err(failed)?;
+
+    if candidates.is_empty() {
         return Ok(0);
     }
 
-    let update_sql = format!(
-        "ALTER TABLE RumSessionV1 \
-         UPDATE isFinalized = true, sealedReason = '{sealed_reason}' \
-         WHERE isFinalized = false AND startTime < '{cutoff}'"
-    );
-    let _ = ch.execute(&update_sql).await;
-    Ok(pending)
+    let mut finalized_rows: Vec<Value> = Vec::new();
+    for cand in candidates {
+        if deadline.has_passed() {
+            break;
+        }
+        let pid_esc = escape_ch_lit(&cand.project_id);
+        let aid_esc = escape_ch_lit(&cand.rum_application_id);
+        let sid_esc = escape_ch_lit(&cand.session_id);
+
+        // Read newest existing header row so we preserve device/identity/tags/retentionDate.
+        let hdr_sql = format!(
+            "SELECT * FROM {db}.RumSessionV1 \
+             WHERE projectId = '{pid_esc}' \
+               AND rumApplicationId = '{aid_esc}' \
+               AND sessionId = '{sid_esc}' \
+               AND retentionDate >= now() \
+             ORDER BY version DESC LIMIT 1"
+        );
+        let hdr_rows = ch
+            .query_readonly_json_rows::<Value>(&hdr_sql, 15)
+            .await
+            .map_err(failed)?;
+        let Some(mut hdr_val) = hdr_rows.into_iter().next() else {
+            continue;
+        };
+        let Some(hdr_obj) = hdr_val.as_object_mut() else {
+            continue;
+        };
+
+        // Read all deduplicated chunks for this session (without payload column).
+        let chunk_sql = format!(
+            "SELECT tabId, chunkIndex, chunkStartOffsetMs, chunkEndOffsetMs, \
+             eventCount, hasFullSnapshot, payloadBytes, errorCount, \
+             rageClickCount, deadClickCount, errorClickCount, refreshRageCount, \
+             clickCount, customEventCount, customSignalCount, customSignalFrustrationCount, \
+             customSignalNames, url, routes \
+             FROM {db}.RumSessionChunkV1 \
+             WHERE projectId = '{pid_esc}' \
+               AND rumApplicationId = '{aid_esc}' \
+               AND sessionId = '{sid_esc}' \
+               AND retentionDate >= now() \
+             ORDER BY tabId ASC, chunkIndex ASC, version DESC \
+             LIMIT 1 BY tabId, chunkIndex"
+        );
+        let chunks = ch
+            .query_readonly_json_rows::<Value>(&chunk_sql, 30)
+            .await
+            .map_err(failed)?;
+
+        let mut chunk_count = 0i64;
+        let mut max_chunk_index = 0i64;
+        let mut event_count = 0i64;
+        let mut payload_bytes = 0i64;
+        let mut error_count = 0i64;
+        let mut rage_count = 0i64;
+        let mut dead_count = 0i64;
+        let mut err_click_count = 0i64;
+        let mut refresh_count = 0i64;
+        let mut click_count = 0i64;
+        let mut custom_event_count = 0i64;
+        let mut custom_sig_count = 0i64;
+        let mut custom_frust_count = 0i64;
+        let mut max_end_offset_ms = 0i64;
+        let mut active_ms = 0i64;
+        let mut first_error_offset_ms: Option<i64> = None;
+        let mut full_snap_indexes: BTreeSet<i32> = BTreeSet::new();
+        let mut custom_sig_names: BTreeSet<String> = BTreeSet::new();
+        let mut routes: Vec<String> = Vec::new();
+        let mut seen_routes: HashSet<String> = HashSet::new();
+        let mut first_url = String::new();
+        let mut last_url = String::new();
+        let mut per_tab_indexes: HashMap<String, Vec<i64>> = HashMap::new();
+
+        for c in &chunks {
+            let Some(co) = c.as_object() else {
+                continue;
+            };
+            let n = |k: &str| {
+                co.get(k)
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    })
+                    .unwrap_or(0)
+            };
+            let b = |k: &str| {
+                co.get(k)
+                    .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|x| x != 0)))
+                    .unwrap_or(false)
+            };
+            let tab_id = co
+                .get("tabId")
+                .and_then(Value::as_str)
+                .unwrap_or("tab-0")
+                .to_string();
+            let cidx = n("chunkIndex");
+            let start_off = n("chunkStartOffsetMs");
+            let end_off = n("chunkEndOffsetMs").max(start_off);
+            let evs = n("eventCount");
+            let errs = n("errorCount");
+            let clicks = n("clickCount");
+
+            chunk_count += 1;
+            max_chunk_index = max_chunk_index.max(cidx);
+            event_count += evs;
+            payload_bytes += n("payloadBytes");
+            error_count += errs;
+            rage_count += n("rageClickCount");
+            dead_count += n("deadClickCount");
+            err_click_count += n("errorClickCount");
+            refresh_count += n("refreshRageCount");
+            click_count += clicks;
+            custom_event_count += n("customEventCount");
+            custom_sig_count += n("customSignalCount");
+            custom_frust_count += n("customSignalFrustrationCount");
+            max_end_offset_ms = max_end_offset_ms.max(end_off);
+            if evs > 0 || clicks > 0 {
+                active_ms += (end_off - start_off).max(0);
+            }
+            if errs > 0 {
+                first_error_offset_ms =
+                    Some(first_error_offset_ms.map_or(start_off, |p| p.min(start_off)));
+            }
+            if b("hasFullSnapshot") {
+                if let Ok(ci32) = i32::try_from(cidx) {
+                    full_snap_indexes.insert(ci32);
+                }
+            }
+            per_tab_indexes.entry(tab_id).or_default().push(cidx);
+
+            if let Some(arr) = co.get("customSignalNames").and_then(Value::as_array) {
+                for sn in arr.iter().filter_map(Value::as_str) {
+                    if !sn.is_empty() {
+                        custom_sig_names.insert(sn.to_string());
+                    }
+                }
+            }
+            if let Some(arr) = co.get("routes").and_then(Value::as_array) {
+                for r in arr.iter().filter_map(Value::as_str) {
+                    if !r.is_empty() && routes.len() < 100 && seen_routes.insert(r.to_string()) {
+                        routes.push(r.to_string());
+                    }
+                }
+            }
+            if let Some(u) = co
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if first_url.is_empty() {
+                    first_url = u.to_string();
+                }
+                last_url = u.to_string();
+                if routes.len() < 100 && seen_routes.insert(u.to_string()) {
+                    routes.push(u.to_string());
+                }
+            }
+        }
+
+        let mut missing_chunks = 0i64;
+        for mut idxs in per_tab_indexes.into_values() {
+            idxs.sort_unstable();
+            idxs.dedup();
+            if let Some(&max_i) = idxs.last() {
+                let expected = max_i + 1;
+                missing_chunks += (expected - idxs.len() as i64).max(0);
+            }
+        }
+
+        let existing_entry = hdr_obj
+            .get("entryUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let final_entry = if !existing_entry.is_empty() {
+            existing_entry
+        } else {
+            first_url
+        };
+        let final_exit = if !last_url.is_empty() {
+            last_url
+        } else {
+            final_entry.clone()
+        };
+
+        let sealed_reason = if chunk_count == 0 && mode == FinalizeMode::OrphanSweep {
+            "recording-lost"
+        } else {
+            mode.sealed_reason()
+        };
+
+        let existing_dur = hdr_obj
+            .get("durationMs")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .unwrap_or(0);
+        let duration_ms = existing_dur.max(max_end_offset_ms);
+        let new_version = Utc::now().timestamp_millis().max(1) as u64;
+
+        hdr_obj.insert("version".to_string(), json!(new_version));
+        hdr_obj.insert("isFinalized".to_string(), json!(true));
+        hdr_obj.insert("sealedReason".to_string(), json!(sealed_reason));
+        hdr_obj.insert("durationMs".to_string(), json!(duration_ms));
+        hdr_obj.insert("chunkCount".to_string(), json!(chunk_count));
+        hdr_obj.insert("maxChunkIndex".to_string(), json!(max_chunk_index));
+        hdr_obj.insert("missingChunkCount".to_string(), json!(missing_chunks));
+        hdr_obj.insert("eventCount".to_string(), json!(event_count));
+        hdr_obj.insert("payloadBytes".to_string(), json!(payload_bytes));
+        hdr_obj.insert("hasError".to_string(), json!(error_count > 0));
+        hdr_obj.insert("errorCount".to_string(), json!(error_count));
+        hdr_obj.insert("rageClickCount".to_string(), json!(rage_count));
+        hdr_obj.insert("deadClickCount".to_string(), json!(dead_count));
+        hdr_obj.insert("errorClickCount".to_string(), json!(err_click_count));
+        hdr_obj.insert("refreshRageCount".to_string(), json!(refresh_count));
+        hdr_obj.insert("clickCount".to_string(), json!(click_count));
+        hdr_obj.insert("customEventCount".to_string(), json!(custom_event_count));
+        hdr_obj.insert("customSignalCount".to_string(), json!(custom_sig_count));
+        hdr_obj.insert(
+            "customSignalFrustrationCount".to_string(),
+            json!(custom_frust_count),
+        );
+        hdr_obj.insert(
+            "customSignalNames".to_string(),
+            json!(custom_sig_names.into_iter().collect::<Vec<_>>()),
+        );
+        hdr_obj.insert("activeMs".to_string(), json!(active_ms));
+        hdr_obj.insert(
+            "firstErrorOffsetMs".to_string(),
+            json!(first_error_offset_ms.unwrap_or(0)),
+        );
+        hdr_obj.insert("entryUrl".to_string(), json!(final_entry));
+        hdr_obj.insert("exitUrl".to_string(), json!(final_exit));
+        hdr_obj.insert("pageCount".to_string(), json!(routes.len().max(1)));
+        hdr_obj.insert("routes".to_string(), json!(routes));
+        hdr_obj.insert(
+            "fullSnapshotChunkIndexes".to_string(),
+            json!(full_snap_indexes.into_iter().collect::<Vec<_>>()),
+        );
+        // Remove DEFAULT-materialized attributeKeys column if ClickHouse returned it,
+        // so JSONEachRow insert cleanly recomputes it or preserves mapKeys(attributes).
+        hdr_obj.remove("attributeKeys");
+
+        finalized_rows.push(hdr_val);
+    }
+
+    if !finalized_rows.is_empty() {
+        let mut buf = Vec::with_capacity(finalized_rows.len() * 512);
+        for row in &finalized_rows {
+            let line = serde_json::to_vec(row).map_err(failed)?;
+            buf.extend_from_slice(&line);
+            buf.push(b'\n');
+        }
+        ch.insert_json_each_row_bytes("RumSessionV1", &buf)
+            .await
+            .map_err(failed)?;
+    }
+
+    Ok(u64::try_from(finalized_rows.len()).unwrap_or(0))
 }
 
-/// Marks unmaterialized `RumSessionPin` rows as materialized.
+const CHUNK_COPY_COLS: &str = "projectId, sessionId, tabId, chunkIndex, version, \
+    rumApplicationId, primaryEntityId, primaryEntityType, sessionStartTime, \
+    chunkStartOffsetMs, chunkEndOffsetMs, chunkStartTime, chunkEndTime, \
+    eventCount, hasFullSnapshot, isFinal, isPinnedCopy, snapshotPartIndex, \
+    snapshotPartTotal, recorderKind, payloadEncoding, schemaVersion, payload, \
+    payloadBytes, errorCount, rageClickCount, deadClickCount, errorClickCount, \
+    refreshRageCount, routeCount, clickCount, customEventCount, customSignalCount, \
+    customSignalFrustrationCount, url, routes, customSignalNames, retentionDate, _id, createdAt";
+
+const SESSION_COPY_COLS: &str = "projectId, rumApplicationId, primaryEntityId, primaryEntityType, \
+    startTime, sessionId, version, isFinalized, sealedReason, endTime, clientReportedStartTime, \
+    durationMs, chunkCount, maxChunkIndex, missingChunkCount, eventCount, payloadBytes, \
+    viewportWidth, viewportHeight, clockSkewMs, firstErrorOffsetMs, activeMs, errorCount, \
+    rageClickCount, deadClickCount, errorClickCount, refreshRageCount, pageCount, clickCount, \
+    customEventCount, customSignalCount, customSignalFrustrationCount, hasError, triggerReason, \
+    samplePercentageAtCapture, entryUrl, exitUrl, routes, customSignalNames, browserName, \
+    browserVersion, osName, deviceType, maskingMode, consentState, recorderKind, recorderVersion, \
+    rrwebVersion, appVersion, countryCode, identifiedUserKey, identifiedUserLabel, \
+    identifiedUserTraits, visitorId, tags, traceIds, exceptionFingerprints, fidelityNotices, \
+    fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, isPinnedCopy, \
+    attributes, entityKeys, retentionDate, _id, createdAt";
+
+/// Copies chunks and header rows of unmaterialized `RumSessionPin` rows to far-future
+/// retention in ClickHouse (`INSERT INTO ... SELECT ...` with non-colliding aliases
+/// and `GLOBAL NOT IN`) BEFORE stamping `materializedAt = NOW()` in PostgreSQL (`#14441`).
 async fn materialize_pinned_sessions(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1677,29 +3131,193 @@ async fn materialize_pinned_sessions(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "RumSessionPin"
-           SET "materializedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RumSessionPin"
-               WHERE "deletedAt" IS NULL
-                 AND "materializedAt" IS NULL
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
+    let Some(ref ch) = deps.clickhouse else {
+        // Never stamp materializedAt without actually copying rows in ClickHouse.
+        return Ok(0);
+    };
+
+    type PendingPinRow = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
+    let pins: Vec<PendingPinRow> = sqlx::query_as(
+        r#"SELECT "_id", "projectId", "rumApplicationId", "sessionId", "expiresAt"
+           FROM "RumSessionPin"
+           WHERE "deletedAt" IS NULL
+             AND "materializedAt" IS NULL
+           ORDER BY "_id" ASC
+           LIMIT $1"#,
     )
-    .bind(now)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+
+    if pins.is_empty() {
+        return Ok(0);
+    }
+
+    let db = ch.database();
+    let now = Utc::now();
+    let mut materialized = 0u64;
+
+    #[derive(Debug, Deserialize)]
+    struct FinalizedCheck {
+        fin: u8,
+    }
+    #[derive(Debug, Deserialize)]
+    struct ChunkCnt {
+        cnt: u64,
+    }
+
+    for (pin_id, project_id, app_id, session_id, expires_at) in pins {
+        if deadline.has_passed() {
+            break;
+        }
+        // Skip & soft-delete pins whose expiry already passed.
+        if let Some(exp) = expires_at {
+            if exp <= now {
+                sqlx::query(
+                    r#"UPDATE "RumSessionPin" SET "deletedAt" = $2, "updatedAt" = $2 WHERE "_id" = $1"#,
+                )
+                .bind(pin_id)
+                .bind(now)
+                .execute(&deps.pool)
+                .await
+                .map_err(failed)?;
+                continue;
+            }
+        }
+
+        let pid_esc = escape_ch_lit(&project_id.to_string());
+        let aid_esc = escape_ch_lit(&app_id.to_string());
+        let sid_esc = escape_ch_lit(&session_id);
+
+        // Wait until the session is finalized before materializing its pinned copy.
+        let fin_rows = ch
+            .query_readonly_json_rows::<FinalizedCheck>(
+                &format!(
+                    "SELECT toUInt8(argMax(isFinalized, version)) AS fin \
+                     FROM {db}.RumSessionV1 \
+                     WHERE projectId = '{pid_esc}' \
+                       AND rumApplicationId = '{aid_esc}' \
+                       AND sessionId = '{sid_esc}' \
+                       AND retentionDate >= now()"
+                ),
+                15,
+            )
+            .await
+            .map_err(failed)?;
+        if fin_rows.first().map(|r| r.fin).unwrap_or(0) == 0 {
+            continue;
+        }
+
+        let chunk_cnt = ch
+            .query_readonly_json_rows::<ChunkCnt>(
+                &format!(
+                    "SELECT count() AS cnt FROM {db}.RumSessionChunkV1 \
+                     WHERE projectId = '{pid_esc}' \
+                       AND rumApplicationId = '{aid_esc}' \
+                       AND sessionId = '{sid_esc}' \
+                       AND retentionDate >= now()"
+                ),
+                15,
+            )
+            .await
+            .map_err(failed)?
+            .first()
+            .map(|r| r.cnt)
+            .unwrap_or(0);
+        if chunk_cnt == 0 {
+            continue;
+        }
+
+        let pinned_retention = expires_at
+            .unwrap_or_else(|| now + ChronoDuration::days(SESSION_REPLAY_PIN_FAR_FUTURE_DAYS))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let pinned_version = Utc::now().timestamp_millis().max(1) as u64;
+
+        // Copy chunks to far-future retention. Note non-colliding aliases
+        // (`pinnedVersion`, `pinnedRetentionDate`, `pinnedCopy`) so ClickHouse
+        // does not shadow physical columns in WHERE/ORDER BY.
+        let copy_chunks_sql = format!(
+            "INSERT INTO {db}.RumSessionChunkV1 ({CHUNK_COPY_COLS}) \
+             SELECT projectId, sessionId, tabId, chunkIndex, \
+                    toUInt64({pinned_version}) AS pinnedVersion, \
+                    rumApplicationId, primaryEntityId, primaryEntityType, sessionStartTime, \
+                    chunkStartOffsetMs, chunkEndOffsetMs, chunkStartTime, chunkEndTime, \
+                    eventCount, hasFullSnapshot, isFinal, true AS pinnedCopy, \
+                    snapshotPartIndex, snapshotPartTotal, recorderKind, payloadEncoding, \
+                    schemaVersion, payload, payloadBytes, errorCount, rageClickCount, \
+                    deadClickCount, errorClickCount, refreshRageCount, routeCount, clickCount, \
+                    customEventCount, customSignalCount, customSignalFrustrationCount, \
+                    url, routes, customSignalNames, \
+                    toDateTime('{pinned_retention}') AS pinnedRetentionDate, _id, createdAt \
+             FROM {db}.RumSessionChunkV1 \
+             WHERE projectId = '{pid_esc}' \
+               AND rumApplicationId = '{aid_esc}' \
+               AND sessionId = '{sid_esc}' \
+               AND retentionDate >= now() \
+               AND (tabId, chunkIndex) GLOBAL NOT IN ( \
+                 SELECT tabId, chunkIndex FROM {db}.RumSessionChunkV1 \
+                 WHERE projectId = '{pid_esc}' \
+                   AND rumApplicationId = '{aid_esc}' \
+                   AND sessionId = '{sid_esc}' \
+                   AND isPinnedCopy = true \
+                   AND retentionDate >= now() \
+               ) \
+             ORDER BY version DESC \
+             LIMIT 1 BY tabId, chunkIndex"
+        );
+        ch.execute(&copy_chunks_sql).await.map_err(failed)?;
+
+        // Copy header row to far-future retention with isPinnedCopy = true.
+        let copy_header_sql = format!(
+            "INSERT INTO {db}.RumSessionV1 ({SESSION_COPY_COLS}) \
+             SELECT projectId, rumApplicationId, primaryEntityId, primaryEntityType, \
+                    startTime, sessionId, toUInt64({pinned_version}) AS pinnedVersion, \
+                    isFinalized, sealedReason, endTime, clientReportedStartTime, \
+                    durationMs, chunkCount, maxChunkIndex, missingChunkCount, eventCount, \
+                    payloadBytes, viewportWidth, viewportHeight, clockSkewMs, firstErrorOffsetMs, \
+                    activeMs, errorCount, rageClickCount, deadClickCount, errorClickCount, \
+                    refreshRageCount, pageCount, clickCount, customEventCount, customSignalCount, \
+                    customSignalFrustrationCount, hasError, triggerReason, \
+                    samplePercentageAtCapture, entryUrl, exitUrl, routes, customSignalNames, \
+                    browserName, browserVersion, osName, deviceType, maskingMode, consentState, \
+                    recorderKind, recorderVersion, rrwebVersion, appVersion, countryCode, \
+                    identifiedUserKey, identifiedUserLabel, identifiedUserTraits, visitorId, \
+                    tags, traceIds, exceptionFingerprints, fidelityNotices, \
+                    fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, \
+                    true AS pinnedCopy, attributes, entityKeys, \
+                    toDateTime('{pinned_retention}') AS pinnedRetentionDate, _id, createdAt \
+             FROM {db}.RumSessionV1 \
+             WHERE projectId = '{pid_esc}' \
+               AND rumApplicationId = '{aid_esc}' \
+               AND sessionId = '{sid_esc}' \
+               AND retentionDate >= now() \
+             ORDER BY version DESC \
+             LIMIT 1"
+        );
+        ch.execute(&copy_header_sql).await.map_err(failed)?;
+
+        // Only after BOTH ClickHouse copies succeed, stamp materializedAt in Postgres.
+        sqlx::query(
+            r#"UPDATE "RumSessionPin"
+               SET "materializedAt" = $2, "updatedAt" = $2
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pin_id)
+        .bind(now)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        materialized = materialized.saturating_add(1);
+    }
+
+    Ok(materialized)
 }
 
-/// Expires pinned RUM session copies whose `expiresAt` elapsed.
+/// Reconciles pinned session copies in ClickHouse: soft-deletes expired `RumSessionPin`
+/// rows, tops up live pins with any late-arriving chunks, and reverts/deletes pinned
+/// copies on `*Local ON CLUSTER` tables when no active pin remains (`#14441`).
 async fn reconcile_pinned_copies(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1708,7 +3326,9 @@ async fn reconcile_pinned_copies(
         return Ok(0);
     }
     let now = Utc::now();
-    let res = sqlx::query(
+
+    // 1. Soft-delete expired pins in Postgres.
+    let expired_res = sqlx::query(
         r#"UPDATE "RumSessionPin"
            SET "deletedAt" = $1,
                "updatedAt" = $1
@@ -1727,7 +3347,178 @@ async fn reconcile_pinned_copies(
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+    let mut reconciled = expired_res.rows_affected();
+
+    let Some(ref ch) = deps.clickhouse else {
+        return Ok(reconciled);
+    };
+    let db = ch.database();
+    let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
+
+    #[derive(Debug, Deserialize)]
+    struct PinnedSessionKey {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        #[serde(rename = "rumApplicationId")]
+        rum_application_id: String,
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    }
+
+    let pinned_sessions = ch
+        .query_readonly_json_rows::<PinnedSessionKey>(
+            &format!(
+                "SELECT DISTINCT projectId, rumApplicationId, sessionId \
+                 FROM {db}.RumSessionV1 \
+                 WHERE isPinnedCopy = true AND retentionDate >= now() \
+                 LIMIT 200"
+            ),
+            30,
+        )
+        .await
+        .map_err(failed)?;
+
+    for item in pinned_sessions {
+        if deadline.has_passed() {
+            break;
+        }
+        let Ok(pid) = Uuid::parse_str(item.project_id.trim()) else {
+            continue;
+        };
+        let Ok(aid) = Uuid::parse_str(item.rum_application_id.trim()) else {
+            continue;
+        };
+        let pid_esc = escape_ch_lit(&item.project_id);
+        let aid_esc = escape_ch_lit(&item.rum_application_id);
+        let sid_esc = escape_ch_lit(&item.session_id);
+
+        let active_pin: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+            r#"SELECT "expiresAt"
+               FROM "RumSessionPin"
+               WHERE "projectId" = $1
+                 AND "rumApplicationId" = $2
+                 AND "sessionId" = $3
+                 AND "deletedAt" IS NULL
+                 AND ("expiresAt" IS NULL OR "expiresAt" > $4)
+               LIMIT 1"#,
+        )
+        .bind(pid)
+        .bind(aid)
+        .bind(&item.session_id)
+        .bind(now)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        let version_ms = Utc::now().timestamp_millis().max(1) as u64;
+
+        if let Some(pin_expires) = active_pin {
+            // Top up any late-arriving non-pinned chunks into the pinned retention tier.
+            let pinned_retention = pin_expires
+                .unwrap_or_else(|| now + ChronoDuration::days(SESSION_REPLAY_PIN_FAR_FUTURE_DAYS))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            let topup_sql = format!(
+                "INSERT INTO {db}.RumSessionChunkV1 ({CHUNK_COPY_COLS}) \
+                 SELECT projectId, sessionId, tabId, chunkIndex, \
+                        toUInt64({version_ms}) AS pinnedVersion, \
+                        rumApplicationId, primaryEntityId, primaryEntityType, sessionStartTime, \
+                        chunkStartOffsetMs, chunkEndOffsetMs, chunkStartTime, chunkEndTime, \
+                        eventCount, hasFullSnapshot, isFinal, true AS pinnedCopy, \
+                        snapshotPartIndex, snapshotPartTotal, recorderKind, payloadEncoding, \
+                        schemaVersion, payload, payloadBytes, errorCount, rageClickCount, \
+                        deadClickCount, errorClickCount, refreshRageCount, routeCount, clickCount, \
+                        customEventCount, customSignalCount, customSignalFrustrationCount, \
+                        url, routes, customSignalNames, \
+                        toDateTime('{pinned_retention}') AS pinnedRetentionDate, _id, createdAt \
+                 FROM {db}.RumSessionChunkV1 \
+                 WHERE projectId = '{pid_esc}' \
+                   AND rumApplicationId = '{aid_esc}' \
+                   AND sessionId = '{sid_esc}' \
+                   AND isPinnedCopy = false \
+                   AND retentionDate >= now() \
+                   AND (tabId, chunkIndex) GLOBAL NOT IN ( \
+                     SELECT tabId, chunkIndex FROM {db}.RumSessionChunkV1 \
+                     WHERE projectId = '{pid_esc}' \
+                       AND rumApplicationId = '{aid_esc}' \
+                       AND sessionId = '{sid_esc}' \
+                       AND isPinnedCopy = true \
+                       AND retentionDate >= now() \
+                   ) \
+                 ORDER BY version DESC \
+                 LIMIT 1 BY tabId, chunkIndex"
+            );
+            ch.execute(&topup_sql).await.map_err(failed)?;
+        } else {
+            // No active pin remains: revert header to ordinary retention and delete pinned copies on *Local tables.
+            let ret_days: i64 = sqlx::query_scalar::<_, Option<i32>>(
+                r#"SELECT "sessionReplayRetentionInDays"
+                   FROM "RumApplication"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(aid)
+            .bind(pid)
+            .fetch_optional(&deps.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .map(i64::from)
+            .filter(|&d| d > 0)
+            .unwrap_or(SESSION_REPLAY_DEFAULT_RETENTION_DAYS);
+
+            let revert_sql = format!(
+                "INSERT INTO {db}.RumSessionV1 ({SESSION_COPY_COLS}) \
+                 SELECT projectId, rumApplicationId, primaryEntityId, primaryEntityType, \
+                        startTime, sessionId, toUInt64({version_ms}) AS revertVersion, \
+                        isFinalized, sealedReason, endTime, clientReportedStartTime, \
+                        durationMs, chunkCount, maxChunkIndex, missingChunkCount, eventCount, \
+                        payloadBytes, viewportWidth, viewportHeight, clockSkewMs, firstErrorOffsetMs, \
+                        activeMs, errorCount, rageClickCount, deadClickCount, errorClickCount, \
+                        refreshRageCount, pageCount, clickCount, customEventCount, customSignalCount, \
+                        customSignalFrustrationCount, hasError, triggerReason, \
+                        samplePercentageAtCapture, entryUrl, exitUrl, routes, customSignalNames, \
+                        browserName, browserVersion, osName, deviceType, maskingMode, consentState, \
+                        recorderKind, recorderVersion, rrwebVersion, appVersion, countryCode, \
+                        identifiedUserKey, identifiedUserLabel, identifiedUserTraits, visitorId, \
+                        tags, traceIds, exceptionFingerprints, fidelityNotices, \
+                        fullSnapshotChunkIndexes, schemaVersion, wireVersion, isLegalHold, \
+                        false AS revertPinnedCopy, attributes, entityKeys, \
+                        toDateTime(startTime) + toIntervalDay({ret_days}) AS ordinaryRetentionDate, \
+                        _id, createdAt \
+                 FROM {db}.RumSessionV1 \
+                 WHERE projectId = '{pid_esc}' \
+                   AND rumApplicationId = '{aid_esc}' \
+                   AND sessionId = '{sid_esc}' \
+                   AND retentionDate >= now() \
+                 ORDER BY version DESC \
+                 LIMIT 1"
+            );
+            ch.execute(&revert_sql).await.map_err(failed)?;
+
+            let del_chunks_sql = format!(
+                "ALTER TABLE {db}.RumSessionChunkV1Local{cluster_clause} DELETE \
+                 WHERE projectId = '{pid_esc}' \
+                   AND rumApplicationId = '{aid_esc}' \
+                   AND sessionId = '{sid_esc}' \
+                   AND isPinnedCopy = true"
+            );
+            ch.execute(&del_chunks_sql).await.map_err(failed)?;
+
+            let del_hdr_sql = format!(
+                "ALTER TABLE {db}.RumSessionV1Local{cluster_clause} DELETE \
+                 WHERE projectId = '{pid_esc}' \
+                   AND rumApplicationId = '{aid_esc}' \
+                   AND sessionId = '{sid_esc}' \
+                   AND isPinnedCopy = true"
+            );
+            ch.execute(&del_hdr_sql).await.map_err(failed)?;
+            reconciled = reconciled.saturating_add(1);
+        }
+    }
+
+    Ok(reconciled)
 }
 
 /// Processes pending `RumSessionErasureRequest` rows.
@@ -1828,23 +3619,50 @@ async fn publish_session_replay_budget_metrics(
         let used_gb = used_bytes / (1024.0 * 1024.0 * 1024.0);
         let mut attrs = Map::new();
         attrs.insert("rumApplicationId".to_string(), json!(app_id.to_string()));
-        metric_rows.push(build_gauge_metric_row(
+        metric_rows.push(build_gauge_metric_row_full(
             *project_id,
             "oneuptime.rum.session.replay.budget.used_gb",
             used_gb,
             now,
             attrs.clone(),
+            Some("GiBy"),
+            DEFAULT_METRIC_RETENTION_DAYS,
+            *app_id,
+            "RealUserMonitor",
         ));
-        metric_rows.push(build_gauge_metric_row(
+        metric_rows.push(build_gauge_metric_row_full(
             *project_id,
             "oneuptime.rum.session.replay.budget.limit_gb",
             *budget_gb,
             now,
             attrs,
+            Some("GiBy"),
+            DEFAULT_METRIC_RETENTION_DAYS,
+            *app_id,
+            "RealUserMonitor",
         ));
+        ensure_metric_type_catalog_entries(
+            &deps.pool,
+            *project_id,
+            &[
+                (
+                    "oneuptime.rum.session.replay.budget.used_gb",
+                    Some("Monthly session replay budget used in GB"),
+                    Some("GiBy"),
+                ),
+                (
+                    "oneuptime.rum.session.replay.budget.limit_gb",
+                    Some("Monthly session replay budget limit in GB"),
+                    Some("GiBy"),
+                ),
+            ],
+        )
+        .await;
     }
 
-    let _ = insert_derived_metric_rows(ch, &metric_rows).await;
+    insert_derived_metric_rows(ch, &metric_rows)
+        .await
+        .map_err(HandlerError::Failed)?;
     Ok(u64::try_from(apps.len()).unwrap_or(0))
 }
 
@@ -1968,4 +3786,138 @@ async fn pull_single_llm_connection(
     .await
     .map_err(failed)?;
     Ok(res.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn recording_rule_expression_evaluates_precedence_parens_unary_and_guards() {
+        let vars = HashMap::from([
+            ("A".to_string(), 10.0),
+            ("B".to_string(), 4.0),
+            ("C".to_string(), 0.0),
+        ]);
+        assert_eq!(
+            parse_and_eval_recording_expression("A + B * 2", &vars),
+            Some(18.0)
+        );
+        assert_eq!(
+            parse_and_eval_recording_expression("(A + B) * 2", &vars),
+            Some(28.0)
+        );
+        assert_eq!(
+            parse_and_eval_recording_expression("100 * (A - B) / A", &vars),
+            Some(60.0)
+        );
+        assert_eq!(
+            parse_and_eval_recording_expression("-B + A", &vars),
+            Some(6.0)
+        );
+        assert_eq!(parse_and_eval_recording_expression("A / C", &vars), None);
+        assert_eq!(parse_and_eval_recording_expression("A + Z", &vars), None);
+        assert_eq!(parse_and_eval_recording_expression("A +", &vars), None);
+        let deep = format!("{}A{}", "(".repeat(40), ")".repeat(40));
+        assert_eq!(parse_and_eval_recording_expression(&deep, &vars), None);
+    }
+
+    #[test]
+    fn build_gauge_metric_row_full_sets_valid_retention_entity_and_string_attributes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::nil();
+        let entity_id = Uuid::parse_str("11111111-1111-1111-1111-111111111111")?;
+        let ts = Utc
+            .with_ymd_and_hms(2026, 5, 1, 12, 0, 0)
+            .single()
+            .ok_or("ts")?;
+        let mut attrs = Map::new();
+        attrs.insert("env".into(), Value::String("prod".into()));
+        attrs.insert("status".into(), Value::Number(200.into()));
+
+        let row = build_gauge_metric_row_full(
+            project_id,
+            "recorded.error_rate",
+            0.05,
+            ts,
+            attrs,
+            Some("%"),
+            30,
+            entity_id,
+            "OpenTelemetry",
+        );
+
+        assert_eq!(row["name"], "recorded.error_rate");
+        assert_eq!(row["unit"], "%");
+        assert_eq!(row["primaryEntityId"], entity_id.to_string());
+        assert_eq!(row["primaryEntityType"], "OpenTelemetry");
+        assert_eq!(row["retentionDate"], "2026-05-31 12:00:00");
+        assert_eq!(row["attributes"]["status"], "200");
+        assert_eq!(row["attributes"]["env"], "prod");
+        Ok(())
+    }
+
+    #[test]
+    fn product_analytics_retention_calendar_months_tiers_and_buckets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(normalize_pa_retention_months(None), 13);
+        assert_eq!(normalize_pa_retention_months(Some(99)), 13);
+        assert_eq!(normalize_pa_retention_months(Some(3)), 3);
+        assert_eq!(normalize_pa_retention_months(Some(6)), 6);
+        assert_eq!(normalize_pa_retention_months(Some(13)), 13);
+        assert_eq!(normalize_pa_retention_months(Some(25)), 25);
+
+        let mar31_2026 = Utc
+            .with_ymd_and_hms(2026, 3, 31, 15, 30, 0)
+            .single()
+            .ok_or("mar31")?;
+        let feb28_2026 = subtract_calendar_months(mar31_2026, 1);
+        assert_eq!(
+            feb28_2026.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-02-28 15:30:00"
+        );
+
+        let mar31_2024 = Utc
+            .with_ymd_and_hms(2024, 3, 31, 0, 0, 0)
+            .single()
+            .ok_or("mar31_2024")?;
+        let feb29_2024 = subtract_calendar_months(mar31_2024, 1);
+        assert_eq!(feb29_2024.format("%Y-%m-%d").to_string(), "2024-02-29");
+
+        let may15 = Utc
+            .with_ymd_and_hms(2026, 5, 15, 8, 0, 0)
+            .single()
+            .ok_or("may15")?;
+        assert_eq!(
+            subtract_calendar_months(may15, 13)
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2025-04-15"
+        );
+
+        let app_a = Uuid::parse_str("11111111-1111-1111-1111-111111111111")?;
+        let app_b = Uuid::parse_str("22222222-2222-2222-2222-222222222222")?;
+        let app_c = Uuid::parse_str("33333333-3333-3333-3333-333333333333")?;
+        let buckets =
+            build_pa_retention_buckets(&[(app_a, Some(3)), (app_b, Some(13)), (app_c, Some(25))]);
+        let app_a_s = app_a.to_string();
+        let app_b_s = app_b.to_string();
+        let app_c_s = app_c.to_string();
+        assert!(buckets.iter().any(|b| matches!(
+            b,
+            PaRetentionBucket::Only { months: 3, app_ids } if app_ids == &vec![app_a_s.clone()]
+        )));
+        assert!(buckets.iter().any(|b| matches!(
+            b,
+            PaRetentionBucket::AllBut { months: 13, excluded_app_ids }
+                if excluded_app_ids.contains(&app_a_s) && excluded_app_ids.contains(&app_c_s) && !excluded_app_ids.contains(&app_b_s)
+        )));
+        assert!(!buckets.iter().any(|b| matches!(
+            b,
+            PaRetentionBucket::Only { months: 25, .. }
+                | PaRetentionBucket::AllBut { months: 25, .. }
+        )));
+        Ok(())
+    }
 }

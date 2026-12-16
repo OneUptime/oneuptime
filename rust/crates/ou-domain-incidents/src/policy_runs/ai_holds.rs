@@ -996,6 +996,52 @@ fn pg_failed(err: sqlx::Error) -> DomainError {
     DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
 }
 
+/// Releases any active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
+/// on `record_id` immediately so responders are paged right away (called by "Page now" flows,
+/// `#14416` Finding 3). Returns the number of held runs released.
+pub async fn release_ai_holds_now(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: AiHeldRecordKind,
+    record_id: Uuid,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<u64, DomainError> {
+    let record_col = match kind {
+        AiHeldRecordKind::Incident => "triggeredByIncidentId",
+        AiHeldRecordKind::Alert => "triggeredByAlertId",
+    };
+    let clipped: String = reason.chars().take(MAX_EARLY_REASON_LEN).collect();
+    let res = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Scheduled',
+               "pagingStartsAt" = $3,
+               "aiHoldOutcome" = $4,
+               "pagingStartedEarlyReason" = $5,
+               "statusMessage" = 'Paged now by responder; releasing AI first-responder hold.',
+               "version" = "version" + 1,
+               "updatedAt" = NOW()
+           WHERE "projectId" = $1
+             AND "{record_col}" = $2
+             AND "status" = 'Waiting'
+             AND "aiHoldOutcome" = $6
+             AND "deletedAt" IS NULL"#
+    )))
+    .bind(project_id)
+    .bind(record_id)
+    .bind(now)
+    .bind(AI_HOLD_HANDED_OFF)
+    .bind(&clipped)
+    .bind(AI_HOLD_HOLDING)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "release_ai_holds_now database error");
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    Ok(res.rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

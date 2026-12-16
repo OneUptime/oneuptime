@@ -25,10 +25,10 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use ou_db_ch::{
-    escape_ilike_pattern, format_clickhouse_datetime, format_clickhouse_datetime64,
-    parse_datetime_str, ChParamType, ClickHouseError, ParamOptions, QuerySettings, Statement,
+    format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_str, ChParamType,
+    ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,7 +136,15 @@ pub struct VectorSelector {
     pub offset_ms: i64,
 }
 
-/// PromQL aggregation operator (`sum`, `avg`, `min`, `max`, `count`).
+/// Maximum query_range resolution points per timeseries (Prometheus standard cap).
+pub const PROMQL_MAX_RANGE_STEPS: usize = 11_000;
+/// Maximum raw ClickHouse rows fetched per selector before refusing with an error.
+pub const PROMQL_MAX_FETCH_ROWS: usize = 1_000_000;
+/// Default metadata lookback window (1 hour) for `/labels` and `/label/{name}/values`.
+const DEFAULT_METADATA_LOOKBACK_MS: i64 = 3_600_000;
+
+/// PromQL aggregation operator (`sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`,
+/// `group`, `topk`, `bottomk`, `quantile`, `count_values`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromAggOp {
     /// `sum`
@@ -149,6 +157,20 @@ pub enum PromAggOp {
     Max,
     /// `count`
     Count,
+    /// `stddev`
+    Stddev,
+    /// `stdvar`
+    Stdvar,
+    /// `group`
+    Group,
+    /// `topk`
+    Topk,
+    /// `bottomk`
+    Bottomk,
+    /// `quantile`
+    Quantile,
+    /// `count_values`
+    CountValues,
 }
 
 /// Grouping modifier (`by (l1, ...)` or `without (l1, ...)`).
@@ -160,7 +182,29 @@ pub enum Grouping {
     Without(Vec<String>),
 }
 
-/// Binary arithmetic/comparison operator.
+/// Vector matching cardinality modifier (`group_left` / `group_right`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MatchCardinality {
+    /// Default 1:1 matching.
+    OneToOne,
+    /// Many-to-one (`group_left(include_labels...)`).
+    ManyToOne(Vec<String>),
+    /// One-to-many (`group_right(include_labels...)`).
+    OneToMany(Vec<String>),
+}
+
+/// Vector matching modifier on binary operations (`on(...)` / `ignoring(...)` + `group_left`/`group_right`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VectorMatching {
+    /// `true` for `on(...)`, `false` for `ignoring(...)`.
+    pub on: bool,
+    /// Label list for `on` or `ignoring`.
+    pub labels: Vec<String>,
+    /// Cardinality (`OneToOne`, `ManyToOne`, `OneToMany`).
+    pub cardinality: MatchCardinality,
+}
+
+/// Binary arithmetic, comparison, and set operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
     /// `+`
@@ -173,6 +217,8 @@ pub enum BinaryOp {
     Div,
     /// `%`
     Mod,
+    /// `^`
+    Pow,
     /// `==`
     Eq,
     /// `!=`
@@ -185,6 +231,22 @@ pub enum BinaryOp {
     Lt,
     /// `<=`
     Lte,
+    /// `and`
+    And,
+    /// `or`
+    Or,
+    /// `unless`
+    Unless,
+}
+
+impl BinaryOp {
+    /// Whether this operator is a comparison that accepts the `bool` modifier.
+    pub const fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Neq | Self::Gt | Self::Gte | Self::Lt | Self::Lte
+        )
+    }
 }
 
 /// Parsed PromQL AST expression.
@@ -210,21 +272,27 @@ pub enum PromExpr {
         /// Argument expressions.
         args: Vec<PromExpr>,
     },
-    /// Aggregation (`sum by (service) (rate(x[5m]))`).
+    /// Aggregation (`sum by (service) (rate(x[5m]))`, `topk(5, x)`).
     Aggregation {
         /// Aggregation operator.
         op: PromAggOp,
         /// Optional `by (...)` or `without (...)`.
         grouping: Option<Grouping>,
+        /// Optional leading parameter for `topk`, `bottomk`, `quantile`, `count_values`.
+        param: Option<Box<PromExpr>>,
         /// Inner expression.
         expr: Box<PromExpr>,
     },
     /// Unary negation (`-expr`).
     UnaryNeg(Box<PromExpr>),
-    /// Binary expression (`lhs <op> rhs`).
+    /// Binary expression (`lhs <op> [bool] [on/ignoring(...)] [group_left/right(...)] rhs`).
     Binary {
         /// Operator.
         op: BinaryOp,
+        /// Whether `bool` modifier was supplied on a comparison operator.
+        return_bool: bool,
+        /// Optional vector matching modifier (`on`/`ignoring`/`group_left`/`group_right`).
+        matching: Option<Box<VectorMatching>>,
         /// Left-hand side.
         lhs: Box<PromExpr>,
         /// Right-hand side.
@@ -284,7 +352,7 @@ pub fn parse_duration_ms(raw: &str) -> Result<i64, String> {
 /// Parses a PromQL expression string into a `PromExpr` AST.
 pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
     let mut parser = PromParser::new(input);
-    let expr = parser.parse_comparison()?;
+    let expr = parser.parse_expr()?;
     parser.skip_ws();
     if !parser.is_eof() {
         return Err(format!(
@@ -376,80 +444,173 @@ impl<'a> PromParser<'a> {
         }
     }
 
-    fn parse_comparison(&mut self) -> Result<PromExpr, String> {
+    fn consume_keyword(&mut self, kw: &str) -> bool {
+        self.skip_ws();
+        let rest = self.rest();
+        if rest.len() < kw.len() {
+            return false;
+        }
+        if !rest[..kw.len()].eq_ignore_ascii_case(kw) {
+            return false;
+        }
+        if let Some(next_ch) = rest[kw.len()..].chars().next() {
+            if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
+                return false;
+            }
+        }
+        self.pos += kw.len();
+        true
+    }
+
+    fn try_parse_vector_matching(&mut self) -> Result<Option<VectorMatching>, String> {
+        let on = if self.consume_keyword("on") {
+            true
+        } else if self.consume_keyword("ignoring") {
+            false
+        } else {
+            return Ok(None);
+        };
+        let labels = self.parse_label_list()?;
+        let cardinality = if self.consume_keyword("group_left") {
+            let extra = if self.peek_char() == Some('(') {
+                self.parse_label_list()?
+            } else {
+                Vec::new()
+            };
+            MatchCardinality::ManyToOne(extra)
+        } else if self.consume_keyword("group_right") {
+            let extra = if self.peek_char() == Some('(') {
+                self.parse_label_list()?
+            } else {
+                Vec::new()
+            };
+            MatchCardinality::OneToMany(extra)
+        } else {
+            MatchCardinality::OneToOne
+        };
+        Ok(Some(VectorMatching {
+            on,
+            labels,
+            cardinality,
+        }))
+    }
+
+    fn parse_label_list(&mut self) -> Result<Vec<String>, String> {
+        if !self.consume_str("(") {
+            return Err("expected '(' before label list".to_string());
+        }
+        let mut labels = Vec::new();
+        if !self.consume_str(")") {
+            loop {
+                labels.push(self.parse_ident()?);
+                if self.consume_str(",") {
+                    if self.consume_str(")") {
+                        break;
+                    }
+                    continue;
+                }
+                if self.consume_str(")") {
+                    break;
+                }
+                return Err("expected ',' or ')' in label list".to_string());
+            }
+        }
+        Ok(labels)
+    }
+
+    fn peek_binary_op(&mut self) -> Option<(BinaryOp, u8, bool, usize)> {
+        self.skip_ws();
+        let rest = self.rest();
+        if rest.starts_with("==") {
+            return Some((BinaryOp::Eq, 3, false, 2));
+        }
+        if rest.starts_with("!=") {
+            return Some((BinaryOp::Neq, 3, false, 2));
+        }
+        if rest.starts_with(">=") {
+            return Some((BinaryOp::Gte, 3, false, 2));
+        }
+        if rest.starts_with("<=") {
+            return Some((BinaryOp::Lte, 3, false, 2));
+        }
+        if rest.starts_with('>') {
+            return Some((BinaryOp::Gt, 3, false, 1));
+        }
+        if rest.starts_with('<') {
+            return Some((BinaryOp::Lt, 3, false, 1));
+        }
+        if rest.starts_with('+') {
+            return Some((BinaryOp::Add, 4, false, 1));
+        }
+        if rest.starts_with('-') {
+            return Some((BinaryOp::Sub, 4, false, 1));
+        }
+        if rest.starts_with('*') {
+            return Some((BinaryOp::Mul, 5, false, 1));
+        }
+        if rest.starts_with('/') {
+            return Some((BinaryOp::Div, 5, false, 1));
+        }
+        if rest.starts_with('%') {
+            return Some((BinaryOp::Mod, 5, false, 1));
+        }
+        if rest.starts_with('^') {
+            return Some((BinaryOp::Pow, 6, true, 1));
+        }
+        let is_kw = |kw: &str| {
+            rest.len() >= kw.len()
+                && rest[..kw.len()].eq_ignore_ascii_case(kw)
+                && !rest[kw.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        if is_kw("or") {
+            return Some((BinaryOp::Or, 1, false, 2));
+        }
+        if is_kw("and") {
+            return Some((BinaryOp::And, 2, false, 3));
+        }
+        if is_kw("unless") {
+            return Some((BinaryOp::Unless, 2, false, 6));
+        }
+        None
+    }
+
+    fn parse_expr(&mut self) -> Result<PromExpr, String> {
         self.descend()?;
-        let mut lhs = self.parse_additive()?;
-        let mut height = self.height;
-        loop {
-            self.skip_ws();
-            let op = if self.consume_str("==") {
-                BinaryOp::Eq
-            } else if self.consume_str("!=") {
-                BinaryOp::Neq
-            } else if self.consume_str(">=") {
-                BinaryOp::Gte
-            } else if self.consume_str("<=") {
-                BinaryOp::Lte
-            } else if self.consume_str(">") {
-                BinaryOp::Gt
-            } else if self.consume_str("<") {
-                BinaryOp::Lt
-            } else {
-                break;
-            };
-            let rhs = self.parse_additive()?;
-            height = self.over(height)?;
-            lhs = PromExpr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            };
-        }
-        self.height = height;
+        let res = self.parse_expr_prec(1);
         self.depth -= 1;
-        Ok(lhs)
+        res
     }
 
-    fn parse_additive(&mut self) -> Result<PromExpr, String> {
-        let mut lhs = self.parse_multiplicative()?;
-        let mut height = self.height;
-        loop {
-            let op = if self.consume_str("+") {
-                BinaryOp::Add
-            } else if self.consume_str("-") {
-                BinaryOp::Sub
-            } else {
-                break;
-            };
-            let rhs = self.parse_multiplicative()?;
-            height = self.over(height)?;
-            lhs = PromExpr::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            };
-        }
-        self.height = height;
-        Ok(lhs)
-    }
-
-    fn parse_multiplicative(&mut self) -> Result<PromExpr, String> {
+    fn parse_expr_prec(&mut self, min_prec: u8) -> Result<PromExpr, String> {
         let mut lhs = self.parse_unary()?;
         let mut height = self.height;
-        loop {
-            let op = if self.consume_str("*") {
-                BinaryOp::Mul
-            } else if self.consume_str("/") {
-                BinaryOp::Div
-            } else if self.consume_str("%") {
-                BinaryOp::Mod
-            } else {
+        while let Some((op, prec, right_assoc, op_len)) = self.peek_binary_op() {
+            if prec < min_prec {
                 break;
+            }
+            self.pos += op_len;
+            let return_bool = if op.is_comparison() {
+                self.consume_keyword("bool")
+            } else {
+                false
             };
-            let rhs = self.parse_unary()?;
+            let matching = self.try_parse_vector_matching()?.map(Box::new);
+            let rhs = if right_assoc {
+                self.descend()?;
+                let r = self.parse_expr_prec(prec);
+                self.depth -= 1;
+                r?
+            } else {
+                self.parse_expr_prec(prec + 1)?
+            };
             height = self.over(height)?;
             lhs = PromExpr::Binary {
                 op,
+                return_bool,
+                matching,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
@@ -459,15 +620,30 @@ impl<'a> PromParser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<PromExpr, String> {
-        if self.consume_str("-") {
-            self.descend()?;
-            let inner = self.parse_unary()?;
-            self.height = self.over(0)?;
-            self.depth -= 1;
-            return Ok(PromExpr::UnaryNeg(Box::new(inner)));
+        let mut negs = 0usize;
+        loop {
+            if self.consume_str("-") {
+                negs += 1;
+                if self.depth + negs > MAX_PROMQL_DEPTH {
+                    return Err(PROMQL_TOO_DEEP.to_string());
+                }
+            } else if self.consume_str("+") {
+                continue;
+            } else {
+                break;
+            }
         }
-        let _ = self.consume_str("+");
-        self.parse_primary()
+        let mut expr = self.parse_primary()?;
+        let mut height = self.height;
+        for _ in 0..negs {
+            height += 1;
+            if height > MAX_PROMQL_DEPTH {
+                return Err(PROMQL_TOO_DEEP.to_string());
+            }
+            expr = PromExpr::UnaryNeg(Box::new(expr));
+        }
+        self.height = height;
+        Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<PromExpr, String> {
@@ -478,7 +654,7 @@ impl<'a> PromParser<'a> {
         };
         if ch == '(' {
             self.pos += 1;
-            let inner = self.parse_comparison()?;
+            let inner = self.parse_expr()?;
             if !self.consume_str(")") {
                 return Err("expected ')' in PromQL expression".to_string());
             }
@@ -497,7 +673,15 @@ impl<'a> PromParser<'a> {
 
         let ident = self.parse_ident()?;
         if let Some(agg_op) = parse_agg_op(&ident) {
-            return self.parse_aggregation(agg_op);
+            // Only treat as aggregation when followed by `(` or `by`/`without`.
+            let saved = self.pos;
+            let is_agg = self.peek_char() == Some('(')
+                || self.consume_keyword("by")
+                || self.consume_keyword("without");
+            self.pos = saved;
+            if is_agg {
+                return self.parse_aggregation(agg_op);
+            }
         }
 
         self.skip_ws();
@@ -506,7 +690,7 @@ impl<'a> PromParser<'a> {
             let mut height = 0;
             if !self.consume_str(")") {
                 loop {
-                    args.push(self.parse_comparison()?);
+                    args.push(self.parse_expr()?);
                     height = height.max(self.height);
                     if self.consume_str(",") {
                         continue;
@@ -589,7 +773,22 @@ impl<'a> PromParser<'a> {
         if !self.consume_str("(") {
             return Err("expected '(' after aggregation operator".to_string());
         }
-        let expr = self.parse_comparison()?;
+        let needs_param = matches!(
+            op,
+            PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::Quantile | PromAggOp::CountValues
+        );
+        let (param, expr) = if needs_param {
+            let p = self.parse_expr()?;
+            if !self.consume_str(",") {
+                return Err(format!(
+                    "expected ',' after parameter in {op:?} aggregation"
+                ));
+            }
+            let e = self.parse_expr()?;
+            (Some(Box::new(p)), e)
+        } else {
+            (None, self.parse_expr()?)
+        };
         if !self.consume_str(")") {
             return Err("expected ')' closing aggregation expression".to_string());
         }
@@ -601,6 +800,7 @@ impl<'a> PromParser<'a> {
         Ok(PromExpr::Aggregation {
             op,
             grouping,
+            param,
             expr: Box::new(expr),
         })
     }
@@ -652,21 +852,31 @@ impl<'a> PromParser<'a> {
             return Ok(matchers);
         }
         loop {
-            let name = self.parse_ident()?;
-            self.skip_ws();
-            let op = if self.consume_str("=~") {
-                MatchOp::RegexEq
-            } else if self.consume_str("!~") {
-                MatchOp::RegexNeq
-            } else if self.consume_str("!=") {
-                MatchOp::Neq
-            } else if self.consume_str("=") {
-                MatchOp::Eq
+            // Prometheus 3 quoted UTF-8 metric name inside `{...}`: `{"http.server.request.duration", code="200"}`
+            if matches!(self.peek_char(), Some('"' | '\'')) {
+                let quoted_metric = self.parse_quoted_string()?;
+                matchers.push(LabelMatcher {
+                    name: "__name__".to_string(),
+                    op: MatchOp::Eq,
+                    value: quoted_metric,
+                });
             } else {
-                return Err(format!("expected label match operator after {name:?}"));
-            };
-            let value = self.parse_quoted_string()?;
-            matchers.push(LabelMatcher { name, op, value });
+                let name = self.parse_ident()?;
+                self.skip_ws();
+                let op = if self.consume_str("=~") {
+                    MatchOp::RegexEq
+                } else if self.consume_str("!~") {
+                    MatchOp::RegexNeq
+                } else if self.consume_str("!=") {
+                    MatchOp::Neq
+                } else if self.consume_str("=") {
+                    MatchOp::Eq
+                } else {
+                    return Err(format!("expected label match operator after {name:?}"));
+                };
+                let value = self.parse_quoted_string()?;
+                matchers.push(LabelMatcher { name, op, value });
+            }
             if self.consume_str(",") {
                 if self.consume_str("}") {
                     break;
@@ -776,6 +986,13 @@ fn parse_agg_op(ident: &str) -> Option<PromAggOp> {
         "min" => Some(PromAggOp::Min),
         "max" => Some(PromAggOp::Max),
         "count" => Some(PromAggOp::Count),
+        "stddev" => Some(PromAggOp::Stddev),
+        "stdvar" => Some(PromAggOp::Stdvar),
+        "group" => Some(PromAggOp::Group),
+        "topk" => Some(PromAggOp::Topk),
+        "bottomk" => Some(PromAggOp::Bottomk),
+        "quantile" => Some(PromAggOp::Quantile),
+        "count_values" => Some(PromAggOp::CountValues),
         _ => None,
     }
 }
@@ -783,6 +1000,216 @@ fn parse_agg_op(ident: &str) -> Option<PromAggOp> {
 // ============================================================================
 // 2. PromQL ClickHouse Translator & Evaluator
 // ============================================================================
+
+/// Converts an OpenTelemetry dotted/hyphenated metric name into its Prometheus name
+/// (`PromQLMetricNames.toPromQLMetricName`).
+pub fn to_promql_metric_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | ':') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Converts an OpenTelemetry attribute key into a valid Prometheus label name
+/// (`PromQLMetricNames.toPromQLLabelName`).
+pub fn to_promql_label_name(key: &str) -> String {
+    key.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Anchors a PromQL/LogQL label regex to full-string match (`^(?:...)$`) so
+/// ClickHouse's `match()` behaves identically to Prometheus RE2 semantics.
+pub fn anchor_promql_regex(pattern: &str) -> String {
+    format!("^(?:{pattern})$")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromSeriesKind {
+    Value,
+    Bucket,
+    Count,
+    Sum,
+}
+
+fn split_series_kind(metric_name: &str) -> (&str, PromSeriesKind) {
+    if let Some(base) = metric_name.strip_suffix("_bucket") {
+        if !base.is_empty() {
+            return (base, PromSeriesKind::Bucket);
+        }
+    }
+    if let Some(base) = metric_name.strip_suffix("_count") {
+        if !base.is_empty() {
+            return (base, PromSeriesKind::Count);
+        }
+    }
+    if let Some(base) = metric_name.strip_suffix("_sum") {
+        if !base.is_empty() {
+            return (base, PromSeriesKind::Sum);
+        }
+    }
+    (metric_name, PromSeriesKind::Value)
+}
+
+/// Candidate Prometheus-normalized base metric names (handling `_total`, `_bucket`,
+/// `_sum`, `_count`, and common OTel unit suffixes like `_seconds`, `_bytes`, `_ratio`).
+fn promql_normalized_metric_candidates(metric_name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    let norm = to_promql_metric_name(metric_name);
+    push(norm.clone());
+    let (base, kind) = split_series_kind(&norm);
+    push(base.to_string());
+
+    let unit_suffixes = [
+        "_total",
+        "_seconds",
+        "_milliseconds",
+        "_microseconds",
+        "_nanoseconds",
+        "_bytes",
+        "_bits",
+        "_ratio",
+        "_percent",
+        "_per_second",
+    ];
+    let mut work = vec![base.to_string()];
+    if kind == PromSeriesKind::Value {
+        if let Some(stripped) = norm.strip_suffix("_total") {
+            work.push(stripped.to_string());
+        }
+    }
+    for candidate in work {
+        push(candidate.clone());
+        for suffix in unit_suffixes {
+            if let Some(stripped) = candidate.strip_suffix(suffix) {
+                if !stripped.is_empty() {
+                    push(stripped.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Maps ClickHouse `MetricItemV3.attributes` to Prometheus labels (`job`, `instance`,
+/// underscored attribute keys), matching `PromQLMetricNames.attributesToPromQLLabels`.
+pub fn attributes_to_promql_labels(attrs: &Map<String, Value>) -> LabelMap {
+    let mut labels = LabelMap::new();
+    let raw_str = |k: &str| -> Option<String> {
+        attrs
+            .get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    // Synthesize `job` from `resource.service.name` (+ `resource.service.namespace`) if absent.
+    let explicit_job = raw_str("job");
+    let synth_job = if explicit_job.is_none() {
+        raw_str("resource.service.name").map(|svc| match raw_str("resource.service.namespace") {
+            Some(ns) => format!("{ns}/{svc}"),
+            None => svc,
+        })
+    } else {
+        None
+    };
+
+    // Synthesize `instance` from `resource.service.instance.id` or `resource.host.name` if absent.
+    let explicit_instance = raw_str("instance");
+    let synth_instance = if explicit_instance.is_none() {
+        raw_str("resource.service.instance.id").or_else(|| raw_str("resource.host.name"))
+    } else {
+        None
+    };
+
+    for (k, v) in attrs {
+        if matches!(
+            k.as_str(),
+            "scope.attributes" | "scope.droppedAttributesCount" | "scope.dropped_attributes_count"
+        ) {
+            continue;
+        }
+        let Some(val_str) = v.as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let label_name = to_promql_label_name(k);
+        if label_name.is_empty() || label_name == "__name__" {
+            continue;
+        }
+        labels
+            .entry(label_name)
+            .and_modify(|existing| {
+                if existing != val_str {
+                    existing.push(';');
+                    existing.push_str(val_str);
+                }
+            })
+            .or_insert_with(|| val_str.to_string());
+    }
+
+    if let Some(j) = synth_job {
+        labels.entry("job".to_string()).or_insert(j);
+    }
+    if let Some(inst) = synth_instance {
+        labels.entry("instance".to_string()).or_insert(inst);
+    }
+    labels
+}
+
+fn append_label_op_sql(stmt: &mut Statement, expr_sql: &str, op: MatchOp, value: &str) {
+    match op {
+        MatchOp::Eq => {
+            stmt.push_sql(expr_sql);
+            stmt.push_sql(" = ");
+            stmt.push_text_param(value, ParamOptions::plain());
+        }
+        MatchOp::Neq => {
+            stmt.push_sql(expr_sql);
+            stmt.push_sql(" != ");
+            stmt.push_text_param(value, ParamOptions::plain());
+        }
+        MatchOp::RegexEq => {
+            stmt.push_sql("match(");
+            stmt.push_sql(expr_sql);
+            stmt.push_sql(", ");
+            stmt.push_text_param(&anchor_promql_regex(value), ParamOptions::plain());
+            stmt.push_sql(")");
+        }
+        MatchOp::RegexNeq => {
+            stmt.push_sql("NOT match(");
+            stmt.push_sql(expr_sql);
+            stmt.push_sql(", ");
+            stmt.push_text_param(&anchor_promql_regex(value), ParamOptions::plain());
+            stmt.push_sql(")");
+        }
+    }
+}
+
+fn append_promql_metric_name_filter(stmt: &mut Statement, metric_name: &str) {
+    let candidates = promql_normalized_metric_candidates(metric_name);
+    stmt.push_sql(" AND (name = ");
+    stmt.push_text_param(metric_name, ParamOptions::plain());
+    stmt.push_sql(" OR replaceRegexpAll(name, '[^a-zA-Z0-9_:]', '_') IN ");
+    stmt.push_text_array_param(&candidates, ParamOptions::plain());
+    stmt.push_sql(")");
+}
 
 /// Builds a parameterized ClickHouse `SELECT` over `MetricItemV3` for a PromQL `VectorSelector`.
 pub fn build_promql_selector_sql(
@@ -794,7 +1221,11 @@ pub fn build_promql_selector_sql(
     end: DateTime<Utc>,
 ) -> Statement {
     let mut stmt = Statement::from_sql(
-        "SELECT name, time, toFloat64(coalesce(value, sum, 0)) AS value, attributes FROM ",
+        "SELECT name, time, metricPointType, aggregationTemporality, isMonotonic, \
+         toFloat64(coalesce(value, sum, 0)) AS value, \
+         toFloat64(coalesce(sum, 0)) AS histSum, \
+         toFloat64(coalesce(count, 0)) AS histCount, \
+         bucketCounts, explicitBounds, attributes FROM ",
     );
     stmt.push_identifier(database);
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
@@ -806,66 +1237,121 @@ pub fn build_promql_selector_sql(
     stmt.push_sql(" AND retentionDate >= now() AND (isNotNull(value) OR isNotNull(count))");
     service_filter.append_to_statement(&mut stmt, "primaryEntityId");
 
+    let is_bucket_selector = selector
+        .metric_name
+        .as_deref()
+        .is_some_and(|n| split_series_kind(&to_promql_metric_name(n)).1 == PromSeriesKind::Bucket);
+
     if let Some(ref metric_name) = selector.metric_name {
-        stmt.push_sql(" AND name = ");
-        stmt.push_text_param(metric_name, ParamOptions::plain());
+        append_promql_metric_name_filter(&mut stmt, metric_name);
     }
 
     for matcher in &selector.matchers {
         if matcher.name == "__name__" {
             match matcher.op {
-                MatchOp::Eq => {
-                    stmt.push_sql(" AND name = ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
-                }
+                MatchOp::Eq => append_promql_metric_name_filter(&mut stmt, &matcher.value),
                 MatchOp::Neq => {
+                    let norm = to_promql_metric_name(&matcher.value);
                     stmt.push_sql(" AND name != ");
                     stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                    stmt.push_sql(" AND replaceRegexpAll(name, '[^a-zA-Z0-9_:]', '_') != ");
+                    stmt.push_text_param(&norm, ParamOptions::plain());
                 }
                 MatchOp::RegexEq => {
-                    stmt.push_sql(" AND match(name, ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
-                    stmt.push_sql(")");
+                    let anchored = anchor_promql_regex(&matcher.value);
+                    stmt.push_sql(" AND (match(name, ");
+                    stmt.push_text_param(&anchored, ParamOptions::plain());
+                    stmt.push_sql(") OR match(replaceRegexpAll(name, '[^a-zA-Z0-9_:]', '_'), ");
+                    stmt.push_text_param(&anchored, ParamOptions::plain());
+                    stmt.push_sql("))");
                 }
                 MatchOp::RegexNeq => {
+                    let anchored = anchor_promql_regex(&matcher.value);
                     stmt.push_sql(" AND NOT match(name, ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                    stmt.push_text_param(&anchored, ParamOptions::plain());
+                    stmt.push_sql(
+                        ") AND NOT match(replaceRegexpAll(name, '[^a-zA-Z0-9_:]', '_'), ",
+                    );
+                    stmt.push_text_param(&anchored, ParamOptions::plain());
                     stmt.push_sql(")");
                 }
             }
             continue;
         }
-        match matcher.op {
-            MatchOp::Eq => {
-                stmt.push_sql(" AND attributes[");
-                stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                stmt.push_sql("] = ");
-                stmt.push_text_param(&matcher.value, ParamOptions::plain());
-            }
-            MatchOp::Neq => {
-                stmt.push_sql(" AND attributes[");
-                stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                stmt.push_sql("] != ");
-                stmt.push_text_param(&matcher.value, ParamOptions::plain());
-            }
-            MatchOp::RegexEq => {
-                stmt.push_sql(" AND match(attributes[");
-                stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                stmt.push_sql("], ");
-                stmt.push_text_param(&matcher.value, ParamOptions::plain());
-                stmt.push_sql(")");
-            }
-            MatchOp::RegexNeq => {
-                stmt.push_sql(" AND NOT match(attributes[");
-                stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                stmt.push_sql("], ");
-                stmt.push_text_param(&matcher.value, ParamOptions::plain());
-                stmt.push_sql(")");
+        // `le` is synthesized in Rust from explicitBounds for native OTLP histograms.
+        if matcher.name == "le" && is_bucket_selector {
+            continue;
+        }
+        if matcher.name == "job" {
+            let job_expr = "if(attributes['job'] != '', attributes['job'], \
+                if(attributes['resource.service.namespace'] != '' AND attributes['resource.service.name'] != '', \
+                   concat(attributes['resource.service.namespace'], '/', attributes['resource.service.name']), \
+                   attributes['resource.service.name']))";
+            stmt.push_sql(" AND ");
+            append_label_op_sql(&mut stmt, job_expr, matcher.op, &matcher.value);
+            continue;
+        }
+        if matcher.name == "instance" {
+            let inst_expr = "if(attributes['instance'] != '', attributes['instance'], \
+                if(attributes['resource.service.instance.id'] != '', attributes['resource.service.instance.id'], \
+                   attributes['resource.host.name']))";
+            stmt.push_sql(" AND ");
+            append_label_op_sql(&mut stmt, inst_expr, matcher.op, &matcher.value);
+            continue;
+        }
+
+        // Match either exact attribute key OR any dotted/hyphenated key whose Prometheus label name matches.
+        let dot_variant = matcher.name.replace('_', ".");
+        let has_alt = dot_variant != matcher.name;
+        if has_alt {
+            let expr_sql = format!(
+                "if(attributes['{}'] != '', attributes['{}'], attributes['{}'])",
+                matcher.name.replace('\'', "\\'"),
+                matcher.name.replace('\'', "\\'"),
+                dot_variant.replace('\'', "\\'")
+            );
+            stmt.push_sql(" AND ");
+            append_label_op_sql(&mut stmt, &expr_sql, matcher.op, &matcher.value);
+        } else {
+            match matcher.op {
+                MatchOp::Eq => {
+                    stmt.push_sql(" AND attributes[");
+                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
+                    stmt.push_sql("] = ");
+                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                }
+                MatchOp::Neq => {
+                    stmt.push_sql(" AND attributes[");
+                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
+                    stmt.push_sql("] != ");
+                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                }
+                MatchOp::RegexEq => {
+                    stmt.push_sql(" AND match(attributes[");
+                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
+                    stmt.push_sql("], ");
+                    stmt.push_text_param(
+                        &anchor_promql_regex(&matcher.value),
+                        ParamOptions::plain(),
+                    );
+                    stmt.push_sql(")");
+                }
+                MatchOp::RegexNeq => {
+                    stmt.push_sql(" AND NOT match(attributes[");
+                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
+                    stmt.push_sql("], ");
+                    stmt.push_text_param(
+                        &anchor_promql_regex(&matcher.value),
+                        ParamOptions::plain(),
+                    );
+                    stmt.push_sql(")");
+                }
             }
         }
     }
 
-    stmt.push_sql(" ORDER BY time ASC LIMIT 100000");
+    let fetch_cap = PROMQL_MAX_FETCH_ROWS + 1;
+    stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {fetch_cap}"));
     stmt
 }
 
@@ -893,14 +1379,84 @@ pub struct EvalSeries {
     pub samples: Vec<SamplePoint>,
 }
 
-async fn fetch_selector_series(
+/// Internal raw fetched series carrying OTel `aggregationTemporality == "Delta"` metadata
+/// so `rate()`/`increase()`/`irate()` compute delta counters properly without breaking
+/// the public `EvalSeries` struct shape.
+#[derive(Debug, Clone)]
+struct RawSeries {
+    labels: LabelMap,
+    samples: Vec<SamplePoint>,
+    is_delta: bool,
+}
+
+fn json_num_array(val: Option<&Value>) -> Vec<f64> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn matches_le_filter(le: &str, matcher: &LabelMatcher) -> bool {
+    match matcher.op {
+        MatchOp::Eq => le == matcher.value,
+        MatchOp::Neq => le != matcher.value,
+        MatchOp::RegexEq => simple_regex_full_match(&matcher.value, le),
+        MatchOp::RegexNeq => !simple_regex_full_match(&matcher.value, le),
+    }
+}
+
+/// Lightweight full-string pattern matcher for `le` / `label_replace` when the
+/// `regex` crate is not a dependency of `ou-analytics-api`.
+fn simple_regex_full_match(pattern: &str, text: &str) -> bool {
+    let trimmed = pattern
+        .strip_prefix('^')
+        .unwrap_or(pattern)
+        .strip_suffix('$')
+        .unwrap_or(pattern);
+    if trimmed == ".*" || trimmed == ".+" {
+        return trimmed == ".*" || !text.is_empty();
+    }
+    for alt in trimmed.split('|') {
+        let unescaped = alt.replace("\\.", ".").replace("\\+", "+");
+        if unescaped == text {
+            return true;
+        }
+        if let Some((prefix, suffix)) = unescaped.split_once(".*") {
+            if text.starts_with(prefix)
+                && text.ends_with(suffix)
+                && text.len() >= prefix.len() + suffix.len()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn format_le_bound(bound: f64) -> String {
+    if bound.is_infinite() {
+        "+Inf".to_string()
+    } else if bound == 0.0 {
+        "0".to_string()
+    } else {
+        format!("{bound}")
+    }
+}
+
+async fn fetch_selector_series_raw(
     state: &AnalyticsApiState,
     project_id: &str,
     service_filter: &TelemetryServiceFilter,
     selector: &VectorSelector,
     start_ms: i64,
     end_ms: i64,
-) -> Result<Vec<EvalSeries>, ClickHouseError> {
+) -> Result<Vec<RawSeries>, ClickHouseError> {
     let eff_start = Utc
         .timestamp_millis_opt(start_ms - selector.offset_ms)
         .single()
@@ -922,38 +1478,129 @@ async fn fetch_selector_series(
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
 
-    let mut grouped: BTreeMap<String, EvalSeries> = BTreeMap::new();
+    if rows.len() > PROMQL_MAX_FETCH_ROWS {
+        return Err(ClickHouseError::BadQuery(format!(
+            "query exceeded maximum of {PROMQL_MAX_FETCH_ROWS} raw samples; narrow the time range or label matchers"
+        )));
+    }
+
+    let requested_kind = selector
+        .metric_name
+        .as_deref()
+        .map(|n| split_series_kind(&to_promql_metric_name(n)).1)
+        .unwrap_or(PromSeriesKind::Value);
+
+    let le_matchers: Vec<&LabelMatcher> = selector
+        .matchers
+        .iter()
+        .filter(|m| m.name == "le")
+        .collect();
+
+    let mut grouped: BTreeMap<String, RawSeries> = BTreeMap::new();
     for row in &rows {
-        let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+        let raw_name = row.get("name").and_then(Value::as_str).unwrap_or("");
+        let point_type = row
+            .get("metricPointType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let temporality = row
+            .get("aggregationTemporality")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let is_delta = temporality.eq_ignore_ascii_case("Delta") || temporality == "1";
+
         let ts_ms = row
             .get("time")
             .and_then(Value::as_str)
             .and_then(|s| parse_datetime_str(s).ok())
             .map(|d| d.timestamp_millis())
             .unwrap_or(end_ms);
-        let value = row
-            .get("value")
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
-            .unwrap_or(0.0);
 
-        let mut labels = BTreeMap::new();
-        if !name.is_empty() {
-            labels.insert("__name__".to_string(), name.to_string());
-        }
-        if let Some(attrs) = row.get("attributes").and_then(Value::as_object) {
-            for (k, v) in attrs {
-                if let Some(s) = v.as_str() {
-                    labels.insert(k.clone(), s.to_string());
+        let num_of = |k: &str| {
+            row.get(k)
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
+                .unwrap_or(0.0)
+        };
+
+        let base_labels = row
+            .get("attributes")
+            .and_then(Value::as_object)
+            .map(attributes_to_promql_labels)
+            .unwrap_or_default();
+
+        let bucket_counts = json_num_array(row.get("bucketCounts"));
+        let explicit_bounds = json_num_array(row.get("explicitBounds"));
+        let is_native_histogram = point_type == "Histogram" && !bucket_counts.is_empty();
+
+        // Synthesize Prometheus `_bucket` series (with `le`) from native OTLP Histogram points!
+        if is_native_histogram && requested_kind == PromSeriesKind::Bucket {
+            let out_name = selector
+                .metric_name
+                .clone()
+                .unwrap_or_else(|| format!("{}_bucket", to_promql_metric_name(raw_name)));
+            let mut cumulative = 0.0f64;
+            for (idx, &cnt) in bucket_counts.iter().enumerate() {
+                cumulative += cnt;
+                let le_str = if idx < explicit_bounds.len() {
+                    format_le_bound(explicit_bounds[idx])
+                } else {
+                    "+Inf".to_string()
+                };
+                if !le_matchers.iter().all(|m| matches_le_filter(&le_str, m)) {
+                    continue;
                 }
+                let mut labels = base_labels.clone();
+                labels.insert("__name__".to_string(), out_name.clone());
+                labels.insert("le".to_string(), le_str);
+                let key = labels_signature(&labels);
+                let entry = grouped.entry(key).or_insert_with(|| RawSeries {
+                    labels,
+                    samples: Vec::new(),
+                    is_delta,
+                });
+                entry.samples.push(SamplePoint {
+                    ts_ms: ts_ms + selector.offset_ms,
+                    value: cumulative,
+                });
+            }
+            continue;
+        }
+
+        // Handle `_sum` and `_count` on OTLP Histogram / ExponentialHistogram / Summary points.
+        let value = if matches!(point_type, "Histogram" | "ExponentialHistogram" | "Summary") {
+            match requested_kind {
+                PromSeriesKind::Sum => num_of("histSum"),
+                PromSeriesKind::Count => num_of("histCount"),
+                PromSeriesKind::Bucket | PromSeriesKind::Value => num_of("value"),
+            }
+        } else {
+            num_of("value")
+        };
+
+        let mut labels = base_labels;
+        if !raw_name.is_empty() {
+            if let Some(ref req_name) = selector.metric_name {
+                labels.insert("__name__".to_string(), req_name.clone());
+            } else {
+                labels.insert("__name__".to_string(), to_promql_metric_name(raw_name));
             }
         }
+
+        if !le_matchers.is_empty() {
+            let le_val = labels.get("le").map(String::as_str).unwrap_or("");
+            if !le_matchers.iter().all(|m| matches_le_filter(le_val, m)) {
+                continue;
+            }
+        }
+
         let key = labels_signature(&labels);
-        let entry = grouped.entry(key).or_insert_with(|| EvalSeries {
+        let entry = grouped.entry(key).or_insert_with(|| RawSeries {
             labels,
             samples: Vec::new(),
+            is_delta,
         });
         entry.samples.push(SamplePoint {
             ts_ms: ts_ms + selector.offset_ms,
@@ -961,6 +1608,32 @@ async fn fetch_selector_series(
         });
     }
     Ok(grouped.into_values().collect())
+}
+
+async fn fetch_selector_series(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    service_filter: &TelemetryServiceFilter,
+    selector: &VectorSelector,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Vec<EvalSeries>, ClickHouseError> {
+    let raw = fetch_selector_series_raw(
+        state,
+        project_id,
+        service_filter,
+        selector,
+        start_ms,
+        end_ms,
+    )
+    .await?;
+    Ok(raw
+        .into_iter()
+        .map(|r| EvalSeries {
+            labels: r.labels,
+            samples: r.samples,
+        })
+        .collect())
 }
 
 fn labels_signature(labels: &BTreeMap<String, String>) -> String {
@@ -1061,20 +1734,46 @@ fn eval_prom_expr<'a>(
                 }
                 Ok(series)
             }
-            PromExpr::Binary { op, lhs, rhs } => {
+            PromExpr::Binary {
+                op,
+                return_bool,
+                matching,
+                lhs,
+                rhs,
+            } => {
+                let lhs_is_scalar = is_scalar_expr(lhs);
+                let rhs_is_scalar = is_scalar_expr(rhs);
                 let left =
                     eval_prom_expr(state, project_id, service_filter, lhs, eval_timestamps_ms)
                         .await?;
                 let right =
                     eval_prom_expr(state, project_id, service_filter, rhs, eval_timestamps_ms)
                         .await?;
-                Ok(eval_binary_op(*op, left, right))
+                Ok(eval_binary_op(
+                    *op,
+                    *return_bool,
+                    matching.as_deref(),
+                    left,
+                    lhs_is_scalar,
+                    right,
+                    rhs_is_scalar,
+                ))
             }
-            PromExpr::Aggregation { op, grouping, expr } => {
+            PromExpr::Aggregation {
+                op,
+                grouping,
+                param,
+                expr,
+            } => {
                 let input =
                     eval_prom_expr(state, project_id, service_filter, expr, eval_timestamps_ms)
                         .await?;
-                Ok(eval_aggregation(*op, grouping.as_ref(), input))
+                Ok(eval_aggregation(
+                    *op,
+                    grouping.as_ref(),
+                    param.as_deref(),
+                    input,
+                ))
             }
             PromExpr::Call { name, args } => {
                 eval_prom_call(
@@ -1130,11 +1829,20 @@ async fn eval_prom_call(
         "rate"
             | "irate"
             | "increase"
+            | "delta"
+            | "idelta"
+            | "deriv"
+            | "changes"
+            | "resets"
             | "avg_over_time"
             | "sum_over_time"
             | "min_over_time"
             | "max_over_time"
             | "count_over_time"
+            | "stddev_over_time"
+            | "stdvar_over_time"
+            | "last_over_time"
+            | "absent_over_time"
     ) {
         if args.len() != 1 {
             return Err(ClickHouseError::BadQuery(format!(
@@ -1148,7 +1856,7 @@ async fn eval_prom_call(
         };
         let min_ts = eval_timestamps_ms.first().copied().unwrap_or(0);
         let max_ts = eval_timestamps_ms.last().copied().unwrap_or(min_ts);
-        let raw = fetch_selector_series(
+        let raw = fetch_selector_series_raw(
             state,
             project_id,
             service_filter,
@@ -1157,6 +1865,30 @@ async fn eval_prom_call(
             max_ts,
         )
         .await?;
+
+        if lower == "absent_over_time" {
+            let mut pts = Vec::new();
+            for &ts in eval_timestamps_ms {
+                let any_sample = raw.iter().any(|s| {
+                    s.samples
+                        .iter()
+                        .any(|p| p.ts_ms > ts - range_ms && p.ts_ms <= ts)
+                });
+                if !any_sample {
+                    pts.push(SamplePoint {
+                        ts_ms: ts,
+                        value: 1.0,
+                    });
+                }
+            }
+            if pts.is_empty() {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![EvalSeries {
+                labels: absent_labels_from_selector(selector),
+                samples: pts,
+            }]);
+        }
 
         let mut out = Vec::new();
         for mut s in raw {
@@ -1168,7 +1900,7 @@ async fn eval_prom_call(
                     .iter()
                     .filter(|p| p.ts_ms > ts - range_ms && p.ts_ms <= ts)
                     .collect();
-                if let Some(val) = compute_range_fn(&lower, &window, *range_ms) {
+                if let Some(val) = compute_range_fn(&lower, &window, *range_ms, s.is_delta) {
                     pts.push(SamplePoint {
                         ts_ms: ts,
                         value: val,
@@ -1185,7 +1917,110 @@ async fn eval_prom_call(
         return Ok(out);
     }
 
-    if matches!(lower.as_str(), "abs" | "ceil" | "floor" | "round") && args.len() == 1 {
+    if lower == "quantile_over_time" && args.len() == 2 {
+        let PromExpr::Number(phi) = args[0] else {
+            return Err(ClickHouseError::BadQuery(
+                "quantile_over_time() first argument must be a number".to_string(),
+            ));
+        };
+        let PromExpr::MatrixSelector { selector, range_ms } = &args[1] else {
+            return Err(ClickHouseError::BadQuery(
+                "quantile_over_time() second argument must be a range vector".to_string(),
+            ));
+        };
+        let min_ts = eval_timestamps_ms.first().copied().unwrap_or(0);
+        let max_ts = eval_timestamps_ms.last().copied().unwrap_or(min_ts);
+        let raw = fetch_selector_series_raw(
+            state,
+            project_id,
+            service_filter,
+            selector,
+            min_ts - range_ms,
+            max_ts,
+        )
+        .await?;
+        let mut out = Vec::new();
+        for mut s in raw {
+            s.labels.remove("__name__");
+            let mut pts = Vec::new();
+            for &ts in eval_timestamps_ms {
+                let mut vals: Vec<f64> = s
+                    .samples
+                    .iter()
+                    .filter(|p| p.ts_ms > ts - range_ms && p.ts_ms <= ts)
+                    .map(|p| p.value)
+                    .collect();
+                if let Some(q) = sample_quantile(phi, &mut vals) {
+                    pts.push(SamplePoint {
+                        ts_ms: ts,
+                        value: q,
+                    });
+                }
+            }
+            if !pts.is_empty() {
+                out.push(EvalSeries {
+                    labels: s.labels,
+                    samples: pts,
+                });
+            }
+        }
+        return Ok(out);
+    }
+
+    if lower == "predict_linear" && args.len() == 2 {
+        let PromExpr::MatrixSelector { selector, range_ms } = &args[0] else {
+            return Err(ClickHouseError::BadQuery(
+                "predict_linear() first argument must be a range vector".to_string(),
+            ));
+        };
+        let PromExpr::Number(t_secs) = args[1] else {
+            return Err(ClickHouseError::BadQuery(
+                "predict_linear() second argument must be a number".to_string(),
+            ));
+        };
+        let min_ts = eval_timestamps_ms.first().copied().unwrap_or(0);
+        let max_ts = eval_timestamps_ms.last().copied().unwrap_or(min_ts);
+        let raw = fetch_selector_series_raw(
+            state,
+            project_id,
+            service_filter,
+            selector,
+            min_ts - range_ms,
+            max_ts,
+        )
+        .await?;
+        let mut out = Vec::new();
+        for mut s in raw {
+            s.labels.remove("__name__");
+            let mut pts = Vec::new();
+            for &ts in eval_timestamps_ms {
+                let window: Vec<&SamplePoint> = s
+                    .samples
+                    .iter()
+                    .filter(|p| p.ts_ms > ts - range_ms && p.ts_ms <= ts)
+                    .collect();
+                if let Some((slope, intercept)) = linear_regression(&window, ts) {
+                    pts.push(SamplePoint {
+                        ts_ms: ts,
+                        value: slope * t_secs + intercept,
+                    });
+                }
+            }
+            if !pts.is_empty() {
+                out.push(EvalSeries {
+                    labels: s.labels,
+                    samples: pts,
+                });
+            }
+        }
+        return Ok(out);
+    }
+
+    if matches!(
+        lower.as_str(),
+        "abs" | "ceil" | "floor" | "sqrt" | "exp" | "ln" | "log2" | "log10" | "sgn"
+    ) && args.len() == 1
+    {
         let mut series = eval_prom_expr(
             state,
             project_id,
@@ -1201,8 +2036,77 @@ async fn eval_prom_call(
                     "abs" => p.value.abs(),
                     "ceil" => p.value.ceil(),
                     "floor" => p.value.floor(),
-                    _ => p.value.round(),
+                    "sqrt" => p.value.sqrt(),
+                    "exp" => p.value.exp(),
+                    "ln" => p.value.ln(),
+                    "log2" => p.value.log2(),
+                    "log10" => p.value.log10(),
+                    _ => {
+                        if p.value > 0.0 {
+                            1.0
+                        } else if p.value < 0.0 {
+                            -1.0
+                        } else {
+                            p.value
+                        }
+                    }
                 };
+            }
+        }
+        return Ok(series);
+    }
+
+    if lower == "round" && (args.len() == 1 || args.len() == 2) {
+        let to_nearest = if args.len() == 2 {
+            match args[1] {
+                PromExpr::Number(v) if v != 0.0 && v.is_finite() => v.abs(),
+                _ => {
+                    return Err(ClickHouseError::BadQuery(
+                        "round() second argument must be a non-zero number".to_string(),
+                    ));
+                }
+            }
+        } else {
+            1.0
+        };
+        let mut series = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        for s in &mut series {
+            s.labels.remove("__name__");
+            for p in &mut s.samples {
+                p.value = (p.value / to_nearest).round() * to_nearest;
+            }
+        }
+        return Ok(series);
+    }
+
+    if lower == "clamp" && args.len() == 3 {
+        let (PromExpr::Number(min_b), PromExpr::Number(max_b)) = (&args[1], &args[2]) else {
+            return Err(ClickHouseError::BadQuery(
+                "clamp() min and max arguments must be numbers".to_string(),
+            ));
+        };
+        if min_b > max_b {
+            return Ok(Vec::new());
+        }
+        let mut series = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        for s in &mut series {
+            s.labels.remove("__name__");
+            for p in &mut s.samples {
+                p.value = p.value.clamp(*min_b, *max_b);
             }
         }
         return Ok(series);
@@ -1230,6 +2134,211 @@ async fn eval_prom_call(
                 } else {
                     p.value.min(bound)
                 };
+            }
+        }
+        return Ok(series);
+    }
+
+    if lower == "absent" && args.len() == 1 {
+        let input = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        let mut pts = Vec::new();
+        for &ts in eval_timestamps_ms {
+            let present = input
+                .iter()
+                .any(|s| s.samples.iter().any(|p| p.ts_ms == ts));
+            if !present {
+                pts.push(SamplePoint {
+                    ts_ms: ts,
+                    value: 1.0,
+                });
+            }
+        }
+        if pts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let labels = match &args[0] {
+            PromExpr::VectorSelector(sel) => absent_labels_from_selector(sel),
+            _ => BTreeMap::new(),
+        };
+        return Ok(vec![EvalSeries {
+            labels,
+            samples: pts,
+        }]);
+    }
+
+    if lower == "time" && args.is_empty() {
+        return Ok(vec![EvalSeries {
+            labels: BTreeMap::new(),
+            samples: eval_timestamps_ms
+                .iter()
+                .map(|&ts| SamplePoint {
+                    ts_ms: ts,
+                    value: ts as f64 / 1000.0,
+                })
+                .collect(),
+        }]);
+    }
+
+    if lower == "timestamp" && args.len() == 1 {
+        let mut series = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        for s in &mut series {
+            s.labels.remove("__name__");
+            for p in &mut s.samples {
+                p.value = p.ts_ms as f64 / 1000.0;
+            }
+        }
+        return Ok(series);
+    }
+
+    if matches!(
+        lower.as_str(),
+        "year" | "month" | "day_of_month" | "day_of_week" | "hour" | "minute"
+    ) && args.len() <= 1
+    {
+        let mut series = if args.is_empty() {
+            vec![EvalSeries {
+                labels: BTreeMap::new(),
+                samples: eval_timestamps_ms
+                    .iter()
+                    .map(|&ts| SamplePoint {
+                        ts_ms: ts,
+                        value: ts as f64 / 1000.0,
+                    })
+                    .collect(),
+            }]
+        } else {
+            eval_prom_expr(
+                state,
+                project_id,
+                service_filter,
+                &args[0],
+                eval_timestamps_ms,
+            )
+            .await?
+        };
+        for s in &mut series {
+            s.labels.remove("__name__");
+            for p in &mut s.samples {
+                let dt = Utc
+                    .timestamp_opt(p.value.trunc() as i64, 0)
+                    .single()
+                    .unwrap_or_else(Utc::now);
+                p.value = match lower.as_str() {
+                    "year" => dt.year() as f64,
+                    "month" => dt.month() as f64,
+                    "day_of_month" => dt.day() as f64,
+                    "day_of_week" => dt.weekday().num_days_from_sunday() as f64,
+                    "hour" => dt.hour() as f64,
+                    _ => dt.minute() as f64,
+                };
+            }
+        }
+        return Ok(series);
+    }
+
+    if matches!(lower.as_str(), "sort" | "sort_desc") && args.len() == 1 {
+        let mut series = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        let desc = lower == "sort_desc";
+        series.sort_by(|a, b| {
+            let av = a.samples.last().map(|p| p.value).unwrap_or(f64::NAN);
+            let bv = b.samples.last().map(|p| p.value).unwrap_or(f64::NAN);
+            if desc {
+                bv.total_cmp(&av)
+            } else {
+                av.total_cmp(&bv)
+            }
+        });
+        return Ok(series);
+    }
+
+    if lower == "label_join" && args.len() >= 4 {
+        let (PromExpr::String(dst), PromExpr::String(sep)) = (&args[1], &args[2]) else {
+            return Err(ClickHouseError::BadQuery(
+                "label_join() expects string destination label and separator".to_string(),
+            ));
+        };
+        let mut src_labels = Vec::new();
+        for a in &args[3..] {
+            let PromExpr::String(s) = a else {
+                return Err(ClickHouseError::BadQuery(
+                    "label_join() source label names must be strings".to_string(),
+                ));
+            };
+            src_labels.push(s.as_str());
+        }
+        let mut series = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        for s in &mut series {
+            let joined: String = src_labels
+                .iter()
+                .map(|k| s.labels.get(*k).map(String::as_str).unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join(sep);
+            if joined.is_empty() {
+                s.labels.remove(dst);
+            } else {
+                s.labels.insert(dst.clone(), joined);
+            }
+        }
+        return Ok(series);
+    }
+
+    if lower == "label_replace" && args.len() == 5 {
+        let (
+            PromExpr::String(dst),
+            PromExpr::String(replacement),
+            PromExpr::String(src),
+            PromExpr::String(pattern),
+        ) = (&args[1], &args[2], &args[3], &args[4])
+        else {
+            return Err(ClickHouseError::BadQuery(
+                "label_replace() expects string arguments for dst, replacement, src, regex"
+                    .to_string(),
+            ));
+        };
+        let mut series = eval_prom_expr(
+            state,
+            project_id,
+            service_filter,
+            &args[0],
+            eval_timestamps_ms,
+        )
+        .await?;
+        for s in &mut series {
+            let src_val = s.labels.get(src).map(String::as_str).unwrap_or("");
+            if let Some(new_val) = apply_simple_label_replace(src_val, pattern, replacement) {
+                if new_val.is_empty() {
+                    s.labels.remove(dst);
+                } else {
+                    s.labels.insert(dst.clone(), new_val);
+                }
             }
         }
         return Ok(series);
@@ -1284,17 +2393,185 @@ async fn eval_prom_call(
     )))
 }
 
-fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Option<f64> {
+fn is_scalar_expr(expr: &PromExpr) -> bool {
+    match expr {
+        PromExpr::Number(_) => true,
+        PromExpr::UnaryNeg(inner) => is_scalar_expr(inner),
+        PromExpr::Call { name, .. } => {
+            matches!(name.to_ascii_lowercase().as_str(), "scalar" | "time")
+        }
+        PromExpr::Binary { lhs, rhs, .. } => is_scalar_expr(lhs) && is_scalar_expr(rhs),
+        _ => false,
+    }
+}
+
+fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap {
+    let mut labels = BTreeMap::new();
+    for m in &selector.matchers {
+        if m.op == MatchOp::Eq && m.name != "__name__" {
+            labels.insert(m.name.clone(), m.value.clone());
+        }
+    }
+    labels
+}
+
+fn apply_simple_label_replace(src_val: &str, pattern: &str, replacement: &str) -> Option<String> {
+    let trimmed = pattern
+        .strip_prefix('^')
+        .unwrap_or(pattern)
+        .strip_suffix('$')
+        .unwrap_or(pattern);
+    if trimmed == "(.*)" || trimmed == "(.+)" {
+        if trimmed == "(.+)" && src_val.is_empty() {
+            return None;
+        }
+        return Some(replacement.replace("$1", src_val).replace("${1}", src_val));
+    }
+    if let Some((before, after)) = trimmed.split_once("(.*)") {
+        if src_val.starts_with(before)
+            && src_val.ends_with(after)
+            && src_val.len() >= before.len() + after.len()
+        {
+            let cap = &src_val[before.len()..src_val.len() - after.len()];
+            return Some(replacement.replace("$1", cap).replace("${1}", cap));
+        }
+        return None;
+    }
+    if simple_regex_full_match(trimmed, src_val) {
+        return Some(replacement.replace("$1", src_val).replace("${1}", src_val));
+    }
+    None
+}
+
+fn sample_quantile(phi: f64, vals: &mut [f64]) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    if phi.is_nan() {
+        return Some(f64::NAN);
+    }
+    if phi < 0.0 {
+        return Some(f64::NEG_INFINITY);
+    }
+    if phi > 1.0 {
+        return Some(f64::INFINITY);
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let n = vals.len();
+    if n == 1 {
+        return Some(vals[0]);
+    }
+    let rank = phi * (n - 1) as f64;
+    let lo = rank.floor() as usize;
+    let hi = rank.ceil() as usize;
+    let frac = rank - lo as f64;
+    Some(vals[lo] + (vals[hi] - vals[lo]) * frac)
+}
+
+fn linear_regression(window: &[&SamplePoint], intercept_ts_ms: i64) -> Option<(f64, f64)> {
+    if window.len() < 2 {
+        return None;
+    }
+    let n = window.len() as f64;
+    let (mut sum_x, mut sum_y, mut sum_xy, mut sum_x2) = (0.0, 0.0, 0.0, 0.0);
+    for p in window {
+        let x = (p.ts_ms - intercept_ts_ms) as f64 / 1000.0;
+        let y = p.value;
+        sum_x += x;
+        sum_y += y;
+        sum_xy += x * y;
+        sum_x2 += x * x;
+    }
+    let denom = n * sum_x2 - sum_x * sum_x;
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let slope = (n * sum_xy - sum_x * sum_y) / denom;
+    let intercept = (sum_y - slope * sum_x) / n;
+    Some((slope, intercept))
+}
+
+fn compute_range_fn(
+    func: &str,
+    window: &[&SamplePoint],
+    range_ms: i64,
+    is_delta: bool,
+) -> Option<f64> {
     if window.is_empty() {
         return None;
     }
+    let range_secs = (range_ms as f64 / 1000.0).max(1.0);
     match func {
         "count_over_time" => Some(window.len() as f64),
         "sum_over_time" => Some(window.iter().map(|p| p.value).sum()),
         "avg_over_time" => Some(window.iter().map(|p| p.value).sum::<f64>() / window.len() as f64),
         "min_over_time" => window.iter().map(|p| p.value).reduce(f64::min),
         "max_over_time" => window.iter().map(|p| p.value).reduce(f64::max),
+        "last_over_time" => window.last().map(|p| p.value),
+        "stdvar_over_time" | "stddev_over_time" => {
+            let n = window.len() as f64;
+            let mean = window.iter().map(|p| p.value).sum::<f64>() / n;
+            let var = window
+                .iter()
+                .map(|p| {
+                    let d = p.value - mean;
+                    d * d
+                })
+                .sum::<f64>()
+                / n;
+            Some(if func == "stddev_over_time" {
+                var.sqrt()
+            } else {
+                var
+            })
+        }
+        "changes" => {
+            let count = window
+                .windows(2)
+                .filter(|w| (w[1].value - w[0].value).abs() > f64::EPSILON)
+                .count();
+            Some(count as f64)
+        }
+        "resets" => {
+            let count = window
+                .windows(2)
+                .filter(|w| w[1].value < w[0].value)
+                .count();
+            Some(count as f64)
+        }
+        "delta" => {
+            if window.len() < 2 {
+                return None;
+            }
+            let first = window[0];
+            let last = window[window.len() - 1];
+            let dt_secs = (last.ts_ms - first.ts_ms) as f64 / 1000.0;
+            if dt_secs <= 0.0 {
+                return None;
+            }
+            let raw_delta = last.value - first.value;
+            Some(raw_delta * (range_secs / dt_secs))
+        }
+        "idelta" => {
+            if window.len() < 2 {
+                return None;
+            }
+            let prev = window[window.len() - 2];
+            let last = window[window.len() - 1];
+            Some(last.value - prev.value)
+        }
+        "deriv" => linear_regression(window, window.last()?.ts_ms).map(|(slope, _)| slope),
         "irate" => {
+            if is_delta {
+                let last = window[window.len() - 1];
+                let dt = if window.len() >= 2 {
+                    let prev = window[window.len() - 2];
+                    ((last.ts_ms - prev.ts_ms) as f64 / 1000.0).max(1.0)
+                } else {
+                    range_secs
+                };
+                return Some(last.value.max(0.0) / dt);
+            }
             if window.len() < 2 {
                 return None;
             }
@@ -1311,12 +2588,20 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
             };
             Some(dv / dt)
         }
-        // "rate" and "increase": the call site passes no other name.
+        // "rate" and "increase"
         _ => {
+            // OTel Delta temporality counters: each point is already a delta, so sum over window!
+            if is_delta {
+                let total: f64 = window.iter().map(|p| p.value.max(0.0)).sum();
+                return Some(if func == "increase" {
+                    total
+                } else {
+                    total / range_secs
+                });
+            }
             if window.len() < 2 {
                 return None;
             }
-            // Handle counter resets cleanly across samples
             let mut total_delta = 0.0f64;
             for pair in window.windows(2) {
                 let delta = if pair[1].value >= pair[0].value {
@@ -1333,8 +2618,8 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
                 return None;
             }
             if func == "increase" {
-                let range_secs = (range_ms as f64 / 1000.0).max(dt_secs);
-                Some(total_delta * (range_secs / dt_secs))
+                let eff_range = range_secs.max(dt_secs);
+                Some(total_delta * (eff_range / dt_secs))
             } else {
                 Some(total_delta / dt_secs)
             }
@@ -1345,9 +2630,82 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
 fn eval_aggregation(
     op: PromAggOp,
     grouping: Option<&Grouping>,
+    param: Option<&PromExpr>,
     input: Vec<EvalSeries>,
 ) -> Vec<EvalSeries> {
-    // Group by (group_labels, ts_ms)
+    if matches!(op, PromAggOp::Topk | PromAggOp::Bottomk) {
+        let k = match param {
+            Some(PromExpr::Number(n)) if *n > 0.0 && n.is_finite() => (*n as usize).min(10_000),
+            _ => return Vec::new(),
+        };
+        let is_top = op == PromAggOp::Topk;
+        // Group series by `grouping` labels (or all together if None), pick top/bottom k at each ts.
+        let mut by_group_ts: BTreeMap<(String, i64), Vec<(LabelMap, f64)>> = BTreeMap::new();
+        for s in input {
+            let gk = labels_signature(&project_group_labels(&s.labels, grouping));
+            for pt in s.samples {
+                by_group_ts
+                    .entry((gk.clone(), pt.ts_ms))
+                    .or_default()
+                    .push((s.labels.clone(), pt.value));
+            }
+        }
+        let mut out_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
+        for ((_, ts_ms), mut items) in by_group_ts {
+            items.sort_by(|a, b| {
+                if is_top {
+                    b.1.total_cmp(&a.1)
+                } else {
+                    a.1.total_cmp(&b.1)
+                }
+            });
+            for (labels, value) in items.into_iter().take(k) {
+                let sig = labels_signature(&labels);
+                out_map
+                    .entry(sig)
+                    .or_insert_with(|| EvalSeries {
+                        labels,
+                        samples: Vec::new(),
+                    })
+                    .samples
+                    .push(SamplePoint { ts_ms, value });
+            }
+        }
+        return out_map.into_values().collect();
+    }
+
+    if op == PromAggOp::CountValues {
+        let label_name = match param {
+            Some(PromExpr::String(s)) if !s.is_empty() => s.clone(),
+            _ => "value".to_string(),
+        };
+        let mut counts: BTreeMap<(String, i64), (LabelMap, f64)> = BTreeMap::new();
+        for s in input {
+            let base = project_group_labels(&s.labels, grouping);
+            for pt in s.samples {
+                let mut labels = base.clone();
+                labels.insert(label_name.clone(), format_prom_value(pt.value));
+                let sig = labels_signature(&labels);
+                let entry = counts
+                    .entry((sig, pt.ts_ms))
+                    .or_insert_with(|| (labels, 0.0));
+                entry.1 += 1.0;
+            }
+        }
+        let mut out_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
+        for ((sig, ts_ms), (labels, cnt)) in counts {
+            out_map
+                .entry(sig)
+                .or_insert_with(|| EvalSeries {
+                    labels,
+                    samples: Vec::new(),
+                })
+                .samples
+                .push(SamplePoint { ts_ms, value: cnt });
+        }
+        return out_map.into_values().collect();
+    }
+
     let mut groups: AggGroupMap = BTreeMap::new();
     for series in input {
         let group_labels = project_group_labels(&series.labels, grouping);
@@ -1360,16 +2718,41 @@ fn eval_aggregation(
         }
     }
 
+    let quantile_phi = match param {
+        Some(PromExpr::Number(p)) => *p,
+        _ => 0.5,
+    };
+
     let mut out = Vec::new();
     for (_, (labels, by_ts)) in groups {
         let mut samples = Vec::new();
-        for (ts_ms, vals) in by_ts {
+        for (ts_ms, mut vals) in by_ts {
             let agg = match op {
                 PromAggOp::Sum => vals.iter().sum(),
                 PromAggOp::Avg => vals.iter().sum::<f64>() / vals.len() as f64,
                 PromAggOp::Min => vals.iter().copied().reduce(f64::min).unwrap_or(0.0),
                 PromAggOp::Max => vals.iter().copied().reduce(f64::max).unwrap_or(0.0),
                 PromAggOp::Count => vals.len() as f64,
+                PromAggOp::Group => 1.0,
+                PromAggOp::Stdvar | PromAggOp::Stddev => {
+                    let n = vals.len() as f64;
+                    let mean = vals.iter().sum::<f64>() / n;
+                    let var = vals
+                        .iter()
+                        .map(|v| {
+                            let d = v - mean;
+                            d * d
+                        })
+                        .sum::<f64>()
+                        / n;
+                    if op == PromAggOp::Stddev {
+                        var.sqrt()
+                    } else {
+                        var
+                    }
+                }
+                PromAggOp::Quantile => sample_quantile(quantile_phi, &mut vals).unwrap_or(f64::NAN),
+                PromAggOp::Topk | PromAggOp::Bottomk | PromAggOp::CountValues => 0.0,
             };
             samples.push(SamplePoint { ts_ms, value: agg });
         }
@@ -1397,7 +2780,41 @@ fn project_group_labels(
     }
 }
 
-fn eval_binary_op(op: BinaryOp, left: Vec<EvalSeries>, right: Vec<EvalSeries>) -> Vec<EvalSeries> {
+fn match_signature(labels: &LabelMap, matching: Option<&VectorMatching>) -> String {
+    match matching {
+        None => {
+            let mut stripped = labels.clone();
+            stripped.remove("__name__");
+            labels_signature(&stripped)
+        }
+        Some(m) if m.on => {
+            let kept: LabelMap = labels
+                .iter()
+                .filter(|(k, _)| m.labels.iter().any(|l| l == *k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            labels_signature(&kept)
+        }
+        Some(m) => {
+            let kept: LabelMap = labels
+                .iter()
+                .filter(|(k, _)| *k != "__name__" && !m.labels.iter().any(|l| l == *k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            labels_signature(&kept)
+        }
+    }
+}
+
+fn eval_binary_op(
+    op: BinaryOp,
+    return_bool: bool,
+    matching: Option<&VectorMatching>,
+    left: Vec<EvalSeries>,
+    lhs_is_scalar: bool,
+    right: Vec<EvalSeries>,
+    rhs_is_scalar: bool,
+) -> Vec<EvalSeries> {
     let apply = |a: f64, b: f64| -> Option<f64> {
         match op {
             BinaryOp::Add => Some(a + b),
@@ -1405,78 +2822,346 @@ fn eval_binary_op(op: BinaryOp, left: Vec<EvalSeries>, right: Vec<EvalSeries>) -
             BinaryOp::Mul => Some(a * b),
             BinaryOp::Div => Some(a / b),
             BinaryOp::Mod => Some(a % b),
-            BinaryOp::Eq => ((a - b).abs() < f64::EPSILON).then_some(a),
-            BinaryOp::Neq => ((a - b).abs() >= f64::EPSILON).then_some(a),
-            BinaryOp::Gt => (a > b).then_some(a),
-            BinaryOp::Gte => (a >= b).then_some(a),
-            BinaryOp::Lt => (a < b).then_some(a),
-            BinaryOp::Lte => (a <= b).then_some(a),
+            BinaryOp::Pow => Some(a.powf(b)),
+            BinaryOp::Eq => {
+                let cmp = (a - b).abs() < f64::EPSILON;
+                if return_bool {
+                    Some(if cmp { 1.0 } else { 0.0 })
+                } else {
+                    cmp.then_some(a)
+                }
+            }
+            BinaryOp::Neq => {
+                let cmp = (a - b).abs() >= f64::EPSILON;
+                if return_bool {
+                    Some(if cmp { 1.0 } else { 0.0 })
+                } else {
+                    cmp.then_some(a)
+                }
+            }
+            BinaryOp::Gt => {
+                let cmp = a > b;
+                if return_bool {
+                    Some(if cmp { 1.0 } else { 0.0 })
+                } else {
+                    cmp.then_some(a)
+                }
+            }
+            BinaryOp::Gte => {
+                let cmp = a >= b;
+                if return_bool {
+                    Some(if cmp { 1.0 } else { 0.0 })
+                } else {
+                    cmp.then_some(a)
+                }
+            }
+            BinaryOp::Lt => {
+                let cmp = a < b;
+                if return_bool {
+                    Some(if cmp { 1.0 } else { 0.0 })
+                } else {
+                    cmp.then_some(a)
+                }
+            }
+            BinaryOp::Lte => {
+                let cmp = a <= b;
+                if return_bool {
+                    Some(if cmp { 1.0 } else { 0.0 })
+                } else {
+                    cmp.then_some(a)
+                }
+            }
+            BinaryOp::And | BinaryOp::Or | BinaryOp::Unless => Some(a),
         }
     };
 
-    // Scalar right-hand side
-    if right.len() == 1 && right[0].labels.is_empty() {
-        let rhs_map: BTreeMap<i64, f64> = right[0]
-            .samples
-            .iter()
-            .map(|p| (p.ts_ms, p.value))
-            .collect();
-        return left
-            .into_iter()
-            .filter_map(|mut s| {
-                s.labels.remove("__name__");
-                let pts: Vec<SamplePoint> = s
-                    .samples
-                    .into_iter()
-                    .filter_map(|p| {
-                        let rv = rhs_map.get(&p.ts_ms).copied()?;
-                        apply(p.value, rv).map(|v| SamplePoint {
-                            ts_ms: p.ts_ms,
-                            value: v,
-                        })
-                    })
-                    .collect();
-                (!pts.is_empty()).then_some(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                })
-            })
-            .collect();
-    }
-
-    // Vector-to-vector matching on label set (ignoring __name__)
-    let mut rhs_index: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
-    for mut s in right {
-        s.labels.remove("__name__");
-        let sig = labels_signature(&s.labels);
-        rhs_index.insert(
-            sig,
-            s.samples.into_iter().map(|p| (p.ts_ms, p.value)).collect(),
-        );
-    }
-
-    left.into_iter()
-        .filter_map(|mut s| {
-            s.labels.remove("__name__");
-            let sig = labels_signature(&s.labels);
-            let rhs_pts = rhs_index.get(&sig)?;
+    // Set operators: `and`, `or`, `unless`
+    if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless) {
+        let mut rhs_by_sig: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
+        for s in &right {
+            let sig = match_signature(&s.labels, matching);
+            let entry = rhs_by_sig.entry(sig).or_default();
+            for p in &s.samples {
+                entry.insert(p.ts_ms, p.value);
+            }
+        }
+        let mut lhs_sigs_by_ts: BTreeMap<(String, i64), bool> = BTreeMap::new();
+        let mut out = Vec::new();
+        for s in left {
+            let sig = match_signature(&s.labels, matching);
+            let rhs_pts = rhs_by_sig.get(&sig);
             let pts: Vec<SamplePoint> = s
                 .samples
                 .into_iter()
-                .filter_map(|p| {
-                    let rv = rhs_pts.get(&p.ts_ms).copied()?;
-                    apply(p.value, rv).map(|v| SamplePoint {
-                        ts_ms: p.ts_ms,
-                        value: v,
+                .filter(|p| {
+                    lhs_sigs_by_ts.insert((sig.clone(), p.ts_ms), true);
+                    let in_rhs = rhs_pts.is_some_and(|m| m.contains_key(&p.ts_ms));
+                    match op {
+                        BinaryOp::And => in_rhs,
+                        BinaryOp::Unless => !in_rhs,
+                        BinaryOp::Or => true,
+                        _ => true,
+                    }
+                })
+                .collect();
+            if !pts.is_empty() {
+                out.push(EvalSeries {
+                    labels: s.labels,
+                    samples: pts,
+                });
+            }
+        }
+        if op == BinaryOp::Or {
+            for s in right {
+                let sig = match_signature(&s.labels, matching);
+                let pts: Vec<SamplePoint> = s
+                    .samples
+                    .into_iter()
+                    .filter(|p| !lhs_sigs_by_ts.contains_key(&(sig.clone(), p.ts_ms)))
+                    .collect();
+                if !pts.is_empty() {
+                    out.push(EvalSeries {
+                        labels: s.labels,
+                        samples: pts,
+                    });
+                }
+            }
+        }
+        return out;
+    }
+
+    // Scalar-to-scalar (`1 / 0`, `100 - 25`)
+    if lhs_is_scalar && rhs_is_scalar {
+        let (Some(l0), Some(r0)) = (left.first(), right.first()) else {
+            return Vec::new();
+        };
+        let rhs_map: BTreeMap<i64, f64> = r0.samples.iter().map(|p| (p.ts_ms, p.value)).collect();
+        let pts: Vec<SamplePoint> = l0
+            .samples
+            .iter()
+            .filter_map(|p| {
+                let rv = rhs_map.get(&p.ts_ms).copied()?;
+                apply(p.value, rv).map(|v| SamplePoint {
+                    ts_ms: p.ts_ms,
+                    value: v,
+                })
+            })
+            .collect();
+        return if pts.is_empty() {
+            Vec::new()
+        } else {
+            vec![EvalSeries {
+                labels: BTreeMap::new(),
+                samples: pts,
+            }]
+        };
+    }
+
+    // Scalar left-hand side (`100 * rate(x[5m])`, `1 - a / b`)!
+    if lhs_is_scalar
+        || (left.len() == 1
+            && left[0].labels.is_empty()
+            && !right.is_empty()
+            && right.iter().any(|r| !r.labels.is_empty()))
+    {
+        if let Some(l0) = left.first() {
+            let lhs_map: BTreeMap<i64, f64> =
+                l0.samples.iter().map(|p| (p.ts_ms, p.value)).collect();
+            return right
+                .into_iter()
+                .filter_map(|mut s| {
+                    s.labels.remove("__name__");
+                    let pts: Vec<SamplePoint> = s
+                        .samples
+                        .into_iter()
+                        .filter_map(|p| {
+                            let lv = lhs_map.get(&p.ts_ms).copied()?;
+                            // For scalar-op-vector comparison without bool, Prometheus keeps the vector's value (p.value)!
+                            if op.is_comparison() && !return_bool {
+                                apply(lv, p.value).map(|_| SamplePoint {
+                                    ts_ms: p.ts_ms,
+                                    value: p.value,
+                                })
+                            } else {
+                                apply(lv, p.value).map(|v| SamplePoint {
+                                    ts_ms: p.ts_ms,
+                                    value: v,
+                                })
+                            }
+                        })
+                        .collect();
+                    (!pts.is_empty()).then_some(EvalSeries {
+                        labels: s.labels,
+                        samples: pts,
                     })
                 })
                 .collect();
-            (!pts.is_empty()).then_some(EvalSeries {
-                labels: s.labels,
-                samples: pts,
-            })
-        })
-        .collect()
+        }
+    }
+
+    // Scalar right-hand side (`rate(x[5m]) * 100`)
+    if rhs_is_scalar || (right.len() == 1 && right[0].labels.is_empty()) {
+        if let Some(r0) = right.first() {
+            let rhs_map: BTreeMap<i64, f64> =
+                r0.samples.iter().map(|p| (p.ts_ms, p.value)).collect();
+            return left
+                .into_iter()
+                .filter_map(|mut s| {
+                    s.labels.remove("__name__");
+                    let pts: Vec<SamplePoint> = s
+                        .samples
+                        .into_iter()
+                        .filter_map(|p| {
+                            let rv = rhs_map.get(&p.ts_ms).copied()?;
+                            apply(p.value, rv).map(|v| SamplePoint {
+                                ts_ms: p.ts_ms,
+                                value: v,
+                            })
+                        })
+                        .collect();
+                    (!pts.is_empty()).then_some(EvalSeries {
+                        labels: s.labels,
+                        samples: pts,
+                    })
+                })
+                .collect();
+        }
+    }
+
+    // Vector-to-vector matching (`on`/`ignoring` + `group_left`/`group_right`)
+    let cardinality = matching
+        .map(|m| &m.cardinality)
+        .unwrap_or(&MatchCardinality::OneToOne);
+
+    match cardinality {
+        MatchCardinality::OneToMany(include_labels) => {
+            // group_right: many on right match one on left; output keeps right's labels + included left labels
+            let mut lhs_index: BTreeMap<String, (&LabelMap, BTreeMap<i64, f64>)> = BTreeMap::new();
+            for s in &left {
+                let sig = match_signature(&s.labels, matching);
+                lhs_index.insert(
+                    sig,
+                    (
+                        &s.labels,
+                        s.samples.iter().map(|p| (p.ts_ms, p.value)).collect(),
+                    ),
+                );
+            }
+            right
+                .into_iter()
+                .filter_map(|mut s| {
+                    s.labels.remove("__name__");
+                    let sig = match_signature(&s.labels, matching);
+                    let (lhs_labels, lhs_pts) = lhs_index.get(&sig)?;
+                    for inc in include_labels {
+                        if let Some(v) = lhs_labels.get(inc) {
+                            s.labels.insert(inc.clone(), v.clone());
+                        }
+                    }
+                    let pts: Vec<SamplePoint> = s
+                        .samples
+                        .into_iter()
+                        .filter_map(|p| {
+                            let lv = lhs_pts.get(&p.ts_ms).copied()?;
+                            apply(lv, p.value).map(|v| SamplePoint {
+                                ts_ms: p.ts_ms,
+                                value: v,
+                            })
+                        })
+                        .collect();
+                    (!pts.is_empty()).then_some(EvalSeries {
+                        labels: s.labels,
+                        samples: pts,
+                    })
+                })
+                .collect()
+        }
+        MatchCardinality::ManyToOne(include_labels) => {
+            let mut rhs_index: BTreeMap<String, (&LabelMap, BTreeMap<i64, f64>)> = BTreeMap::new();
+            for s in &right {
+                let sig = match_signature(&s.labels, matching);
+                rhs_index.insert(
+                    sig,
+                    (
+                        &s.labels,
+                        s.samples.iter().map(|p| (p.ts_ms, p.value)).collect(),
+                    ),
+                );
+            }
+            left.into_iter()
+                .filter_map(|mut s| {
+                    s.labels.remove("__name__");
+                    let sig = match_signature(&s.labels, matching);
+                    let (rhs_labels, rhs_pts) = rhs_index.get(&sig)?;
+                    for inc in include_labels {
+                        if let Some(v) = rhs_labels.get(inc) {
+                            s.labels.insert(inc.clone(), v.clone());
+                        }
+                    }
+                    let pts: Vec<SamplePoint> = s
+                        .samples
+                        .into_iter()
+                        .filter_map(|p| {
+                            let rv = rhs_pts.get(&p.ts_ms).copied()?;
+                            apply(p.value, rv).map(|v| SamplePoint {
+                                ts_ms: p.ts_ms,
+                                value: v,
+                            })
+                        })
+                        .collect();
+                    (!pts.is_empty()).then_some(EvalSeries {
+                        labels: s.labels,
+                        samples: pts,
+                    })
+                })
+                .collect()
+        }
+        MatchCardinality::OneToOne => {
+            let mut rhs_index: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
+            for s in right {
+                let sig = match_signature(&s.labels, matching);
+                rhs_index.insert(
+                    sig,
+                    s.samples.into_iter().map(|p| (p.ts_ms, p.value)).collect(),
+                );
+            }
+            left.into_iter()
+                .filter_map(|mut s| {
+                    s.labels.remove("__name__");
+                    let sig = match_signature(&s.labels, matching);
+                    let rhs_pts = rhs_index.get(&sig)?;
+                    let out_labels = match matching {
+                        Some(m) if m.on => s
+                            .labels
+                            .into_iter()
+                            .filter(|(k, _)| m.labels.iter().any(|l| l == k))
+                            .collect(),
+                        Some(m) => s
+                            .labels
+                            .into_iter()
+                            .filter(|(k, _)| !m.labels.iter().any(|l| l == k))
+                            .collect(),
+                        None => s.labels,
+                    };
+                    let pts: Vec<SamplePoint> = s
+                        .samples
+                        .into_iter()
+                        .filter_map(|p| {
+                            let rv = rhs_pts.get(&p.ts_ms).copied()?;
+                            apply(p.value, rv).map(|v| SamplePoint {
+                                ts_ms: p.ts_ms,
+                                value: v,
+                            })
+                        })
+                        .collect();
+                    (!pts.is_empty()).then_some(EvalSeries {
+                        labels: out_labels,
+                        samples: pts,
+                    })
+                })
+                .collect()
+        }
+    }
 }
 
 /// Prometheus `histogram_quantile(phi, vector)` bucket interpolation over `le`.
@@ -1810,9 +3495,18 @@ async fn prom_query_range(
         }
     };
 
-    let mut timestamps = Vec::new();
+    let step_count = ((end_ms - start_ms) / step_ms) + 1;
+    if step_count > PROMQL_MAX_RANGE_STEPS as i64 {
+        return prom_error(
+            StatusCode::BAD_REQUEST,
+            "bad_data",
+            "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)",
+        );
+    }
+
+    let mut timestamps = Vec::with_capacity(step_count as usize);
     let mut cur = start_ms;
-    while cur <= end_ms && timestamps.len() < 11_000 {
+    while cur <= end_ms {
         timestamps.push(cur);
         cur = cur.saturating_add(step_ms);
     }
@@ -1897,16 +3591,54 @@ async fn prom_series(
 async fn prom_labels(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
+    AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
+    body: Bytes,
 ) -> Response {
+    let params = merge_query_and_body_params(query_params, &body);
     let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let now_ms = Utc::now().timestamp_millis();
+    let start_ms =
+        match parse_prom_time_ms(params.get("start"), now_ms - DEFAULT_METADATA_LOOKBACK_MS) {
+            Ok(t) => t,
+            Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
+        };
+    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
+        Ok(t) => t,
+        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
+    };
+    let start_dt = Utc
+        .timestamp_millis_opt(start_ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+    let end_dt = Utc
+        .timestamp_millis_opt(end_ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+
     let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
     stmt.push_sql(" AND retentionDate >= now()");
+    if let Some(m) = params
+        .get("match[]")
+        .or_else(|| params.get("match"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(PromExpr::VectorSelector(sel)) = parse_promql(m) {
+            if let Some(ref metric_name) = sel.metric_name {
+                append_promql_metric_name_filter(&mut stmt, metric_name);
+            }
+        }
+    }
     filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
@@ -1920,7 +3652,24 @@ async fn prom_labels(
             labels.insert("__name__".to_string());
             for r in rows {
                 if let Some(s) = r.get("label").and_then(Value::as_str) {
-                    labels.insert(s.to_string());
+                    if matches!(
+                        s,
+                        "scope.attributes"
+                            | "scope.droppedAttributesCount"
+                            | "scope.dropped_attributes_count"
+                    ) {
+                        continue;
+                    }
+                    if s == "resource.service.name" {
+                        labels.insert("job".to_string());
+                    }
+                    if s == "resource.service.instance.id" || s == "resource.host.name" {
+                        labels.insert("instance".to_string());
+                    }
+                    let norm = to_promql_label_name(s);
+                    if !norm.is_empty() {
+                        labels.insert(norm);
+                    }
                 }
             }
             prom_success(json!(labels.into_iter().collect::<Vec<_>>()))
@@ -1933,30 +3682,89 @@ async fn prom_label_values(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Path(label_name): Path<String>,
+    AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let now_ms = Utc::now().timestamp_millis();
+    let start_ms =
+        match parse_prom_time_ms(params.get("start"), now_ms - DEFAULT_METADATA_LOOKBACK_MS) {
+            Ok(t) => t,
+            Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
+        };
+    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
+        Ok(t) => t,
+        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
+    };
+    let start_dt = Utc
+        .timestamp_millis_opt(start_ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+    let end_dt = Utc
+        .timestamp_millis_opt(end_ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+
     let mut stmt = Statement::new();
     if label_name == "__name__" {
-        stmt.push_sql("SELECT DISTINCT name AS val FROM ");
+        stmt.push_sql("SELECT DISTINCT name AS val, any(metricPointType) AS pt FROM ");
+    } else if label_name == "job" {
+        stmt.push_sql(
+            "SELECT DISTINCT if(attributes['job'] != '', attributes['job'], \
+             if(attributes['resource.service.namespace'] != '' AND attributes['resource.service.name'] != '', \
+                concat(attributes['resource.service.namespace'], '/', attributes['resource.service.name']), \
+                attributes['resource.service.name'])) AS val FROM ",
+        );
+    } else if label_name == "instance" {
+        stmt.push_sql(
+            "SELECT DISTINCT if(attributes['instance'] != '', attributes['instance'], \
+             if(attributes['resource.service.instance.id'] != '', attributes['resource.service.instance.id'], \
+                attributes['resource.host.name'])) AS val FROM ",
+        );
     } else {
-        stmt.push_sql("SELECT DISTINCT attributes[");
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql("] AS val FROM ");
+        let dot_variant = label_name.replace('_', ".");
+        if dot_variant != label_name {
+            stmt.push_sql("SELECT DISTINCT if(attributes[");
+            stmt.push_text_param(&label_name, ParamOptions::plain());
+            stmt.push_sql("] != '', attributes[");
+            stmt.push_text_param(&label_name, ParamOptions::plain());
+            stmt.push_sql("], attributes[");
+            stmt.push_text_param(&dot_variant, ParamOptions::plain());
+            stmt.push_sql("]) AS val FROM ");
+        } else {
+            stmt.push_sql("SELECT DISTINCT attributes[");
+            stmt.push_text_param(&label_name, ParamOptions::plain());
+            stmt.push_sql("] AS val FROM ");
+        }
     }
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
     stmt.push_sql(" AND retentionDate >= now()");
-    if label_name != "__name__" {
-        stmt.push_sql(" AND mapContains(attributes, ");
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql(")");
+    if let Some(m) = params
+        .get("match[]")
+        .or_else(|| params.get("match"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(PromExpr::VectorSelector(sel)) = parse_promql(m) {
+            if let Some(ref metric_name) = sel.metric_name {
+                append_promql_metric_name_filter(&mut stmt, metric_name);
+            }
+        }
     }
     filter.append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
+    if label_name == "__name__" {
+        stmt.push_sql(" GROUP BY name ORDER BY val ASC LIMIT 10000");
+    } else {
+        stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
+    }
 
     match state
         .client
@@ -1964,15 +3772,41 @@ async fn prom_label_values(
         .await
     {
         Ok(rows) => {
-            let vals: Vec<String> = rows
-                .into_iter()
-                .filter_map(|r| {
-                    r.get("val")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string)
-                })
-                .collect();
-            prom_success(json!(vals))
+            let mut vals: BTreeSet<String> = BTreeSet::new();
+            for r in rows {
+                if let Some(v) = r
+                    .get("val")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    if label_name == "__name__" {
+                        let base = to_promql_metric_name(v);
+                        let pt = r.get("pt").and_then(Value::as_str).unwrap_or("");
+                        match pt {
+                            "Histogram" => {
+                                vals.insert(format!("{base}_bucket"));
+                                vals.insert(format!("{base}_count"));
+                                vals.insert(format!("{base}_sum"));
+                            }
+                            "ExponentialHistogram" => {
+                                vals.insert(format!("{base}_count"));
+                                vals.insert(format!("{base}_sum"));
+                            }
+                            "Summary" => {
+                                vals.insert(base.clone());
+                                vals.insert(format!("{base}_count"));
+                                vals.insert(format!("{base}_sum"));
+                            }
+                            _ => {
+                                vals.insert(base);
+                            }
+                        }
+                    } else {
+                        vals.insert(v.to_string());
+                    }
+                }
+            }
+            prom_success(json!(vals.into_iter().collect::<Vec<_>>()))
         }
         Err(e) => unexplained_failure(&e, None),
     }
@@ -2100,13 +3934,30 @@ pub struct LineFilter {
     pub pattern: String,
 }
 
-/// A parsed LogQL log-stream pipeline (`{k="v"} |= "err" != "health"`).
+/// A post-selector LogQL pipeline stage (`| json`, `| logfmt`, `| label="v"`, `| line_format`, `| unwrap`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogPipelineStage {
+    /// `| json`
+    Json,
+    /// `| logfmt`
+    Logfmt,
+    /// `| <label> <op> "<val>"` (post-parser label filter)
+    LabelFilter(LabelMatcher),
+    /// `| line_format "<template>"`
+    LineFormat(String),
+    /// `| unwrap <label>` (numeric metric extraction)
+    Unwrap(String),
+}
+
+/// A parsed LogQL log-stream pipeline (`{k="v"} |= "err" != "health" | json | status="500"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogPipeline {
     /// Stream label matchers.
     pub matchers: Vec<LabelMatcher>,
     /// Ordered line filters.
     pub line_filters: Vec<LineFilter>,
+    /// Ordered parser, label-filter, format, and unwrap stages.
+    pub stages: Vec<LogPipelineStage>,
 }
 
 /// Supported LogQL metric range functions.
@@ -2116,6 +3967,18 @@ pub enum LogMetricFn {
     Rate,
     /// `count_over_time(log_pipeline[5m])`
     CountOverTime,
+    /// `bytes_rate(log_pipeline[5m])`
+    BytesRate,
+    /// `bytes_over_time(log_pipeline[5m])`
+    BytesOverTime,
+    /// `sum_over_time(log_pipeline | unwrap x [5m])`
+    SumOverTime,
+    /// `avg_over_time(log_pipeline | unwrap x [5m])`
+    AvgOverTime,
+    /// `min_over_time(log_pipeline | unwrap x [5m])`
+    MinOverTime,
+    /// `max_over_time(log_pipeline | unwrap x [5m])`
+    MaxOverTime,
 }
 
 /// Top-level parsed LogQL query (either raw log stream lines or a metric query).
@@ -2125,9 +3988,9 @@ pub enum LogQLExpr {
     Logs(LogPipeline),
     /// Metric query (`rate({service="api"} |= "error" [5m])` or `sum by (level) (count_over_time(...))`).
     Metric {
-        /// Optional outer aggregation (`sum`/`avg`/`min`/`max`/`count`).
-        outer_agg: Option<(PromAggOp, Option<Grouping>)>,
-        /// Range function (`rate` or `count_over_time`).
+        /// Optional outer aggregation (`sum`/`avg`/`min`/`max`/`count`/`topk`/`bottomk`).
+        outer_agg: Option<(PromAggOp, Option<Grouping>, Option<usize>)>,
+        /// Range function (`rate`, `count_over_time`, `bytes_rate`, `sum_over_time`, ...).
         func: LogMetricFn,
         /// Underlying log stream pipeline.
         pipeline: LogPipeline,
@@ -2155,6 +4018,17 @@ pub fn parse_logql(input: &str) -> Result<LogQLExpr, String> {
         if !p.consume_str("(") {
             return Err("expected '(' after LogQL aggregation".to_string());
         }
+        let param_k = if matches!(agg_op, PromAggOp::Topk | PromAggOp::Bottomk) {
+            let PromExpr::Number(n) = p.parse_number()? else {
+                return Err("expected k in topk/bottomk".to_string());
+            };
+            if !p.consume_str(",") {
+                return Err("expected ',' after k in topk/bottomk".to_string());
+            }
+            Some((n.max(1.0) as usize).min(1000))
+        } else {
+            None
+        };
         let inner_fn = p.parse_ident()?;
         let (func, pipeline, range_ms) = parse_log_metric_call(&mut p, &inner_fn)?;
         if !p.consume_str(")") {
@@ -2168,7 +4042,7 @@ pub fn parse_logql(input: &str) -> Result<LogQLExpr, String> {
             return Err(format!("unexpected trailing LogQL input: {:?}", p.rest()));
         }
         return Ok(LogQLExpr::Metric {
-            outer_agg: Some((agg_op, grouping)),
+            outer_agg: Some((agg_op, grouping, param_k)),
             func,
             pipeline,
             range_ms,
@@ -2195,6 +4069,12 @@ fn parse_log_metric_call(
     let func = match func_name.to_ascii_lowercase().as_str() {
         "rate" => LogMetricFn::Rate,
         "count_over_time" => LogMetricFn::CountOverTime,
+        "bytes_rate" => LogMetricFn::BytesRate,
+        "bytes_over_time" => LogMetricFn::BytesOverTime,
+        "sum_over_time" => LogMetricFn::SumOverTime,
+        "avg_over_time" => LogMetricFn::AvgOverTime,
+        "min_over_time" => LogMetricFn::MinOverTime,
+        "max_over_time" => LogMetricFn::MaxOverTime,
         other => return Err(format!("unsupported LogQL function: {other}")),
     };
     if !p.consume_str("(") {
@@ -2225,29 +4105,202 @@ fn parse_log_metric_call(
 fn parse_log_pipeline(p: &mut PromParser<'_>) -> Result<LogPipeline, String> {
     let matchers = p.parse_label_matchers()?;
     let mut line_filters = Vec::new();
+    let mut stages = Vec::new();
     loop {
         p.skip_ws();
-        let op = if p.consume_str("|=") {
-            LineFilterOp::Contains
-        } else if p.consume_str("!=") {
-            LineFilterOp::NotContains
-        } else if p.consume_str("|~") {
-            LineFilterOp::Regex
-        } else if p.consume_str("!~") {
-            LineFilterOp::NotRegex
-        } else {
-            break;
-        };
-        let pattern = p.parse_quoted_string()?;
-        line_filters.push(LineFilter { op, pattern });
+        if p.consume_str("|=") {
+            let pattern = p.parse_quoted_string()?;
+            line_filters.push(LineFilter {
+                op: LineFilterOp::Contains,
+                pattern,
+            });
+            continue;
+        }
+        if p.consume_str("!=") {
+            let pattern = p.parse_quoted_string()?;
+            line_filters.push(LineFilter {
+                op: LineFilterOp::NotContains,
+                pattern,
+            });
+            continue;
+        }
+        if p.consume_str("|~") {
+            let pattern = p.parse_quoted_string()?;
+            line_filters.push(LineFilter {
+                op: LineFilterOp::Regex,
+                pattern,
+            });
+            continue;
+        }
+        if p.consume_str("!~") {
+            let pattern = p.parse_quoted_string()?;
+            line_filters.push(LineFilter {
+                op: LineFilterOp::NotRegex,
+                pattern,
+            });
+            continue;
+        }
+        if p.consume_str("|") {
+            let kw = p.parse_ident()?;
+            match kw.to_ascii_lowercase().as_str() {
+                "json" => stages.push(LogPipelineStage::Json),
+                "logfmt" => stages.push(LogPipelineStage::Logfmt),
+                "line_format" => {
+                    let tmpl = p.parse_quoted_string()?;
+                    stages.push(LogPipelineStage::LineFormat(tmpl));
+                }
+                "unwrap" => {
+                    let label = p.parse_ident()?;
+                    stages.push(LogPipelineStage::Unwrap(label));
+                }
+                _ => {
+                    // Label filter stage: `| label = "val"` / `!=` / `=~` / `!~`
+                    p.skip_ws();
+                    let op = if p.consume_str("=~") {
+                        MatchOp::RegexEq
+                    } else if p.consume_str("!~") {
+                        MatchOp::RegexNeq
+                    } else if p.consume_str("!=") {
+                        MatchOp::Neq
+                    } else if p.consume_str("=") {
+                        MatchOp::Eq
+                    } else {
+                        return Err(format!(
+                            "unexpected LogQL pipeline stage or missing operator after {kw:?}"
+                        ));
+                    };
+                    let value = p.parse_quoted_string()?;
+                    stages.push(LogPipelineStage::LabelFilter(LabelMatcher {
+                        name: kw,
+                        op,
+                        value,
+                    }));
+                }
+            }
+            continue;
+        }
+        break;
     }
     Ok(LogPipeline {
         matchers,
         line_filters,
+        stages,
     })
 }
 
+fn parse_logfmt_line(line: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let k_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        let key = line[k_start..i].trim();
+        i += 1; // skip '='
+        let val = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let mut buf = String::new();
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    buf.push(bytes[i + 1] as char);
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    buf.push(bytes[i] as char);
+                    i += 1;
+                }
+            }
+            buf
+        } else {
+            let v_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            line[v_start..i].to_string()
+        };
+        if !key.is_empty() {
+            out.insert(key.to_string(), val);
+        }
+    }
+    out
+}
+
+/// Applies post-selector LogQL pipeline stages (`json`, `logfmt`, label filters, `line_format`)
+/// to a single log entry, returning `None` if filtered out, or `Some((body, labels, unwrapped))`.
+fn apply_log_pipeline_stages(
+    stages: &[LogPipelineStage],
+    mut body: String,
+    mut labels: LabelMap,
+) -> Option<(String, LabelMap, Option<f64>)> {
+    let mut unwrapped: Option<f64> = None;
+    for stage in stages {
+        match stage {
+            LogPipelineStage::Json => {
+                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
+                    for (k, v) in map {
+                        let s = match v {
+                            Value::String(s) => s,
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => continue,
+                        };
+                        labels.insert(k, s);
+                    }
+                }
+            }
+            LogPipelineStage::Logfmt => {
+                for (k, v) in parse_logfmt_line(&body) {
+                    labels.insert(k, v);
+                }
+            }
+            LogPipelineStage::LabelFilter(m) => {
+                let actual = labels.get(&m.name).map(String::as_str).unwrap_or("");
+                let matched = match m.op {
+                    MatchOp::Eq => actual == m.value,
+                    MatchOp::Neq => actual != m.value,
+                    MatchOp::RegexEq => simple_regex_full_match(&m.value, actual),
+                    MatchOp::RegexNeq => !simple_regex_full_match(&m.value, actual),
+                };
+                if !matched {
+                    return None;
+                }
+            }
+            LogPipelineStage::LineFormat(tmpl) => {
+                let mut formatted = tmpl.clone();
+                for (k, v) in &labels {
+                    formatted = formatted
+                        .replace(&format!("{{{{ .{k} }}}}"), v)
+                        .replace(&format!("{{{{.{k}}}}}"), v);
+                }
+                body = formatted;
+            }
+            LogPipelineStage::Unwrap(label) => {
+                unwrapped = labels
+                    .remove(label)
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite());
+            }
+        }
+    }
+    Some((body, labels, unwrapped))
+}
+
 /// Builds a parameterized ClickHouse `WHERE` filter over `LogItemV3` for a LogQL pipeline.
+/// Uses case-sensitive `position()` for `|=` / `!=` and full-string anchored `^(?:...)$`
+/// regexes for label matchers (`#14437`).
 pub fn build_logql_where_sql(
     stmt: &mut Statement,
     project_id: &str,
@@ -2284,12 +4337,18 @@ pub fn build_logql_where_sql(
                 }
                 MatchOp::RegexEq => {
                     stmt.push_sql(" AND match(coalesce(severityText, ''), ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                    stmt.push_text_param(
+                        &anchor_promql_regex(&matcher.value),
+                        ParamOptions::plain(),
+                    );
                     stmt.push_sql(")");
                 }
                 MatchOp::RegexNeq => {
                     stmt.push_sql(" AND NOT match(coalesce(severityText, ''), ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                    stmt.push_text_param(
+                        &anchor_promql_regex(&matcher.value),
+                        ParamOptions::plain(),
+                    );
                     stmt.push_sql(")");
                 }
             }
@@ -2312,14 +4371,14 @@ pub fn build_logql_where_sql(
                 stmt.push_sql(" AND match(attributes[");
                 stmt.push_text_param(&matcher.name, ParamOptions::plain());
                 stmt.push_sql("], ");
-                stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
                 stmt.push_sql(")");
             }
             MatchOp::RegexNeq => {
                 stmt.push_sql(" AND NOT match(attributes[");
                 stmt.push_text_param(&matcher.name, ParamOptions::plain());
                 stmt.push_sql("], ");
-                stmt.push_text_param(&matcher.value, ParamOptions::plain());
+                stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
                 stmt.push_sql(")");
             }
         }
@@ -2328,19 +4387,16 @@ pub fn build_logql_where_sql(
     for lf in &pipeline.line_filters {
         match lf.op {
             LineFilterOp::Contains => {
-                stmt.push_sql(" AND coalesce(body, '') ILIKE ");
-                stmt.push_text_param(
-                    &format!("%{}%", escape_ilike_pattern(&lf.pattern)),
-                    ParamOptions::plain(),
-                );
+                // LogQL `|=` is case-sensitive substring match.
+                stmt.push_sql(" AND position(coalesce(body, ''), ");
+                stmt.push_text_param(&lf.pattern, ParamOptions::plain());
+                stmt.push_sql(") > 0");
             }
             LineFilterOp::NotContains => {
-                stmt.push_sql(" AND NOT (coalesce(body, '') ILIKE ");
-                stmt.push_text_param(
-                    &format!("%{}%", escape_ilike_pattern(&lf.pattern)),
-                    ParamOptions::plain(),
-                );
-                stmt.push_sql(")");
+                // LogQL `!=` is case-sensitive non-contains match.
+                stmt.push_sql(" AND position(coalesce(body, ''), ");
+                stmt.push_text_param(&lf.pattern, ParamOptions::plain());
+                stmt.push_sql(") = 0");
             }
             LineFilterOp::Regex => {
                 stmt.push_sql(" AND match(coalesce(body, ''), ");
@@ -2451,6 +4507,7 @@ async fn loki_query(
                 start,
                 end,
                 range_ms,
+                None,
                 false,
             )
             .await
@@ -2555,6 +4612,11 @@ async fn loki_query_range(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let Some((body, stream_labels, _)) =
+                    apply_log_pipeline_stages(&pipeline.stages, body, stream_labels)
+                else {
+                    continue;
+                };
                 let sig = labels_signature(&stream_labels);
                 streams
                     .entry(sig)
@@ -2579,6 +4641,11 @@ async fn loki_query_range(
             pipeline,
             range_ms,
         } => {
+            let step_ms = match params.get("step").map(|s| parse_duration_ms(s)).transpose() {
+                Ok(Some(ms)) if ms > 0 => Some(ms),
+                Ok(None) => None,
+                _ => return loki_text_error(StatusCode::BAD_REQUEST, "invalid step parameter"),
+            };
             run_loki_metric_query(
                 &state,
                 &project_id,
@@ -2589,6 +4656,7 @@ async fn loki_query_range(
                 start,
                 end,
                 range_ms,
+                step_ms,
                 true,
             )
             .await
@@ -2603,77 +4671,253 @@ async fn run_loki_metric_query(
     filter: &TelemetryServiceFilter,
     pipeline: &LogPipeline,
     func: LogMetricFn,
-    outer_agg: Option<&(PromAggOp, Option<Grouping>)>,
+    outer_agg: Option<&(PromAggOp, Option<Grouping>, Option<usize>)>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     range_ms: i64,
+    step_ms: Option<i64>,
     as_matrix: bool,
 ) -> Response {
-    let bucket_secs = ((range_ms / 1000).max(1)) as u64;
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval(time, INTERVAL {bucket_secs} SECOND) AS bucket, \
-        lowerUTF8(coalesce(severityText, '')) AS detected_level, count() AS cnt FROM "
-    ));
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".LogItemV3");
-    build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end);
-    stmt.push_sql(" GROUP BY bucket, detected_level ORDER BY bucket ASC LIMIT 10000");
+    let range_secs = (range_ms as f64 / 1000.0).max(1.0);
+    let needs_post_stages = !pipeline.stages.is_empty()
+        || matches!(
+            func,
+            LogMetricFn::SumOverTime
+                | LogMetricFn::AvgOverTime
+                | LogMetricFn::MinOverTime
+                | LogMetricFn::MaxOverTime
+        );
 
-    let rows = match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await
-    {
-        Ok(r) => r,
-        Err(e) if e.is_timeout() => {
-            return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
-        }
-        Err(e) => return unexplained_failure(&e, None),
+    let grouping_opt = outer_agg.and_then(|(_, g, _)| g.as_ref());
+    let extra_group_labels: Vec<String> = match grouping_opt {
+        Some(Grouping::By(cols)) => cols
+            .iter()
+            .filter(|c| !matches!(c.as_str(), "detected_level" | "level" | "severity"))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
     };
 
-    let range_secs = (range_ms as f64 / 1000.0).max(1.0);
-    let mut series_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
-    for row in &rows {
-        let level = row
-            .get("detected_level")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let ts_ms = row
-            .get("bucket")
-            .and_then(Value::as_str)
-            .and_then(|s| parse_datetime_str(s).ok())
-            .map(|d| d.timestamp_millis())
-            .unwrap_or_else(|| end.timestamp_millis());
-        let cnt = row
-            .get("cnt")
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
-            .unwrap_or(0.0);
-        let value = match func {
-            LogMetricFn::CountOverTime => cnt,
-            LogMetricFn::Rate => cnt / range_secs,
+    let mut series: Vec<EvalSeries> = if needs_post_stages {
+        // Fetch matching rows over [start - range_ms, end] to run pipeline stages (`| json`, `| logfmt`, `| unwrap`).
+        let fetch_start = if as_matrix {
+            DateTime::from_timestamp_millis(start.timestamp_millis() - range_ms).unwrap_or(start)
+        } else {
+            start
         };
-        let mut labels = BTreeMap::new();
-        if !level.is_empty() {
-            labels.insert("detected_level".to_string(), level);
-        }
-        let sig = labels_signature(&labels);
-        series_map
-            .entry(sig)
-            .or_insert_with(|| EvalSeries {
-                labels,
-                samples: Vec::new(),
-            })
-            .samples
-            .push(SamplePoint { ts_ms, value });
-    }
+        let mut stmt = Statement::from_sql("SELECT time, severityText, body, attributes FROM ");
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".LogItemV3");
+        build_logql_where_sql(&mut stmt, project_id, filter, pipeline, fetch_start, end);
+        stmt.push_sql(" ORDER BY time ASC LIMIT 200000");
 
-    let mut series: Vec<EvalSeries> = series_map.into_values().collect();
-    if let Some((agg_op, grouping)) = outer_agg {
-        series = eval_aggregation(*agg_op, grouping.as_ref(), series);
+        let rows = match state
+            .client
+            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => {
+                return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
+            }
+            Err(e) => return unexplained_failure(&e, None),
+        };
+
+        let eff_step = step_ms.unwrap_or_else(|| range_ms.max(1000)).max(1000);
+        let eval_timestamps: Vec<i64> = if as_matrix {
+            let mut ts = Vec::new();
+            let mut cur = start.timestamp_millis();
+            let end_ms = end.timestamp_millis();
+            while cur <= end_ms && ts.len() < PROMQL_MAX_RANGE_STEPS {
+                ts.push(cur);
+                cur = cur.saturating_add(eff_step);
+            }
+            ts
+        } else {
+            vec![end.timestamp_millis()]
+        };
+
+        type StreamEvents = (LabelMap, Vec<(i64, usize, Option<f64>)>);
+        let mut per_stream: BTreeMap<String, StreamEvents> = BTreeMap::new();
+        for row in &rows {
+            let mut stream_labels = BTreeMap::new();
+            if let Some(sev) = row.get("severityText").and_then(Value::as_str) {
+                if !sev.is_empty() {
+                    stream_labels.insert("detected_level".to_string(), sev.to_lowercase());
+                }
+            }
+            if let Some(attrs) = row.get("attributes").and_then(Value::as_object) {
+                for (k, v) in attrs {
+                    if let Some(s) = v.as_str() {
+                        stream_labels.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            let body = row
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Some((final_body, final_labels, unwrapped)) =
+                apply_log_pipeline_stages(&pipeline.stages, body, stream_labels)
+            else {
+                continue;
+            };
+            let ts_ms = row
+                .get("time")
+                .and_then(Value::as_str)
+                .and_then(|s| parse_datetime_str(s).ok())
+                .map(|d| d.timestamp_millis())
+                .unwrap_or_else(|| end.timestamp_millis());
+            let sig = labels_signature(&final_labels);
+            per_stream
+                .entry(sig)
+                .or_insert_with(|| (final_labels, Vec::new()))
+                .1
+                .push((ts_ms, final_body.len(), unwrapped));
+        }
+
+        let mut out = Vec::new();
+        for (_, (labels, events)) in per_stream {
+            let mut samples = Vec::new();
+            for &ts in &eval_timestamps {
+                let win: Vec<&(i64, usize, Option<f64>)> = events
+                    .iter()
+                    .filter(|(t, _, _)| *t > ts - range_ms && *t <= ts)
+                    .collect();
+                if win.is_empty() {
+                    continue;
+                }
+                let val_opt = match func {
+                    LogMetricFn::CountOverTime => Some(win.len() as f64),
+                    LogMetricFn::Rate => Some(win.len() as f64 / range_secs),
+                    LogMetricFn::BytesOverTime => Some(win.iter().map(|(_, b, _)| *b as f64).sum()),
+                    LogMetricFn::BytesRate => {
+                        Some(win.iter().map(|(_, b, _)| *b as f64).sum::<f64>() / range_secs)
+                    }
+                    LogMetricFn::SumOverTime => {
+                        let nums: Vec<f64> = win.iter().filter_map(|(_, _, u)| *u).collect();
+                        (!nums.is_empty()).then(|| nums.iter().sum())
+                    }
+                    LogMetricFn::AvgOverTime => {
+                        let nums: Vec<f64> = win.iter().filter_map(|(_, _, u)| *u).collect();
+                        (!nums.is_empty()).then(|| nums.iter().sum::<f64>() / nums.len() as f64)
+                    }
+                    LogMetricFn::MinOverTime => {
+                        win.iter().filter_map(|(_, _, u)| *u).reduce(f64::min)
+                    }
+                    LogMetricFn::MaxOverTime => {
+                        win.iter().filter_map(|(_, _, u)| *u).reduce(f64::max)
+                    }
+                };
+                if let Some(value) = val_opt {
+                    samples.push(SamplePoint { ts_ms: ts, value });
+                }
+            }
+            if !samples.is_empty() {
+                out.push(EvalSeries { labels, samples });
+            }
+        }
+        out
+    } else {
+        // Fast ClickHouse SQL path honoring `step` and any `by (...)` grouping labels!
+        let bucket_secs = (step_ms.unwrap_or(range_ms) / 1000).max(1) as u64;
+        let agg_expr = match func {
+            LogMetricFn::BytesRate | LogMetricFn::BytesOverTime => {
+                "toFloat64(sum(length(coalesce(body, ''))))"
+            }
+            _ => "toFloat64(count())",
+        };
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT toStartOfInterval(time, INTERVAL {bucket_secs} SECOND) AS bucket, \
+             lowerUTF8(coalesce(severityText, '')) AS detected_level, {agg_expr} AS cnt"
+        ));
+        for (idx, lbl) in extra_group_labels.iter().enumerate() {
+            stmt.push_sql(", attributes[");
+            stmt.push_text_param(lbl, ParamOptions::plain());
+            stmt.push_sql(&format!("] AS g{idx}"));
+        }
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(state.client.database());
+        stmt.push_sql(".LogItemV3");
+        build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end);
+        let mut grp = String::from(" GROUP BY bucket, detected_level");
+        for idx in 0..extra_group_labels.len() {
+            grp.push_str(&format!(", g{idx}"));
+        }
+        stmt.push_sql(&format!("{grp} ORDER BY bucket ASC LIMIT 10000"));
+
+        let rows = match state
+            .client
+            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if e.is_timeout() => {
+                return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
+            }
+            Err(e) => return unexplained_failure(&e, None),
+        };
+
+        let eff_window_secs = if step_ms.is_some() {
+            bucket_secs as f64
+        } else {
+            range_secs
+        };
+        let mut series_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
+        for row in &rows {
+            let level = row
+                .get("detected_level")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ts_ms = row
+                .get("bucket")
+                .and_then(Value::as_str)
+                .and_then(|s| parse_datetime_str(s).ok())
+                .map(|d| d.timestamp_millis())
+                .unwrap_or_else(|| end.timestamp_millis());
+            let cnt = row
+                .get("cnt")
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
+                .unwrap_or(0.0);
+            let value = match func {
+                LogMetricFn::CountOverTime | LogMetricFn::BytesOverTime => cnt,
+                LogMetricFn::Rate | LogMetricFn::BytesRate => cnt / eff_window_secs,
+                _ => cnt,
+            };
+            let mut labels = BTreeMap::new();
+            if !level.is_empty() {
+                labels.insert("detected_level".to_string(), level);
+            }
+            for (idx, lbl) in extra_group_labels.iter().enumerate() {
+                if let Some(gv) = row
+                    .get(format!("g{idx}"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    labels.insert(lbl.clone(), gv.to_string());
+                }
+            }
+            let sig = labels_signature(&labels);
+            series_map
+                .entry(sig)
+                .or_insert_with(|| EvalSeries {
+                    labels,
+                    samples: Vec::new(),
+                })
+                .samples
+                .push(SamplePoint { ts_ms, value });
+        }
+        series_map.into_values().collect()
+    };
+
+    if let Some((agg_op, grouping, param_k)) = outer_agg {
+        let param_expr = param_k.map(|k| PromExpr::Number(k as f64));
+        series = eval_aggregation(*agg_op, grouping.as_ref(), param_expr.as_ref(), series);
     }
 
     if as_matrix {
@@ -2715,15 +4959,29 @@ async fn run_loki_metric_query(
 async fn loki_labels(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
+    AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
+    body: Bytes,
 ) -> Response {
+    let params = merge_query_and_body_params(query_params, &body);
     let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
+    let end = ns_to_utc(parse_loki_time_ns(params.get("end"), now_ns).unwrap_or(now_ns));
+    let start = ns_to_utc(
+        parse_loki_time_ns(params.get("start"), now_ns - 3_600_000_000_000)
+            .unwrap_or(now_ns - 3_600_000_000_000),
+    );
+
     let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".LogItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
     stmt.push_sql(" AND retentionDate >= now()");
     filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
@@ -2755,11 +5013,19 @@ async fn loki_label_values(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Path(label_name): Path<String>,
+    AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
     let (project_id, filter) = match authorize_loki_caller(&headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
+    let end = ns_to_utc(parse_loki_time_ns(params.get("end"), now_ns).unwrap_or(now_ns));
+    let start = ns_to_utc(
+        parse_loki_time_ns(params.get("start"), now_ns - 3_600_000_000_000)
+            .unwrap_or(now_ns - 3_600_000_000_000),
+    );
+
     let mut stmt = Statement::new();
     if matches!(label_name.as_str(), "detected_level" | "level") {
         stmt.push_sql("SELECT DISTINCT lowerUTF8(coalesce(severityText, '')) AS val FROM ");
@@ -2771,6 +5037,10 @@ async fn loki_label_values(
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".LogItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
     stmt.push_sql(" AND retentionDate >= now()");
     filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
@@ -2830,6 +5100,7 @@ async fn loki_series(
         _ => LogPipeline {
             matchers: Vec::new(),
             line_filters: Vec::new(),
+            stages: Vec::new(),
         },
     };
     let mut stmt = Statement::from_sql("SELECT DISTINCT severityText, attributes FROM ");

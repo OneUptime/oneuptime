@@ -1826,3 +1826,114 @@ async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn s
 
     Ok(())
 }
+
+/// Regression test for #14437 Finding 2: `POST /metrics/aggregate` must look up
+/// `metricPointType` from ClickHouse (and cache it) before invoking `MetricRollupRouter`,
+/// so Histogram/ExponentialHistogram/Summary metrics use distribution-aware aggregation
+/// (`sum(sum)/sum(count)`) rather than unweighted `avg(value)`.
+#[tokio::test]
+async fn metric_aggregate_resolves_and_caches_metric_point_type_for_histograms(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("any(metricPointType)") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "name": "http.server.request.duration",
+                    "pt": "Histogram"
+                })]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "value": 0.42,
+                "time": "2026-05-01 10:00:00"
+            })]),
+        )
+    })
+    .await?;
+
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    let (st1, body1) = send_json(
+        &router,
+        Method::POST,
+        "/metrics/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {"name": "http.server.request.duration"},
+                "startTimestamp": "2026-05-01T10:00:00Z",
+                "endTimestamp": "2026-05-01T11:00:00Z",
+                "aggregationType": "Avg",
+                "aggregateColumnName": "value",
+                "aggregationTimestampColumnName": "time"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st1,
+        StatusCode::OK,
+        "first histogram aggregate failed: {body1}"
+    );
+
+    let reqs_first: Vec<String> = mock.requests.lock().clone();
+    assert!(
+        reqs_first
+            .iter()
+            .any(|r| r.contains("any(metricPointType)")),
+        "expected metricPointType lookup query before routing, got: {reqs_first:?}"
+    );
+    let agg_sql = reqs_first
+        .iter()
+        .find(|r| !r.contains("any(metricPointType)"))
+        .ok_or("expected aggregate query")?;
+    assert!(
+        agg_sql.contains("sum") && agg_sql.contains("count"),
+        "expected distribution-aware histogram average (sum/count), got: {agg_sql}"
+    );
+
+    // Second request on a different window must reuse cached `metricPointType` (no second lookup!).
+    mock.requests.lock().clear();
+    let (st2, body2) = send_json(
+        &router,
+        Method::POST,
+        "/metrics/aggregate",
+        &hdrs,
+        Some(json!({
+            "aggregateBy": {
+                "query": {"name": "http.server.request.duration"},
+                "startTimestamp": "2026-05-01T11:00:00Z",
+                "endTimestamp": "2026-05-01T12:00:00Z",
+                "aggregationType": "Avg",
+                "aggregateColumnName": "value",
+                "aggregationTimestampColumnName": "time"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st2,
+        StatusCode::OK,
+        "second histogram aggregate failed: {body2}"
+    );
+    let reqs_second: Vec<String> = mock.requests.lock().clone();
+    assert!(
+        !reqs_second
+            .iter()
+            .any(|r| r.contains("any(metricPointType)")),
+        "expected cached metricPointType lookup hit, got: {reqs_second:?}"
+    );
+    let agg_sql2 = reqs_second
+        .first()
+        .ok_or("expected second aggregate query")?;
+    assert!(
+        agg_sql2.contains("sum") && agg_sql2.contains("count"),
+        "expected cached histogram routing on second query, got: {agg_sql2}"
+    );
+
+    Ok(())
+}

@@ -184,11 +184,13 @@ fn ids_of(values: &[String]) -> Vec<Uuid> {
 /// The columns a status page is read with, and the page's sign-in and form
 /// links alongside.
 const STATUS_PAGE_COLUMNS: &str = r#"
-    sp."_id", sp."projectId", sp."name", sp."description", sp."isPublicStatusPage",
+    sp."_id", sp."projectId", sp."name", sp."pageTitle", sp."description", sp."pageDescription",
+    sp."defaultLanguage", sp."theme", sp."visualTheme", sp."isPublicStatusPage",
     sp."isArchived", sp."enableSearchEngineIndexing", sp."enableMasterPassword",
     sp."masterPassword", sp."masterPasswordSalt", sp."showAnnouncementsOnStatusPage",
     sp."showScheduledMaintenanceEventsOnStatusPage", sp."faviconFileId", sp."logoFileId",
     sp."darkThemeLogoFileId", sp."coverImageFileId",
+    COALESCE((SELECT p."isBlocked" FROM "Project" p WHERE p."_id" = sp."projectId" AND p."deletedAt" IS NULL LIMIT 1), FALSE) AS "isProjectBlocked",
     EXISTS (SELECT 1 FROM "StatusPageSSO" sso WHERE sso."statusPageId" = sp."_id"
             AND sso."isEnabled" AND sso."deletedAt" IS NULL) AS "ssoEnabled",
     EXISTS (SELECT 1 FROM "StatusPageOIDC" oidc WHERE oidc."statusPageId" = sp."_id"
@@ -338,6 +340,7 @@ impl PgPlatformStore {
             return Ok(None);
         };
         let id: Uuid = row.try_get("_id")?;
+        let project_id_uuid: Uuid = row.try_get("projectId")?;
         let domains = self.domains_of(id).await?;
         let mut named = Vec::new();
         for (column, name) in ASSET_COLUMNS {
@@ -347,18 +350,34 @@ impl PgPlatformStore {
             );
         }
         let file_ids: Vec<Uuid> = named.iter().map(|(file_id, _)| *file_id).collect();
-        let files = sqlx::query(
-            r#"SELECT "_id", "file" FROM "File" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-        )
-        .bind(&file_ids)
-        .fetch_all(&self.pool)
-        .await?;
+        let files = if file_ids.is_empty() {
+            Vec::new()
+        } else {
+            // Only files belonging to the status page's own project are served (`FileOwnership`).
+            sqlx::query(
+                r#"SELECT "_id", "file", "fileType" FROM "File"
+                   WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(&file_ids)
+            .bind(project_id_uuid)
+            .fetch_all(&self.pool)
+            .await?
+        };
         let mut assets = BTreeMap::new();
+        let mut asset_file_types = BTreeMap::new();
         for file in &files {
             let file_id: Uuid = file.try_get("_id")?;
             let bytes: Vec<u8> = file.try_get("file")?;
+            let file_type: Option<String> = file.try_get("fileType")?;
             for (_, name) in named.iter().filter(|(named_id, _)| *named_id == file_id) {
                 assets.insert(name.to_string(), bytes.clone());
+                if let Some(ft) = file_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    asset_file_types.insert(name.to_string(), ft.to_string());
+                }
             }
         }
         // `verifyHashedColumnValue` is asked only of a page whose master
@@ -371,23 +390,32 @@ impl PgPlatformStore {
             .map(|hash| HashedSecret { hash, salt });
         Ok(Some(StatusPageRecord {
             id: id.to_string(),
-            project_id: id_text(&row, "projectId")?,
+            project_id: project_id_uuid.to_string(),
             name: row.try_get("name")?,
+            page_title: row.try_get("pageTitle")?,
             description: row
                 .try_get::<Option<String>, _>("description")?
                 .unwrap_or_default(),
+            page_description: row.try_get("pageDescription")?,
+            default_language: row.try_get("defaultLanguage")?,
+            theme: row.try_get("theme")?,
+            visual_theme: row.try_get("visualTheme")?,
             domains,
             is_public: row.try_get("isPublicStatusPage")?,
             is_archived: row.try_get("isArchived")?,
+            is_project_blocked: row.try_get("isProjectBlocked")?,
             is_search_engine_indexing_enabled: row.try_get("enableSearchEngineIndexing")?,
             master_password,
             sso_enabled: row.try_get("ssoEnabled")?,
             oidc_enabled: row.try_get("oidcEnabled")?,
+            sso_providers: Vec::new(),
+            oidc_providers: Vec::new(),
             show_announcements: row.try_get("showAnnouncementsOnStatusPage")?,
             show_scheduled_maintenance_events: row
                 .try_get("showScheduledMaintenanceEventsOnStatusPage")?,
             embedded_form_ids: row.try_get("formIds")?,
             assets,
+            asset_file_types,
         }))
     }
 

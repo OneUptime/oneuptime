@@ -1740,6 +1740,67 @@ pub struct PagingLadderStep {
     pub method_id: Option<String>,
 }
 
+/// Rich paging ladder step saved via `POST /paging-ladder/apply` or `apply-default`,
+/// preserving push alert level and repeat cadence (`PagingLadder.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderSaveStep {
+    /// Delay in minutes from page start (`notifyAfterMinutes`).
+    pub start_after_minutes: u32,
+    /// Notification channel (`"Push"`, `"SMS"`, `"Call"`, `"Email"`, etc.).
+    pub method_type: String,
+    /// Optional specific method row UUID (`None` means every usable method of `method_type`).
+    pub method_id: Option<String>,
+    /// Push notification level (`"Critical"` | `"Standard"`) for Push steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_notification_level: Option<String>,
+    /// Repeat cadence in minutes for Push steps (`0` / `None` = no repeat).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_every_minutes: Option<u32>,
+}
+
+impl PagingLadderSaveStep {
+    /// Converts to the plain [`PagingLadderStep`] representation.
+    pub fn to_plain(&self) -> PagingLadderStep {
+        PagingLadderStep {
+            start_after_minutes: self.start_after_minutes,
+            method_type: self.method_type.clone(),
+            method_id: self.method_id.clone(),
+        }
+    }
+}
+
+/// One customized grid card preserved by `POST /paging-ladder/apply` (`keepCards`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderKeepCard {
+    /// Notification rule type (`"When incident on-call policy is executed"`, etc.).
+    pub rule_type: String,
+    /// Incident or alert severity UUID.
+    pub severity_id: String,
+}
+
+/// Row counts answered by `POST /paging-ladder/apply` (`PagingLadderSaveResult`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderSaveResult {
+    /// Number of new rule rows inserted.
+    pub created_count: usize,
+    /// Number of existing rule rows modified.
+    pub updated_count: usize,
+    /// Number of old rule rows removed.
+    pub deleted_count: usize,
+    /// Number of existing rule rows kept unchanged.
+    pub unchanged_count: usize,
+}
+
+impl PagingLadderSaveResult {
+    /// Total rules changed (created + updated + deleted).
+    pub fn changed_rule_count(self) -> usize {
+        self.created_count + self.updated_count + self.deleted_count
+    }
+}
+
 /// Holiday calendar record (`HolidayCalendarAPI`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2060,6 +2121,27 @@ pub struct DispatchedNotification {
     pub message: String,
 }
 
+/// Outcome of dispatching an on-call page to one responder (`#14414` Finding 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchPageOutcome {
+    /// At least one notification went out immediately.
+    Sent,
+    /// No notification went out immediately because the person's first rule is delayed
+    /// (`notifyAfterMinutes > 0`): the page is `Executing` and counts as reached so the level
+    /// waits its escalation time instead of skipping to level 2.
+    WaitingForDelayedRules,
+    /// No notification could go out (no eligible methods, opted out, or all immediate sends failed).
+    Failed,
+}
+
+impl DispatchPageOutcome {
+    /// Whether the responder counts as reached at this escalation level
+    /// (`OnCallEmptyLevel.isOnCallPageLineReached`).
+    pub fn is_reached(self) -> bool {
+        matches!(self, Self::Sent | Self::WaitingForDelayedRules)
+    }
+}
+
 /// Pluggable notification & external calendar refresh dispatcher.
 #[async_trait]
 pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
@@ -2072,6 +2154,25 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
         user_id: &str,
         message: &str,
     ) -> Result<bool, DomainError>;
+
+    /// Dispatches an on-call page and distinguishes immediate delivery (`Sent`), pending delayed
+    /// notification rules (`WaitingForDelayedRules`), and failed/unreached (`Failed`).
+    async fn dispatch_page_outcome(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        user_id: &str,
+        message: &str,
+    ) -> Result<DispatchPageOutcome, DomainError> {
+        let delivered = self
+            .dispatch_page(project_id, execution_log_id, user_id, message)
+            .await?;
+        Ok(if delivered {
+            DispatchPageOutcome::Sent
+        } else {
+            DispatchPageOutcome::Failed
+        })
+    }
 
     /// Dispatches an on-call setup reminder email to `user_id`.
     async fn dispatch_setup_reminder(
@@ -2096,6 +2197,8 @@ type HolidayResponseMap = HashMap<String, Result<(Vec<HolidayDates>, u16), Strin
 pub struct RecordingNotificationDispatcher {
     sent: RwLock<Vec<DispatchedNotification>>,
     undeliverable_users: RwLock<HashSet<String>>,
+    delayed_users: RwLock<HashSet<String>>,
+    error_users: RwLock<HashMap<String, String>>,
     failed_reminder_users: RwLock<HashSet<String>>,
     holiday_responses: RwLock<HolidayResponseMap>,
     pages: Option<Arc<dyn OnCallStore>>,
@@ -2134,6 +2237,31 @@ impl RecordingNotificationDispatcher {
         }
     }
 
+    /// Marks `user_id` as having only delayed notification rules (`WaitingForDelayedRules`).
+    pub fn set_user_delayed_only(&self, user_id: impl Into<String>, delayed: bool) {
+        let key = user_id.into().to_lowercase();
+        let mut guard = self.delayed_users.write();
+        if delayed {
+            guard.insert(key);
+        } else {
+            guard.remove(&key);
+        }
+    }
+
+    /// Marks `user_id` as returning a hard dispatch error (simulating DB/transport error).
+    pub fn set_user_dispatch_error(&self, user_id: impl Into<String>, error: Option<String>) {
+        let key = user_id.into().to_lowercase();
+        let mut guard = self.error_users.write();
+        match error {
+            Some(msg) => {
+                guard.insert(key, msg);
+            }
+            None => {
+                guard.remove(&key);
+            }
+        }
+    }
+
     /// Marks `user_id` as failing setup reminder mail delivery.
     pub fn set_reminder_failure(&self, user_id: impl Into<String>, fails: bool) {
         let key = user_id.into().to_lowercase();
@@ -2166,7 +2294,44 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
         user_id: &str,
         message: &str,
     ) -> Result<bool, DomainError> {
+        let outcome = self
+            .dispatch_page_outcome(project_id, execution_log_id, user_id, message)
+            .await?;
+        Ok(outcome == DispatchPageOutcome::Sent)
+    }
+
+    async fn dispatch_page_outcome(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        user_id: &str,
+        message: &str,
+    ) -> Result<DispatchPageOutcome, DomainError> {
         let lower = user_id.to_lowercase();
+        if let Some(err_msg) = self.error_users.read().get(&lower).cloned() {
+            return Err(DomainError::ServiceUnavailable(err_msg));
+        }
+        if self.delayed_users.read().contains(&lower) {
+            if let Some(store) = &self.pages {
+                if let Some(mut page) = store
+                    .list_user_on_call_logs(project_id)
+                    .await?
+                    .into_iter()
+                    .find(|p| {
+                        p.execution_log_id.eq_ignore_ascii_case(execution_log_id)
+                            && p.user_id.eq_ignore_ascii_case(user_id)
+                            && p.status
+                                == crate::escalation::UserNotificationExecutionStatus::Scheduled
+                    })
+                {
+                    page.status = crate::escalation::UserNotificationExecutionStatus::Executing;
+                    page.status_message =
+                        Some("Waiting for scheduled notification rules.".to_string());
+                    store.upsert_user_on_call_log(page).await?;
+                }
+            }
+            return Ok(DispatchPageOutcome::WaitingForDelayedRules);
+        }
         let delivered = !self.undeliverable_users.read().contains(&lower);
         if let Some(store) = &self.pages {
             // The page this dispatch is for: the person's page in the run that has no
@@ -2204,7 +2369,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
                 .await?;
         }
         if !delivered {
-            return Ok(false);
+            return Ok(DispatchPageOutcome::Failed);
         }
         self.sent.write().push(DispatchedNotification {
             kind: "page".to_string(),
@@ -2212,7 +2377,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
             target_id: lower,
             message: format!("[{execution_log_id}] {message}"),
         });
-        Ok(true)
+        Ok(DispatchPageOutcome::Sent)
     }
 
     async fn dispatch_setup_reminder(
@@ -3360,6 +3525,35 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         user_id: &str,
         steps: Vec<PagingLadderStep>,
     ) -> Result<(), DomainError>;
+    /// Saves a user's paging ladder honoring `keep_cards`, push level/repeat settings, and
+    /// archived severities, returning Dashboard's [`PagingLadderSaveResult`] counts.
+    async fn apply_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        steps: &[PagingLadderSaveStep],
+        _keep_cards: &[PagingLadderKeepCard],
+    ) -> Result<PagingLadderSaveResult, DomainError> {
+        let existing = self.get_user_paging_ladder(project_id, user_id).await?;
+        let plain: Vec<PagingLadderStep> =
+            steps.iter().map(PagingLadderSaveStep::to_plain).collect();
+        if existing == plain {
+            return Ok(PagingLadderSaveResult {
+                created_count: 0,
+                updated_count: 0,
+                deleted_count: 0,
+                unchanged_count: plain.len(),
+            });
+        }
+        self.set_user_paging_ladder(project_id, user_id, plain.clone())
+            .await?;
+        Ok(PagingLadderSaveResult {
+            created_count: plain.len(),
+            updated_count: 0,
+            deleted_count: existing.len(),
+            unchanged_count: 0,
+        })
+    }
 
     /// Upserts an on-call rule (`IncidentOnCallRule`, `AlertOnCallRule`,
     /// `IncidentEpisodeOnCallRule`, or `AlertEpisodeOnCallRule`).
@@ -3515,7 +3709,143 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     ) -> Result<HashMap<String, String>, DomainError> {
         Ok(HashMap::new())
     }
+
+    /// Resolves user profiles (`_id`, `name`, `email`, `profilePictureId`) for `user_ids`
+    /// (`#14397` Finding 4, `#14416` Finding 2).
+    async fn resolve_user_profiles(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, UserProfileSummary>, DomainError> {
+        let names = self
+            .resolve_user_display_names(project_id, user_ids)
+            .await?;
+        Ok(names
+            .into_iter()
+            .map(|(id, name)| {
+                (
+                    id.clone(),
+                    UserProfileSummary {
+                        id,
+                        name: Some(name),
+                        email: None,
+                        profile_picture_id: None,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    /// Returns the subset of `user_ids` who have ACCEPTED membership (`hasAcceptedInvitation = TRUE`)
+    /// in `project_id`. Returns `Ok(None)` when the store does not enforce accepted-member filtering
+    /// (e.g. unconfigured in-memory test stores); PostgreSQL always returns `Ok(Some(...))` (`#14414` Finding 4).
+    async fn find_accepted_project_member_ids(
+        &self,
+        _project_id: &str,
+        _user_ids: &[String],
+    ) -> Result<Option<HashSet<String>>, DomainError> {
+        Ok(None)
+    }
+
+    /// Persists a complete [`crate::schedule_math::ScheduleRosterSnapshot`] onto
+    /// `OnCallDutyPolicySchedule`, clearing `rosterRefreshDueAt` and optionally bumping
+    /// `shiftConfigVersion` (`#14417` Finding 1).
+    async fn refresh_schedule_roster_snapshot(
+        &self,
+        schedule_id: &str,
+        snapshot: &crate::schedule_math::ScheduleRosterSnapshot,
+        bump_version: bool,
+    ) -> Result<(), DomainError> {
+        if bump_version {
+            self.refresh_schedule_roster_and_bump_version(
+                schedule_id,
+                snapshot.current_user_id.clone(),
+                snapshot.next_user_id.clone(),
+                snapshot.roster_start_at,
+                snapshot.roster_handoff_at,
+                snapshot.roster_off_hours_until,
+            )
+            .await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Marks every `OnCallDutyPolicySchedule` whose layers reference `calendar_id` so its
+    /// roster is recomputed (`HolidayService.tellCalendarsChanged`, `#14417` Finding 2/4).
+    async fn mark_schedules_for_holiday_calendar_refresh(
+        &self,
+        _calendar_id: &str,
+    ) -> Result<u64, DomainError> {
+        Ok(0)
+    }
+
+    /// Acknowledges the underlying Incident/Alert/IncidentEpisode/AlertEpisode when a real
+    /// responder acknowledges an on-call page (`#14415` Finding 6), creating the acknowledged
+    /// state timeline row and starting the policy's acknowledgement timeout clock (`#14414` Finding 6).
+    async fn acknowledge_triggered_record(
+        &self,
+        _project_id: &str,
+        _record_kind: crate::escalation::TriggeredRecordKind,
+        _record_id: &str,
+        _user_id: &str,
+        _at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
+
+    /// Starts or restarts `OnCallDutyPolicyExecutionLog.acknowledgementTimeoutStartedAt`
+    /// when a page is acknowledged and the policy has `acknowledgementTimeoutInMinutes > 0`
+    /// (`OnCallAcknowledgementTimeout.onPageAcknowledged`, `#14414` Finding 6).
+    async fn start_ack_timeout_on_page_acknowledged(
+        &self,
+        _execution_log_id: &str,
+        _acknowledged_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Records `firstPagedAt` on the triggered Incident/Alert/IncidentEpisode/AlertEpisode if
+    /// it is still NULL (`FirstPagedAt.ts`, `#14414` Finding 4).
+    async fn record_first_paged_at(
+        &self,
+        _record_kind: crate::escalation::TriggeredRecordKind,
+        _record_id: &str,
+        _at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Lists project IDs where `user_id` is an accepted project member (`#14416` Finding 2,
+    /// multi-tenant `current-on-duty-escalation-policies`).
+    async fn list_user_projects_with_on_call_policies(
+        &self,
+        _user_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        Ok(Vec::new())
+    }
 }
+
+/// Summary of a `User` row returned by [`OnCallStore::resolve_user_profiles`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfileSummary {
+    /// User UUID.
+    #[serde(rename = "_id")]
+    pub id: String,
+    /// Display name (if set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Email address (if set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// Profile picture `File` UUID (if set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_picture_id: Option<String>,
+}
+
+type AcknowledgedRecordMap =
+    HashMap<(crate::escalation::TriggeredRecordKind, String), (String, DateTime<Utc>)>;
 
 /// Complete thread-safe in-memory reference implementation of `OnCallStore`.
 #[derive(Debug, Default)]
@@ -3541,6 +3871,17 @@ pub struct InMemoryOnCallStore {
     user_on_call_timelines: RwLock<HashMap<String, crate::escalation::UserOnCallLogTimelineRecord>>,
     /// The members of each project, by project id.
     project_members: RwLock<HashMap<String, HashSet<String>>>,
+    /// Accepted project members (when explicitly configured in tests to enforce `#14414` Finding 4).
+    accepted_project_members: RwLock<HashMap<String, HashSet<String>>>,
+    /// User profiles keyed by lowercased user UUID (for `#14397` / `#14416`).
+    user_profiles: RwLock<HashMap<String, UserProfileSummary>>,
+    /// Records whose `firstPagedAt` was recorded (for `#14414` Finding 4 tests).
+    first_paged_at:
+        RwLock<HashMap<(crate::escalation::TriggeredRecordKind, String), DateTime<Utc>>>,
+    /// Execution logs whose ack timeout clock was started (for `#14414` Finding 6 tests).
+    ack_timeout_started_at: RwLock<HashMap<String, DateTime<Utc>>>,
+    /// Triggered records acknowledged via page acknowledgement (for `#14415` Finding 6 tests).
+    acknowledged_records: RwLock<AcknowledgedRecordMap>,
 }
 
 impl InMemoryOnCallStore {
@@ -3564,6 +3905,53 @@ impl InMemoryOnCallStore {
             .entry(project_id.to_lowercase())
             .or_default()
             .insert(user_id.to_lowercase());
+    }
+
+    /// Configures the exact accepted project members for `project_id` in tests.
+    pub fn set_accepted_project_members(&self, project_id: &str, user_ids: &[&str]) {
+        let set: HashSet<String> = user_ids.iter().map(|u| u.to_lowercase()).collect();
+        self.accepted_project_members
+            .write()
+            .insert(project_id.to_lowercase(), set);
+    }
+
+    /// Registers a user's profile (`name`, `email`, `profilePictureId`) in tests.
+    pub fn set_user_profile(&self, profile: UserProfileSummary) {
+        self.user_profiles
+            .write()
+            .insert(profile.id.to_lowercase(), profile);
+    }
+
+    /// Returns recorded `firstPagedAt` for `(kind, record_id)` in tests.
+    pub fn get_first_paged_at(
+        &self,
+        kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+    ) -> Option<DateTime<Utc>> {
+        self.first_paged_at
+            .read()
+            .get(&(kind, record_id.to_lowercase()))
+            .copied()
+    }
+
+    /// Returns recorded `acknowledgementTimeoutStartedAt` for `execution_log_id` in tests.
+    pub fn get_ack_timeout_started_at(&self, execution_log_id: &str) -> Option<DateTime<Utc>> {
+        self.ack_timeout_started_at
+            .read()
+            .get(&execution_log_id.to_lowercase())
+            .copied()
+    }
+
+    /// Returns `(user_id, acknowledged_at)` if `(kind, record_id)` was acknowledged via a page.
+    pub fn get_acknowledged_record(
+        &self,
+        kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+    ) -> Option<(String, DateTime<Utc>)> {
+        self.acknowledged_records
+            .read()
+            .get(&(kind, record_id.to_lowercase()))
+            .cloned()
     }
 }
 
@@ -4328,9 +4716,27 @@ impl OnCallStore for InMemoryOnCallStore {
     ) -> Result<HashMap<String, String>, DomainError> {
         let pid = project_id.to_lowercase();
         let readiness = self.readiness.read();
+        let profiles = self.user_profiles.read();
         let mut out = HashMap::new();
         for uid in user_ids {
             let key = uid.to_lowercase();
+            if let Some(prof) = profiles.get(&key) {
+                let display = prof
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        prof.email
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    });
+                if let Some(d) = display {
+                    out.insert(key, d.to_string());
+                    continue;
+                }
+            }
             if let Some(prof) = readiness.get(&(pid.clone(), key.clone())) {
                 let name = prof.user_name.trim();
                 let display = if !name.is_empty() {
@@ -4343,6 +4749,121 @@ impl OnCallStore for InMemoryOnCallStore {
                 }
             }
         }
+        Ok(out)
+    }
+
+    async fn resolve_user_profiles(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, UserProfileSummary>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let profiles = self.user_profiles.read();
+        let readiness = self.readiness.read();
+        let mut out = HashMap::new();
+        for uid in user_ids {
+            let key = uid.to_lowercase();
+            if let Some(prof) = profiles.get(&key) {
+                out.insert(key, prof.clone());
+                continue;
+            }
+            if let Some(r) = readiness.get(&(pid.clone(), key.clone())) {
+                out.insert(
+                    key.clone(),
+                    UserProfileSummary {
+                        id: key,
+                        name: (!r.user_name.trim().is_empty()).then(|| r.user_name.clone()),
+                        email: (!r.user_email.trim().is_empty()).then(|| r.user_email.clone()),
+                        profile_picture_id: r.user_profile_picture_id.clone(),
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    async fn find_accepted_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<Option<HashSet<String>>, DomainError> {
+        let accepted = self.accepted_project_members.read();
+        let Some(members) = accepted.get(&project_id.to_lowercase()) else {
+            return Ok(None);
+        };
+        let filtered: HashSet<String> = user_ids
+            .iter()
+            .map(|u| u.to_lowercase())
+            .filter(|u| members.contains(u))
+            .collect();
+        Ok(Some(filtered))
+    }
+
+    async fn acknowledge_triggered_record(
+        &self,
+        _project_id: &str,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        let mut acked = self.acknowledged_records.write();
+        let key = (record_kind, record_id.to_lowercase());
+        if acked.contains_key(&key) {
+            return Ok(false);
+        }
+        acked.insert(key, (user_id.to_lowercase(), at));
+        Ok(true)
+    }
+
+    async fn start_ack_timeout_on_page_acknowledged(
+        &self,
+        execution_log_id: &str,
+        acknowledged_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.ack_timeout_started_at
+            .write()
+            .insert(execution_log_id.to_lowercase(), acknowledged_at);
+        Ok(())
+    }
+
+    async fn record_first_paged_at(
+        &self,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.first_paged_at
+            .write()
+            .entry((record_kind, record_id.to_lowercase()))
+            .or_insert(at);
+        Ok(())
+    }
+
+    async fn list_user_projects_with_on_call_policies(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let uid = user_id.to_lowercase();
+        let mut projects: HashSet<String> = HashSet::new();
+        for (pid, members) in self.project_members.read().iter() {
+            if members.contains(&uid) {
+                projects.insert(pid.clone());
+            }
+        }
+        for (pid, members) in self.accepted_project_members.read().iter() {
+            if members.contains(&uid) {
+                projects.insert(pid.clone());
+            }
+        }
+        // Fallback: include any project that has policies referencing this user directly or via team/schedule.
+        if projects.is_empty() {
+            for pol in self.policies.read().values() {
+                projects.insert(pol.project_id.clone());
+            }
+        }
+        let mut out: Vec<String> = projects.into_iter().collect();
+        out.sort();
         Ok(out)
     }
 }

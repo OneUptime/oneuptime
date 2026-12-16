@@ -9,9 +9,10 @@ use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, MemoryIngestBuffer, TelemetryKeyPolicy};
 use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
 use ou_ingest::session_replay::{
-    self, session_replay_blob_key, SessionReplayChunkStorage, SessionReplayEnvelopeError,
-    SessionReplayEnvelopeParser, SessionReplaySettings, SessionReplayState, StoredChunkRecord,
-    MAX_SESSION_REPLAY_CHUNK_BYTES, MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
+    self, derive_identified_user_key, scrub_replay_url, session_replay_blob_key,
+    SessionReplayChunkStorage, SessionReplayEnvelopeError, SessionReplayEnvelopeParser,
+    SessionReplaySettings, SessionReplayState, StoredChunkRecord, MAX_SESSION_REPLAY_CHUNK_BYTES,
+    MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
 };
 use ou_ingest::source_maps::{
     self, clean_source_path, decode_vlq_segment, match_score, normalize_path, parse_stack_trace,
@@ -315,8 +316,8 @@ async fn session_replay_chunks_offload_to_ou_blob_with_legacy_fallback() -> Test
     );
     let parsed = SessionReplayEnvelopeParser::parse(&frame_body, "shop").map_err(|e| e.message)?;
     storage.store_frame("proj-1", &parsed.frames[0]).await?;
-    let expected_blob_key = session_replay_blob_key("proj-1", "sess-99", 0);
-    assert_eq!(expected_blob_key, "session-replay/proj-1/sess-99/0");
+    let expected_blob_key = session_replay_blob_key("proj-1", "sess-99", "t1", 0);
+    assert_eq!(expected_blob_key, "session-replay/proj-1/sess-99/t1/0");
     assert_eq!(
         blob_store.get(&expected_blob_key).await?.as_ref(),
         big_payload.as_slice()
@@ -1560,4 +1561,189 @@ fn stack_lines_without_a_readable_location_are_passed_over() {
             ("g", "b.js", 3, None),
         ]
     );
+}
+
+#[tokio::test]
+async fn session_replay_issue_14441_scrubbing_real_ch_columns_header_retention_and_rate_limit(
+) -> TestResult {
+    // 1. URL scrubbing strips query/fragment and preserves clean path.
+    assert_eq!(
+        scrub_replay_url("https://shop.example.com/orders/123?token=secret#frag"),
+        "https://shop.example.com/orders/123"
+    );
+
+    // 2. Deterministic HMAC-SHA256 identified user key derivation.
+    let key1 = derive_identified_user_key("my-secret", "proj-1", "  alice@example.com ");
+    let key2 = derive_identified_user_key("my-secret", "proj-1", "alice@example.com");
+    let key_other_proj = derive_identified_user_key("my-secret", "proj-2", "alice@example.com");
+    assert_eq!(key1.len(), 64);
+    assert_eq!(key1, key2);
+    assert_ne!(key1, key_other_proj);
+
+    // 3. store_frame_with_policy writes real ClickHouse RumSessionChunkV1 columns AND
+    //    provisional RumSessionV1 header with valid future retentionDate (NEVER 1970!)
+    //    and scrubs sensitive inputs while remembering form field sensitivity across chunks.
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob_store.clone(), buffer.clone(), false)
+        .with_threshold(1024 * 1024)
+        .with_max_chunks_per_minute(2);
+
+    let full_snapshot_payload = serde_json::to_vec(&json!([
+        {
+            "type": 2,
+            "timestamp": 1777629600000i64,
+            "data": {
+                "node": {
+                    "id": 1,
+                    "type": 2,
+                    "tagName": "input",
+                    "attributes": {"type": "password", "value": "SuperSecret123!"}
+                }
+            }
+        }
+    ]))?;
+    let frame0_bytes = make_replay_frame(
+        json!({
+            "v": 1,
+            "appIdentifier": "shop",
+            "sessionId": "sess-real-1",
+            "tabId": "tab-1",
+            "chunkIndex": 0,
+            "payloadEncoding": "identity",
+            "payloadBytes": full_snapshot_payload.len(),
+            "consentState": "Granted",
+            "url": "https://shop.example.com/login?secret=abc",
+            "routes": ["https://shop.example.com/login?secret=abc"],
+            "hasFullSnapshot": true,
+            "sessionStartUnixMs": 1777629600000i64,
+            "chunkStartOffsetMs": 0,
+            "chunkEndOffsetMs": 5000,
+            "eventCount": 1,
+            "signals": {"errorCount": 1}
+        }),
+        &full_snapshot_payload,
+    );
+    let parsed0 =
+        SessionReplayEnvelopeParser::parse(&frame0_bytes, "shop").map_err(|e| e.message)?;
+    storage.store_frame("proj-1", &parsed0.frames[0]).await?;
+
+    // Subsequent incremental input event on remembered password node id=1 must ALSO be scrubbed!
+    let inc_payload = serde_json::to_vec(&json!([
+        {
+            "type": 3,
+            "timestamp": 1777629606000i64,
+            "data": {
+                "source": 5,
+                "id": 1,
+                "text": "StillSecret456!"
+            }
+        }
+    ]))?;
+    let frame1_bytes = make_replay_frame(
+        json!({
+            "v": 1,
+            "appIdentifier": "shop",
+            "sessionId": "sess-real-1",
+            "tabId": "tab-1",
+            "chunkIndex": 1,
+            "payloadEncoding": "identity",
+            "payloadBytes": inc_payload.len(),
+            "consentState": "Granted",
+            "url": "https://shop.example.com/dashboard",
+            "routes": ["https://shop.example.com/dashboard"],
+            "sessionStartUnixMs": 1777629600000i64,
+            "chunkStartOffsetMs": 5000,
+            "chunkEndOffsetMs": 10000,
+            "eventCount": 1
+        }),
+        &inc_payload,
+    );
+    let parsed1 =
+        SessionReplayEnvelopeParser::parse(&frame1_bytes, "shop").map_err(|e| e.message)?;
+    storage.store_frame("proj-1", &parsed1.frames[0]).await?;
+
+    let chunk_rows = buffer.rows_for_table("RumSessionChunkV1");
+    assert_eq!(chunk_rows.len(), 2);
+    assert_eq!(chunk_rows[0]["primaryEntityType"], "RealUserMonitor");
+    assert_eq!(chunk_rows[0]["primaryEntityId"], "shop");
+    assert_eq!(chunk_rows[0]["payloadEncoding"], "identity");
+    assert_eq!(chunk_rows[0]["url"], "https://shop.example.com/login");
+    let ret0 = chunk_rows[0]["retentionDate"]
+        .as_str()
+        .ok_or("retentionDate")?;
+    assert!(
+        !ret0.starts_with("1970"),
+        "retentionDate must never be 1970 epoch: {ret0}"
+    );
+    let stored0 = chunk_rows[0]["payload"].as_str().ok_or("payload0")?;
+    assert!(
+        !stored0.contains("SuperSecret123!"),
+        "password input must be masked: {stored0}"
+    );
+    let stored1 = chunk_rows[1]["payload"].as_str().ok_or("payload1")?;
+    assert!(
+        !stored1.contains("StillSecret456!"),
+        "remembered password field incremental input must be masked: {stored1}"
+    );
+
+    // Provisional RumSessionV1 header rows were emitted with monotonic carry and valid retention.
+    let header_rows = buffer.rows_for_table("RumSessionV1");
+    assert_eq!(header_rows.len(), 2);
+    let latest_hdr = &header_rows[1];
+    assert_eq!(latest_hdr["sessionId"], "sess-real-1");
+    assert_eq!(latest_hdr["rumApplicationId"], "shop");
+    assert_eq!(latest_hdr["primaryEntityType"], "RealUserMonitor");
+    assert_eq!(latest_hdr["chunkCount"], 2);
+    assert_eq!(latest_hdr["hasError"], true);
+    assert_eq!(latest_hdr["isFinalized"], false);
+    let hdr_ret = latest_hdr["retentionDate"]
+        .as_str()
+        .ok_or("header retentionDate")?;
+    assert!(
+        !hdr_ret.starts_with("1970"),
+        "header retentionDate must never be 1970 epoch: {hdr_ret}"
+    );
+
+    // 4. End-to-end HTTP per-project per-minute chunk rate limit (cap = 2 -> 3rd returns 429 + Retry-After).
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-rl", "proj-rl", "tok-rl"));
+    let rl_storage = SessionReplayChunkStorage::new(blob_store.clone(), buffer.clone(), false)
+        .with_max_chunks_per_minute(2);
+    let app = replay_app(keys, rl_storage, "proj-rl", &[("shop", true, 1)]);
+    for idx in 0..3u32 {
+        let body = make_replay_frame(
+            json!({
+                "v": 1,
+                "appIdentifier": "shop",
+                "sessionId": "sess-rl",
+                "tabId": "t1",
+                "chunkIndex": idx,
+                "payloadEncoding": "identity",
+                "payloadBytes": 2,
+                "consentState": "Granted"
+            }),
+            b"[]",
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/telemetry/session-replay/v1/chunk")
+                    .header("x-oneuptime-token", "tok-rl")
+                    .header("x-oneuptime-app-identifier", "shop")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        if idx < 2 {
+            assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        } else {
+            assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert!(resp.headers().contains_key("retry-after"));
+        }
+    }
+
+    Ok(())
 }

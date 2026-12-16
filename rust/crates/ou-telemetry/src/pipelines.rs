@@ -3178,6 +3178,34 @@ pub fn builtin_llm_pricing_catalog() -> &'static [LlmModelPrice] {
             },
             // Anthropic
             LlmModelPrice {
+                model_prefix: "claude-opus-5".into(),
+                input_price_per_million: 5.0,
+                output_price_per_million: 25.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: Some(6.25),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-opus-4-8".into(),
+                input_price_per_million: 5.0,
+                output_price_per_million: 25.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: Some(6.25),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-opus-4-7".into(),
+                input_price_per_million: 5.0,
+                output_price_per_million: 25.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: Some(6.25),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-opus-4-6".into(),
+                input_price_per_million: 5.0,
+                output_price_per_million: 25.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: Some(6.25),
+            },
+            LlmModelPrice {
                 model_prefix: "claude-opus-4-5".into(),
                 input_price_per_million: 5.0,
                 output_price_per_million: 25.0,
@@ -3185,11 +3213,25 @@ pub fn builtin_llm_pricing_catalog() -> &'static [LlmModelPrice] {
                 cache_write_price_per_million: Some(6.25),
             },
             LlmModelPrice {
+                model_prefix: "claude-opus-4-1".into(),
+                input_price_per_million: 15.0,
+                output_price_per_million: 75.0,
+                cache_read_price_per_million: Some(1.5),
+                cache_write_price_per_million: Some(18.75),
+            },
+            LlmModelPrice {
                 model_prefix: "claude-opus-4".into(),
                 input_price_per_million: 15.0,
                 output_price_per_million: 75.0,
                 cache_read_price_per_million: Some(1.5),
                 cache_write_price_per_million: Some(18.75),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-sonnet-4-6".into(),
+                input_price_per_million: 3.0,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: Some(0.3),
+                cache_write_price_per_million: Some(3.75),
             },
             LlmModelPrice {
                 model_prefix: "claude-sonnet-4-5".into(),
@@ -3512,17 +3554,22 @@ impl LlmModelPriceService {
             ],
         );
 
-        let cache_read = first_i32(
+        // Match Node's `LlmTokenUsageUtil.read` (`packages/Common/Types/Telemetry/LlmTokenUsage.ts`):
+        // - Standard OTel GenAI / LLM conventions first.
+        // - When the span names its model or provider and carries no convention input/output count,
+        //   read Claude Code traces-beta bare usage keys (`input_tokens`, `output_tokens`,
+        //   `cache_read_tokens`, `cache_creation_tokens`), whose `input_tokens` excludes cached tokens.
+        // - Whenever cached tokens were left out of `input_tokens` (Claude Code keys, or
+        //   `cache_read + cache_write > input_count`), add them into `input_tokens`.
+        let mut raw_cache_read = first_i32(
             attrs,
             &[
                 "gen_ai.usage.cache_read.input_tokens",
                 "gen_ai.usage.cache_read_input_tokens",
                 "llm.token_count.prompt_details.cache_read",
             ],
-        )
-        .unwrap_or(0)
-        .max(0);
-        let cache_write = first_i32(
+        );
+        let mut raw_cache_write = first_i32(
             attrs,
             &[
                 "gen_ai.usage.cache_write.input_tokens",
@@ -3530,10 +3577,8 @@ impl LlmModelPriceService {
                 "gen_ai.usage.cache_creation_input_tokens",
                 "llm.token_count.prompt_details.cache_write",
             ],
-        )
-        .unwrap_or(0)
-        .max(0);
-        let input_tokens = first_i32(
+        );
+        let mut raw_input = first_i32(
             attrs,
             &[
                 "gen_ai.usage.input_tokens",
@@ -3541,10 +3586,8 @@ impl LlmModelPriceService {
                 "llm.token_count.prompt",
                 "llm.usage.prompt_tokens",
             ],
-        )
-        .unwrap_or(0)
-        .max(0);
-        let output_tokens = first_i32(
+        );
+        let mut raw_output = first_i32(
             attrs,
             &[
                 "gen_ai.usage.output_tokens",
@@ -3552,19 +3595,66 @@ impl LlmModelPriceService {
                 "llm.token_count.completion",
                 "llm.usage.completion_tokens",
             ],
-        )
-        .unwrap_or(0)
-        .max(0);
-        let total_tokens = first_i32(
+        );
+        let reported_total = first_i32(
             attrs,
             &[
                 "gen_ai.usage.total_tokens",
                 "llm.token_count.total",
                 "llm.usage.total_tokens",
             ],
-        )
-        .unwrap_or_else(|| input_tokens.saturating_add(output_tokens))
-        .max(0);
+        );
+
+        let names_model_or_provider =
+            !raw_system.is_empty() || !req_model.is_empty() || !resp_model.is_empty();
+        let mut cached_tokens_apart = false;
+        if names_model_or_provider
+            && raw_input.unwrap_or(0).max(0) == 0
+            && raw_output.unwrap_or(0).max(0) == 0
+        {
+            let cc_input = first_i32(attrs, &["input_tokens"]);
+            let cc_output = first_i32(attrs, &["output_tokens"]);
+            let cc_cache_read = first_i32(attrs, &["cache_read_tokens"]);
+            let cc_cache_write = first_i32(attrs, &["cache_creation_tokens"]);
+            if cc_input.is_some()
+                || cc_output.is_some()
+                || cc_cache_read.is_some()
+                || cc_cache_write.is_some()
+            {
+                raw_input = cc_input.or(raw_input);
+                raw_output = cc_output.or(raw_output);
+                raw_cache_read = cc_cache_read;
+                raw_cache_write = cc_cache_write;
+                cached_tokens_apart = true;
+            }
+        }
+
+        let input_count = raw_input.unwrap_or(0).max(0);
+        let output_tokens = raw_output.unwrap_or(0).max(0);
+        let raw_cr = raw_cache_read.unwrap_or(0).max(0);
+        let raw_cw = raw_cache_write.unwrap_or(0).max(0);
+        let cached_tokens = raw_cr.saturating_add(raw_cw);
+        if cached_tokens > input_count {
+            cached_tokens_apart = true;
+        }
+        let input_tokens = if cached_tokens_apart {
+            input_count.saturating_add(cached_tokens)
+        } else {
+            input_count
+        };
+        let cache_read = raw_cr.min(input_tokens);
+        let cache_write = raw_cw.min(input_tokens.saturating_sub(cache_read));
+        let derived_total = input_tokens.saturating_add(output_tokens);
+        let total_count = reported_total.unwrap_or(0).max(0);
+        let total_tokens = if total_count > 0 {
+            if cached_tokens_apart {
+                total_count.max(derived_total)
+            } else {
+                total_count
+            }
+        } else {
+            derived_total
+        };
 
         let reported_cost = first_f64(
             attrs,
@@ -3765,15 +3855,123 @@ fn classify_llm_call_kind(
     }
 }
 
+fn extract_message_text(msg: &serde_json::Value) -> Option<String> {
+    if let Some(s) = msg.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(obj) = msg.as_object() {
+        if let Some(content) = obj.get("content") {
+            if let Some(s) = content.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+            if let Some(arr) = content.as_array() {
+                let mut texts = Vec::new();
+                for part in arr {
+                    if let Some(t) = part
+                        .get("content")
+                        .or_else(|| part.get("text"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        texts.push(t);
+                    }
+                }
+                if !texts.is_empty() {
+                    return Some(texts.join(" "));
+                }
+            }
+        }
+        if let Some(parts) = obj.get("parts").and_then(serde_json::Value::as_array) {
+            let mut texts = Vec::new();
+            for part in parts {
+                let is_text = part
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|t| t.eq_ignore_ascii_case("text"))
+                    .unwrap_or(true);
+                if !is_text {
+                    continue;
+                }
+                if let Some(t) = part
+                    .get("content")
+                    .or_else(|| part.get("text"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    texts.push(t);
+                }
+            }
+            if !texts.is_empty() {
+                return Some(texts.join(" "));
+            }
+        }
+    }
+    None
+}
+
+fn extract_user_message_from_json(raw: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let messages = parsed.as_array()?;
+    let mut fallback: Option<String> = None;
+    for msg in messages {
+        let role = msg
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if let Some(text) = extract_message_text(msg) {
+            if role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("human") {
+                return Some(text);
+            }
+            if fallback.is_none() && !role.eq_ignore_ascii_case("system") {
+                fallback = Some(text);
+            }
+        }
+    }
+    fallback
+}
+
 fn extract_user_message_preview(attrs: &BTreeMap<String, String>) -> String {
-    let raw = first_attr(
-        attrs,
-        &[
-            "gen_ai.prompt.0.content",
-            "gen_ai.input.messages",
-            "llm.prompts.0.content",
-        ],
-    );
+    let mut raw = String::new();
+    // Prefer an explicit user-role indexed prompt (gen_ai.prompt.<n>.{role,content}).
+    for idx in 0..8 {
+        let content_key = format!("gen_ai.prompt.{idx}.content");
+        if let Some(content) = attrs.get(&content_key).map(String::as_str).map(str::trim) {
+            if content.is_empty() {
+                continue;
+            }
+            let role_key = format!("gen_ai.prompt.{idx}.role");
+            let role = attrs.get(&role_key).map(String::as_str).unwrap_or("");
+            if role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("human") {
+                raw = content.to_string();
+                break;
+            }
+        }
+    }
+    if raw.is_empty() {
+        if let Some(input_msgs) = attrs.get("gen_ai.input.messages") {
+            if let Some(extracted) = extract_user_message_from_json(input_msgs) {
+                raw = extracted;
+            }
+        }
+    }
+    if raw.is_empty() {
+        raw = first_attr(
+            attrs,
+            &[
+                "gen_ai.prompt.0.content",
+                "gen_ai.input.messages",
+                "llm.prompts.0.content",
+            ],
+        );
+    }
     if raw.is_empty() {
         return String::new();
     }

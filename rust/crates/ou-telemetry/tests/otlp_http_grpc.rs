@@ -18,7 +18,9 @@ use ou_telemetry::auth::{
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
     TelemetryIngestionSwitch, HEADER_ONEUPTIME_TOKEN, RETRY_INFO_TYPE_URL,
 };
+use ou_telemetry::correlation::{entity_key, EntityType};
 use ou_telemetry::decompress::build_raw_zstd_frame;
+use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
     encode_traces_protobuf, AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
@@ -46,6 +48,8 @@ use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use tokio::net::TcpStream;
 use tower::ServiceExt;
 
@@ -1856,6 +1860,215 @@ async fn otlp_http_persists_durably_before_200_and_rejects_multi_table_overflow_
     assert_eq!(tight_wal.stats().wal_disk_bytes, 0);
     assert_eq!(tight_wal.stats().in_memory_rows, 0);
     assert!(tight_wal.wal().read_pending().await?.is_empty());
+
+    Ok(())
+}
+
+/// Captures `index_metrics` invocations during OTLP metrics ingestion.
+struct RecordingMetricCatalogStore {
+    indexed: Mutex<Vec<(String, Vec<MetricTypeEntry>)>>,
+}
+
+impl RecordingMetricCatalogStore {
+    fn new() -> Self {
+        Self {
+            indexed: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TelemetryServiceStore for RecordingMetricCatalogStore {
+    async fn find_service(
+        &self,
+        _project_id: &str,
+        service_name: &str,
+    ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+        Ok(Some(ServiceResolution {
+            service_id: format!("service-{service_name}"),
+            retain_telemetry_data_for_days: None,
+            telemetry_retention_config: None,
+        }))
+    }
+
+    async fn create_service(
+        &self,
+        _project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        Err(ServiceResolutionError::NotFound(service_name.to_string()))
+    }
+
+    async fn index_metrics(&self, project_id: &str, metrics: &[MetricTypeEntry]) {
+        self.indexed
+            .lock()
+            .push((project_id.to_string(), metrics.to_vec()));
+    }
+}
+
+#[tokio::test]
+async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_services(
+) -> TestResult {
+    let h = TestHarness::new()?;
+    let catalog_store = Arc::new(RecordingMetricCatalogStore::new());
+    let resolver = Arc::new(TelemetryServiceResolver::new(
+        Arc::clone(&catalog_store) as _,
+        Arc::new(LocalCacheBackend::new(1_000)),
+    ));
+    let svc = Arc::new(OtlpIngestService {
+        switch: Arc::clone(&h.switch),
+        key_lookup: Arc::clone(&h._keys) as _,
+        rpm_limiter: Arc::clone(&h._rpm) as _,
+        shedder: Arc::clone(&h.shedder) as _,
+        budget_gate: Arc::clone(&h.budget) as _,
+        scrub_store: Arc::clone(&h.scrub_store) as _,
+        pipeline_config: Arc::clone(&h.pipeline_cfg) as _,
+        wal_writer: Arc::clone(&h.wal),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: resolver,
+    });
+    let app = build_otlp_http_router(svc);
+
+    // Send both a regular OTel service counter and a Ceph infrastructure gauge
+    // (mirroring E2E `InfraResources.spec.ts:150`).
+    let pb = encode_metrics_protobuf(&OtlpMetricsRequest {
+        resource_metrics: vec![
+            ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![KeyValue {
+                        key: "service.name".into(),
+                        value: AnyValue::String("checkout".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: None,
+                    metrics: vec![OtlpMetric {
+                        name: "http.server.request.count".into(),
+                        description: "Total HTTP requests".into(),
+                        unit: "{request}".into(),
+                        data: OtlpMetricData::Sum {
+                            data_points: vec![NumberDataPoint {
+                                attributes: vec![],
+                                start_time_unix_nano: 1_700_000_000_000_000_000,
+                                time_unix_nano: 1_700_000_060_000_000_000,
+                                value: Some(NumberValue::Double(42.0)),
+                                exemplars: vec![],
+                                flags: 0,
+                            }],
+                            aggregation_temporality: 2,
+                            is_monotonic: true,
+                        },
+                    }],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            },
+            ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![KeyValue {
+                        key: "ceph.cluster.name".into(),
+                        value: AnyValue::String("e2e-ceph-cluster".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: None,
+                    metrics: vec![OtlpMetric {
+                        name: "e2e_ceph_metric_latency".into(),
+                        description: "Ceph OSD latency".into(),
+                        unit: "ms".into(),
+                        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                            attributes: vec![],
+                            start_time_unix_nano: 0,
+                            time_unix_nano: 1_700_000_060_000_000_000,
+                            value: Some(NumberValue::Double(3.5)),
+                            exemplars: vec![],
+                            flags: 0,
+                        }]),
+                    }],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            },
+        ],
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/metrics")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(pb))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 1. Verify Postgres MetricType catalog indexing received both metrics,
+    //    and linked `service_ids` ONLY for the OpenTelemetry service metric!
+    let indexed = catalog_store.indexed.lock().clone();
+    assert_eq!(indexed.len(), 1);
+    assert_eq!(indexed[0].0, "proj-1");
+    let entries = &indexed[0].1;
+    let svc_entry = entries
+        .iter()
+        .find(|e| e.name == "http.server.request.count")
+        .ok_or("missing service metric entry")?;
+    assert_eq!(
+        svc_entry.description.as_deref(),
+        Some("Total HTTP requests")
+    );
+    assert_eq!(svc_entry.unit.as_deref(), Some("{request}"));
+    assert_eq!(svc_entry.is_monotonic, Some(true));
+    assert_eq!(
+        svc_entry.aggregation_temporality.as_deref(),
+        Some("Cumulative")
+    );
+    assert_eq!(svc_entry.service_ids, vec!["service-checkout".to_string()]);
+
+    let ceph_entry = entries
+        .iter()
+        .find(|e| e.name == "e2e_ceph_metric_latency")
+        .ok_or("missing ceph metric entry")?;
+    assert_eq!(ceph_entry.description.as_deref(), Some("Ceph OSD latency"));
+    assert_eq!(ceph_entry.unit.as_deref(), Some("ms"));
+    assert!(
+        ceph_entry.service_ids.is_empty(),
+        "Ceph infra metric must not link non-Service entity into MetricTypeService"
+    );
+
+    // 2. Verify ClickHouse WAL row for Ceph metric carries CephCluster entityKey!
+    let pending = h.wal.wal().read_pending().await?;
+    let expected_ceph_key = entity_key(
+        "proj-1",
+        EntityType::CephCluster,
+        &BTreeMap::from([(
+            "ceph.cluster.name".to_string(),
+            "e2e-ceph-cluster".to_string(),
+        )]),
+    );
+    let mut found_ceph_row = false;
+    for rec in pending {
+        if rec.table != "MetricItemV3" {
+            continue;
+        }
+        for line in String::from_utf8_lossy(&rec.payload).lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let row: serde_json::Value = serde_json::from_str(line)?;
+            if row["name"] == "e2e_ceph_metric_latency" {
+                let keys = row["entityKeys"].as_array().ok_or("entityKeys array")?;
+                assert!(keys.iter().any(|k| k.as_str() == Some(&expected_ceph_key)));
+                found_ceph_row = true;
+            }
+        }
+    }
+    assert!(found_ceph_row, "Ceph metric row not found in WAL");
 
     Ok(())
 }

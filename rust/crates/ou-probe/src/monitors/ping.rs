@@ -151,18 +151,39 @@ pub(crate) struct PingTarget {
 }
 
 impl PingTarget {
-    /// `host` trimmed and without URL brackets round an IPv6 address
-    /// (`HostAddressUtil.stripBrackets`); `None` when nothing is left.
+    /// `host` trimmed, without URL brackets round an IPv6 address, and without a trailing
+    /// `:port` (`HostAddressUtil.stripBrackets`, `PingMonitor.getPingTarget`); `None` when
+    /// nothing is left.
     pub(crate) fn new(host: &str) -> Option<Self> {
         let trimmed = host.trim_matches(is_js_space);
-        let address = trimmed
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .filter(|inner| inner.parse::<Ipv6Addr>().is_ok())
-            .unwrap_or(trimmed);
-        (!address.is_empty()).then(|| Self {
-            is_ipv6: address.parse::<Ipv6Addr>().is_ok(),
-            address: address.to_string(),
+        let stripped = if let Some((bracketed, rest)) =
+            trimmed.strip_prefix('[').and_then(|s| s.split_once(']'))
+        {
+            // Accept `[2001:db8::1]` or `[2001:db8::1]:8080`.
+            let valid_tail = rest.is_empty()
+                || rest
+                    .strip_prefix(':')
+                    .is_some_and(|p| p.parse::<u16>().is_ok());
+            if valid_tail && bracketed.parse::<Ipv6Addr>().is_ok() {
+                bracketed
+            } else {
+                trimmed
+            }
+        } else if trimmed.parse::<Ipv6Addr>().is_ok() {
+            trimmed
+        } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+            // Strip `:port` from `host:port` / `1.2.3.4:8080`, leaving bare IPv6 intact.
+            if !h.contains(':') && p.parse::<u16>().is_ok() {
+                h
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        };
+        (!stripped.is_empty()).then(|| Self {
+            is_ipv6: stripped.parse::<Ipv6Addr>().is_ok(),
+            address: stripped.to_string(),
         })
     }
 
@@ -858,7 +879,11 @@ mod tests {
         );
         assert_eq!(
             address("example.com:8080"),
-            Some(("example.com:8080".into(), false))
+            Some(("example.com".into(), false))
+        );
+        assert_eq!(
+            address("[2001:db8::1]:8080"),
+            Some(("2001:db8::1".into(), true))
         );
         assert_eq!(address(" \t"), None);
         assert_eq!(address("[]"), Some(("[]".into(), false)));

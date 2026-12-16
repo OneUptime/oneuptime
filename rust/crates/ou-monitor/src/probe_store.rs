@@ -860,7 +860,14 @@ impl PgProbeStore {
         let Some(id) = parse_id(probe_id) else {
             return Ok(());
         };
-        let mut sets = vec![r#""lastAlive" = $2"#.to_string()];
+        let mut sets = vec![
+            r#""lastAlive" = $2"#.to_string(),
+            // A brand-new custom probe that never called /register starts with
+            // connectionStatus = NULL; mark it 'connected' on first heartbeat
+            // while leaving 'disconnected' rows for Probe:UpdateConnectionStatus
+            // so reconnect owner notifications still fire (#14425 Finding 1).
+            r#""connectionStatus" = COALESCE("connectionStatus", 'connected')"#.to_string(),
+        ];
         let reported_version = heartbeat.reported_version.clone();
         if reported_version.is_some() {
             sets.push(r#""reportedVersion" = $3"#.to_string());
@@ -1096,7 +1103,7 @@ impl PgProbeStore {
     }
 
     /// Claims monitors for a probe request body (honoring `probeCapabilities`:
-    /// attaches `secretValuesToHide` when `hide-secret-values-in-logs` is declared
+    /// attaches `secretValuesToHide` when `hideSecretValuesInLogs` is declared
     /// and withholds steps via `ProbeStepGate` when the probe is too old for TOTP
     /// codes or non-object/text request bodies).
     pub async fn claim_monitors_for_request(

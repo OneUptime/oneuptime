@@ -23,8 +23,8 @@ use crate::replay_policy::{
     SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
 };
 use crate::replay_valkey::{
-    consume_target, daily_project_byte_key, decode_uri_component, monthly_application_byte_key,
-    read_byte_counter, ReplayValkey,
+    consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
+    monthly_application_byte_key, parse_counter_value, read_byte_counter, ReplayValkey,
 };
 use crate::wire::{capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::{Body, Bytes};
@@ -35,7 +35,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, NaiveTime, Utc};
+use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use ou_blob::{BlobError, BlobStore};
 use ou_config::{ConfigWarning, EnvSource};
@@ -48,10 +49,14 @@ use ou_telemetry::auth::{
     MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
 };
 use ou_telemetry::ttl_cache::SystemClock;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use url::Url;
+use uuid::Uuid;
 
 /// Supported session replay wire protocol version.
 pub const SESSION_REPLAY_WIRE_VERSION: u32 = 1;
@@ -71,6 +76,34 @@ pub const MAX_PLAUSIBLE_CHUNK_INDEX: u32 = 1_000_000;
 pub const MAX_SESSION_REPLAY_CHUNK_OFFSET_MS: u64 = 273_600_000;
 /// Default byte threshold above which chunk payloads offload to `ou-blob` (64 KiB).
 pub const BLOB_OFFLOAD_THRESHOLD_BYTES: usize = 64 * 1024;
+/// Maximum chunks accepted per project per UTC minute (`SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE`).
+pub const MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE: i64 = 20_000;
+/// Key prefix for the per-project per-minute chunk rate counter (`CHUNK_RATE_KEY_PREFIX`).
+pub const CHUNK_RATE_KEY_PREFIX: &str = "replay:rate:chunks:";
+/// TTL for per-minute chunk rate counters (seconds).
+const CHUNK_RATE_TTL_SECONDS: u64 = 120;
+/// TTL for per-day project byte counters (seconds).
+const DAILY_BYTE_BUDGET_TTL_SECONDS: u64 = 2 * 24 * 60 * 60;
+/// TTL for per-month application byte counters (seconds).
+const MONTHLY_BYTE_BUDGET_TTL_SECONDS: u64 = 40 * 24 * 60 * 60;
+/// Maximum length of a user reference (`SESSION_REPLAY_MAX_USER_REF_LENGTH`).
+const MAX_USER_REF_LEN: usize = 512;
+/// Maximum routes carried on provisional session headers.
+const PROVISIONAL_HEADER_MAX_ROUTES: usize = 100;
+/// Maximum trace IDs carried on provisional session headers.
+const PROVISIONAL_HEADER_MAX_TRACE_IDS: usize = 100;
+/// Maximum custom signal names carried on a session.
+const MAX_CUSTOM_SIGNAL_NAMES: usize = 32;
+/// Maximum remembered sessions in the in-process header carry & form field caches.
+const MAX_IN_PROCESS_SESSIONS: usize = 2_000;
+/// Maximum remembered sensitive form field node IDs per session.
+const MAX_FORM_FIELDS_PER_SESSION: usize = 10_000;
+/// Maximum clock-lateness window before clamping a client-reported session start (4h + 3d).
+const MAX_SESSION_START_AGE_MS: i64 = 4 * 60 * 60 * 1000 + 3 * 24 * 60 * 60 * 1000;
+/// Maximum future clock skew allowed on client-reported session start (5 min).
+const MAX_SESSION_START_FUTURE_MS: i64 = 5 * 60 * 1000;
+/// Default retention days when `store_frame` is invoked without a policy.
+const FALLBACK_RETENTION_DAYS: i64 = 7;
 
 /// Vary header attached to `GET /session-replay/v1/config`.
 pub const SESSION_REPLAY_CONFIG_VARY: &str = "Origin, x-oneuptime-token, x-oneuptime-service-token, x-oneuptime-ingestion-key, x-oneuptime-app-identifier, x-oneuptime-user-ref, x-oneuptime-replay-recorder-kind, x-oneuptime-mobile-app-identifier";
@@ -131,6 +164,64 @@ impl SessionReplayEnvelopeError {
     }
 }
 
+/// Per-chunk signal counts carried in `envelope.signals`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReplaySignalCounts {
+    /// Client/console errors observed in this chunk.
+    pub error_count: i32,
+    /// Rage clicks observed in this chunk.
+    pub rage_click_count: i32,
+    /// Dead clicks observed in this chunk.
+    pub dead_click_count: i32,
+    /// Error clicks observed in this chunk.
+    pub error_click_count: i32,
+    /// Refresh rage events observed in this chunk.
+    pub refresh_rage_count: i32,
+    /// Route transitions observed in this chunk.
+    pub route_count: i32,
+    /// Click events observed in this chunk.
+    pub click_count: i32,
+    /// Custom events observed in this chunk.
+    pub custom_event_count: i32,
+    /// Total application-defined custom signal hits in this chunk.
+    pub custom_signal_count: i32,
+    /// Frustration custom signal hits in this chunk.
+    pub custom_signal_frustration_count: i32,
+    /// Distinct custom signal names fired in this chunk.
+    pub custom_signal_names: Vec<String>,
+}
+
+/// Optional session-level metadata carried on chunk 0, final chunks, and after identify/setTags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReplayChunkMeta {
+    /// Where the session began (URL).
+    pub entry_url: String,
+    /// Browser name (e.g. `"Chrome"`).
+    pub browser_name: String,
+    /// Browser version.
+    pub browser_version: String,
+    /// Operating system name.
+    pub os_name: String,
+    /// Device type (`"desktop"`, `"mobile"`, `"tablet"`).
+    pub device_type: String,
+    /// Viewport width in CSS pixels.
+    pub viewport_width: i32,
+    /// Viewport height in CSS pixels.
+    pub viewport_height: i32,
+    /// Host-page supplied end-user reference.
+    pub identified_user_ref: Option<String>,
+    /// Recorder-minted 32-hex anonymous visitor ID.
+    pub visitor_id: Option<String>,
+    /// Sanitized end-user traits.
+    pub identified_user_traits: BTreeMap<String, String>,
+    /// Sanitized session tags.
+    pub tags: BTreeMap<String, String>,
+    /// Host application version string.
+    pub app_version: Option<String>,
+}
+
 /// Parsed envelope metadata of a single session replay frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +238,9 @@ pub struct SessionReplayChunkEnvelope {
     pub chunk_index: u32,
     /// Session start epoch milliseconds.
     pub session_start_unix_ms: u64,
+    /// Client wall-clock timestamp when the chunk was flushed (ms).
+    #[serde(default)]
+    pub client_send_unix_ms: u64,
     /// Chunk start offset from session start (ms).
     pub chunk_start_offset_ms: u64,
     /// Chunk end offset from session start (ms).
@@ -172,6 +266,39 @@ pub struct SessionReplayChunkEnvelope {
     pub payload_bytes: usize,
     /// Page URL.
     pub url: String,
+    /// Ordered URLs visited during this chunk.
+    #[serde(default)]
+    pub routes: Vec<String>,
+    /// Trace IDs observed during this chunk.
+    #[serde(default)]
+    pub trace_ids: Vec<String>,
+    /// Recorder fidelity notices.
+    #[serde(default)]
+    pub fidelity_notices: Vec<String>,
+    /// Capabilities advertised by the recorder on chunk 0.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// Masking mode reported by the recorder.
+    #[serde(default)]
+    pub masking_mode: String,
+    /// Recorder build version string.
+    #[serde(default)]
+    pub recorder_version: String,
+    /// rrweb version string.
+    #[serde(default)]
+    pub rrweb_version: String,
+    /// Split-snapshot part index (0 when unsplit).
+    #[serde(default)]
+    pub snapshot_part_index: u8,
+    /// Split-snapshot total parts (0 when unsplit).
+    #[serde(default)]
+    pub snapshot_part_total: u8,
+    /// Per-chunk signal counts.
+    #[serde(default)]
+    pub signals: SessionReplaySignalCounts,
+    /// Optional session-level metadata block.
+    #[serde(default)]
+    pub meta: Option<SessionReplayChunkMeta>,
 }
 
 /// One validated frame extracted from a session replay POST body.
@@ -415,6 +542,27 @@ impl SessionReplayEnvelopeParser {
                 .unwrap_or("sampled")
                 .to_string();
 
+            let masking_mode = match obj.get("maskingMode").and_then(Value::as_str) {
+                Some("MaskAllText") => "MaskAllText".to_string(),
+                Some("MaskAllInputs") => "MaskAllInputs".to_string(),
+                Some("MaskSensitiveInputsOnly") => "MaskSensitiveInputsOnly".to_string(),
+                _ => "MaskSensitiveInputsOnly".to_string(),
+            };
+            let snapshot_part = obj.get("snapshotPart").and_then(Value::as_object);
+            let snapshot_part_index = snapshot_part
+                .and_then(|p| p.get("index"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .unwrap_or(0);
+            let snapshot_part_total = snapshot_part
+                .and_then(|p| p.get("total"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .unwrap_or(0);
+
+            let signals = parse_signal_counts(obj.get("signals"));
+            let meta = parse_chunk_meta(obj.get("meta"));
+
             let envelope = SessionReplayChunkEnvelope {
                 v: wire_v as u32,
                 app_identifier: app_id,
@@ -423,6 +571,10 @@ impl SessionReplayEnvelopeParser {
                 chunk_index,
                 session_start_unix_ms: obj
                     .get("sessionStartUnixMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                client_send_unix_ms: obj
+                    .get("clientSendUnixMs")
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 chunk_start_offset_ms: obj
@@ -454,6 +606,17 @@ impl SessionReplayEnvelopeParser {
                 payload_encoding,
                 payload_bytes: declared_bytes,
                 url: read_trimmed_str(obj.get("url"), 2048),
+                routes: read_string_array(obj.get("routes"), 64, 2048),
+                trace_ids: read_string_array(obj.get("traceIds"), 64, 64),
+                fidelity_notices: read_string_array(obj.get("fidelityNotices"), 32, 128),
+                capabilities: read_string_array(obj.get("capabilities"), 32, 64),
+                masking_mode,
+                recorder_version: read_trimmed_str(obj.get("recorderVersion"), 32),
+                rrweb_version: read_trimmed_str(obj.get("rrwebVersion"), 32),
+                snapshot_part_index,
+                snapshot_part_total,
+                signals,
+                meta,
             };
 
             frames.push(ParsedSessionReplayFrame {
@@ -490,8 +653,687 @@ fn read_trimmed_str(val: Option<&Value>, max_len: usize) -> String {
         .collect()
 }
 
+fn read_string_array(val: Option<&Value>, max_entries: usize, max_len: usize) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len().min(max_entries));
+    for item in arr {
+        if out.len() >= max_entries {
+            break;
+        }
+        let s = read_trimmed_str(Some(item), max_len);
+        if !s.is_empty() {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn read_non_neg_i32(val: Option<&Value>) -> i32 {
+    val.and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+    })
+    .map(|n| n.clamp(0, i64::from(i32::MAX)) as i32)
+    .unwrap_or(0)
+}
+
+fn read_sanitized_string_map(
+    val: Option<&Value>,
+    max_keys: usize,
+    max_key_len: usize,
+    max_val_len: usize,
+) -> BTreeMap<String, String> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        if out.len() >= max_keys {
+            break;
+        }
+        let key: String = k.trim().chars().take(max_key_len).collect();
+        if key.is_empty() {
+            continue;
+        }
+        let val_str: String = match v {
+            Value::String(s) => s.trim().chars().take(max_val_len).collect(),
+            Value::Number(n) => n.to_string().chars().take(max_val_len).collect(),
+            Value::Bool(b) => b.to_string(),
+            _ => continue,
+        };
+        if !val_str.is_empty() {
+            out.insert(key, val_str);
+        }
+    }
+    out
+}
+
+fn is_valid_visitor_id(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn parse_signal_counts(val: Option<&Value>) -> SessionReplaySignalCounts {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return SessionReplaySignalCounts::default();
+    };
+    let mut custom_signal_count: i32 = 0;
+    let mut custom_signal_frustration_count: i32 = 0;
+    let mut custom_signal_names: Vec<String> = Vec::new();
+    if let Some(arr) = obj.get("customSignals").and_then(Value::as_array) {
+        for entry in arr.iter().take(MAX_CUSTOM_SIGNAL_NAMES) {
+            let Some(eobj) = entry.as_object() else {
+                continue;
+            };
+            let name = read_trimmed_str(eobj.get("name"), 128);
+            let count = read_non_neg_i32(eobj.get("count"));
+            if name.is_empty() || count <= 0 {
+                continue;
+            }
+            custom_signal_count = custom_signal_count.saturating_add(count);
+            if eobj
+                .get("isFrustration")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                custom_signal_frustration_count =
+                    custom_signal_frustration_count.saturating_add(count);
+            }
+            if !custom_signal_names.contains(&name) {
+                custom_signal_names.push(name);
+            }
+        }
+    }
+    SessionReplaySignalCounts {
+        error_count: read_non_neg_i32(obj.get("errorCount")),
+        rage_click_count: read_non_neg_i32(obj.get("rageClickCount")),
+        dead_click_count: read_non_neg_i32(obj.get("deadClickCount")),
+        error_click_count: read_non_neg_i32(obj.get("errorClickCount")),
+        refresh_rage_count: read_non_neg_i32(obj.get("refreshRageCount")),
+        route_count: read_non_neg_i32(obj.get("routeCount")),
+        click_count: read_non_neg_i32(obj.get("clickCount")),
+        custom_event_count: read_non_neg_i32(obj.get("customEventCount")),
+        custom_signal_count,
+        custom_signal_frustration_count,
+        custom_signal_names,
+    }
+}
+
+fn parse_chunk_meta(val: Option<&Value>) -> Option<SessionReplayChunkMeta> {
+    let obj = val.and_then(Value::as_object)?;
+    let identified_user_ref = {
+        let s = read_trimmed_str(obj.get("identifiedUserRef"), MAX_USER_REF_LEN);
+        (!s.is_empty()).then_some(s)
+    };
+    let visitor_id = obj
+        .get("visitorId")
+        .and_then(Value::as_str)
+        .filter(|s| is_valid_visitor_id(s))
+        .map(ToString::to_string);
+    let app_version = obj
+        .get("appVersion")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(|s| s.chars().take(64).collect());
+    Some(SessionReplayChunkMeta {
+        entry_url: read_trimmed_str(obj.get("entryUrl"), 2048),
+        browser_name: read_trimmed_str(obj.get("browserName"), 128),
+        browser_version: read_trimmed_str(obj.get("browserVersion"), 128),
+        os_name: read_trimmed_str(obj.get("osName"), 128),
+        device_type: read_trimmed_str(obj.get("deviceType"), 128),
+        viewport_width: read_non_neg_i32(obj.get("viewportWidth")),
+        viewport_height: read_non_neg_i32(obj.get("viewportHeight")),
+        identified_user_ref,
+        visitor_id,
+        identified_user_traits: read_sanitized_string_map(
+            obj.get("identifiedUserTraits"),
+            16,
+            64,
+            256,
+        ),
+        tags: read_sanitized_string_map(obj.get("tags"), 16, 64, 256),
+        app_version,
+    })
+}
+
 // ============================================================================
-// 2. `ou-blob` Chunk Offload & Transparent Legacy Fallback Storage
+// 1b. URL Scrubbing, Identity Derivation & Payload Masking (`UrlScrubber` /
+//     `SessionReplayIdentity` / `SessionReplayScrub` / `SessionReplayFormFields`)
+// ============================================================================
+
+const REDACTED: &str = "[redacted]";
+
+fn is_uuid_segment(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    for (i, &c) in b.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if c != b'-' {
+                return false;
+            }
+        } else if !c.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_object_id_segment(s: &str) -> bool {
+    s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_email_segment(s: &str) -> bool {
+    let Some((local, rest)) = s.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || local.len() > 64 || local.contains(char::is_whitespace) {
+        return false;
+    }
+    let Some((domain, tld)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    !domain.is_empty()
+        && domain.len() <= 253
+        && !domain.contains('@')
+        && !domain.contains(char::is_whitespace)
+        && !tld.is_empty()
+        && tld.len() <= 63
+        && !tld.contains('@')
+        && !tld.contains(char::is_whitespace)
+}
+
+fn is_long_digit_segment(s: &str) -> bool {
+    s.len() >= 9 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_opaque_token_segment(s: &str) -> bool {
+    let stripped = s
+        .strip_suffix("==")
+        .or_else(|| s.strip_suffix('='))
+        .unwrap_or(s);
+    stripped.len() >= 32
+        && stripped
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'/' | b'-'))
+}
+
+fn is_jwt_segment(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("eyJ") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if first.len() < 8
+        || !first
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return false;
+    }
+    let tail: Vec<&str> = parts.collect();
+    if tail.is_empty() || tail.len() > 4 {
+        return false;
+    }
+    tail.iter().all(|part| {
+        part.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
+}
+
+fn should_redact_segment(segment: &str) -> bool {
+    let mut decoded = segment.to_string();
+    for _ in 0..2 {
+        if let Some(d) = decode_uri_component(&decoded) {
+            decoded = d;
+        }
+        if is_uuid_segment(&decoded)
+            || is_object_id_segment(&decoded)
+            || is_email_segment(&decoded)
+            || is_long_digit_segment(&decoded)
+            || is_opaque_token_segment(&decoded)
+            || is_jwt_segment(&decoded)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn scrub_path(pathname: &str) -> String {
+    if pathname.is_empty() || pathname == "/" {
+        return "/".to_string();
+    }
+    pathname
+        .split('/')
+        .map(|seg| {
+            if seg.is_empty() {
+                ""
+            } else if should_redact_segment(seg) {
+                REDACTED
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn scrub_hash_route(fragment: Option<&str>) -> String {
+    let Some(frag) = fragment else {
+        return String::new();
+    };
+    let (prefix, rest) = if let Some(r) = frag.strip_prefix("!/") {
+        ("#!", r)
+    } else if let Some(r) = frag.strip_prefix('/') {
+        ("#", r)
+    } else {
+        return String::new();
+    };
+    let path_only = rest.split('?').next().unwrap_or(rest);
+    let route = format!("/{path_only}");
+    format!("{prefix}{}", scrub_path(&route))
+}
+
+/// Scrubs a URL identically to `Common/Utils/Rum/UrlScrubber.ts::scrub`: drops
+/// query strings and non-route fragments, and redacts UUIDs, ObjectIDs, emails,
+/// 9+ digit runs, opaque tokens, and JWTs from path segments.
+pub fn scrub_replay_url(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let sentinel = "https://redacted.invalid";
+    let (parsed, is_relative) = match Url::parse(trimmed) {
+        Ok(u) => (u, false),
+        Err(_) => match Url::parse(sentinel).and_then(|base| base.join(trimmed)) {
+            Ok(u) => (u, true),
+            Err(_) => return REDACTED.to_string(),
+        },
+    };
+    let hash_route = scrub_hash_route(parsed.fragment());
+    let path = scrub_path(parsed.path());
+    if is_relative {
+        return format!("{path}{hash_route}");
+    }
+    let scheme = parsed.scheme();
+    let base = if matches!(scheme, "http" | "https" | "ws" | "wss") {
+        let host = parsed.host_str().unwrap_or("");
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        format!("{scheme}://{host}{port}{path}")
+    } else if let Some(host) = parsed.host_str() {
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        format!("{scheme}://{host}{port}{path}")
+    } else if !parsed.path().starts_with('/') {
+        format!("{scheme}:{REDACTED}")
+    } else {
+        format!("{scheme}:{path}")
+    };
+    format!("{base}{hash_route}")
+}
+
+/// Derives `identifiedUserKey` identically to `SessionReplayIdentity.buildUserKey`:
+/// `HMAC-SHA256(key = "{encryption_secret}:{project_id}", message = user_ref.trim())`.
+pub fn derive_identified_user_key(
+    encryption_secret: &str,
+    project_id: &str,
+    user_ref: &str,
+) -> String {
+    let key = format!("{encryption_secret}:{project_id}");
+    Hmac::<Sha256>::new_from_slice(key.as_bytes())
+        .map(|mut mac| {
+            mac.update(user_ref.trim().as_bytes());
+            hex::encode(mac.finalize().into_bytes())
+        })
+        .unwrap_or_default()
+}
+
+fn is_sensitive_field_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const SENSITIVE_SUBSTRINGS: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "passcode",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "api-key",
+        "authorization",
+        "auth",
+        "credit",
+        "card",
+        "cc-number",
+        "cc-csc",
+        "cc-exp",
+        "cvv",
+        "cvc",
+        "ssn",
+        "social_security",
+        "social-security",
+        "iban",
+        "routing",
+        "account_number",
+        "account-number",
+        "pin",
+        "private_key",
+        "private-key",
+        "phone",
+        "tel",
+        "email",
+    ];
+    SENSITIVE_SUBSTRINGS.iter().any(|pat| lower.contains(pat))
+}
+
+fn scrub_inline_sensitive_text(text: &str) -> String {
+    // Mask bearer tokens, JWTs, SSNs (NNN-NN-NNNN), and 13..=19 digit card runs.
+    let mut out = text.to_string();
+    if let Some(pos) = out.to_ascii_lowercase().find("bearer ") {
+        let start = pos + 7;
+        let end = out[start..]
+            .find(char::is_whitespace)
+            .map_or(out.len(), |i| start + i);
+        if end > start + 8 {
+            out.replace_range(start..end, REDACTED);
+        }
+    }
+    // Check for SSN (###-##-####) or long digit runs (>= 13 digits ignoring spaces/hyphens).
+    let digits_only: usize = out.bytes().filter(u8::is_ascii_digit).count();
+    if (13..=19).contains(&digits_only) {
+        let non_card_chars = out
+            .bytes()
+            .any(|b| !b.is_ascii_digit() && !matches!(b, b' ' | b'-'));
+        if !non_card_chars {
+            return "***".to_string();
+        }
+    }
+    let bytes = out.as_bytes();
+    if bytes.len() == 11
+        && bytes[3] == b'-'
+        && bytes[6] == b'-'
+        && bytes[..3].iter().all(u8::is_ascii_digit)
+        && bytes[4..6].iter().all(u8::is_ascii_digit)
+        && bytes[7..].iter().all(u8::is_ascii_digit)
+    {
+        return "***-**-****".to_string();
+    }
+    if is_jwt_segment(out.trim()) {
+        return REDACTED.to_string();
+    }
+    out
+}
+
+fn mask_value_text(text: &str) -> String {
+    if text.is_empty() {
+        String::new()
+    } else {
+        "*".repeat(text.chars().count().clamp(3, 32))
+    }
+}
+
+fn inspect_and_scrub_dom_node(
+    node: &mut Value,
+    masking_mode: &str,
+    sensitive_nodes: &mut HashSet<i64>,
+) {
+    let Some(obj) = node.as_object_mut() else {
+        return;
+    };
+    let node_type = obj.get("type").and_then(Value::as_i64).unwrap_or(-1);
+    let node_id = obj.get("id").and_then(Value::as_i64);
+
+    if node_type == 3 && masking_mode == "MaskAllText" {
+        if let Some(Value::String(text)) = obj.get_mut("textContent") {
+            if !text.trim().is_empty() {
+                *text = mask_value_text(text);
+            }
+        }
+    }
+
+    if node_type == 2 {
+        let tag = obj
+            .get("tagName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_form_field = matches!(tag.as_str(), "input" | "textarea" | "select");
+        if is_form_field {
+            let mut is_sensitive = false;
+            if let Some(attrs) = obj.get("attributes").and_then(Value::as_object) {
+                for key in [
+                    "type",
+                    "name",
+                    "id",
+                    "autocomplete",
+                    "placeholder",
+                    "aria-label",
+                    "data-testid",
+                ] {
+                    if let Some(v) = attrs.get(key).and_then(Value::as_str) {
+                        if (key == "type" && v.eq_ignore_ascii_case("password"))
+                            || is_sensitive_field_name(v)
+                        {
+                            is_sensitive = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if is_sensitive {
+                if let Some(id) = node_id {
+                    if sensitive_nodes.len() < MAX_FORM_FIELDS_PER_SESSION {
+                        sensitive_nodes.insert(id);
+                    }
+                }
+            }
+            let mask_input =
+                is_sensitive || masking_mode == "MaskAllInputs" || masking_mode == "MaskAllText";
+            if mask_input {
+                if let Some(attrs) = obj.get_mut("attributes").and_then(Value::as_object_mut) {
+                    if let Some(Value::String(v)) = attrs.get_mut("value") {
+                        if !v.is_empty() {
+                            *v = mask_value_text(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(children) = obj.get_mut("childNodes").and_then(Value::as_array_mut) {
+        for child in children {
+            inspect_and_scrub_dom_node(child, masking_mode, sensitive_nodes);
+        }
+    }
+}
+
+/// Scrubs an rrweb event array in place according to `masking_mode` and the
+/// session's remembered sensitive form field node IDs.
+fn scrub_rrweb_events(
+    events: &mut [Value],
+    masking_mode: &str,
+    sensitive_nodes: &mut HashSet<i64>,
+) {
+    for ev in events {
+        let Some(obj) = ev.as_object_mut() else {
+            continue;
+        };
+        let ev_type = obj.get("type").and_then(Value::as_i64).unwrap_or(-1);
+        match ev_type {
+            // FullSnapshot: inspect DOM tree for form fields & mask according to policy.
+            2 => {
+                if let Some(node) = obj.get_mut("data").and_then(|d| d.get_mut("node")) {
+                    inspect_and_scrub_dom_node(node, masking_mode, sensitive_nodes);
+                }
+            }
+            // IncrementalSnapshot: mutations (source=0) and inputs (source=5).
+            3 => {
+                let Some(data) = obj.get_mut("data").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let source = data.get("source").and_then(Value::as_i64).unwrap_or(-1);
+                if source == 0 {
+                    if let Some(adds) = data.get_mut("adds").and_then(Value::as_array_mut) {
+                        for add in adds {
+                            if let Some(node) = add.get_mut("node") {
+                                inspect_and_scrub_dom_node(node, masking_mode, sensitive_nodes);
+                            }
+                        }
+                    }
+                    if masking_mode == "MaskAllText" {
+                        if let Some(texts) = data.get_mut("texts").and_then(Value::as_array_mut) {
+                            for t in texts {
+                                if let Some(Value::String(v)) = t.get_mut("value") {
+                                    if !v.trim().is_empty() {
+                                        *v = mask_value_text(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(attrs) = data.get_mut("attributes").and_then(Value::as_array_mut) {
+                        for entry in attrs {
+                            let id = entry.get("id").and_then(Value::as_i64);
+                            let mask_input = masking_mode == "MaskAllInputs"
+                                || masking_mode == "MaskAllText"
+                                || id.is_some_and(|nid| sensitive_nodes.contains(&nid));
+                            if mask_input {
+                                if let Some(map) =
+                                    entry.get_mut("attributes").and_then(Value::as_object_mut)
+                                {
+                                    if let Some(Value::String(v)) = map.get_mut("value") {
+                                        if !v.is_empty() {
+                                            *v = mask_value_text(v);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if source == 5 {
+                    let id = data.get("id").and_then(Value::as_i64);
+                    let mask_input = masking_mode == "MaskAllInputs"
+                        || masking_mode == "MaskAllText"
+                        || id.is_some_and(|nid| sensitive_nodes.contains(&nid));
+                    if let Some(Value::String(text)) = data.get_mut("text") {
+                        if mask_input {
+                            *text = mask_value_text(text);
+                        } else {
+                            *text = scrub_inline_sensitive_text(text);
+                        }
+                    }
+                }
+            }
+            // Meta: scrub href URL.
+            4 => {
+                if let Some(Value::String(href)) =
+                    obj.get_mut("data").and_then(|d| d.get_mut("href"))
+                {
+                    *href = scrub_replay_url(href);
+                }
+            }
+            // Custom event: scrub URLs in network & route events.
+            5 => {
+                let Some(data) = obj.get_mut("data").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let tag = data
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(payload) = data.get_mut("payload").and_then(Value::as_object_mut) {
+                    if tag == "oneuptime.network" {
+                        if let Some(Value::String(u)) = payload.get_mut("url") {
+                            *u = scrub_replay_url(u);
+                        }
+                    } else if tag == "oneuptime.route" {
+                        if let Some(Value::String(u)) = payload.get_mut("from") {
+                            *u = scrub_replay_url(u);
+                        }
+                        if let Some(Value::String(u)) = payload.get_mut("to") {
+                            *u = scrub_replay_url(u);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Monotonic provisional session header carry across chunks of one session
+/// (matches Node's `SessionHeaderCarry` in `SessionReplayIngestService.ts`).
+#[derive(Debug, Clone, Default)]
+struct SessionHeaderCarry {
+    error_count: i32,
+    rage_click_count: i32,
+    dead_click_count: i32,
+    error_click_count: i32,
+    refresh_rage_count: i32,
+    custom_signal_count: i32,
+    custom_signal_frustration_count: i32,
+    custom_signal_names: Vec<String>,
+    page_count: i32,
+    click_count: i32,
+    custom_event_count: i32,
+    event_count: i64,
+    payload_bytes: i64,
+    chunk_count: i32,
+    max_chunk_index: i32,
+    chunk_end_offset_ms: u64,
+    routes: Vec<String>,
+    trace_ids: Vec<String>,
+    fidelity_notices: Vec<String>,
+    full_snapshot_chunk_indexes: Vec<i32>,
+    entry_url: String,
+    exit_url: String,
+    browser_name: String,
+    browser_version: String,
+    os_name: String,
+    device_type: String,
+    viewport_width: i32,
+    viewport_height: i32,
+    app_version: String,
+    trigger_reason: String,
+    visitor_id: String,
+    identified_user_key: String,
+    identified_user_label: String,
+    identified_user_traits: BTreeMap<String, String>,
+    tags: BTreeMap<String, String>,
+    capabilities: Vec<String>,
+    session_start: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Default)]
+struct FixedWindowCounter {
+    bucket: i64,
+    count: i64,
+}
+
+#[derive(Debug, Default)]
+struct SessionReplayRuntimeMemo {
+    carries: HashMap<String, SessionHeaderCarry>,
+    form_fields: HashMap<String, HashSet<i64>>,
+    minute_chunk_counts: HashMap<String, FixedWindowCounter>,
+    daily_project_bytes: HashMap<String, FixedWindowCounter>,
+    monthly_app_bytes: HashMap<String, FixedWindowCounter>,
+}
+
+// ============================================================================
+// 2. `ou-blob` Chunk Offload & Real ClickHouse Persistence Storage
 // ============================================================================
 
 /// Stored representation of a session replay chunk row (either `ou-blob` offloaded
@@ -511,25 +1353,34 @@ pub struct StoredChunkRecord {
     pub payload_encoding: String,
     /// Payload byte length.
     pub payload_bytes: usize,
-    /// `ou-blob` object key (`session-replay/{projectId}/{sessionId}/{chunkIndex}`) when offloaded.
+    /// `ou-blob` object key (`session-replay/{projectId}/{sessionId}/{tabId}/{chunkIndex}`) when offloaded.
     pub blob_key: Option<String>,
     /// Legacy inline ClickHouse base64 payload (empty when offloaded to `ou-blob`).
     pub legacy_payload_base64: Option<String>,
 }
 
-/// Computes the canonical `ou-blob` key for a session replay chunk.
-pub fn session_replay_blob_key(project_id: &str, session_id: &str, chunk_index: u32) -> String {
-    format!("session-replay/{project_id}/{session_id}/{chunk_index}")
+/// Computes the canonical tab-scoped `ou-blob` key for a session replay chunk.
+pub fn session_replay_blob_key(
+    project_id: &str,
+    session_id: &str,
+    tab_id: &str,
+    chunk_index: u32,
+) -> String {
+    format!("session-replay/{project_id}/{session_id}/{tab_id}/{chunk_index}")
 }
 
-/// Manages session replay chunk persistence with `ou-blob` offload and transparent
-/// legacy ClickHouse inline base64 readback.
+/// Manages session replay chunk persistence: scrubs and writes real ClickHouse
+/// `RumSessionChunkV1` + `RumSessionV1` rows, offloads large raw payloads to
+/// tab-scoped `ou-blob` keys, and maintains bounded per-session carry, form-field
+/// memory, and per-project rate/budget counters.
 #[derive(Clone)]
 pub struct SessionReplayChunkStorage {
     blob_store: BlobStore,
     ingest_buffer: Arc<dyn IngestBuffer>,
     offload_threshold_bytes: usize,
     offload_all_chunks: bool,
+    max_chunks_per_minute: i64,
+    memo: Arc<Mutex<SessionReplayRuntimeMemo>>,
 }
 
 impl std::fmt::Debug for SessionReplayChunkStorage {
@@ -539,6 +1390,7 @@ impl std::fmt::Debug for SessionReplayChunkStorage {
             .field("buffered_bytes", &self.ingest_buffer.buffered_bytes())
             .field("offload_threshold_bytes", &self.offload_threshold_bytes)
             .field("offload_all_chunks", &self.offload_all_chunks)
+            .field("max_chunks_per_minute", &self.max_chunks_per_minute)
             .finish()
     }
 }
@@ -551,11 +1403,19 @@ impl SessionReplayChunkStorage {
         ingest_buffer: Arc<dyn IngestBuffer>,
         offload_all_chunks: bool,
     ) -> Self {
+        let max_chunks_per_minute =
+            std::env::var("SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(MAX_SESSION_REPLAY_CHUNKS_PER_PROJECT_PER_MINUTE);
         Self {
             blob_store,
             ingest_buffer,
             offload_threshold_bytes: BLOB_OFFLOAD_THRESHOLD_BYTES,
             offload_all_chunks,
+            max_chunks_per_minute,
+            memo: Arc::new(Mutex::new(SessionReplayRuntimeMemo::default())),
         }
     }
 
@@ -565,20 +1425,108 @@ impl SessionReplayChunkStorage {
         self
     }
 
-    /// Stores a parsed frame: offloads to `ou-blob` when `offload_all_chunks` or
-    /// `payload.len() > offload_threshold_bytes`, otherwise writes inline base64 to
-    /// `RumSessionChunkV1` in `ou_db_ch::IngestBuffer`.
+    /// Overrides the per-project per-minute chunk cap (defaults to `20_000`).
+    pub fn with_max_chunks_per_minute(mut self, max_chunks: i64) -> Self {
+        self.max_chunks_per_minute = max_chunks.max(1);
+        self
+    }
+
+    /// Stores a parsed frame using default fallback policy (7-day retention,
+    /// `MaskSensitiveInputsOnly`). Prefer [`Self::store_frame_with_policy`] on
+    /// the authenticated HTTP ingest path.
     pub async fn store_frame(
         &self,
         project_id: &str,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<StoredChunkRecord, String> {
+        self.store_frame_inner(
+            project_id,
+            &frame.envelope.app_identifier,
+            FALLBACK_RETENTION_DAYS,
+            "MaskSensitiveInputsOnly",
+            true,
+            100.0,
+            "",
+            frame,
+        )
+        .await
+    }
+
+    /// Stores a parsed frame using the resolved `RumApplication` policy:
+    /// decompresses gzip payloads, scrubs URLs and sensitive form inputs,
+    /// offloads large frames to tab-scoped `ou-blob` keys, and writes both the
+    /// real `RumSessionChunkV1` row and provisional `RumSessionV1` header row
+    /// with valid `retentionDate` and `primaryEntityId`.
+    pub async fn store_frame_with_policy(
+        &self,
+        project_id: &str,
+        policy: &SessionReplayGatePolicy,
+        encryption_secret: &str,
+        frame: &ParsedSessionReplayFrame,
+    ) -> Result<StoredChunkRecord, String> {
+        self.store_frame_inner(
+            project_id,
+            &policy.rum_application_id,
+            policy.retention_in_days,
+            policy.masking_mode,
+            policy.capture_user_identity,
+            policy.sample_percentage,
+            encryption_secret,
+            frame,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn store_frame_inner(
+        &self,
+        project_id: &str,
+        rum_application_id: &str,
+        retention_days: i64,
+        masking_mode: &str,
+        capture_user_identity: bool,
+        sample_percentage: f64,
+        encryption_secret: &str,
+        frame: &ParsedSessionReplayFrame,
+    ) -> Result<StoredChunkRecord, String> {
         let env = &frame.envelope;
+        let now = Utc::now();
+
+        // 1. Decompress wire payload if gzipped, then scrub rrweb JSON events.
+        let raw_bytes: Vec<u8> = if env.payload_encoding == "gzip" && !frame.payload.is_empty() {
+            gunzip_bounded(&frame.payload, MAX_SESSION_REPLAY_DECOMPRESSED_BYTES)
+                .map_err(|e| format!("chunk gunzip failed: {e}"))?
+        } else {
+            frame.payload.clone()
+        };
+
+        let form_key = format!("{project_id}:{}", env.session_id);
+        let scrubbed_payload_text: String = match serde_json::from_slice::<Value>(&raw_bytes) {
+            Ok(Value::Array(mut events)) => {
+                {
+                    let mut guard = self.memo.lock();
+                    if guard.form_fields.len() >= MAX_IN_PROCESS_SESSIONS
+                        && !guard.form_fields.contains_key(&form_key)
+                    {
+                        guard.form_fields.clear();
+                    }
+                    let sensitive = guard.form_fields.entry(form_key).or_default();
+                    scrub_rrweb_events(&mut events, masking_mode, sensitive);
+                }
+                serde_json::to_string(&events)
+                    .map_err(|e| format!("chunk payload serialization failed: {e}"))?
+            }
+            Ok(other) => other.to_string(),
+            Err(_) => String::from_utf8(raw_bytes.clone())
+                .unwrap_or_else(|_| BASE64_STD.encode(&raw_bytes)),
+        };
+
+        // 2. Tab-scoped ou-blob offload when over threshold or offload_all_chunks.
         let should_offload =
             self.offload_all_chunks || frame.payload.len() > self.offload_threshold_bytes;
-
         let (blob_key, legacy_payload_base64) = if should_offload {
-            let key = session_replay_blob_key(project_id, &env.session_id, env.chunk_index);
+            let key =
+                session_replay_blob_key(project_id, &env.session_id, &env.tab_id, env.chunk_index);
             self.blob_store
                 .put(&key, Bytes::copy_from_slice(&frame.payload))
                 .await
@@ -588,35 +1536,632 @@ impl SessionReplayChunkStorage {
             (None, Some(BASE64_STD.encode(&frame.payload)))
         };
 
-        let row = json!({
-            "projectId": project_id,
-            "sessionId": env.session_id,
-            "tabId": env.tab_id,
-            "chunkIndex": env.chunk_index,
-            "appIdentifier": env.app_identifier,
-            "payloadEncoding": env.payload_encoding,
-            "payloadBytes": env.payload_bytes,
-            "blobKey": blob_key.clone().unwrap_or_default(),
-            "payloadBase64": legacy_payload_base64.clone().unwrap_or_default(),
-            "eventCount": env.event_count,
-            "hasFullSnapshot": env.has_full_snapshot,
-            "isFinal": env.is_final,
-            "version": Utc::now().timestamp_millis(),
-        });
-        write_ch_rows(self.ingest_buffer.as_ref(), "RumSessionChunkV1", &[row])
+        // 3. Compute server-clamped timestamps and valid retentionDate (never 1970).
+        let now_ms = now.timestamp_millis();
+        let client_start_ms = i64::try_from(env.session_start_unix_ms).unwrap_or(0);
+        let effective_start_ms = if client_start_ms <= 0
+            || client_start_ms > now_ms + MAX_SESSION_START_FUTURE_MS
+            || client_start_ms < now_ms - MAX_SESSION_START_AGE_MS
+        {
+            now_ms
+        } else {
+            client_start_ms
+        };
+        let session_start_dt =
+            DateTime::<Utc>::from_timestamp_millis(effective_start_ms).unwrap_or(now);
+        let client_reported_dt = if client_start_ms > 0 {
+            DateTime::<Utc>::from_timestamp_millis(client_start_ms).unwrap_or(session_start_dt)
+        } else {
+            session_start_dt
+        };
+        let clock_skew_ms = if env.client_send_unix_ms > 0 {
+            i64::try_from(env.client_send_unix_ms)
+                .unwrap_or(now_ms)
+                .saturating_sub(now_ms)
+        } else {
+            0
+        };
+        let chunk_start_ms = i64::try_from(env.chunk_start_offset_ms).unwrap_or(0);
+        let chunk_end_ms = i64::try_from(env.chunk_end_offset_ms).unwrap_or(chunk_start_ms);
+        let chunk_start_dt = session_start_dt + ChronoDuration::milliseconds(chunk_start_ms);
+        let chunk_end_dt = session_start_dt + ChronoDuration::milliseconds(chunk_end_ms);
+        let retention_days_clamped = retention_days.clamp(1, 365);
+        let retention_dt = now + ChronoDuration::days(retention_days_clamped);
+        let version = u64::try_from(now_ms.max(1)).unwrap_or(1);
+
+        let chunk_url = scrub_replay_url(&env.url);
+        let mut chunk_routes: Vec<String> = Vec::new();
+        for route in &env.routes {
+            let scrubbed = scrub_replay_url(route);
+            if !scrubbed.is_empty() && chunk_routes.last().map(String::as_str) != Some(&scrubbed) {
+                chunk_routes.push(scrubbed);
+            }
+        }
+        if !chunk_url.is_empty() && chunk_routes.last().map(String::as_str) != Some(&chunk_url) {
+            chunk_routes.push(chunk_url.clone());
+        }
+
+        let created_at_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        let retention_str = retention_dt.format("%Y-%m-%d %H:%M:%S").to_string();
+        let session_start_str = session_start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+        let chunk_start_str = chunk_start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+        let chunk_end_str = chunk_end_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+
+        // 4. Write the REAL RumSessionChunkV1 row matching schema.sql column-for-column.
+        let mut cm = Map::new();
+        cm.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        cm.insert("createdAt".into(), json!(created_at_str));
+        cm.insert("projectId".into(), json!(project_id));
+        cm.insert("sessionId".into(), json!(env.session_id));
+        cm.insert("tabId".into(), json!(env.tab_id));
+        cm.insert(
+            "chunkIndex".into(),
+            json!(i32::try_from(env.chunk_index).unwrap_or(i32::MAX)),
+        );
+        cm.insert("version".into(), json!(version));
+        cm.insert("rumApplicationId".into(), json!(rum_application_id));
+        cm.insert("primaryEntityId".into(), json!(rum_application_id));
+        cm.insert("primaryEntityType".into(), json!("RealUserMonitor"));
+        cm.insert("sessionStartTime".into(), json!(session_start_str));
+        cm.insert(
+            "chunkStartOffsetMs".into(),
+            json!(i32::try_from(env.chunk_start_offset_ms).unwrap_or(i32::MAX)),
+        );
+        cm.insert(
+            "chunkEndOffsetMs".into(),
+            json!(i32::try_from(env.chunk_end_offset_ms).unwrap_or(i32::MAX)),
+        );
+        cm.insert("chunkStartTime".into(), json!(chunk_start_str));
+        cm.insert("chunkEndTime".into(), json!(chunk_end_str));
+        cm.insert(
+            "eventCount".into(),
+            json!(i32::try_from(env.event_count).unwrap_or(i32::MAX)),
+        );
+        cm.insert("hasFullSnapshot".into(), json!(env.has_full_snapshot));
+        cm.insert("isFinal".into(), json!(env.is_final));
+        cm.insert("isPinnedCopy".into(), json!(false));
+        cm.insert("snapshotPartIndex".into(), json!(env.snapshot_part_index));
+        cm.insert("snapshotPartTotal".into(), json!(env.snapshot_part_total));
+        cm.insert("recorderKind".into(), json!(env.recorder_kind));
+        cm.insert("payloadEncoding".into(), json!("identity"));
+        cm.insert("schemaVersion".into(), json!(env.schema_version.min(255)));
+        cm.insert("payload".into(), json!(scrubbed_payload_text));
+        cm.insert("payloadBytes".into(), json!(env.payload_bytes as u64));
+        cm.insert("errorCount".into(), json!(env.signals.error_count));
+        cm.insert("rageClickCount".into(), json!(env.signals.rage_click_count));
+        cm.insert("deadClickCount".into(), json!(env.signals.dead_click_count));
+        cm.insert(
+            "errorClickCount".into(),
+            json!(env.signals.error_click_count),
+        );
+        cm.insert(
+            "refreshRageCount".into(),
+            json!(env.signals.refresh_rage_count),
+        );
+        cm.insert("routeCount".into(), json!(env.signals.route_count));
+        cm.insert("clickCount".into(), json!(env.signals.click_count));
+        cm.insert(
+            "customEventCount".into(),
+            json!(env.signals.custom_event_count),
+        );
+        cm.insert(
+            "customSignalCount".into(),
+            json!(env.signals.custom_signal_count),
+        );
+        cm.insert(
+            "customSignalFrustrationCount".into(),
+            json!(env.signals.custom_signal_frustration_count),
+        );
+        cm.insert("url".into(), json!(chunk_url));
+        cm.insert("routes".into(), json!(chunk_routes));
+        cm.insert(
+            "customSignalNames".into(),
+            json!(env.signals.custom_signal_names),
+        );
+        cm.insert("retentionDate".into(), json!(retention_str));
+        let chunk_row = Value::Object(cm);
+        write_ch_rows(
+            self.ingest_buffer.as_ref(),
+            "RumSessionChunkV1",
+            &[chunk_row],
+        )
+        .await
+        .map_err(|e| format!("chunk metadata write failed: {e}"))?;
+
+        // 5. Update monotonic SessionHeaderCarry and write provisional RumSessionV1 header row.
+        let header_row = self.build_and_update_provisional_header(
+            project_id,
+            rum_application_id,
+            capture_user_identity,
+            sample_percentage,
+            encryption_secret,
+            env,
+            &chunk_url,
+            &chunk_routes,
+            session_start_dt,
+            client_reported_dt,
+            clock_skew_ms,
+            &created_at_str,
+            &retention_str,
+            version,
+        );
+        write_ch_rows(self.ingest_buffer.as_ref(), "RumSessionV1", &[header_row])
             .await
-            .map_err(|e| format!("chunk metadata write failed: {e}"))?;
+            .map_err(|e| format!("session header write failed: {e}"))?;
 
         Ok(StoredChunkRecord {
             project_id: project_id.to_string(),
             session_id: env.session_id.clone(),
             tab_id: env.tab_id.clone(),
             chunk_index: env.chunk_index,
-            payload_encoding: env.payload_encoding.clone(),
+            payload_encoding: "identity".to_string(),
             payload_bytes: env.payload_bytes,
             blob_key,
             legacy_payload_base64,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_and_update_provisional_header(
+        &self,
+        project_id: &str,
+        rum_application_id: &str,
+        capture_user_identity: bool,
+        sample_percentage: f64,
+        encryption_secret: &str,
+        env: &SessionReplayChunkEnvelope,
+        chunk_url: &str,
+        chunk_routes: &[String],
+        session_start_dt: DateTime<Utc>,
+        client_reported_dt: DateTime<Utc>,
+        clock_skew_ms: i64,
+        created_at_str: &str,
+        retention_str: &str,
+        version: u64,
+    ) -> Value {
+        let carry_key = format!("{project_id}:{rum_application_id}:{}", env.session_id);
+        let carry = {
+            let mut guard = self.memo.lock();
+            if guard.carries.len() >= MAX_IN_PROCESS_SESSIONS
+                && !guard.carries.contains_key(&carry_key)
+            {
+                guard.carries.clear();
+            }
+            let c = guard.carries.entry(carry_key).or_default();
+            if c.session_start.is_none() {
+                c.session_start = Some(session_start_dt);
+            }
+            c.chunk_count = c.chunk_count.saturating_add(1);
+            c.max_chunk_index = c
+                .max_chunk_index
+                .max(i32::try_from(env.chunk_index).unwrap_or(i32::MAX));
+            c.event_count = c.event_count.saturating_add(i64::from(env.event_count));
+            c.payload_bytes = c
+                .payload_bytes
+                .saturating_add(i64::try_from(env.payload_bytes).unwrap_or(0));
+            c.error_count = c.error_count.saturating_add(env.signals.error_count);
+            c.rage_click_count = c
+                .rage_click_count
+                .saturating_add(env.signals.rage_click_count);
+            c.dead_click_count = c
+                .dead_click_count
+                .saturating_add(env.signals.dead_click_count);
+            c.error_click_count = c
+                .error_click_count
+                .saturating_add(env.signals.error_click_count);
+            c.refresh_rage_count = c
+                .refresh_rage_count
+                .saturating_add(env.signals.refresh_rage_count);
+            c.click_count = c.click_count.saturating_add(env.signals.click_count);
+            c.custom_event_count = c
+                .custom_event_count
+                .saturating_add(env.signals.custom_event_count);
+            c.custom_signal_count = c
+                .custom_signal_count
+                .saturating_add(env.signals.custom_signal_count);
+            c.custom_signal_frustration_count = c
+                .custom_signal_frustration_count
+                .saturating_add(env.signals.custom_signal_frustration_count);
+            for name in &env.signals.custom_signal_names {
+                if c.custom_signal_names.len() < MAX_CUSTOM_SIGNAL_NAMES
+                    && !c.custom_signal_names.contains(name)
+                {
+                    c.custom_signal_names.push(name.clone());
+                }
+            }
+            c.chunk_end_offset_ms = c.chunk_end_offset_ms.max(env.chunk_end_offset_ms);
+            for route in chunk_routes {
+                if c.routes.len() < PROVISIONAL_HEADER_MAX_ROUTES && !c.routes.contains(route) {
+                    c.routes.push(route.clone());
+                }
+            }
+            c.page_count = (c.routes.len() as i32).max(c.page_count).max(1);
+            for tid in &env.trace_ids {
+                if c.trace_ids.len() < PROVISIONAL_HEADER_MAX_TRACE_IDS
+                    && !c.trace_ids.contains(tid)
+                {
+                    c.trace_ids.push(tid.clone());
+                }
+            }
+            for notice in &env.fidelity_notices {
+                if c.fidelity_notices.len() < 32 && !c.fidelity_notices.contains(notice) {
+                    c.fidelity_notices.push(notice.clone());
+                }
+            }
+            if env.has_full_snapshot {
+                let idx = i32::try_from(env.chunk_index).unwrap_or(i32::MAX);
+                if !c.full_snapshot_chunk_indexes.contains(&idx) {
+                    c.full_snapshot_chunk_indexes.push(idx);
+                    c.full_snapshot_chunk_indexes.sort_unstable();
+                }
+            }
+            if !env.capabilities.is_empty() {
+                c.capabilities = env.capabilities.clone();
+            }
+            if !chunk_url.is_empty() {
+                c.exit_url = chunk_url.to_string();
+            }
+            if c.trigger_reason.is_empty()
+                || (c.trigger_reason == "sampled" && env.trigger_reason != "sampled")
+            {
+                c.trigger_reason = env.trigger_reason.clone();
+            }
+
+            if let Some(ref meta) = env.meta {
+                if c.entry_url.is_empty() && !meta.entry_url.is_empty() {
+                    c.entry_url = scrub_replay_url(&meta.entry_url);
+                }
+                if !meta.browser_name.is_empty() {
+                    c.browser_name = meta.browser_name.clone();
+                }
+                if !meta.browser_version.is_empty() {
+                    c.browser_version = meta.browser_version.clone();
+                }
+                if !meta.os_name.is_empty() {
+                    c.os_name = meta.os_name.clone();
+                }
+                if !meta.device_type.is_empty() {
+                    c.device_type = meta.device_type.clone();
+                }
+                if meta.viewport_width > 0 {
+                    c.viewport_width = meta.viewport_width;
+                }
+                if meta.viewport_height > 0 {
+                    c.viewport_height = meta.viewport_height;
+                }
+                if let Some(ref ver) = meta.app_version {
+                    c.app_version = ver.clone();
+                }
+                if let Some(ref vid) = meta.visitor_id {
+                    c.visitor_id = vid.clone();
+                }
+                if !meta.tags.is_empty() {
+                    c.tags = meta.tags.clone();
+                }
+                if capture_user_identity {
+                    if let Some(ref user_ref) = meta.identified_user_ref {
+                        if is_usable_user_ref(user_ref) {
+                            let key =
+                                derive_identified_user_key(encryption_secret, project_id, user_ref);
+                            let label: String =
+                                user_ref.trim().chars().take(MAX_USER_REF_LEN).collect();
+                            let same_person = c.identified_user_key == key;
+                            c.identified_user_key = key;
+                            c.identified_user_label = label;
+                            if !meta.identified_user_traits.is_empty() {
+                                c.identified_user_traits = meta.identified_user_traits.clone();
+                            } else if !same_person {
+                                c.identified_user_traits.clear();
+                            }
+                        }
+                    } else if !meta.identified_user_traits.is_empty()
+                        && !c.identified_user_key.is_empty()
+                    {
+                        c.identified_user_traits = meta.identified_user_traits.clone();
+                    }
+                }
+            }
+            if c.entry_url.is_empty() {
+                c.entry_url = c
+                    .routes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| chunk_url.to_string());
+            }
+            if c.exit_url.is_empty() {
+                c.exit_url = c.entry_url.clone();
+            }
+            c.clone()
+        };
+
+        let start_dt = carry.session_start.unwrap_or(session_start_dt);
+        let duration_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
+        let end_dt = start_dt + ChronoDuration::milliseconds(duration_ms);
+        let mut attributes = Map::new();
+        if !carry.capabilities.is_empty() {
+            if let Ok(caps_json) = serde_json::to_string(&carry.capabilities) {
+                attributes.insert(
+                    "recorder.capabilities".to_string(),
+                    Value::String(caps_json),
+                );
+            }
+        }
+        let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
+
+        let mut hm = Map::new();
+        hm.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        hm.insert("createdAt".into(), json!(created_at_str));
+        hm.insert("projectId".into(), json!(project_id));
+        hm.insert("rumApplicationId".into(), json!(rum_application_id));
+        hm.insert("primaryEntityId".into(), json!(rum_application_id));
+        hm.insert("primaryEntityType".into(), json!("RealUserMonitor"));
+        hm.insert(
+            "startTime".into(),
+            json!(start_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()),
+        );
+        hm.insert("sessionId".into(), json!(env.session_id));
+        hm.insert("version".into(), json!(version));
+        hm.insert("isFinalized".into(), json!(false));
+        hm.insert("sealedReason".into(), json!(""));
+        hm.insert(
+            "endTime".into(),
+            json!(end_dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()),
+        );
+        hm.insert(
+            "clientReportedStartTime".into(),
+            json!(client_reported_dt
+                .format("%Y-%m-%d %H:%M:%S%.9f")
+                .to_string()),
+        );
+        hm.insert("durationMs".into(), json!(duration_ms));
+        hm.insert("chunkCount".into(), json!(carry.chunk_count));
+        hm.insert("maxChunkIndex".into(), json!(carry.max_chunk_index));
+        hm.insert("missingChunkCount".into(), json!(0));
+        hm.insert("eventCount".into(), json!(carry.event_count));
+        hm.insert("payloadBytes".into(), json!(carry.payload_bytes));
+        hm.insert("viewportWidth".into(), json!(carry.viewport_width));
+        hm.insert("viewportHeight".into(), json!(carry.viewport_height));
+        hm.insert("clockSkewMs".into(), json!(clock_skew_ms));
+        hm.insert("firstErrorOffsetMs".into(), json!(0));
+        hm.insert("activeMs".into(), json!(0));
+        hm.insert("errorCount".into(), json!(carry.error_count));
+        hm.insert("rageClickCount".into(), json!(carry.rage_click_count));
+        hm.insert("deadClickCount".into(), json!(carry.dead_click_count));
+        hm.insert("errorClickCount".into(), json!(carry.error_click_count));
+        hm.insert("refreshRageCount".into(), json!(carry.refresh_rage_count));
+        hm.insert("pageCount".into(), json!(carry.page_count));
+        hm.insert("clickCount".into(), json!(carry.click_count));
+        hm.insert("customEventCount".into(), json!(carry.custom_event_count));
+        hm.insert("customSignalCount".into(), json!(carry.custom_signal_count));
+        hm.insert(
+            "customSignalFrustrationCount".into(),
+            json!(carry.custom_signal_frustration_count),
+        );
+        hm.insert("hasError".into(), json!(carry.error_count > 0));
+        hm.insert("triggerReason".into(), json!(carry.trigger_reason));
+        hm.insert(
+            "samplePercentageAtCapture".into(),
+            json!(sample_percentage.clamp(0.0, 100.0)),
+        );
+        hm.insert("entryUrl".into(), json!(carry.entry_url));
+        hm.insert("exitUrl".into(), json!(carry.exit_url));
+        hm.insert("routes".into(), json!(carry.routes));
+        hm.insert("customSignalNames".into(), json!(carry.custom_signal_names));
+        hm.insert("browserName".into(), json!(carry.browser_name));
+        hm.insert("browserVersion".into(), json!(carry.browser_version));
+        hm.insert("osName".into(), json!(carry.os_name));
+        hm.insert("deviceType".into(), json!(carry.device_type));
+        hm.insert("maskingMode".into(), json!(env.masking_mode));
+        hm.insert("consentState".into(), json!(env.consent_state));
+        hm.insert("recorderKind".into(), json!(env.recorder_kind));
+        hm.insert("recorderVersion".into(), json!(env.recorder_version));
+        hm.insert("rrwebVersion".into(), json!(env.rrweb_version));
+        hm.insert("appVersion".into(), json!(carry.app_version));
+        hm.insert("countryCode".into(), json!(""));
+        hm.insert("identifiedUserKey".into(), json!(carry.identified_user_key));
+        hm.insert(
+            "identifiedUserLabel".into(),
+            json!(carry.identified_user_label),
+        );
+        hm.insert(
+            "identifiedUserTraits".into(),
+            json!(carry.identified_user_traits),
+        );
+        hm.insert("visitorId".into(), json!(carry.visitor_id));
+        hm.insert("tags".into(), json!(carry.tags));
+        hm.insert("traceIds".into(), json!(carry.trace_ids));
+        hm.insert("exceptionFingerprints".into(), json!(Vec::<String>::new()));
+        hm.insert("fidelityNotices".into(), json!(carry.fidelity_notices));
+        hm.insert(
+            "fullSnapshotChunkIndexes".into(),
+            json!(carry.full_snapshot_chunk_indexes),
+        );
+        hm.insert("schemaVersion".into(), json!(env.schema_version.min(255)));
+        hm.insert("wireVersion".into(), json!(env.v.min(255)));
+        hm.insert("isLegalHold".into(), json!(false));
+        hm.insert("isPinnedCopy".into(), json!(false));
+        hm.insert("attributes".into(), Value::Object(attributes));
+        hm.insert("attributeKeys".into(), json!(attribute_keys));
+        hm.insert("entityKeys".into(), json!(Vec::<String>::new()));
+        hm.insert("retentionDate".into(), json!(retention_str));
+        Value::Object(hm)
+    }
+
+    /// Charges chunk count (20k/min per project) and daily/monthly byte budgets,
+    /// mirroring `SessionReplayRateLimiter.consumeChunk` and keeping Valkey keys
+    /// (`daily_project_byte_key`, `monthly_application_byte_key`) in sync with
+    /// `/config`'s budget pause check.
+    #[allow(clippy::too_many_arguments)]
+    async fn consume_chunk_limits(
+        &self,
+        valkey: Option<&dyn ReplayValkey>,
+        project_id: &str,
+        policy: &SessionReplayGatePolicy,
+        chunk_count: i64,
+        bytes: i64,
+        max_daily_bytes: i64,
+        now: DateTime<Utc>,
+    ) -> Result<(), GateDecision> {
+        let minute_bucket = now.timestamp() / 60;
+        let seconds_until_next_min = (60 - (now.timestamp().rem_euclid(60))).clamp(1, 60) as u64;
+        let rate_key = format!(
+            "{CHUNK_RATE_KEY_PREFIX}{project_id}:{}",
+            now.format("%Y-%m-%dT%H:%M")
+        );
+
+        // 1. Per-project per-minute chunk rate limit (20,000 chunks/min -> 429).
+        let minute_total = self
+            .increment_window_counter(
+                valkey,
+                &rate_key,
+                CHUNK_RATE_TTL_SECONDS,
+                minute_bucket,
+                chunk_count,
+                CounterKind::MinuteChunks,
+            )
+            .await;
+        if minute_total > self.max_chunks_per_minute {
+            return Err(GateDecision {
+                outcome: GateOutcome::RateLimited,
+                directive: "throttle",
+                config_epoch: policy.config_epoch,
+                retry_after_seconds: Some(seconds_until_next_min),
+                reason: "rate-limited",
+                policy: Some(Arc::new(policy.clone())),
+            });
+        }
+
+        // 2. Per-project daily byte budget (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY -> 204 stop).
+        let day_bucket = now.num_days_from_ce() as i64;
+        let daily_key = daily_project_byte_key(project_id, now);
+        let daily_total = self
+            .increment_window_counter(
+                valkey,
+                &daily_key,
+                DAILY_BYTE_BUDGET_TTL_SECONDS,
+                day_bucket,
+                bytes,
+                CounterKind::DailyBytes,
+            )
+            .await;
+        if daily_total > max_daily_bytes {
+            // Pin at crossing value: refund any subsequent request once already >= limit.
+            if daily_total - bytes >= max_daily_bytes && bytes > 0 {
+                let _ = self
+                    .increment_window_counter(
+                        valkey,
+                        &daily_key,
+                        DAILY_BYTE_BUDGET_TTL_SECONDS,
+                        day_bucket,
+                        -bytes,
+                        CounterKind::DailyBytes,
+                    )
+                    .await;
+            }
+            return Err(GateDecision::stop(
+                BUDGET_EXHAUSTED_DISABLED_REASON,
+                Some(Arc::new(policy.clone())),
+            ));
+        }
+
+        // 3. Per-application monthly byte budget (when configured -> 204 stop + refund daily).
+        if let Some(monthly_gb) = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0) {
+            let monthly_limit = (monthly_gb * 1024.0 * 1024.0 * 1024.0).floor() as i64;
+            let month_bucket = i64::from(now.year()) * 12 + i64::from(now.month0());
+            let monthly_key =
+                monthly_application_byte_key(project_id, &policy.rum_application_id, now);
+            let monthly_total = self
+                .increment_window_counter(
+                    valkey,
+                    &monthly_key,
+                    MONTHLY_BYTE_BUDGET_TTL_SECONDS,
+                    month_bucket,
+                    bytes,
+                    CounterKind::MonthlyBytes,
+                )
+                .await;
+            if monthly_total > monthly_limit {
+                if monthly_total - bytes >= monthly_limit && bytes > 0 {
+                    let _ = self
+                        .increment_window_counter(
+                            valkey,
+                            &monthly_key,
+                            MONTHLY_BYTE_BUDGET_TTL_SECONDS,
+                            month_bucket,
+                            -bytes,
+                            CounterKind::MonthlyBytes,
+                        )
+                        .await;
+                }
+                if bytes > 0 {
+                    let _ = self
+                        .increment_window_counter(
+                            valkey,
+                            &daily_key,
+                            DAILY_BYTE_BUDGET_TTL_SECONDS,
+                            day_bucket,
+                            -bytes,
+                            CounterKind::DailyBytes,
+                        )
+                        .await;
+                }
+                return Err(GateDecision::stop(
+                    "app-monthly-budget-exhausted",
+                    Some(Arc::new(policy.clone())),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn increment_window_counter(
+        &self,
+        valkey: Option<&dyn ReplayValkey>,
+        key: &str,
+        ttl_seconds: u64,
+        bucket: i64,
+        delta: i64,
+        kind: CounterKind,
+    ) -> i64 {
+        let remote_base = match valkey {
+            Some(v) => v
+                .get(key)
+                .await
+                .ok()
+                .flatten()
+                .map(|raw| parse_counter_value(Some(raw.as_str()))),
+            None => None,
+        };
+        let next = {
+            let mut guard = self.memo.lock();
+            let map = match kind {
+                CounterKind::MinuteChunks => &mut guard.minute_chunk_counts,
+                CounterKind::DailyBytes => &mut guard.daily_project_bytes,
+                CounterKind::MonthlyBytes => &mut guard.monthly_app_bytes,
+            };
+            if map.len() >= MAX_IN_PROCESS_SESSIONS && !map.contains_key(key) {
+                map.retain(|_, v| v.bucket == bucket);
+            }
+            let entry = map.entry(key.to_string()).or_default();
+            if entry.bucket != bucket {
+                entry.bucket = bucket;
+                entry.count = 0;
+            }
+            let base = match remote_base {
+                Some(r) if delta >= 0 => entry.count.max(r),
+                Some(r) => r,
+                None => entry.count,
+            };
+            entry.count = base.saturating_add(delta).max(0);
+            entry.count
+        };
+        if let Some(v) = valkey {
+            let value_str = next.to_string();
+            let _ = v.delete(key).await;
+            let _ = v.set_if_absent(key, &value_str, ttl_seconds).await;
+        }
+        next
     }
 
     /// Reads chunk payload bytes transparently from `ou-blob`, falling back to
@@ -645,9 +2190,17 @@ impl SessionReplayChunkStorage {
         Err(BlobError::NotFound(session_replay_blob_key(
             &record.project_id,
             &record.session_id,
+            &record.tab_id,
             record.chunk_index,
         )))
     }
+}
+
+#[derive(Clone, Copy)]
+enum CounterKind {
+    MinuteChunks,
+    DailyBytes,
+    MonthlyBytes,
 }
 
 // ============================================================================
@@ -889,6 +2442,7 @@ enum GateOutcome {
     Stop,
     Refused,
     OriginRefused,
+    RateLimited,
     StorageUnavailable,
 }
 
@@ -1266,16 +2820,56 @@ async fn session_replay_chunk(
         (GateOutcome::OriginRefused, _) => {
             return send_chunk_directive(StatusCode::FORBIDDEN, &decision)
         }
+        (GateOutcome::RateLimited, _) => {
+            return send_chunk_directive(StatusCode::TOO_MANY_REQUESTS, &decision)
+        }
         (GateOutcome::StorageUnavailable, _) => {
             return send_chunk_directive(StatusCode::SERVICE_UNAVAILABLE, &decision)
         }
         _ => return send_chunk_directive(StatusCode::NO_CONTENT, &decision),
     };
 
+    // Enforce 20k chunks/min rate limit (429) and project daily / app monthly byte budgets (204 stop).
+    let staged_chunk_count = i64::try_from(staged.len()).unwrap_or(0);
+    let staged_payload_bytes: i64 = staged
+        .iter()
+        .map(|f| i64::try_from(f.envelope.payload_bytes).unwrap_or(0))
+        .fold(0i64, i64::saturating_add);
+    if staged_chunk_count > 0 {
+        if let Err(limit_decision) = state
+            .chunk_storage
+            .consume_chunk_limits(
+                state.valkey.as_deref(),
+                &key_policy.project_id,
+                &accepted,
+                staged_chunk_count,
+                staged_payload_bytes,
+                state.settings.max_bytes_per_project_per_day,
+                Utc::now(),
+            )
+            .await
+        {
+            return match limit_decision.outcome {
+                GateOutcome::RateLimited => {
+                    send_chunk_directive(StatusCode::TOO_MANY_REQUESTS, &limit_decision)
+                }
+                GateOutcome::StorageUnavailable => {
+                    send_chunk_directive(StatusCode::SERVICE_UNAVAILABLE, &limit_decision)
+                }
+                _ => send_chunk_directive(StatusCode::NO_CONTENT, &limit_decision),
+            };
+        }
+    }
+
     for frame in &staged {
         if state
             .chunk_storage
-            .store_frame(&key_policy.project_id, frame)
+            .store_frame_with_policy(
+                &key_policy.project_id,
+                &accepted,
+                &state.settings.encryption_secret,
+                frame,
+            )
             .await
             .is_err()
         {

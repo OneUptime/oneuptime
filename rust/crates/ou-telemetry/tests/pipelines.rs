@@ -1046,6 +1046,50 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
     assert_eq!(span.llm_team.as_deref(), Some("platform"));
     assert_eq!(span.llm_user_message_preview, "How do I configure OTLP?");
 
+    // Claude Code traces beta bare usage keys + Claude Opus 4.8 pricing (Telemetry.spec.ts:299).
+    let mut cc_span = make_span(
+        "claude_code.llm_request",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "anthropic"),
+            ("gen_ai.request.model", "claude-opus-4-8"),
+            ("input_tokens", "12"),
+            ("output_tokens", "640"),
+            ("cache_read_tokens", "48000"),
+            ("cache_creation_tokens", "2100"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut cc_span, &[]);
+    assert!(cc_span.is_llm_span);
+    assert_eq!(cc_span.llm_input_tokens, 50_112);
+    assert_eq!(cc_span.llm_output_tokens, 640);
+    assert_eq!(cc_span.llm_total_tokens, 50_752);
+    assert!(
+        (cc_span.llm_cost - 0.053185).abs() < 1e-8,
+        "expected $0.053185, got {}",
+        cc_span.llm_cost
+    );
+
+    // Structured gen_ai.input.messages JSON extracts plain first user text into llmUserMessagePreview.
+    let mut conv_span = make_span(
+        "chat e2e-model",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("gen_ai.request.model", "e2e-model"),
+            ("gen_ai.conversation.id", "e2e-chat-1"),
+            (
+                "gen_ai.input.messages",
+                r#"[{"role":"system","parts":[{"type":"text","content":"Be brief."}]},{"role":"user","parts":[{"type":"text","content":"Where should I travel in May?"}]}]"#,
+            ),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut conv_span, &[]);
+    assert_eq!(
+        conv_span.llm_user_message_preview,
+        "Where should I travel in May?"
+    );
+
     // Span with only downstream `gen_ai.user` / `llm.user` / `end_user_id` must NOT populate `llm_user_id`
     let mut span_no_staff = make_span(
         "chat gpt-4o",

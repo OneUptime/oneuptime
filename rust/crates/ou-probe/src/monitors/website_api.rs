@@ -3,16 +3,24 @@
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
 use crate::monitors::check_budget::cap_attempt_timeout;
-use crate::monitors::ssl::parse_x509_der;
+use crate::monitors::ssl::{
+    check_certificate_revocation, describe_revocation, parse_x509_der,
+    DEFAULT_REVOCATION_CHECK_TIMEOUT,
+};
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, PinnedTunnel, TunnelError, TunnelErrorKind};
 use crate::trusted_ca::TrustedCas;
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
+use aes::cipher::{BlockDecrypt, KeyInit as AesKeyInit};
+use aes::{Aes128, Aes192, Aes256};
+use base64::Engine as _;
 use bytes::Bytes;
 use chrono::Utc;
+use hmac::{Hmac, Mac as HmacMac};
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use md5::{Digest as Md5Digest, Md5};
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, AddressTier, PinnedDnsResolver, SsrfError, SsrfPolicy,
 };
@@ -21,20 +29,26 @@ use reqwest::{redirect, Client};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
+    ServerName, UnixTime,
+};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore,
     SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Number, Value};
+use sha1::Sha1;
+use sha2::{Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
-use url::Url;
+use url::{form_urlencoded, Url};
 
 /// Maximum response body size captured by Website/API monitors (`5 MiB`).
 pub const MAX_HTTP_MONITOR_BODY_BYTES: usize = 5 * 1024 * 1024;
@@ -76,6 +90,16 @@ pub fn is_retried_status_code(
         .is_some_and(|ranges| ranges.iter().any(|range| range.contains(code)))
 }
 
+/// Default `User-Agent` header sent on probe HTTP requests when the monitor does not specify one.
+pub const PROBE_USER_AGENT: &str = concat!("OneUptime-Probe/", env!("CARGO_PKG_VERSION"));
+/// Default `Content-Type` header for JSON API monitor requests (`API.getDefaultHeaders`).
+pub const DEFAULT_JSON_CONTENT_TYPE: &str = "application/json;charset=UTF-8";
+/// Default `Content-Type` header for Text API monitor requests (`TEXT_REQUEST_BODY_CONTENT_TYPE`).
+pub const DEFAULT_TEXT_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
+/// Exact Node failure cause when an API monitor's JSON request body cannot be parsed
+/// (`ProbeFailureCause.RequestBodyNotJson`).
+pub const REQUEST_BODY_NOT_JSON_CAUSE: &str = "The request body is not valid JSON, so the request was not sent. Correct the body, or the value of a monitor secret it uses.";
+
 /// Request payload format for `ApiMonitor` (`anyRequestBody`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ApiRequestBody {
@@ -83,7 +107,11 @@ pub enum ApiRequestBody {
     None,
     /// Arbitrary JSON value (object, array, or scalar).
     Json(Value),
-    /// Raw UTF-8 text sent byte-for-byte.
+    /// Raw JSON or JSON5 text from `MonitorStep.requestBody` (when `requestBodyFormat` is JSON
+    /// or unset): validated/converted to strict JSON after placeholder expansion and URL-encoded
+    /// when `Content-Type` is `application/x-www-form-urlencoded` and the parsed value is an object.
+    JsonText(String),
+    /// Raw UTF-8 text sent byte-for-byte (`requestBodyFormat: "Text"`).
     Text(String),
 }
 
@@ -98,10 +126,25 @@ pub struct HttpMonitorRequestConfig {
     pub headers: BTreeMap<String, String>,
     /// Optional request body (for API checks).
     pub body: ApiRequestBody,
+    /// Whether this request is an API monitor check (adds default `Accept: application/json`
+    /// and default `Content-Type` matching Node's `API.getDefaultHeaders`).
+    pub is_api_monitor: bool,
     /// Whether redirects should be followed (re-validating SSRF on every hop).
     pub follow_redirects: bool,
     /// Maximum redirects to follow when `follow_redirects` is `true`.
     pub max_redirects: usize,
+    /// Allow self-signed / untrusted server certificates on hops matching the monitor's hostname
+    /// (`MonitorStep.allowSelfSignedCertificates`).
+    pub allow_self_signed_certificates: bool,
+    /// Optional PEM-encoded mTLS client certificate (`MonitorStep.tlsClientCertificate`).
+    pub tls_client_certificate: Option<String>,
+    /// Optional PEM-encoded mTLS client private key (`MonitorStep.tlsClientKey`).
+    pub tls_client_key: Option<String>,
+    /// Optional passphrase for an encrypted mTLS client private key (`MonitorStep.tlsClientKeyPassphrase`).
+    pub tls_client_key_passphrase: Option<String>,
+    /// Whether HTTPS hops should verify certificate revocation (OCSP / CRL) after the response
+    /// arrives (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`).
+    pub check_certificate_revocation: bool,
     /// Per-attempt timeout.
     pub timeout: Duration,
     /// Number of retries after initial failure.
@@ -110,7 +153,7 @@ pub struct HttpMonitorRequestConfig {
     pub retry_delay: Duration,
     /// Maximum response body bytes to read.
     pub max_response_bytes: usize,
-    /// Whether `HEAD` requests returning `405`/`501` automatically retry with `GET`.
+    /// Whether `HEAD` requests returning 4xx/5xx automatically retry with `GET`.
     pub fallback_head_to_get: bool,
     /// SSRF policy applied to initial URL and every redirect target.
     pub ssrf_policy: SsrfPolicy,
@@ -140,8 +183,14 @@ impl HttpMonitorRequestConfig {
             method: if use_head { Method::HEAD } else { Method::GET },
             headers: BTreeMap::new(),
             body: ApiRequestBody::None,
+            is_api_monitor: false,
             follow_redirects: true,
             max_redirects: DEFAULT_MAX_REDIRECTS,
+            allow_self_signed_certificates: false,
+            tls_client_certificate: None,
+            tls_client_key: None,
+            tls_client_key_passphrase: None,
+            check_certificate_revocation: false,
             timeout: Duration::from_secs(30),
             retries: 0,
             retry_delay: RETRY_PAUSE,
@@ -165,18 +214,25 @@ impl HttpMonitorRequestConfig {
         body: ApiRequestBody,
         ssrf_policy: SsrfPolicy,
     ) -> Self {
+        let is_head = method == Method::HEAD;
         Self {
             url: url.into(),
             method,
             headers,
             body,
+            is_api_monitor: true,
             follow_redirects: true,
             max_redirects: DEFAULT_MAX_REDIRECTS,
+            allow_self_signed_certificates: false,
+            tls_client_certificate: None,
+            tls_client_key: None,
+            tls_client_key_passphrase: None,
+            check_certificate_revocation: false,
             timeout: Duration::from_secs(30),
             retries: 0,
             retry_delay: RETRY_PAUSE,
             max_response_bytes: MAX_HTTP_MONITOR_BODY_BYTES,
-            fallback_head_to_get: false,
+            fallback_head_to_get: is_head,
             ssrf_policy,
             totp_secrets: BTreeMap::new(),
             trusted_cas: TrustedCas::default(),
@@ -376,6 +432,85 @@ struct AttemptFailure {
     refusal: Option<Refusal>,
 }
 
+#[derive(Debug, Clone)]
+struct RecordedHopCert {
+    leaf_der: Vec<u8>,
+    intermediates_der: Vec<Vec<u8>>,
+    stapled_ocsp: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawBodyKind {
+    Json,
+    JsonText,
+    Text,
+}
+
+fn content_type_media_type(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|s| !s.is_empty())
+}
+
+fn json_value_to_form_string(val: &Value) -> String {
+    match val {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        Value::Array(_) | Value::Object(_) => val.to_string(),
+    }
+}
+
+fn encode_object_as_urlencoded(obj: &Map<String, Value>) -> Bytes {
+    let mut ser = form_urlencoded::Serializer::new(String::new());
+    for (k, v) in obj {
+        ser.append_pair(k, &json_value_to_form_string(v));
+    }
+    Bytes::from(ser.finish().into_bytes())
+}
+
+fn same_hostname(a: &Url, b: &Url) -> bool {
+    let host_a = a
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase());
+    let host_b = b
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase());
+    host_a.is_some() && host_a == host_b
+}
+
+fn apply_default_headers(
+    headers: &mut HeaderMap,
+    is_api_monitor: bool,
+    default_ct: Option<&'static str>,
+) {
+    if !headers.contains_key(header::USER_AGENT) {
+        headers.insert(
+            header::USER_AGENT,
+            HeaderValue::from_static(PROBE_USER_AGENT),
+        );
+    }
+    if is_api_monitor {
+        if !headers.contains_key(header::ACCEPT) {
+            headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        }
+        if !headers.contains_key(header::CONTENT_TYPE) {
+            if let Some(ct) = default_ct {
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+            }
+        }
+    }
+}
+
 async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
     timeout: Duration,
@@ -386,10 +521,17 @@ async fn run_single_http_attempt(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let raw_body: Option<(bool, String)> = match &config.body {
+    let raw_body: Option<(RawBodyKind, String)> = match &config.body {
         ApiRequestBody::None => None,
-        ApiRequestBody::Text(t) => Some((false, t.clone())),
-        ApiRequestBody::Json(val) => Some((true, val.to_string())),
+        ApiRequestBody::Text(t) => Some((RawBodyKind::Text, t.clone())),
+        ApiRequestBody::JsonText(t) => {
+            if t.trim().is_empty() {
+                None
+            } else {
+                Some((RawBodyKind::JsonText, t.clone()))
+            }
+        }
+        ApiRequestBody::Json(val) => Some((RawBodyKind::Json, val.to_string())),
     };
 
     // Wait once for fresh TOTP validity across URL, headers, and body together so
@@ -417,26 +559,102 @@ async fn run_single_http_attempt(
         }
     }
 
-    let body_bytes: Option<Bytes> = match raw_body {
-        None => None,
-        Some((is_json, _)) => {
+    let (body_bytes, default_content_type): (Option<Bytes>, Option<&'static str>) = match raw_body {
+        None => (
+            None,
+            config.is_api_monitor.then_some(DEFAULT_JSON_CONTENT_TYPE),
+        ),
+        Some((RawBodyKind::Text, _)) => {
             let body_filled = filled_iter.next().unwrap_or_default();
-            if is_json && !req_headers.contains_key(header::CONTENT_TYPE) {
-                req_headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                );
+            (
+                Some(Bytes::from(body_filled.into_bytes())),
+                Some(DEFAULT_TEXT_CONTENT_TYPE),
+            )
+        }
+        Some((RawBodyKind::Json | RawBodyKind::JsonText, _)) => {
+            let body_filled = filled_iter.next().unwrap_or_default();
+            if body_filled.trim().is_empty() {
+                (
+                    None,
+                    config.is_api_monitor.then_some(DEFAULT_JSON_CONTENT_TYPE),
+                )
+            } else {
+                // Accept strict JSON verbatim; fall back to JSON5 and emit strict JSON
+                // (MonitorRequestBody.read in Node).
+                let (parsed_val, strict_json_text) =
+                    match serde_json::from_str::<Value>(&body_filled) {
+                        Ok(val) => (val, body_filled),
+                        Err(_) => match parse_json5_to_value(&body_filled) {
+                            Ok(val) => {
+                                let serialized = serde_json::to_string(&val).unwrap_or_default();
+                                (val, serialized)
+                            }
+                            Err(_) => {
+                                return Err(AttemptFailure {
+                                    phase: RequestFailedPhase::TargetResolution,
+                                    error_code: Some("REQUEST_BODY_NOT_JSON".to_string()),
+                                    failure_cause: REQUEST_BODY_NOT_JSON_CAUSE.to_string(),
+                                    error_description: REQUEST_BODY_NOT_JSON_CAUSE.to_string(),
+                                    raw_error_message: Some(
+                                        REQUEST_BODY_NOT_JSON_CAUSE.to_string(),
+                                    ),
+                                    is_timeout: false,
+                                    refusal: Some(Refusal::InvalidTarget),
+                                });
+                            }
+                        },
+                    };
+
+                let media_type = content_type_media_type(&req_headers);
+                let bytes = match (&parsed_val, media_type.as_deref()) {
+                    (Value::Object(obj), Some("application/x-www-form-urlencoded")) => {
+                        encode_object_as_urlencoded(obj)
+                    }
+                    _ => Bytes::from(strict_json_text.into_bytes()),
+                };
+                (Some(bytes), Some(DEFAULT_JSON_CONTENT_TYPE))
             }
-            Some(Bytes::from(body_filled.into_bytes()))
         }
     };
 
-    let overall_start = Instant::now();
+    apply_default_headers(
+        &mut req_headers,
+        config.is_api_monitor,
+        default_content_type,
+    );
+
+    // Pre-parse mTLS client identity (if configured) before opening any socket so bad PEM or
+    // wrong passphrase fails immediately without retrying or silently dropping mTLS.
+    let parsed_client_identity = load_client_identity(
+        config.tls_client_certificate.as_deref(),
+        config.tls_client_key.as_deref(),
+        config.tls_client_key_passphrase.as_deref(),
+    )
+    .map_err(|msg| AttemptFailure {
+        phase: RequestFailedPhase::TlsHandshake,
+        error_code: Some("TLS_CLIENT_AUTH_INVALID".to_string()),
+        failure_cause: msg.clone(),
+        error_description: format!("TLS client certificate configuration is invalid. {msg}"),
+        raw_error_message: Some(msg),
+        is_timeout: false,
+        refusal: Some(Refusal::InvalidTarget),
+    })?;
+
+    let initial_url_str = expanded_url.clone();
+    let initial_parsed_url = Url::parse(&initial_url_str).ok();
+    let initial_headers = req_headers.clone();
+    let initial_body = body_bytes.clone();
+
+    let mut overall_start = Instant::now();
     let mut current_url = expanded_url;
     let mut current_method = config.method.clone();
+    let mut current_headers = req_headers;
     let mut current_body = body_bytes;
     let mut redirects_followed = 0usize;
+    let mut include_client_identity = true;
     let mut first_dns_ms: Option<f64> = None;
+    let mut answered_hop_certs: Vec<RecordedHopCert> = Vec::new();
+    let attempt_deadline = Instant::now() + timeout;
 
     loop {
         let (validated_url, resolved_ips, dns_ms) = resolve_and_validate_ssrf(
@@ -458,17 +676,49 @@ async fn run_single_http_attempt(
         let target_port = validated_url.port_or_known_default().unwrap_or(80);
         let destination_authority = authority(raw_host, target_port);
 
+        // Node `HttpMonitorRequest.getTlsOptionsForHop`:
+        // - `allowSelfSignedCertificates` applies only on hops matching the monitor's own hostname.
+        // - Client certificate identity is sent only until the first cross-origin redirect.
+        let hop_allow_self_signed = config.allow_self_signed_certificates
+            && initial_parsed_url
+                .as_ref()
+                .is_some_and(|orig| same_hostname(orig, &validated_url));
+        let hop_client_identity = if include_client_identity {
+            parsed_client_identity.as_ref()
+        } else {
+            None
+        };
+        let record_peer_cert =
+            config.check_certificate_revocation && is_https && !hop_allow_self_signed;
+
         let tls_failure: Arc<Mutex<Option<TlsVerifyFailure>>> = Arc::new(Mutex::new(None));
-        let mut builder =
-            match build_classifying_tls_config(&config.trusted_cas, Arc::clone(&tls_failure)) {
-                Ok(tls_cfg) => Client::builder().use_preconfigured_tls(tls_cfg),
-                Err(_) => config.trusted_cas.trusted_by(Client::builder()),
+        let recorded_cert: Arc<Mutex<Option<RecordedHopCert>>> = Arc::new(Mutex::new(None));
+        let tls_cfg = build_classifying_tls_config(
+            &config.trusted_cas,
+            Arc::clone(&tls_failure),
+            hop_allow_self_signed,
+            hop_client_identity,
+            record_peer_cert.then(|| Arc::clone(&recorded_cert)),
+        )
+        .map_err(|err| {
+            let msg = format!("TLS setup failed: {err}");
+            AttemptFailure {
+                phase: RequestFailedPhase::TlsHandshake,
+                error_code: Some("TLS_SETUP_ERROR".to_string()),
+                failure_cause: msg.clone(),
+                error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
+                raw_error_message: Some(msg),
+                is_timeout: false,
+                refusal: Some(Refusal::InvalidTarget),
             }
+        })?;
+        let mut builder = Client::builder()
+            .use_preconfigured_tls(tls_cfg)
             .redirect(redirect::Policy::none())
             .timeout(timeout)
             .no_proxy();
         let mut request_url = validated_url.clone();
-        let mut request_headers = req_headers.clone();
+        let mut request_headers = current_headers.clone();
         let mut pinned_tunnel = None;
         let is_ipv6_dest = is_ipv6_destination(&bare_host, &resolved_ips);
         // Through the proxy, the request still goes to the address just approved, as the Node
@@ -529,7 +779,8 @@ async fn run_single_http_attempt(
             .request(current_method.clone(), request_url)
             .headers(request_headers);
         if let Some(ref b) = current_body {
-            if current_method != Method::GET && current_method != Method::HEAD {
+            // Node's ApiMonitor/axios sends bodies on GET too; only HEAD omits a body.
+            if current_method != Method::HEAD {
                 req = req.body(b.clone());
             }
         }
@@ -545,17 +796,38 @@ async fn run_single_http_attempt(
         let status = resp.status();
         let resp_headers = resp.headers().clone();
 
-        // HEAD-to-GET automatic fallback on 405 / 501
+        if let Some(cert_hop) = recorded_cert.lock().take() {
+            answered_hop_certs.push(cert_hop);
+        }
+
+        // HEAD-to-GET automatic fallback on any 4xx/5xx (matching WebsiteMonitor.ts & ApiMonitor.ts).
         if config.fallback_head_to_get
             && current_method == Method::HEAD
-            && (status == StatusCode::METHOD_NOT_ALLOWED || status == StatusCode::NOT_IMPLEMENTED)
+            && (400..600).contains(&status.as_u16())
         {
+            overall_start = Instant::now();
+            current_url = initial_url_str.clone();
             current_method = Method::GET;
+            current_headers = initial_headers.clone();
+            current_body = initial_body.clone();
+            redirects_followed = 0;
+            include_client_identity = true;
+            first_dns_ms = None;
             continue;
         }
 
-        // Redirect handling with per-hop SSRF re-validation
-        if config.follow_redirects && status.is_redirection() {
+        // Redirect handling with per-hop SSRF re-validation and origin isolation
+        // (matching HttpMonitorRequest.getRedirectRequest).
+        if config.follow_redirects
+            && matches!(
+                status,
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            )
+        {
             if let Some(loc) = resp_headers
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
@@ -584,14 +856,51 @@ async fn run_single_http_attempt(
                         refusal: None,
                     }
                 })?;
-                if matches!(
-                    status,
-                    StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
-                ) && current_method != Method::HEAD
+
+                // Node `HttpMonitorRequest.getRedirectRequest`:
+                // - 303 rewrites any method except GET/HEAD to GET (dropping body).
+                // - 301/302 rewrites ONLY POST to GET (PUT/PATCH/DELETE keep method and body).
+                let mut rewrote_to_get = false;
+                if (status == StatusCode::SEE_OTHER
+                    && current_method != Method::GET
+                    && current_method != Method::HEAD)
+                    || ((status == StatusCode::MOVED_PERMANENTLY || status == StatusCode::FOUND)
+                        && current_method == Method::POST)
                 {
                     current_method = Method::GET;
                     current_body = None;
+                    rewrote_to_get = true;
                 }
+
+                let crosses_origin = validated_url.origin() != next_url.origin();
+                if crosses_origin {
+                    if current_body.is_some()
+                        || !matches!(current_method, Method::GET | Method::HEAD)
+                    {
+                        let msg = "Monitor target returned an unsafe cross-origin redirect for a request with a method or body that cannot be forwarded.".to_string();
+                        return Err(AttemptFailure {
+                            phase: RequestFailedPhase::ServerResponse,
+                            error_code: Some("UNSAFE_CROSS_ORIGIN_REDIRECT".to_string()),
+                            failure_cause: msg.clone(),
+                            error_description: format!("Request failed: {msg}"),
+                            raw_error_message: Some(msg),
+                            is_timeout: false,
+                            refusal: Some(Refusal::InvalidTarget),
+                        });
+                    }
+                    // Strip custom headers (Authorization, Cookie, etc.) on cross-origin redirect.
+                    current_headers.clear();
+                    apply_default_headers(&mut current_headers, config.is_api_monitor, None);
+                    // Never send client certificate after crossing origins (even if redirected back).
+                    include_client_identity = false;
+                }
+
+                current_headers.remove(header::HOST);
+                if rewrote_to_get {
+                    current_headers.remove(header::CONTENT_LENGTH);
+                    current_headers.remove(header::CONTENT_TYPE);
+                }
+
                 current_url = next_url.to_string();
                 redirects_followed += 1;
                 continue;
@@ -602,6 +911,41 @@ async fn run_single_http_attempt(
         let raw_body = read_bounded_bytes(resp, config.max_response_bytes).await?;
         let download_ms = dl_start.elapsed().as_secs_f64() * 1000.0;
         let total_ms = overall_start.elapsed().as_secs_f64() * 1000.0;
+
+        // Check certificate revocation on every answered HTTPS hop (excluding self-signed) after
+        // response timing has been recorded, matching HttpMonitorRequest.assertCertificatesNotRevoked.
+        if config.check_certificate_revocation && !answered_hop_certs.is_empty() {
+            let remaining = attempt_deadline.saturating_duration_since(Instant::now());
+            let rev_budget = remaining.min(DEFAULT_REVOCATION_CHECK_TIMEOUT);
+            let rev_deadline = Instant::now() + rev_budget;
+            for hop in &answered_hop_certs {
+                let left = rev_deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let outcome = check_certificate_revocation(
+                    &hop.leaf_der,
+                    &hop.intermediates_der,
+                    config.trusted_cas.certificates(),
+                    &hop.stapled_ocsp,
+                    &config.proxy,
+                    left,
+                )
+                .await;
+                if outcome.status == "Revoked" {
+                    let msg = describe_revocation(&outcome);
+                    return Err(AttemptFailure {
+                        phase: RequestFailedPhase::CertificateError,
+                        error_code: Some("CERT_REVOKED".to_string()),
+                        failure_cause: msg.clone(),
+                        error_description: DESC_CERTIFICATE_REVOKED.to_string(),
+                        raw_error_message: Some(msg),
+                        is_timeout: false,
+                        refusal: None,
+                    });
+                }
+            }
+        }
 
         let mut header_map = BTreeMap::new();
         for (name, value) in &resp_headers {
@@ -619,10 +963,11 @@ async fn run_single_http_attempt(
             Some(totp.redact_value(&parsed))
         };
 
+        // Report only genuinely measured phase timings (never fabricate TCP/TLS fractions).
         let timings = HttpPhaseTimings {
             dns_lookup_in_ms: first_dns_ms,
-            tcp_connect_in_ms: Some((ttfb_ms * 0.25).min(ttfb_ms)),
-            tls_handshake_in_ms: is_https.then_some((ttfb_ms * 0.25).min(ttfb_ms)),
+            tcp_connect_in_ms: None,
+            tls_handshake_in_ms: None,
             time_to_first_byte_in_ms: Some(ttfb_ms),
             download_in_ms: Some(download_ms),
         };
@@ -678,6 +1023,8 @@ enum TlsVerifyFailure {
 struct ClassifyingTlsVerifier {
     inner: Arc<WebPkiServerVerifier>,
     failure: Arc<Mutex<Option<TlsVerifyFailure>>>,
+    allow_self_signed: bool,
+    recorded_cert: Option<Arc<Mutex<Option<RecordedHopCert>>>>,
 }
 
 impl ServerCertVerifier for ClassifyingTlsVerifier {
@@ -689,6 +1036,9 @@ impl ServerCertVerifier for ClassifyingTlsVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, RustlsError> {
+        if self.allow_self_signed {
+            return Ok(ServerCertVerified::assertion());
+        }
         match self.inner.verify_server_cert(
             end_entity,
             intermediates,
@@ -696,7 +1046,19 @@ impl ServerCertVerifier for ClassifyingTlsVerifier {
             ocsp_response,
             now,
         ) {
-            Ok(verified) => Ok(verified),
+            Ok(verified) => {
+                if let Some(slot) = &self.recorded_cert {
+                    *slot.lock() = Some(RecordedHopCert {
+                        leaf_der: end_entity.as_ref().to_vec(),
+                        intermediates_der: intermediates
+                            .iter()
+                            .map(|c| c.as_ref().to_vec())
+                            .collect(),
+                        stapled_ocsp: ocsp_response.to_vec(),
+                    });
+                }
+                Ok(verified)
+            }
             Err(err) => {
                 let classified = match &err {
                     RustlsError::InvalidCertificate(
@@ -747,9 +1109,17 @@ impl ServerCertVerifier for ClassifyingTlsVerifier {
     }
 }
 
+struct ParsedClientIdentity {
+    cert_chain: Vec<CertificateDer<'static>>,
+    private_key: PrivateKeyDer<'static>,
+}
+
 fn build_classifying_tls_config(
     trusted_cas: &TrustedCas,
     failure: Arc<Mutex<Option<TlsVerifyFailure>>>,
+    allow_self_signed: bool,
+    client_identity: Option<&ParsedClientIdentity>,
+    recorded_cert: Option<Arc<Mutex<Option<RecordedHopCert>>>>,
 ) -> Result<ClientConfig, Box<dyn StdError + Send + Sync>> {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     for cert in trusted_cas.certificates() {
@@ -758,14 +1128,1016 @@ fn build_classifying_tls_config(
     let provider = Arc::new(aws_lc_rs::default_provider());
     let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
         .build()?;
-    let verifier = Arc::new(ClassifyingTlsVerifier { inner, failure });
-    let mut config = ClientConfig::builder_with_provider(provider)
+    let verifier = Arc::new(ClassifyingTlsVerifier {
+        inner,
+        failure,
+        allow_self_signed,
+        recorded_cert,
+    });
+    let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(verifier);
+    let mut config = match client_identity {
+        Some(identity) => builder.with_client_auth_cert(
+            identity.cert_chain.clone(),
+            identity.private_key.clone_key(),
+        )?,
+        None => builder.with_no_client_auth(),
+    };
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+fn load_client_identity(
+    cert_pem: Option<&str>,
+    key_pem: Option<&str>,
+    passphrase: Option<&str>,
+) -> Result<Option<ParsedClientIdentity>, String> {
+    let cert_trimmed = cert_pem.map(str::trim).filter(|s| !s.is_empty());
+    let key_trimmed = key_pem.map(str::trim).filter(|s| !s.is_empty());
+    let (Some(cert_str), Some(key_str)) = (cert_trimmed, key_trimmed) else {
+        return Ok(None);
+    };
+    let mut cert_chain = Vec::new();
+    for item in CertificateDer::pem_slice_iter(cert_str.as_bytes()) {
+        let cert = item.map_err(|err| format!("Invalid TLS client certificate PEM: {err}"))?;
+        cert_chain.push(cert);
+    }
+    if cert_chain.is_empty() {
+        return Err("No valid certificates found in TLS client certificate PEM.".to_string());
+    }
+    let private_key = parse_client_private_key_pem(key_str, passphrase)?;
+    Ok(Some(ParsedClientIdentity {
+        cert_chain,
+        private_key,
+    }))
+}
+
+fn parse_client_private_key_pem(
+    key_pem: &str,
+    passphrase: Option<&str>,
+) -> Result<PrivateKeyDer<'static>, String> {
+    if key_pem.contains("BEGIN ENCRYPTED PRIVATE KEY") {
+        let pass = passphrase
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| "Encrypted TLS client private key requires a passphrase.".to_string())?;
+        return decrypt_pkcs8_encrypted_pem(key_pem, pass);
+    }
+    if key_pem.contains("Proc-Type:") && key_pem.contains("ENCRYPTED") {
+        let pass = passphrase
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| "Encrypted TLS client private key requires a passphrase.".to_string())?;
+        return decrypt_traditional_encrypted_pem(key_pem, pass);
+    }
+    PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+        .map_err(|err| format!("Invalid TLS client private key PEM: {err}"))
+}
+
+fn aes_cbc_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    if iv.len() != 16 || ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+        return Err("Invalid AES-CBC encrypted private key payload.".to_string());
+    }
+    let mut out = Vec::with_capacity(ciphertext.len());
+    let mut prev = [0u8; 16];
+    prev.copy_from_slice(iv);
+
+    let decrypt_block = |cipher_block: &[u8], buf: &mut [u8; 16]| -> Result<(), String> {
+        buf.copy_from_slice(cipher_block);
+        let blk = aes::Block::from_mut_slice(buf);
+        match key.len() {
+            16 => {
+                let cipher = Aes128::new_from_slice(key)
+                    .map_err(|_| "Invalid AES-128 key length.".to_string())?;
+                cipher.decrypt_block(blk);
+            }
+            24 => {
+                let cipher = Aes192::new_from_slice(key)
+                    .map_err(|_| "Invalid AES-192 key length.".to_string())?;
+                cipher.decrypt_block(blk);
+            }
+            32 => {
+                let cipher = Aes256::new_from_slice(key)
+                    .map_err(|_| "Invalid AES-256 key length.".to_string())?;
+                cipher.decrypt_block(blk);
+            }
+            _ => return Err("Unsupported AES key size for encrypted TLS key.".to_string()),
+        }
+        Ok(())
+    };
+
+    for chunk in ciphertext.as_chunks::<16>().0 {
+        let mut block = [0u8; 16];
+        decrypt_block(chunk, &mut block)?;
+        for (b, p) in block.iter_mut().zip(prev.iter()) {
+            *b ^= *p;
+        }
+        out.extend_from_slice(&block);
+        prev.copy_from_slice(chunk);
+    }
+
+    // Validate and remove PKCS#7 padding.
+    let pad = *out
+        .last()
+        .ok_or_else(|| "Decrypted TLS private key is empty.".to_string())? as usize;
+    if pad == 0 || pad > 16 || pad > out.len() {
+        return Err(
+            "Failed to decrypt TLS client private key (bad passphrase or corrupt key).".to_string(),
+        );
+    }
+    if !out[out.len() - pad..]
+        .iter()
+        .all(|&b| usize::from(b) == pad)
+    {
+        return Err(
+            "Failed to decrypt TLS client private key (bad passphrase or corrupt key).".to_string(),
+        );
+    }
+    out.truncate(out.len() - pad);
+    Ok(out)
+}
+
+fn evp_bytes_to_key_md5(passphrase: &[u8], salt: &[u8], key_len: usize) -> Vec<u8> {
+    let mut derived = Vec::with_capacity(key_len + 16);
+    let mut prev: Vec<u8> = Vec::new();
+    while derived.len() < key_len {
+        let mut hasher = Md5::new();
+        hasher.update(&prev);
+        hasher.update(passphrase);
+        hasher.update(salt);
+        prev = hasher.finalize().to_vec();
+        derived.extend_from_slice(&prev);
+    }
+    derived.truncate(key_len);
+    derived
+}
+
+fn decrypt_traditional_encrypted_pem(
+    pem: &str,
+    passphrase: &str,
+) -> Result<PrivateKeyDer<'static>, String> {
+    let mut dek_info: Option<&str> = None;
+    let mut b64 = String::new();
+    let mut in_body = false;
+    let is_ec = pem.contains("BEGIN EC PRIVATE KEY");
+
+    for raw_line in pem.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("-----BEGIN ") {
+            in_body = true;
+            continue;
+        }
+        if line.starts_with("-----END ") {
+            break;
+        }
+        if !in_body {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("DEK-Info:") {
+            dek_info = Some(rest.trim());
+            continue;
+        }
+        if line.starts_with("Proc-Type:") || line.is_empty() {
+            continue;
+        }
+        b64.push_str(line);
+    }
+
+    let info =
+        dek_info.ok_or_else(|| "Encrypted PEM key is missing DEK-Info header.".to_string())?;
+    let (cipher_name, iv_hex) = info
+        .split_once(',')
+        .ok_or_else(|| "Malformed DEK-Info header in encrypted PEM key.".to_string())?;
+    let key_len = match cipher_name.trim().to_ascii_uppercase().as_str() {
+        "AES-128-CBC" => 16,
+        "AES-192-CBC" => 24,
+        "AES-256-CBC" => 32,
+        other => {
+            return Err(format!(
+                "Unsupported PEM private key cipher '{other}' (expected AES-128/192/256-CBC)."
+            ));
+        }
+    };
+    let iv = hex::decode(iv_hex.trim())
+        .map_err(|_| "Invalid hex IV in encrypted PEM key.".to_string())?;
+    if iv.len() != 16 {
+        return Err("Encrypted PEM key IV must be 16 bytes for AES-CBC.".to_string());
+    }
+    let ciphertext = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|_| "Invalid base64 payload in encrypted PEM key.".to_string())?;
+    let key = evp_bytes_to_key_md5(passphrase.as_bytes(), &iv[..8], key_len);
+    let der = aes_cbc_decrypt(&key, &iv, &ciphertext)?;
+    if is_ec {
+        Ok(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der)))
+    } else {
+        Ok(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(der)))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Pbkdf2Prf {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+fn pbkdf2_hmac(
+    prf: Pbkdf2Prf,
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    dk_len: usize,
+) -> Vec<u8> {
+    let hlen = match prf {
+        Pbkdf2Prf::Sha1 => 20,
+        Pbkdf2Prf::Sha256 => 32,
+        Pbkdf2Prf::Sha512 => 64,
+    };
+    let blocks = dk_len.div_ceil(hlen);
+    let mut dk = Vec::with_capacity(blocks * hlen);
+
+    for block_idx in 1..=blocks {
+        let mut init = Vec::with_capacity(salt.len() + 4);
+        init.extend_from_slice(salt);
+        init.extend_from_slice(&(block_idx as u32).to_be_bytes());
+        let mut u = hmac_digest(prf, password, &init);
+        let mut t = u.clone();
+        for _ in 1..iterations {
+            u = hmac_digest(prf, password, &u);
+            for (tb, ub) in t.iter_mut().zip(u.iter()) {
+                *tb ^= *ub;
+            }
+        }
+        dk.extend_from_slice(&t);
+    }
+    dk.truncate(dk_len);
+    dk
+}
+
+fn hmac_digest(prf: Pbkdf2Prf, key: &[u8], data: &[u8]) -> Vec<u8> {
+    match prf {
+        Pbkdf2Prf::Sha1 => {
+            if let Ok(mut mac) = <Hmac<Sha1> as HmacMac>::new_from_slice(key) {
+                mac.update(data);
+                mac.finalize().into_bytes().to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        Pbkdf2Prf::Sha256 => {
+            if let Ok(mut mac) = <Hmac<Sha256> as HmacMac>::new_from_slice(key) {
+                mac.update(data);
+                mac.finalize().into_bytes().to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        Pbkdf2Prf::Sha512 => {
+            if let Ok(mut mac) = <Hmac<Sha512> as HmacMac>::new_from_slice(key) {
+                mac.update(data);
+                mac.finalize().into_bytes().to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), String> {
+    let (&tag, rest) = input
+        .split_first()
+        .ok_or_else(|| "Unexpected end of DER structure.".to_string())?;
+    let (&first_len, rest) = rest
+        .split_first()
+        .ok_or_else(|| "Unexpected end of DER length.".to_string())?;
+    let (len, rest) = if first_len < 0x80 {
+        (usize::from(first_len), rest)
+    } else {
+        let num_bytes = usize::from(first_len & 0x7f);
+        if num_bytes == 0 || num_bytes > 4 || rest.len() < num_bytes {
+            return Err("Invalid DER length encoding.".to_string());
+        }
+        let mut len = 0usize;
+        for &b in &rest[..num_bytes] {
+            len = (len << 8) | usize::from(b);
+        }
+        (len, &rest[num_bytes..])
+    };
+    if rest.len() < len {
+        return Err("DER value truncated.".to_string());
+    }
+    Ok((tag, &rest[..len], &rest[len..]))
+}
+
+fn der_uint(bytes: &[u8]) -> Result<u32, String> {
+    let trimmed = if bytes.first() == Some(&0) && bytes.len() > 1 {
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    if trimmed.is_empty() || trimmed.len() > 4 {
+        return Err("DER integer out of u32 range.".to_string());
+    }
+    let mut val = 0u32;
+    for &b in trimmed {
+        val = (val << 8) | u32::from(b);
+    }
+    Ok(val)
+}
+
+fn decrypt_pkcs8_encrypted_pem(
+    pem: &str,
+    passphrase: &str,
+) -> Result<PrivateKeyDer<'static>, String> {
+    let mut b64 = String::new();
+    let mut in_body = false;
+    for raw_line in pem.lines() {
+        let line = raw_line.trim();
+        if line == "-----BEGIN ENCRYPTED PRIVATE KEY-----" {
+            in_body = true;
+            continue;
+        }
+        if line == "-----END ENCRYPTED PRIVATE KEY-----" {
+            break;
+        }
+        if in_body && !line.is_empty() {
+            b64.push_str(line);
+        }
+    }
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|_| "Invalid base64 in ENCRYPTED PRIVATE KEY PEM.".to_string())?;
+
+    // EncryptedPrivateKeyInfo ::= SEQUENCE { encryptionAlgorithm AlgorithmIdentifier, encryptedData OCTET STRING }
+    let (tag, top_body, _) = read_der_tlv(&der)?;
+    if tag != 0x30 {
+        return Err("Invalid PKCS#8 EncryptedPrivateKeyInfo structure.".to_string());
+    }
+    let (alg_tag, alg_body, rest) = read_der_tlv(top_body)?;
+    if alg_tag != 0x30 {
+        return Err("Invalid PKCS#8 encryptionAlgorithm.".to_string());
+    }
+    let (data_tag, ciphertext, _) = read_der_tlv(rest)?;
+    if data_tag != 0x04 {
+        return Err("Invalid PKCS#8 encryptedData.".to_string());
+    }
+
+    // PBES2 OID: 1.2.840.113549.1.5.13
+    const OID_PBES2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d];
+    const OID_PBKDF2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c];
+    const OID_HMAC_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x07];
+    const OID_HMAC_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09];
+    const OID_HMAC_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x0b];
+    const OID_AES128_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x02];
+    const OID_AES192_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x16];
+    const OID_AES256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
+
+    let (oid_tag, alg_oid, pbes2_rest) = read_der_tlv(alg_body)?;
+    if oid_tag != 0x06 || alg_oid != OID_PBES2 {
+        return Err(
+            "Unsupported PKCS#8 encryption algorithm (only PBES2 with PBKDF2 and AES-CBC is supported)."
+                .to_string(),
+        );
+    }
+    let (p_tag, pbes2_params, _) = read_der_tlv(pbes2_rest)?;
+    if p_tag != 0x30 {
+        return Err("Invalid PBES2 parameters.".to_string());
+    }
+    let (kdf_tag, kdf_body, enc_rest) = read_der_tlv(pbes2_params)?;
+    if kdf_tag != 0x30 {
+        return Err("Invalid PBES2 keyDerivationFunc.".to_string());
+    }
+    let (enc_tag, enc_body, _) = read_der_tlv(enc_rest)?;
+    if enc_tag != 0x30 {
+        return Err("Invalid PBES2 encryptionScheme.".to_string());
+    }
+
+    // Parse PBKDF2 params.
+    let (kdf_oid_tag, kdf_oid, kdf_params_rest) = read_der_tlv(kdf_body)?;
+    if kdf_oid_tag != 0x06 || kdf_oid != OID_PBKDF2 {
+        return Err("Unsupported PBES2 KDF (only PBKDF2 is supported).".to_string());
+    }
+    let (kp_tag, kp_body, _) = read_der_tlv(kdf_params_rest)?;
+    if kp_tag != 0x30 {
+        return Err("Invalid PBKDF2 parameters.".to_string());
+    }
+    let (salt_tag, salt, kp_rest) = read_der_tlv(kp_body)?;
+    if salt_tag != 0x04 {
+        return Err("Unsupported PBKDF2 salt encoding.".to_string());
+    }
+    let (iter_tag, iter_bytes, mut kp_opt) = read_der_tlv(kp_rest)?;
+    if iter_tag != 0x02 {
+        return Err("Invalid PBKDF2 iterationCount.".to_string());
+    }
+    let iterations = der_uint(iter_bytes)?;
+    if iterations == 0 || iterations > 10_000_000 {
+        return Err("PBKDF2 iteration count out of safe bounds.".to_string());
+    }
+
+    let mut prf = Pbkdf2Prf::Sha1;
+    let mut explicit_key_len: Option<usize> = None;
+    while !kp_opt.is_empty() {
+        let (opt_tag, opt_val, next) = read_der_tlv(kp_opt)?;
+        kp_opt = next;
+        if opt_tag == 0x02 {
+            explicit_key_len = Some(der_uint(opt_val)? as usize);
+        } else if opt_tag == 0x30 {
+            let (prf_oid_tag, prf_oid, _) = read_der_tlv(opt_val)?;
+            if prf_oid_tag == 0x06 {
+                prf = if prf_oid == OID_HMAC_SHA1 {
+                    Pbkdf2Prf::Sha1
+                } else if prf_oid == OID_HMAC_SHA256 {
+                    Pbkdf2Prf::Sha256
+                } else if prf_oid == OID_HMAC_SHA512 {
+                    Pbkdf2Prf::Sha512
+                } else {
+                    return Err("Unsupported PBKDF2 PRF algorithm.".to_string());
+                };
+            }
+        }
+    }
+
+    // Parse AES-CBC encryptionScheme.
+    let (enc_oid_tag, enc_oid, iv_rest) = read_der_tlv(enc_body)?;
+    if enc_oid_tag != 0x06 {
+        return Err("Invalid PBES2 encryptionScheme OID.".to_string());
+    }
+    let cipher_key_len = if enc_oid == OID_AES128_CBC {
+        16
+    } else if enc_oid == OID_AES192_CBC {
+        24
+    } else if enc_oid == OID_AES256_CBC {
+        32
+    } else {
+        return Err(
+            "Unsupported PBES2 cipher (only AES-128/192/256-CBC is supported).".to_string(),
+        );
+    };
+    let key_len = explicit_key_len.unwrap_or(cipher_key_len);
+    if key_len != cipher_key_len {
+        return Err("PBKDF2 key length does not match cipher key length.".to_string());
+    }
+    let (iv_tag, iv, _) = read_der_tlv(iv_rest)?;
+    if iv_tag != 0x04 || iv.len() != 16 {
+        return Err("Invalid AES-CBC IV in PKCS#8 encrypted key.".to_string());
+    }
+
+    let key = pbkdf2_hmac(prf, passphrase.as_bytes(), salt, iterations, key_len);
+    let pkcs8_der = aes_cbc_decrypt(&key, iv, ciphertext)?;
+    Ok(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8_der)))
+}
+
+// ---------------------------------------------------------------------------
+// JSON5 parser for API monitor JSON bodies (`MonitorRequestBody.read`)
+// ---------------------------------------------------------------------------
+
+const MAX_JSON5_DEPTH: usize = 128;
+
+struct Json5Parser<'a> {
+    src: &'a str,
+    pos: usize,
+    depth: usize,
+}
+
+pub(crate) fn parse_json5_to_value(input: &str) -> Result<Value, String> {
+    let mut parser = Json5Parser {
+        src: input,
+        pos: 0,
+        depth: 0,
+    };
+    parser.skip_ws_and_comments()?;
+    let val = parser.parse_value()?;
+    parser.skip_ws_and_comments()?;
+    if parser.pos != parser.src.len() {
+        return Err("Unexpected trailing characters in JSON5 input".to_string());
+    }
+    Ok(val)
+}
+
+impl<'a> Json5Parser<'a> {
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.pos += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn skip_ws_and_comments(&mut self) -> Result<(), String> {
+        loop {
+            while let Some(ch) = self.peek() {
+                if ch.is_whitespace() || ch == '\u{FEFF}' || ch == '\u{2028}' || ch == '\u{2029}' {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            if self.rest().starts_with("//") {
+                self.pos += 2;
+                while let Some(ch) = self.bump() {
+                    if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if self.rest().starts_with("/*") {
+                self.pos += 2;
+                let Some(end_rel) = self.rest().find("*/") else {
+                    return Err("Unterminated block comment in JSON5".to_string());
+                };
+                self.pos += end_rel + 2;
+                continue;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn parse_value(&mut self) -> Result<Value, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON5_DEPTH {
+            return Err("JSON5 nesting depth exceeded".to_string());
+        }
+        let res = match self.peek() {
+            Some('{') => self.parse_object(),
+            Some('[') => self.parse_array(),
+            Some('"' | '\'') => self.parse_string().map(Value::String),
+            Some('t') if self.rest().starts_with("true") => {
+                self.pos += 4;
+                Ok(Value::Bool(true))
+            }
+            Some('f') if self.rest().starts_with("false") => {
+                self.pos += 5;
+                Ok(Value::Bool(false))
+            }
+            Some('n') if self.rest().starts_with("null") => {
+                self.pos += 4;
+                Ok(Value::Null)
+            }
+            Some('+' | '-' | '.' | '0'..='9') => self.parse_number(),
+            _ => Err("Unexpected token in JSON5".to_string()),
+        };
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_object(&mut self) -> Result<Value, String> {
+        self.bump(); // '{'
+        self.skip_ws_and_comments()?;
+        let mut map = Map::new();
+        if self.peek() == Some('}') {
+            self.bump();
+            return Ok(Value::Object(map));
+        }
+        loop {
+            self.skip_ws_and_comments()?;
+            if self.peek() == Some('}') {
+                self.bump();
+                break;
+            }
+            let key = match self.peek() {
+                Some('"' | '\'') => self.parse_string()?,
+                _ => self.parse_identifier()?,
+            };
+            self.skip_ws_and_comments()?;
+            if self.bump() != Some(':') {
+                return Err("Expected ':' after object key in JSON5".to_string());
+            }
+            self.skip_ws_and_comments()?;
+            let val = self.parse_value()?;
+            map.insert(key, val);
+            self.skip_ws_and_comments()?;
+            match self.peek() {
+                Some(',') => {
+                    self.bump();
+                    self.skip_ws_and_comments()?;
+                    if self.peek() == Some('}') {
+                        self.bump();
+                        break;
+                    }
+                }
+                Some('}') => {
+                    self.bump();
+                    break;
+                }
+                _ => return Err("Expected ',' or '}' in JSON5 object".to_string()),
+            }
+        }
+        Ok(Value::Object(map))
+    }
+
+    fn parse_array(&mut self) -> Result<Value, String> {
+        self.bump(); // '['
+        self.skip_ws_and_comments()?;
+        let mut items = Vec::new();
+        if self.peek() == Some(']') {
+            self.bump();
+            return Ok(Value::Array(items));
+        }
+        loop {
+            self.skip_ws_and_comments()?;
+            if self.peek() == Some(']') {
+                self.bump();
+                break;
+            }
+            items.push(self.parse_value()?);
+            self.skip_ws_and_comments()?;
+            match self.peek() {
+                Some(',') => {
+                    self.bump();
+                    self.skip_ws_and_comments()?;
+                    if self.peek() == Some(']') {
+                        self.bump();
+                        break;
+                    }
+                }
+                Some(']') => {
+                    self.bump();
+                    break;
+                }
+                _ => return Err("Expected ',' or ']' in JSON5 array".to_string()),
+            }
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn parse_identifier(&mut self) -> Result<String, String> {
+        let mut ident = String::new();
+        let Some(first) = self.peek() else {
+            return Err("Expected identifier key in JSON5 object".to_string());
+        };
+        if !(first.is_alphabetic() || first == '_' || first == '$') {
+            return Err("Invalid unquoted key in JSON5 object".to_string());
+        }
+        while let Some(ch) = self.peek() {
+            if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+                ident.push(ch);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Ok(ident)
+    }
+
+    fn parse_hex_digits(&mut self, count: usize) -> Result<u32, String> {
+        let mut val = 0u32;
+        for _ in 0..count {
+            let ch = self
+                .bump()
+                .ok_or_else(|| "Truncated hex escape in JSON5 string".to_string())?;
+            let digit = ch
+                .to_digit(16)
+                .ok_or_else(|| "Invalid hex digit in JSON5 escape".to_string())?;
+            val = (val << 4) | digit;
+        }
+        Ok(val)
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        let quote = self
+            .bump()
+            .ok_or_else(|| "Expected string opening quote".to_string())?;
+        let mut out = String::new();
+        while let Some(ch) = self.bump() {
+            if ch == quote {
+                return Ok(out);
+            }
+            if ch == '\\' {
+                let esc = self
+                    .bump()
+                    .ok_or_else(|| "Unterminated escape in JSON5 string".to_string())?;
+                match esc {
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    '\'' => out.push('\''),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'v' => out.push('\u{000B}'),
+                    '0' => out.push('\0'),
+                    '\n' | '\u{2028}' | '\u{2029}' => {
+                        // JSON5 line continuation
+                    }
+                    '\r' => {
+                        if self.peek() == Some('\n') {
+                            self.bump();
+                        }
+                    }
+                    'x' => {
+                        let code = self.parse_hex_digits(2)?;
+                        if let Some(c) = char::from_u32(code) {
+                            out.push(c);
+                        }
+                    }
+                    'u' => {
+                        let code = self.parse_hex_digits(4)?;
+                        if (0xD800..=0xDBFF).contains(&code) && self.rest().starts_with("\\u") {
+                            self.pos += 2;
+                            let low = self.parse_hex_digits(4)?;
+                            if (0xDC00..=0xDFFF).contains(&low) {
+                                let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                                let c = char::from_u32(combined)
+                                    .ok_or_else(|| "Invalid surrogate pair in JSON5".to_string())?;
+                                out.push(c);
+                            } else {
+                                return Err("Invalid low surrogate in JSON5".to_string());
+                            }
+                        } else {
+                            let c = char::from_u32(code)
+                                .ok_or_else(|| "Invalid unicode escape in JSON5".to_string())?;
+                            out.push(c);
+                        }
+                    }
+                    other => out.push(other),
+                }
+            } else if ch == '\n' || ch == '\r' {
+                return Err("Unescaped newline in JSON5 string".to_string());
+            } else {
+                out.push(ch);
+            }
+        }
+        Err("Unterminated string in JSON5".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<Value, String> {
+        let sign = match self.peek() {
+            Some('+') => {
+                self.bump();
+                1i8
+            }
+            Some('-') => {
+                self.bump();
+                -1i8
+            }
+            _ => 1i8,
+        };
+        if self.rest().starts_with("0x") || self.rest().starts_with("0X") {
+            self.pos += 2;
+            let start = self.pos;
+            while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+                self.bump();
+            }
+            if self.pos == start {
+                return Err("Invalid hex literal in JSON5".to_string());
+            }
+            let hex_digits = &self.src[start..self.pos];
+            let unsigned = u64::from_str_radix(hex_digits, 16)
+                .map_err(|_| "Hex literal overflow in JSON5".to_string())?;
+            if sign < 0 {
+                let signed = -(unsigned as i128);
+                if let Ok(v) = i64::try_from(signed) {
+                    return Ok(Value::Number(Number::from(v)));
+                }
+                let f = signed as f64;
+                return Number::from_f64(f)
+                    .map(Value::Number)
+                    .ok_or_else(|| "Non-finite hex number in JSON5".to_string());
+            }
+            return Ok(Value::Number(Number::from(unsigned)));
+        }
+
+        let start = self.pos;
+        let mut saw_digit = false;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            saw_digit = true;
+            self.bump();
+        }
+        let mut is_float = false;
+        if self.peek() == Some('.') {
+            is_float = true;
+            self.bump();
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                saw_digit = true;
+                self.bump();
+            }
+        }
+        if !saw_digit {
+            return Err("Invalid number in JSON5".to_string());
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            is_float = true;
+            self.bump();
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.bump();
+            }
+            let exp_start = self.pos;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.bump();
+            }
+            if self.pos == exp_start {
+                return Err("Missing exponent digits in JSON5 number".to_string());
+            }
+        }
+        let raw = &self.src[start..self.pos];
+        let mut normalized = String::with_capacity(raw.len() + 3);
+        if sign < 0 {
+            normalized.push('-');
+        }
+        if raw.starts_with('.') {
+            normalized.push('0');
+        }
+        normalized.push_str(raw);
+        if raw.ends_with('.') {
+            normalized.push('0');
+        }
+        if !is_float {
+            if let Ok(i) = normalized.parse::<i64>() {
+                return Ok(Value::Number(Number::from(i)));
+            }
+            if sign > 0 {
+                if let Ok(u) = normalized.parse::<u64>() {
+                    return Ok(Value::Number(Number::from(u)));
+                }
+            }
+        }
+        let f: f64 = normalized
+            .parse()
+            .map_err(|_| "Invalid float in JSON5".to_string())?;
+        Number::from_f64(f)
+            .map(Value::Number)
+            .ok_or_else(|| "Non-finite number in JSON5".to_string())
+    }
+}
+
+/// Classifies a literal IPv4 address using Node `DataSourceEgressGuard.checkIpv4`'s exact
+/// reason strings and whether the block is private-network-only (so the private-network hint
+/// applies).
+fn ipv4_refusal_verdict(ip: Ipv4Addr, allow_private: bool) -> Option<(&'static str, bool)> {
+    let o = ip.octets();
+    if o == [255, 255, 255, 255] {
+        return Some(("broadcast address", false));
+    }
+    if o[0] == 127 {
+        return Some(("loopback address", false));
+    }
+    if o[0] == 169 && o[1] == 254 {
+        return Some(("link-local address (cloud metadata range)", false));
+    }
+    if o == [100, 100, 100, 200] || o == [192, 0, 0, 192] {
+        return Some(("cloud metadata address", false));
+    }
+    if o == [168, 63, 129, 16] {
+        return Some(("cloud platform metadata address", false));
+    }
+    if o[0] == 0 {
+        return Some(("unspecified address", false));
+    }
+    if (224..=239).contains(&o[0]) {
+        return Some(("multicast address", false));
+    }
+    if o[0] >= 240 {
+        return Some(("reserved address", false));
+    }
+    if !allow_private {
+        if o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
+        {
+            return Some(("private network address", true));
+        }
+        if o[0] == 100 && (64..=127).contains(&o[1]) {
+            return Some(("carrier-grade NAT address", true));
+        }
+        if o[0] == 192 && o[1] == 0 && o[2] == 0 {
+            return Some(("IETF protocol assignment address", true));
+        }
+        if o[0] == 198 && (18..=19).contains(&o[1]) {
+            return Some(("benchmarking address", true));
+        }
+        if (o[0] == 192 && o[1] == 0 && o[2] == 2)
+            || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+            || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        {
+            return Some(("documentation address", true));
+        }
+    }
+    None
+}
+
+/// Classifies a literal IPv6 address using Node `DataSourceEgressGuard.checkIpv6`'s exact
+/// reason strings and whether the block is private-network-only.
+fn ipv6_refusal_verdict(ip: Ipv6Addr, allow_private: bool) -> Option<(&'static str, bool)> {
+    let s = ip.segments();
+    // IPv4-mapped (::ffff:a.b.c.d) or NAT64 (64:ff9b::/96)
+    if (s[0..5] == [0, 0, 0, 0, 0] && s[5] == 0xffff)
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
+    {
+        let embedded = Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            (s[6] & 0xff) as u8,
+            (s[7] >> 8) as u8,
+            (s[7] & 0xff) as u8,
+        );
+        return ipv4_refusal_verdict(embedded, allow_private);
+    }
+    if ip.is_unspecified() {
+        return Some(("unspecified address", false));
+    }
+    if ip.is_loopback() {
+        return Some(("loopback address", false));
+    }
+    if (s[0] == 0xfd00 && s[1] == 0x0ec2) || s == [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254] {
+        return Some(("cloud metadata address", false));
+    }
+    // RFC 8215 64:ff9b:1::/48 and RFC 2765 ::ffff:0:0:0/96
+    if (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+        || (s[0..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0)
+    {
+        return Some(("IPv4 translation address", false));
+    }
+    // Deprecated IPv4-compatible ::/96
+    if s[0..6] == [0, 0, 0, 0, 0, 0] {
+        let embedded = Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            (s[6] & 0xff) as u8,
+            (s[7] >> 8) as u8,
+            (s[7] & 0xff) as u8,
+        );
+        return ipv4_refusal_verdict(embedded, allow_private);
+    }
+    // 6to4 (2002::/16)
+    if s[0] == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (s[1] >> 8) as u8,
+            (s[1] & 0xff) as u8,
+            (s[2] >> 8) as u8,
+            (s[2] & 0xff) as u8,
+        );
+        return ipv4_refusal_verdict(embedded, allow_private);
+    }
+    // Teredo (2001:0000::/32)
+    if s[0] == 0x2001 && s[1] == 0 {
+        let srv = Ipv4Addr::new(
+            (s[2] >> 8) as u8,
+            (s[2] & 0xff) as u8,
+            (s[3] >> 8) as u8,
+            (s[3] & 0xff) as u8,
+        );
+        let cli = Ipv4Addr::new(
+            ((s[6] ^ 0xffff) >> 8) as u8,
+            ((s[6] ^ 0xffff) & 0xff) as u8,
+            ((s[7] ^ 0xffff) >> 8) as u8,
+            ((s[7] ^ 0xffff) & 0xff) as u8,
+        );
+        let left = ipv4_refusal_verdict(srv, allow_private);
+        let right = ipv4_refusal_verdict(cli, allow_private);
+        return match (left, right) {
+            (Some((r, false)), _) => Some((r, false)),
+            (_, Some((r, false))) => Some((r, false)),
+            (Some(v), _) => Some(v),
+            (_, Some(v)) => Some(v),
+            (None, None) => None,
+        };
+    }
+    if (s[0] & 0xffc0) == 0xfe80 {
+        return Some(("link-local address", false));
+    }
+    if (s[0] & 0xff00) == 0xff00 {
+        return Some(("multicast address", false));
+    }
+    if !allow_private {
+        if (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfec0 {
+            return Some(("private network address", true));
+        }
+        if s[0] == 0x2001 && s[1] == 0x0db8 {
+            return Some(("documentation address", true));
+        }
+    }
+    None
+}
+
+/// Formats Node's exact `DataSourceEgressGuard` refusal wording for a blocked literal IP address.
+///
+/// Echoing a literal IP leaks no DNS information (it only names what the monitor itself
+/// configured), matching `EgressGuard.ts` (`Monitor target host <ip> is not allowed: <reason>.`).
+pub(crate) fn format_literal_ip_refusal(
+    target_label: &str,
+    ip: IpAddr,
+    allow_private: bool,
+    private_network_hint: Option<&str>,
+) -> Option<String> {
+    let (reason, is_private) = match ip {
+        IpAddr::V4(v4) => ipv4_refusal_verdict(v4, allow_private)?,
+        IpAddr::V6(v6) => ipv6_refusal_verdict(v6, allow_private)?,
+    };
+    let hint = if is_private {
+        private_network_hint.filter(|h| !h.is_empty()).unwrap_or("")
+    } else {
+        ""
+    };
+    Some(format!(
+        "{target_label} host {ip} is not allowed: {reason}.{hint}"
+    ))
 }
 
 fn is_ipv6_destination(bare_host: &str, resolved_ips: &[IpAddr]) -> bool {
@@ -875,14 +2247,34 @@ async fn resolve_and_validate_ssrf(
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|err| {
             let (mut msg, refusal) = match err {
-                SsrfError::Blocked(msg) | SsrfError::ResolutionFailed(msg) => {
-                    (msg, Refusal::Unreachable)
+                SsrfError::Blocked(msg) => {
+                    // For a literal IP address, preserve the guard's exact refusal wording
+                    // (`Monitor target host <ip> is not allowed: <reason>.`) even under
+                    // `opaque_errors: true`, matching Node `DataSourceEgressGuard.assertHostnameAllowed`
+                    // and `ProbeExecution.spec.ts:397`.
+                    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+                        if let Some(exact) = format_literal_ip_refusal(
+                            "Monitor target",
+                            ip,
+                            policy.allow_private_networks,
+                            private_network_hint,
+                        ) {
+                            (exact, Refusal::Unreachable)
+                        } else {
+                            (msg, Refusal::Unreachable)
+                        }
+                    } else {
+                        (msg, Refusal::Unreachable)
+                    }
                 }
+                SsrfError::ResolutionFailed(msg) => (msg, Refusal::Unreachable),
                 SsrfError::DisallowedProtocol(msg) | SsrfError::InvalidUrl(msg) => {
                     (msg, Refusal::InvalidTarget)
                 }
             };
+            // Append private-network hint for hostname-based blocks (literal IPs already have it).
             if refusal == Refusal::Unreachable
+                && bare_host.parse::<IpAddr>().is_err()
                 && is_private_only_ssrf_block(policy, bare_host, &resolved_ips)
             {
                 if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
@@ -2071,7 +3463,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_requests_never_carry_the_configured_body(
+    async fn get_requests_carry_the_configured_body_matching_node(
     ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_edge_case_http().await?;
         let cfg = api(
@@ -2082,7 +3474,7 @@ mod tests {
         );
         let res = execute_http_monitor(&cfg).await;
         assert!(res.is_online, "{}", res.failure_cause);
-        assert_eq!(res.response_body, Some(json!("0 body bytes")));
+        assert_eq!(res.response_body, Some(json!("7 body bytes")));
         Ok(())
     }
 
@@ -2586,7 +3978,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn private_network_refusal_appends_probe_mode_hint_without_leaking_ip(
+    async fn private_network_and_always_blocked_literal_ips_use_exact_egress_guard_wording(
     ) -> Result<(), crate::test_support::BoxError> {
         let opaque_policy = SsrfPolicy {
             allow_private_networks: false,
@@ -2614,7 +4006,7 @@ mod tests {
             let hint = private_network_refusal_hint(is_global, billing);
             assert_eq!(hint, expected_hint);
 
-            // Private RFC 1918 IP gets the exact opaque message + hint, without leaking the IP.
+            // Private RFC 1918 literal IP reports Node EgressGuard reason + probe-mode hint.
             let cfg = HttpMonitorRequestConfig::website(
                 "http://10.12.34.56/",
                 false,
@@ -2625,11 +4017,40 @@ mod tests {
             assert!(!res.is_online);
             assert_eq!(
                 res.failure_cause,
-                format!("Target could not be reached.{expected_hint}")
+                format!(
+                    "Monitor target host 10.12.34.56 is not allowed: private network address.{expected_hint}"
+                )
             );
-            assert!(!res.failure_cause.contains("10.12.34.56"));
+            assert_eq!(res.response_code, None);
+            assert_eq!(res.response_body, None);
+            assert!(res.response_headers.is_empty());
 
-            // Forbidden IP (IMDS / loopback) does NOT get the private-network hint.
+            // Always-blocked reserved address (`ProbeExecution.spec.ts:397`) reports exact
+            // `"is not allowed: reserved address"` under BOTH strict and allow-private policies.
+            for allow_private in [false, true] {
+                let policy = SsrfPolicy {
+                    allow_private_networks: allow_private,
+                    opaque_errors: !allow_private,
+                    ..SsrfPolicy::default()
+                };
+                let reserved_cfg =
+                    HttpMonitorRequestConfig::website("http://240.0.0.1/", false, policy)
+                        .with_private_network_hint(hint);
+                let reserved_res = execute_http_monitor(&reserved_cfg).await;
+                assert!(!reserved_res.is_online);
+                assert_eq!(
+                    reserved_res.failure_cause,
+                    "Monitor target host 240.0.0.1 is not allowed: reserved address."
+                );
+                assert!(reserved_res
+                    .failure_cause
+                    .contains("is not allowed: reserved address"));
+                assert_eq!(reserved_res.response_code, None);
+                assert_eq!(reserved_res.response_body, None);
+                assert!(reserved_res.response_headers.is_empty());
+            }
+
+            // Forbidden IP (IMDS) reports exact link-local reason and does NOT get private hint.
             let imds_cfg = HttpMonitorRequestConfig::website(
                 "http://169.254.169.254/latest/meta-data/",
                 false,
@@ -2638,9 +4059,12 @@ mod tests {
             .with_private_network_hint(hint);
             let imds_res = execute_http_monitor(&imds_cfg).await;
             assert!(!imds_res.is_online);
-            assert_eq!(imds_res.failure_cause, "Target could not be reached.");
+            assert_eq!(
+                imds_res.failure_cause,
+                "Monitor target host 169.254.169.254 is not allowed: link-local address (cloud metadata range)."
+            );
 
-            // DNS failure under opaque policy does NOT get the private-network hint.
+            // DNS failure under opaque policy stays opaque and does NOT get private hint.
             let dns_cfg = HttpMonitorRequestConfig::website(
                 "http://nonexistent.invalid.test./",
                 false,
@@ -2720,6 +4144,250 @@ mod tests {
         assert_eq!(res401.response_code, Some(401));
         assert_eq!(res401.total_attempts, 1);
         assert_eq!(healthy_calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let app = Router::new()
+            .route(
+                "/inspect",
+                axum::routing::any(|req: axum::extract::Request| async move {
+                    let method = req.method().as_str().to_string();
+                    let ct = req
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let accept = req
+                        .headers()
+                        .get(header::ACCEPT)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let ua = req
+                        .headers()
+                        .get(header::USER_AGENT)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap_or_default();
+                    let body = String::from_utf8_lossy(&bytes).into_owned();
+                    Json(json!({
+                        "method": method,
+                        "contentType": ct,
+                        "accept": accept,
+                        "userAgent": ua,
+                        "body": body,
+                    }))
+                }),
+            )
+            .route(
+                "/redir-302-put",
+                axum::routing::any(|| async {
+                    (StatusCode::FOUND, [(header::LOCATION, "/inspect")], "")
+                }),
+            )
+            .route(
+                "/head-400",
+                axum::routing::any(|req: axum::extract::Request| async move {
+                    if req.method() == Method::HEAD {
+                        (StatusCode::BAD_REQUEST, "no head").into_response()
+                    } else {
+                        (StatusCode::OK, Json(json!({ "fellBack": true }))).into_response()
+                    }
+                }),
+            );
+        let addr = serve(app).await?;
+        let base = format!("http://{addr}");
+
+        // 1. JSON5 body -> strict JSON + default Content-Type, Accept, and User-Agent.
+        let json5_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/inspect"),
+            Method::POST,
+            BTreeMap::new(),
+            ApiRequestBody::JsonText(
+                "{ // comment\n  unquoted: 'hello', trailing: [1, 2,], }".to_string(),
+            ),
+            loopback_allowlist_policy(),
+        );
+        let r1 = execute_http_monitor(&json5_cfg).await;
+        assert!(r1.is_online, "{}", r1.failure_cause);
+        let b1 = r1.response_body.ok_or("missing body")?;
+        assert_eq!(b1["contentType"], DEFAULT_JSON_CONTENT_TYPE);
+        assert_eq!(b1["accept"], "application/json");
+        assert!(b1["userAgent"]
+            .as_str()
+            .is_some_and(|ua| ua.starts_with("OneUptime-Probe/")));
+        let parsed_sent: Value = serde_json::from_str(b1["body"].as_str().unwrap_or(""))?;
+        assert_eq!(
+            parsed_sent,
+            json!({ "unquoted": "hello", "trailing": [1, 2] })
+        );
+        // Honest timings: TCP/TLS are NOT fabricated.
+        let timings = r1.http_timings.ok_or("missing timings")?;
+        assert_eq!(timings.tcp_connect_in_ms, None);
+        assert_eq!(timings.tls_handshake_in_ms, None);
+        assert!(timings.time_to_first_byte_in_ms.is_some());
+
+        // 2. Form Content-Type URL-encodes a JSON object body.
+        let mut form_headers = BTreeMap::new();
+        form_headers.insert(
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded".to_string(),
+        );
+        let form_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/inspect"),
+            Method::POST,
+            form_headers,
+            ApiRequestBody::JsonText(
+                r#"{"grant_type":"client_credentials","scope":"read write"}"#.to_string(),
+            ),
+            loopback_allowlist_policy(),
+        );
+        let r2 = execute_http_monitor(&form_cfg).await;
+        assert!(r2.is_online, "{}", r2.failure_cause);
+        let b2 = r2.response_body.ok_or("missing body")?;
+        assert_eq!(b2["contentType"], "application/x-www-form-urlencoded");
+        assert_eq!(b2["body"], "grant_type=client_credentials&scope=read+write");
+
+        // 3. Text body sends byte-for-byte with text/plain;charset=UTF-8.
+        let text_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/inspect"),
+            Method::POST,
+            BTreeMap::new(),
+            ApiRequestBody::Text("<xml>ok</xml>".to_string()),
+            loopback_allowlist_policy(),
+        );
+        let r3 = execute_http_monitor(&text_cfg).await;
+        assert!(r3.is_online, "{}", r3.failure_cause);
+        let b3 = r3.response_body.ok_or("missing body")?;
+        assert_eq!(b3["contentType"], DEFAULT_TEXT_CONTENT_TYPE);
+        assert_eq!(b3["body"], "<xml>ok</xml>");
+
+        // 4. Invalid JSON fails immediately with Node's exact failureCause without sending.
+        let bad_json_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/inspect"),
+            Method::POST,
+            BTreeMap::new(),
+            ApiRequestBody::JsonText("{ not valid json".to_string()),
+            loopback_allowlist_policy(),
+        );
+        let r4 = execute_http_monitor(&bad_json_cfg).await;
+        assert!(!r4.is_online);
+        assert_eq!(r4.failure_cause, REQUEST_BODY_NOT_JSON_CAUSE);
+        assert_eq!(r4.total_attempts, 1);
+
+        // 5. doNotFollowRedirects returns the 302 directly.
+        let mut no_follow = HttpMonitorRequestConfig::website(
+            format!("{base}/redir-302-put"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        no_follow.follow_redirects = false;
+        let r5 = execute_http_monitor(&no_follow).await;
+        assert!(r5.is_online);
+        assert_eq!(r5.response_code, Some(302));
+        assert_eq!(
+            r5.response_headers.get("location").map(String::as_str),
+            Some("/inspect")
+        );
+
+        // 6. 302 redirect preserves PUT method and body (only POST rewrites to GET).
+        let put_redir = HttpMonitorRequestConfig::api(
+            format!("{base}/redir-302-put"),
+            Method::PUT,
+            BTreeMap::new(),
+            ApiRequestBody::JsonText(r#"{"k":1}"#.to_string()),
+            loopback_allowlist_policy(),
+        );
+        let r6 = execute_http_monitor(&put_redir).await;
+        assert!(r6.is_online, "{}", r6.failure_cause);
+        let b6 = r6.response_body.ok_or("missing body")?;
+        assert_eq!(b6["method"], "PUT");
+        assert_eq!(b6["body"], r#"{"k":1}"#);
+
+        // 7. HEAD API request returning 4xx falls back to GET.
+        let head_cfg = HttpMonitorRequestConfig::api(
+            format!("{base}/head-400"),
+            Method::HEAD,
+            BTreeMap::new(),
+            ApiRequestBody::None,
+            loopback_allowlist_policy(),
+        );
+        let r7 = execute_http_monitor(&head_cfg).await;
+        assert!(r7.is_online, "{}", r7.failure_cause);
+        assert_eq!(r7.response_code, Some(200));
+        assert_eq!(r7.response_body, Some(json!({ "fellBack": true })));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn allow_self_signed_and_mtls_options_are_honored_per_hop(
+    ) -> Result<(), crate::test_support::BoxError> {
+        use crate::test_support::{serve_https, TestCa};
+
+        let ca = TestCa::new()?;
+        let (addr, server_task) = serve_https(&ca, r#"{"secure":true}"#).await?;
+        let url = format!("https://127.0.0.1:{}/", addr.port());
+
+        // 1. Default (strict) fails on self-signed / untrusted CA.
+        let strict = HttpMonitorRequestConfig::website(&url, false, loopback_allowlist_policy());
+        let r_strict = execute_http_monitor(&strict).await;
+        assert!(!r_strict.is_online);
+
+        // 2. allow_self_signed_certificates = true succeeds on the monitor's own hostname.
+        let mut allowed =
+            HttpMonitorRequestConfig::website(&url, false, loopback_allowlist_policy());
+        allowed.allow_self_signed_certificates = true;
+        let r_allowed = execute_http_monitor(&allowed).await;
+        assert!(r_allowed.is_online, "{}", r_allowed.failure_cause);
+        assert_eq!(r_allowed.response_code, Some(200));
+        assert_eq!(r_allowed.response_body, Some(json!({ "secure": true })));
+
+        // 3. Redirect to a DIFFERENT hostname does NOT inherit allowSelfSignedCertificates.
+        let target_url = url.clone();
+        let redirect_app = Router::new().route(
+            "/hop",
+            get(move || {
+                let dest = target_url.clone();
+                async move { (StatusCode::FOUND, [(header::LOCATION, dest)], "") }
+            }),
+        );
+        let redir_addr = serve(redirect_app).await?;
+        let mut lh_policy = loopback_allowlist_policy();
+        lh_policy
+            .allowlist
+            .extend(AllowlistEntry::parse("localhost"));
+        let mut cross_host = HttpMonitorRequestConfig::website(
+            format!("http://localhost:{}/hop", redir_addr.port()),
+            false,
+            lh_policy,
+        );
+        cross_host.allow_self_signed_certificates = true;
+        let r_cross = execute_http_monitor(&cross_host).await;
+        assert!(
+            !r_cross.is_online,
+            "redirect to different hostname must still verify TLS certificate"
+        );
+
+        // 4. Invalid mTLS cert/key fails cleanly without retrying or silently dropping mTLS.
+        let mut bad_mtls =
+            HttpMonitorRequestConfig::website(&url, false, loopback_allowlist_policy());
+        bad_mtls.allow_self_signed_certificates = true;
+        bad_mtls.tls_client_certificate = Some("not-a-pem".to_string());
+        bad_mtls.tls_client_key = Some("not-a-key".to_string());
+        bad_mtls.retries = 2;
+        let r_bad_mtls = execute_http_monitor(&bad_mtls).await;
+        assert!(!r_bad_mtls.is_online);
+        assert_eq!(r_bad_mtls.total_attempts, 1);
+
+        server_task.abort();
         Ok(())
     }
 }

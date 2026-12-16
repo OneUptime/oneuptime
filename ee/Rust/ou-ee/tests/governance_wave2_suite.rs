@@ -826,7 +826,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
            (_id, version, "createdAt", "lastActiveAt", "userId", "refreshToken", "refreshTokenExpiresAt", "deviceName", "additionalInfo")
            VALUES
              ($1, 1, $7, $8, $6, 'rt-std-len', $9, 'StdLenDev', '{"isGlobalLogin":true}'::jsonb),
-             ($2, 1, $10, $11, $6, 'rt-std-idle', $9, 'StdIdleDev', '{"isGlobalLogin":true}'::jsonb),
+             ($2, 1, $10, $11, $6, 'rt-std-idle', $9, 'StdIdleDev', '{"isGlobalLogin":true,"reportsActivityWhileInUse":true}'::jsonb),
              ($3, 1, $7, $8, $6, 'rt-sso-live', $9, 'SsoLiveDev', '{"isGlobalLogin":false}'::jsonb),
              ($4, 1, $12, $8, $6, 'rt-sso-len', $9, 'SsoLenDev', '{"isGlobalLogin":false}'::jsonb),
              ($5, 1, $10, $8, $6, 'rt-exp-2', $13, 'ExpDev', NULL)"#,

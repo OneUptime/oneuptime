@@ -33,13 +33,15 @@ end
 return 0
 "#;
 
-/// Known BullMQ queue names used by legacy Node workers.
+/// Known BullMQ queue names used by legacy Node workers (`#14396`).
 pub const LEGACY_BULLMQ_QUEUE_NAMES: &[&str] = &[
     "Worker",
     "WorkerCritical",
     "WorkerNotifications",
     "Workflow",
     "Runbook",
+    "Telemetry",
+    "MonitorIngest",
     "TelemetryMonitorEvaluation",
     "SessionReplay",
     "MarketingEvent",
@@ -128,19 +130,25 @@ pub async fn inspect_bullmq_queues_with_prefix(
         let paused_key = format!("{prefix}:{queue}:paused");
         let active_key = format!("{prefix}:{queue}:active");
         let delayed_key = format!("{prefix}:{queue}:delayed");
+        let repeat_key = format!("{prefix}:{queue}:repeat");
         let prioritized_key = format!("{prefix}:{queue}:prioritized");
 
         let wait_len = list_len(client, &wait_key).await;
         let paused_len = list_len(client, &paused_key).await;
         let active_len = list_len(client, &active_key).await;
         let delayed_len = zset_card(client, &delayed_key).await;
+        // Subtract parked BullMQ repeatable/cron scheduler placeholders ONLY from
+        // `delayed` (matching Node `Queue.ts:2044-2094`, `#14396`) so idle cron
+        // registrations never produce permanent false-positive cutover warnings.
+        let repeat_len = zset_card(client, &repeat_key).await;
         let prioritized_len = zset_card(client, &prioritized_key).await;
+        let effective_delayed = delayed_len.saturating_sub(repeat_len);
 
         let entry = BullMqQueueBacklog {
             queue_name: queue.to_string(),
             waiting: wait_len.saturating_add(paused_len),
             active: active_len,
-            delayed: delayed_len.saturating_add(prioritized_len),
+            delayed: effective_delayed.saturating_add(prioritized_len),
         };
         if entry.total() > 0 {
             report.total_pending = report
@@ -276,6 +284,34 @@ mod tests {
         assert_eq!(report.queues[0].active, 1);
         assert_eq!(report.queues[1].queue_name, "WorkerCritical");
         assert_eq!(report.queues[1].delayed, 1);
+
+        // Verify repeat/cron scheduler placeholders are subtracted from `delayed`
+        // (and not from `wait`), and that `Telemetry` + `MonitorIngest` are covered (#14396).
+        assert!(LEGACY_BULLMQ_QUEUE_NAMES.contains(&"Telemetry"));
+        assert!(LEGACY_BULLMQ_QUEUE_NAMES.contains(&"MonitorIngest"));
+
+        let sched_delayed = format!("{prefix}:Telemetry:delayed");
+        let sched_repeat = format!("{prefix}:Telemetry:repeat");
+        let _: i64 = client
+            .eval(
+                "return redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3], ARGV[4])",
+                vec![sched_delayed.as_str()],
+                vec!["1000", "repeat-1", "2000", "repeat-2"],
+            )
+            .await?;
+        let _: i64 = client
+            .eval(
+                "return redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3], ARGV[4])",
+                vec![sched_repeat.as_str()],
+                vec!["1000", "sched-1", "2000", "sched-2"],
+            )
+            .await?;
+        let idle_report = inspect_bullmq_queues_with_prefix(client, &prefix, &["Telemetry"]).await;
+        let _: i64 = client.del(vec![sched_delayed, sched_repeat]).await?;
+        assert!(
+            !idle_report.has_legacy_work(),
+            "idle repeat scheduler placeholders should not report legacy backlog: {idle_report:?}"
+        );
         Ok(())
     }
 }

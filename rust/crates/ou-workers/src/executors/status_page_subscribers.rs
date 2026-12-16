@@ -47,6 +47,7 @@ use crate::user_notifications::{resolve_url_ips, ChannelDispatcher, Notification
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use futures::stream::{self, StreamExt};
+use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
@@ -1795,11 +1796,53 @@ async fn resolve_status_page_url(pool: &PgPool, base_url: &str, page_id: Uuid) -
     format!("{}/status-page/{page_id}", base_url.trim_end_matches('/'))
 }
 
+/// Decrypts an encrypted `StatusPageSubscriber` column (`subscriberWebhook`,
+/// `slackIncomingWebhookUrl`, `microsoftTeamsIncomingWebhookUrl`, or
+/// `unsubscribeToken`), handling Rust `enc:v1:` ciphertext, legacy Node
+/// ciphertext (with key rotation), and legacy plaintext values (`#14445`).
+fn decrypt_subscriber_secret(
+    raw: Option<String>,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+    is_plain: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let trimmed = raw?.trim().to_string();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && is_plain(&trimmed) {
+        return Some(trimmed);
+    }
+    let effective_secret = if encryption_secret.is_empty() {
+        "secret"
+    } else {
+        encryption_secret
+    };
+    match decrypt_with_rotation(&trimmed, effective_secret, previous_encryption_secret) {
+        Ok(plain) => {
+            let plain_trimmed = plain.trim().to_string();
+            (!plain_trimmed.is_empty()).then_some(plain_trimmed)
+        }
+        Err(_) if !trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) => Some(trimmed),
+        Err(_) => None,
+    }
+}
+
+fn is_plaintext_url(value: &str) -> bool {
+    value.starts_with("http://") || value.starts_with("https://")
+}
+
 async fn query_subscribers_batch(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     page: &LoadedStatusPage,
     after_id: Option<Uuid>,
 ) -> Vec<LoadedSubscriber> {
+    let pool = &deps.pool;
+    let encryption_secret = deps
+        .env
+        .get_non_empty("ENCRYPTION_SECRET")
+        .unwrap_or_default();
+    let previous_encryption_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
     let private_clause = if page.limit_to_private_users {
         r#"AND "subscriberEmail" IS NOT NULL AND TRIM("subscriberEmail") <> ''
            AND LOWER(TRIM("subscriberEmail")) IN (
@@ -1855,17 +1898,28 @@ async fn query_subscribers_batch(
         }
 
         let raw_token: Option<String> = row.try_get("unsubscribeToken").ok().flatten();
-        let token = match raw_token.as_deref() {
+        let decrypted_token = decrypt_subscriber_secret(
+            raw_token,
+            &encryption_secret,
+            previous_encryption_secret.as_deref(),
+            is_valid_hex64,
+        );
+        let token = match decrypted_token.as_deref() {
             Some(t) if is_valid_hex64(t) => t.to_string(),
             _ => {
                 let minted = mint_unsubscribe_token();
+                let stored = if encryption_secret.is_empty() {
+                    minted.clone()
+                } else {
+                    encrypt(&minted, &encryption_secret)
+                };
                 let _ = sqlx::query(
                     r#"UPDATE "StatusPageSubscriber"
                        SET "unsubscribeToken" = $2, "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                 )
                 .bind(sub_id)
-                .bind(&minted)
+                .bind(&stored)
                 .execute(pool)
                 .await;
                 minted
@@ -1894,11 +1948,19 @@ async fn query_subscribers_batch(
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
             };
+            let clean_secret_url = |col: &str| {
+                decrypt_subscriber_secret(
+                    row.try_get::<Option<String>, _>(col).ok().flatten(),
+                    &encryption_secret,
+                    previous_encryption_secret.as_deref(),
+                    is_plaintext_url,
+                )
+            };
             (
                 clean("subscriberPhone"),
-                clean("subscriberWebhook"),
-                clean("slackIncomingWebhookUrl"),
-                clean("microsoftTeamsIncomingWebhookUrl"),
+                clean_secret_url("subscriberWebhook"),
+                clean_secret_url("slackIncomingWebhookUrl"),
+                clean_secret_url("microsoftTeamsIncomingWebhookUrl"),
             )
         };
 
@@ -2151,7 +2213,7 @@ async fn deliver_event_to_subscribers(
         let mut after_id: Option<Uuid> = None;
 
         loop {
-            let batch = query_subscribers_batch(&deps.pool, page, after_id).await;
+            let batch = query_subscribers_batch(deps, page, after_id).await;
             if batch.is_empty() {
                 break;
             }
@@ -2894,7 +2956,7 @@ pub async fn send_status_page_reports(
 
         let mut after_id: Option<Uuid> = None;
         loop {
-            let batch = query_subscribers_batch(&deps.pool, page, after_id).await;
+            let batch = query_subscribers_batch(deps, page, after_id).await;
             if batch.is_empty() {
                 break;
             }
@@ -4301,5 +4363,58 @@ mod tests {
             "https://oneuptime.test/dashboard/{project_id}/user-settings/notification-settings"
         )));
         Ok(())
+    }
+
+    #[test]
+    fn decrypt_subscriber_secret_handles_encrypted_rotated_and_plaintext_values() {
+        let current = "current-secret-key";
+        let previous = "previous-secret-key";
+        let webhook = "https://hooks.example.com/status-page";
+        let slack = "https://hooks.slack.com/services/T000/B000/XXXX";
+        let token = "a".repeat(64);
+
+        let enc_webhook = encrypt(webhook, current);
+        let enc_slack_prev = encrypt(slack, previous);
+        let enc_token = encrypt(&token, current);
+
+        assert_eq!(
+            decrypt_subscriber_secret(Some(enc_webhook), current, Some(previous), is_plaintext_url),
+            Some(webhook.to_string())
+        );
+        assert_eq!(
+            decrypt_subscriber_secret(
+                Some(enc_slack_prev),
+                current,
+                Some(previous),
+                is_plaintext_url
+            ),
+            Some(slack.to_string())
+        );
+        assert_eq!(
+            decrypt_subscriber_secret(Some(enc_token), current, Some(previous), is_valid_hex64),
+            Some(token.clone())
+        );
+        assert_eq!(
+            decrypt_subscriber_secret(
+                Some(webhook.to_string()),
+                current,
+                Some(previous),
+                is_plaintext_url
+            ),
+            Some(webhook.to_string())
+        );
+        assert_eq!(
+            decrypt_subscriber_secret(Some(token.clone()), current, Some(previous), is_valid_hex64),
+            Some(token)
+        );
+        assert_eq!(
+            decrypt_subscriber_secret(
+                Some(format!("{ENCRYPTED_VALUE_PREFIX}corrupted")),
+                current,
+                None,
+                is_plaintext_url
+            ),
+            None
+        );
     }
 }

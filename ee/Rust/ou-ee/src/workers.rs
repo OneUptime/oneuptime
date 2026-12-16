@@ -6,9 +6,10 @@
 use crate::billing::{BillingProvider, BillingService};
 use crate::license::LicenseProvider;
 use crate::marketplace::{
-    run_self_hosted_usage_job, SelfHostedMarketplaceConfig, SelfHostedReportOutcome,
-    SelfHostedUsageTransport,
+    run_self_hosted_usage_job_for_marketplace, SelfHostedMarketplaceConfig,
+    SelfHostedReportOutcome, SelfHostedUsageTransport,
 };
+use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
     billing_settings_from_env, subscription_plans_from_env, BillingMailer, PgBillingStore,
     PgPayAsYouGoService,
@@ -67,8 +68,9 @@ pub struct EnterpriseJobContext {
     pub governance_store: Arc<PgGovernanceStore>,
     /// Optional Stripe billing provider (`BILLING_ENABLED=true`).
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
-    /// Self-hosted Kubernetes marketplace metering transport.
-    pub self_hosted_transport: Arc<dyn SelfHostedUsageTransport>,
+    /// Optional self-hosted Kubernetes marketplace metering transport override
+    /// (defaults to live [`HttpSelfHostedUsageTransport`] built from env).
+    pub self_hosted_transport: Option<Arc<dyn SelfHostedUsageTransport>>,
     /// Optional shared cache backend (Valkey or local) for pass cursors and PAYG cache.
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Semaphore mutex backend for distributed billing locks.
@@ -110,7 +112,7 @@ impl EnterpriseJobContext {
             audit_recorder,
             governance_store,
             billing_provider,
-            self_hosted_transport: Arc::new(UnconfiguredSelfHostedTransport),
+            self_hosted_transport: None,
             cache: None,
             semaphore: Arc::new(Semaphore::in_process()),
             billing_mailer: None,
@@ -123,7 +125,7 @@ impl EnterpriseJobContext {
         mut self,
         transport: Arc<dyn SelfHostedUsageTransport>,
     ) -> Self {
-        self.self_hosted_transport = transport;
+        self.self_hosted_transport = Some(transport);
         self
     }
 
@@ -196,6 +198,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             plans.clone(),
         );
         let license_store = PgLicenseStore::from_env(self.ctx.pool.clone(), &self.ctx.env);
+        license_store.set_mailer(self.ctx.billing_mailer.clone(), &self.ctx.dashboard_url);
         let marketplace_store = PgMarketplaceStore::new(self.ctx.pool.clone());
 
         let (records, summary) = match spec.name {
@@ -239,6 +242,9 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 (count, format!("processed {count} audit log export(s)"))
             }
             "Backup:RunBackups" => {
+                self.ctx
+                    .governance_store
+                    .set_mailer(self.ctx.billing_mailer.clone());
                 let count = self
                     .ctx
                     .governance_store
@@ -301,17 +307,24 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             "EnterpriseMarketplace:ReportUsage" => {
                 let configured =
                     SelfHostedMarketplaceConfig::from_env(&self.ctx.env).map_err(job_err)?;
-                if configured.is_none() {
-                    (0, "self-hosted marketplace not configured".to_string())
-                } else {
+                if let Some(cfg) = configured {
                     let (hashes, _) = license_store
                         .collect_user_report_data()
                         .await
                         .map_err(job_err)?;
-                    let changed = run_self_hosted_usage_job(
+                    let live_transport: Arc<dyn SelfHostedUsageTransport> =
+                        match &self.ctx.self_hosted_transport {
+                            Some(custom) => Arc::clone(custom),
+                            None => Arc::new(HttpSelfHostedUsageTransport::from_env(
+                                cfg.clone(),
+                                &self.ctx.env,
+                            )),
+                        };
+                    let changed = run_self_hosted_usage_job_for_marketplace(
                         self.ctx.lock.as_ref(),
                         &marketplace_store,
-                        self.ctx.self_hosted_transport.as_ref(),
+                        live_transport.as_ref(),
+                        Some(cfg.marketplace_name()),
                         hashes.len() as u64,
                         now,
                     )
@@ -325,6 +338,8 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                         u64::from(changed),
                         format!("self-hosted marketplace usage job: changed={changed}"),
                     )
+                } else {
+                    (0, "self-hosted marketplace not configured".to_string())
                 }
             }
             "InstanceHealth:EvaluatePostgresHealth" => {
@@ -529,7 +544,7 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: true,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 3600000,
         allow_overlap: false,
         is_enterprise: true,
     },

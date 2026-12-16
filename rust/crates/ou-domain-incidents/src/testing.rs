@@ -151,8 +151,9 @@ impl ProjectMembers {
         }
     }
 
-    /// Gives `user_id` a verified number in `project_id` for each of `channels` (`"SMS"` or
-    /// `"Call"`), which a ladder's steps page. The in-memory store keeps a ladder without them.
+    /// Gives `user_id` a verified contact method in `project_id` for each of `channels`
+    /// (`"SMS"`, `"Call"`, `"WhatsApp"`, `"Email"`, or `"Push"`), which a ladder's steps page.
+    /// The in-memory store keeps a ladder without them.
     pub async fn add_methods(
         &self,
         project_id: &str,
@@ -163,17 +164,49 @@ impl ProjectMembers {
             return Ok(());
         };
         for channel in channels {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO "User{channel}" ("_id", "projectId", "userId", "phone",
-                       "verificationCode", "isVerified", "version", "createdByActorType",
-                       "createdAt", "updatedAt")
-                   VALUES (gen_random_uuid(), $1::uuid, $2::uuid, '+14155550100', 'x', true, 1,
-                       'System', now(), now())"#
-            )))
-            .bind(project_id)
-            .bind(user_id)
-            .execute(pool)
-            .await?;
+            match *channel {
+                "Email" => {
+                    let email = format!("{user_id}@example.com");
+                    sqlx::query(
+                        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email",
+                               "verificationCode", "isVerified", "version", "createdByActorType",
+                               "createdAt", "updatedAt")
+                           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3, 'x', true, 1,
+                               'System', now(), now())"#,
+                    )
+                    .bind(project_id)
+                    .bind(user_id)
+                    .bind(&email)
+                    .execute(pool)
+                    .await?;
+                }
+                "Push" => {
+                    sqlx::query(
+                        r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken",
+                               "deviceType", "deviceName", "isVerified", "version",
+                               "createdByActorType", "createdAt", "updatedAt")
+                           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, gen_random_uuid()::text,
+                               'iOS', 'Test Phone', true, 1, 'System', now(), now())"#,
+                    )
+                    .bind(project_id)
+                    .bind(user_id)
+                    .execute(pool)
+                    .await?;
+                }
+                _ => {
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        r#"INSERT INTO "User{channel}" ("_id", "projectId", "userId", "phone",
+                               "verificationCode", "isVerified", "version", "createdByActorType",
+                               "createdAt", "updatedAt")
+                           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, '+14155550100', 'x', true, 1,
+                               'System', now(), now())"#
+                    )))
+                    .bind(project_id)
+                    .bind(user_id)
+                    .execute(pool)
+                    .await?;
+                }
+            }
         }
         Ok(())
     }

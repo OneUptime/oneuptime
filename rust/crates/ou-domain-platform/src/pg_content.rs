@@ -165,6 +165,12 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
             query.push_bind(*at);
             query.push(format!(" OR t0.{column} IS NULL)"));
         }
+        Filter::AtOrAfterOrUnset(column, at) => {
+            let column = ident(column);
+            query.push(format!(" AND (t0.{column} >= "));
+            query.push_bind(*at);
+            query.push(format!(" OR t0.{column} IS NULL)"));
+        }
         Filter::Within(column, from, to) => {
             let column = ident(column);
             query.push(format!(" AND (t0.{column} >= "));

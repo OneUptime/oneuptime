@@ -433,7 +433,7 @@ async fn page_again_after_ack_timeout(
            WHERE log."onCallDutyPolicyId" = pol."_id"
              AND log."deletedAt" IS NULL
              AND pol."deletedAt" IS NULL
-             AND log."status" = 'Acknowledged'
+             AND COALESCE(pol."isArchived", FALSE) = FALSE
              AND log."acknowledgementTimeoutStartedAt" IS NOT NULL
              AND pol."acknowledgementTimeoutInMinutes" IS NOT NULL
              AND pol."acknowledgementTimeoutInMinutes" > 0
@@ -621,7 +621,13 @@ async fn delete_old_shift_reminder_logs(
     Ok(res.rows_affected())
 }
 
-/// Refreshes due `OnCallDutyPolicySchedule` handoff timestamps.
+/// Non-destructive fallback for `OnCallDutySchedule:RefreshHandoffTime`.
+///
+/// Full schedule roster recomputation (`currentUserIdOnRoster`, `nextUserIdOnRoster`,
+/// `rosterStartAt`, `rosterHandoffAt`, `rosterNextStartAt`, `rosterNextHandoffAt`,
+/// `rosterTurnKey`, time-log handoffs, and roster change emails) is overridden by
+/// `ou_domain_incidents::policy_runs::register_executors`. Never mutates `rosterRefreshDueAt`
+/// in standalone fallback mode so pending refreshes are not poisoned (`#14417` Finding 1).
 async fn refresh_handoff_time(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -630,30 +636,31 @@ async fn refresh_handoff_time(
         return Ok(0);
     }
     let now = Utc::now();
-    let next_due = now + ChronoDuration::hours(1);
-    let res = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicySchedule"
-           SET "rosterRefreshDueAt" = $2,
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "OnCallDutyPolicySchedule"
-               WHERE "deletedAt" IS NULL
-                 AND ("rosterRefreshDueAt" IS NULL OR "rosterRefreshDueAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM "OnCallDutyPolicySchedule"
+           WHERE "deletedAt" IS NULL
+             AND ("rosterHandoffAt" <= $1 OR "rosterRefreshDueAt" <= $1)"#,
     )
     .bind(now)
-    .bind(next_due)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+    if due > 0 {
+        tracing::warn!(
+            due_schedules = due,
+            "OnCallDutySchedule:RefreshHandoffTime running without ou-domain-incidents override; skipping destructive mutation"
+        );
+    }
+    Ok(0)
 }
 
-/// Checks upcoming shift handoffs against user shift reminder preferences.
+/// Non-destructive fallback for `OnCallDutySchedule:SendShiftReminders`.
+///
+/// Real shift reminder delivery + `UserOnCallShiftReminderLog` claiming (`sentAt` stamped
+/// ONLY after delivery succeeds) is overridden by
+/// `ou_domain_incidents::policy_runs::register_executors`. Never inserts fake `sentAt` rows
+/// without delivering a notification (`#14417` Finding 1).
 async fn send_shift_reminders(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -662,12 +669,8 @@ async fn send_shift_reminders(
         return Ok(0);
     }
     let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT s."_id" AS "scheduleId",
-                  s."projectId",
-                  s."nextUserIdOnRoster" AS "userId",
-                  s."rosterNextHandoffAt",
-                  r."minutesBeforeShift"
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
            FROM "OnCallDutyPolicySchedule" AS s
            INNER JOIN "UserOnCallShiftReminder" AS r
              ON r."projectId" = s."projectId"
@@ -675,72 +678,26 @@ async fn send_shift_reminders(
             AND r."deletedAt" IS NULL
            WHERE s."deletedAt" IS NULL
              AND s."nextUserIdOnRoster" IS NOT NULL
-             AND s."rosterNextHandoffAt" IS NOT NULL
-             AND s."rosterNextHandoffAt" > $1
-             AND s."rosterNextHandoffAt" - make_interval(mins => r."minutesBeforeShift"::int) <= $1
-           LIMIT $2"#,
+             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") IS NOT NULL
+             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") > $1
+             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt")
+                 - make_interval(mins => GREATEST(r."minutesBeforeShift", 1)::int) <= $1"#,
     )
     .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
+    .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
-
-    let mut sent = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let schedule_id: Uuid = row.try_get("scheduleId").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let user_id: Uuid = row.try_get("userId").map_err(failed)?;
-        let starts_at: chrono::DateTime<Utc> =
-            row.try_get("rosterNextHandoffAt").map_err(failed)?;
-        let minutes_before: i32 = row.try_get("minutesBeforeShift").map_err(failed)?;
-
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "UserOnCallShiftReminderLog"
-                   WHERE "deletedAt" IS NULL
-                     AND "onCallDutyPolicyScheduleId" = $1
-                     AND "userId" = $2
-                     AND "shiftStartsAt" = $3
-                     AND "minutesBeforeShift" = $4
-               )"#,
-        )
-        .bind(schedule_id)
-        .bind(user_id)
-        .bind(starts_at)
-        .bind(minutes_before)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if !exists {
-            let log_id = Uuid::new_v4();
-            let res = sqlx::query(
-                r#"INSERT INTO "UserOnCallShiftReminderLog"
-                   ("_id", "version", "projectId", "userId", "onCallDutyPolicyScheduleId",
-                    "shiftStartsAt", "minutesBeforeShift", "kind", "claimedAt", "sentAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, 'reminder', $7, $7)"#,
-            )
-            .bind(log_id)
-            .bind(project_id)
-            .bind(user_id)
-            .bind(schedule_id)
-            .bind(starts_at)
-            .bind(minutes_before)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            sent = sent.saturating_add(res.rows_affected());
-        }
+    if due > 0 {
+        tracing::warn!(
+            due_reminders = due,
+            "OnCallDutySchedule:SendShiftReminders running without ou-domain-incidents override; refusing to stamp sentAt without delivery"
+        );
     }
-    Ok(sent)
+    Ok(0)
 }
 
-/// Checks recently changed schedule layers for active on-call schedules.
+/// Non-destructive fallback for `OnCallDutySchedule:TellLayerChanges`
+/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
 async fn tell_layer_changes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -748,61 +705,54 @@ async fn tell_layer_changes(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let window = Utc::now() - ChronoDuration::minutes(15);
-    let count: i64 = sqlx::query_scalar(
+    let now = Utc::now();
+    let due: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
-           FROM "OnCallDutyPolicyScheduleLayer"
+           FROM "OnCallDutyPolicySchedule"
            WHERE "deletedAt" IS NULL
-             AND "updatedAt" >= $1"#,
+             AND "rosterRefreshDueAt" IS NOT NULL
+             AND "rosterRefreshDueAt" <= $1"#,
     )
-    .bind(window)
+    .bind(now)
     .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    if due > 0 {
+        tracing::warn!(
+            due_schedules = due,
+            "OnCallDutySchedule:TellLayerChanges running without ou-domain-incidents override"
+        );
+    }
+    Ok(0)
 }
 
-/// Audits severities across projects for notification rule coverage.
+/// Non-destructive fallback for `OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities`
+/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
 async fn backfill_notification_rules_for_new_severities(
-    deps: &ExecutorDeps,
+    _deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "IncidentSeverity"
-           WHERE "deletedAt" IS NULL
-             AND "isArchived" = FALSE"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    Ok(0)
 }
 
-/// Aggregates weekly readiness summary across active on-call policies.
+/// Non-destructive fallback for `OnCallDutyPolicy:WeeklyReadinessDigest`
+/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
 async fn weekly_readiness_digest(
-    deps: &ExecutorDeps,
+    _deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "OnCallDutyPolicy"
-           WHERE "deletedAt" IS NULL
-             AND "isArchived" = FALSE"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    Ok(0)
 }
 
-/// Marks due `HolidayCalendar` rows as checked and advances their next read schedule.
+/// Non-destructive fallback for `OnCallDutySchedule:RefreshHolidayCalendars`
+/// (overridden in `ou-app` by `ou_domain_incidents::policy_runs::register_executors`).
+/// Never advances `nextReadAt` without actually fetching the calendar URL (`#14417` Finding 2).
 async fn refresh_holiday_calendars(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -811,26 +761,23 @@ async fn refresh_holiday_calendars(
         return Ok(0);
     }
     let now = Utc::now();
-    let next_read = now + ChronoDuration::hours(24);
-    let res = sqlx::query(
-        r#"UPDATE "HolidayCalendar"
-           SET "lastReadAttemptAt" = $1,
-               "nextReadAt" = $2,
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "HolidayCalendar"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextReadAt" IS NULL OR "nextReadAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM "HolidayCalendar"
+           WHERE "deletedAt" IS NULL
+             AND "calendarUrl" IS NOT NULL
+             AND BTRIM("calendarUrl") <> ''
+             AND ("nextReadAt" IS NULL OR "nextReadAt" <= $1)"#,
     )
     .bind(now)
-    .bind(next_read)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+    if due > 0 {
+        tracing::warn!(
+            due_calendars = due,
+            "OnCallDutySchedule:RefreshHolidayCalendars running without ou-domain-incidents override; skipping nextReadAt bump"
+        );
+    }
+    Ok(0)
 }

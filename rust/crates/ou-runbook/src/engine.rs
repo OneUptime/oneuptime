@@ -7,7 +7,7 @@ use crate::governance::{
     GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
-use crate::pg_store::PgRunbookStore;
+use crate::pg_store::{PgRunbookStore, StepRunnerResolution};
 use crate::variables::RunbookVariableRecord;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -1280,6 +1280,31 @@ impl RunbookQueueDispatcher for InMemoryRunbookQueue {
     }
 }
 
+/// Execution context passed to [`WorkerStepExecutor::execute_ai_step_with_context`] so real
+/// LLM-backed executors have the project, linked incident/alert/maintenance, actor, and prior
+/// step outputs needed by Node's `AIStepExecutor` (`#14460`).
+#[derive(Debug, Clone)]
+pub struct AiStepExecutionContext<'a> {
+    /// Owning project ID.
+    pub project_id: Uuid,
+    /// Runbook ID.
+    pub runbook_id: Uuid,
+    /// Runbook execution ID.
+    pub execution_id: Uuid,
+    /// Snapshot of runbook name.
+    pub runbook_name: &'a str,
+    /// Linked incident, if any.
+    pub incident_id: Option<Uuid>,
+    /// Linked alert, if any.
+    pub alert_id: Option<Uuid>,
+    /// Linked scheduled maintenance, if any.
+    pub scheduled_maintenance_id: Option<Uuid>,
+    /// User who triggered the runbook, if any.
+    pub triggered_by_user_id: Option<Uuid>,
+    /// Earlier step states in this execution (ordered).
+    pub previous_steps: &'a [RunbookStepExecutionState],
+}
+
 /// Worker-side executor for `HttpRequest` and `AI` runbook steps.
 ///
 /// Each returns what Node's step executors return (`StepRunResult`): whether
@@ -1289,12 +1314,21 @@ impl RunbookQueueDispatcher for InMemoryRunbookQueue {
 pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
     /// Executes an SSRF-guarded HTTP request step.
     async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult;
-    /// Executes an agentic AI step.
+    /// Executes an agentic AI step without extra execution context.
     async fn execute_ai_step(
         &self,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
     ) -> RunnerJobResult;
+    /// Executes an agentic AI step with full execution context (`#14460`).
+    async fn execute_ai_step_with_context(
+        &self,
+        _ctx: &AiStepExecutionContext<'_>,
+        step: &RunbookStep,
+        inputs: &Map<String, Value>,
+    ) -> RunnerJobResult {
+        self.execute_ai_step(step, inputs).await
+    }
 }
 
 /// The most of an answer an HTTP step reads (10 MiB), Node's
@@ -2200,8 +2234,19 @@ impl RunbookExecutionEngine {
                         let result = if step.step_type == RunbookStepType::HttpRequest {
                             self.worker_executor.execute_http_step(&step).await
                         } else {
+                            let ai_ctx = AiStepExecutionContext {
+                                project_id: exec.project_id,
+                                runbook_id: exec.runbook_id,
+                                execution_id: exec.id,
+                                runbook_name: &exec.runbook_name_snapshot,
+                                incident_id: exec.incident_id,
+                                alert_id: exec.alert_id,
+                                scheduled_maintenance_id: exec.scheduled_maintenance_id,
+                                triggered_by_user_id: exec.triggered_by_user_id,
+                                previous_steps: &exec.step_executions[..idx],
+                            };
                             self.worker_executor
-                                .execute_ai_step(&step, &exec.inputs)
+                                .execute_ai_step_with_context(&ai_ctx, &step, &exec.inputs)
                                 .await
                         };
                         // A run cancelled while its step ran keeps its end:
@@ -2273,8 +2318,67 @@ impl RunbookExecutionEngine {
                                 if let Some(ended) = self.ended_execution_live(execution_id).await {
                                     return Ok(ended);
                                 }
+                                let uses_runner = step.step_type
+                                    != RunbookStepType::ResourceCommand
+                                    && !(step.step_type == RunbookStepType::Kubectl
+                                        && step.cluster_identifier.is_some());
+                                let mut effective_runner_id = step.runner_id;
+                                if uses_runner {
+                                    if let Some(store) = self.attached_pg_store() {
+                                        match store
+                                            .resolve_step_runner(
+                                                exec.project_id,
+                                                step.step_type,
+                                                step.runner_id,
+                                            )
+                                            .await
+                                        {
+                                            Ok(StepRunnerResolution::Custom(rid)) => {
+                                                effective_runner_id = Some(rid);
+                                            }
+                                            Ok(StepRunnerResolution::Global) => {
+                                                effective_runner_id = None;
+                                            }
+                                            Ok(StepRunnerResolution::Refused(msg)) => {
+                                                record_step_result(
+                                                    &mut exec.step_executions[idx],
+                                                    failed_step_result(msg),
+                                                    now,
+                                                );
+                                                if !step.continue_on_error {
+                                                    break;
+                                                }
+                                                continue;
+                                            }
+                                            Err(err) => {
+                                                tracing::error!(
+                                                    execution_id = %exec.id,
+                                                    error = %err,
+                                                    "failed to resolve runner choice in PostgreSQL"
+                                                );
+                                                record_step_result(
+                                                    &mut exec.step_executions[idx],
+                                                    failed_step_result(format!(
+                                                        "Failed to resolve Runner for step: {err}"
+                                                    )),
+                                                    now,
+                                                );
+                                                if !step.continue_on_error {
+                                                    break;
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
                                 return Ok(self
-                                    .send_step_job(exec, idx, claim_timeout_ms, now)
+                                    .send_step_job(
+                                        exec,
+                                        idx,
+                                        effective_runner_id,
+                                        claim_timeout_ms,
+                                        now,
+                                    )
                                     .await);
                             }
                         }
@@ -2422,6 +2526,7 @@ impl RunbookExecutionEngine {
         &self,
         mut exec: RunbookExecution,
         idx: usize,
+        effective_runner_id: Option<Uuid>,
         claim_timeout_ms: u64,
         now: DateTime<Utc>,
     ) -> RunbookExecution {
@@ -2429,7 +2534,7 @@ impl RunbookExecutionEngine {
         // A job no Runner of the project's own is named for goes to the
         // global Runners, which run a step for five minutes at most (Node's
         // clampGlobalRunnerExecutionTimeoutInMs).
-        let step_timeout_ms = if runs_on_global_runner(step.runner_id, step.step_type) {
+        let step_timeout_ms = if runs_on_global_runner(effective_runner_id, step.step_type) {
             resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
         } else {
             resolve_step_timeout_ms(step.timeout_in_ms)
@@ -2438,7 +2543,7 @@ impl RunbookExecutionEngine {
             job_id: Uuid::new_v4(),
             project_id: exec.project_id,
             runbook_execution_id: Some(exec.id),
-            runner_id: step.runner_id,
+            runner_id: effective_runner_id,
             kubernetes_ai_agent_id: None,
             resource_ai_agent_id: step.resource_ai_agent_id,
             cluster_identifier: step.cluster_identifier.clone(),

@@ -25,7 +25,8 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_base_api::AuthResolver;
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PlanType};
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -33,11 +34,13 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::engine::{WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
-use crate::run_queue::run_again_values;
+use crate::principal::RunAsGrant;
+use crate::run_queue::{run_again_values, runs_allowed, SUBSCRIPTION_UNPAID_REFUSAL};
+use crate::step_trace::{deserialize_step_trace, serialize_step_trace};
 use crate::types::{
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
-    WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
-    WorkflowVariableType, WorkflowWebhookState,
+    WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowVariable, WorkflowVariableType,
+    WorkflowWebhookState,
 };
 
 /// The most rows of one kind a read takes (`LIMIT_MAX`, `LIMIT_PER_PROJECT`).
@@ -142,6 +145,8 @@ pub struct PgWorkflowStore {
     secrets: Vec<String>,
     /// Whether every key kept as written is protected, and when that was found.
     protection: Arc<Mutex<Option<(bool, Instant)>>>,
+    /// Optional auth/plan resolver used by `check_plan_refusal` (`QueueWorkflow.checkPlan`).
+    auth_resolver: Option<Arc<dyn AuthResolver>>,
 }
 
 impl std::fmt::Debug for PgWorkflowStore {
@@ -167,7 +172,14 @@ impl PgWorkflowStore {
             service,
             secrets,
             protection: Arc::new(Mutex::new(None)),
+            auth_resolver: None,
         }
+    }
+
+    /// Attaches an [`AuthResolver`] so `check_plan_refusal` enforces project plan run limits.
+    pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(resolver);
+        self
     }
 
     /// Whether a key may still be kept as written (`PresentedKeysAtRest.mayHoldKeysAsWritten`):
@@ -392,7 +404,7 @@ impl PgWorkflowStore {
         row.insert("startedByUserId".into(), json!(log.started_by_user_id));
         row.insert("runAs".into(), json!(run_as));
         row.insert("runAsCustomRoleName".into(), json!(role_name));
-        let step_trace = serde_json::to_value(&log.step_trace).map_err(stored)?;
+        let step_trace = serialize_step_trace(log);
         row.insert("stepTrace".into(), step_trace);
         row.insert("resumeData".into(), json!(log.resume_data));
         row.insert("resumeAt".into(), time(log.resume_at));
@@ -500,7 +512,7 @@ impl WorkflowStore for PgWorkflowStore {
             .map_err(|_| WorkflowError::Internal(format!("A run's id is not an id: {}", log.id)))?;
         // A run written on as Node's runner writes it on: its columns, without hooks
         // (`updateColumnsByIdWithoutHooks`).
-        let step_trace = serde_json::to_value(&log.step_trace).map_err(stored)?;
+        let step_trace = serialize_step_trace(&log);
         let written = sqlx::query(
             "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = $2, \"logs\" = $3, \
              \"stepTrace\" = $4, \"resumeData\" = $5, \"resumeAt\" = $6, \"startedAt\" = $7, \
@@ -726,6 +738,101 @@ impl WorkflowStore for PgWorkflowStore {
         .map_err(stored)?;
         Ok(blocked.flatten() == Some(true))
     }
+
+    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        let query = json!({
+            "triggerId": "schedule",
+            "isEnabled": true,
+            "isArchived": false,
+        });
+        let rows = self
+            .find_rows("Workflow", query, &WORKFLOW_COLUMNS, None, LIMIT_MAX)
+            .await?;
+        let mut workflows = Vec::with_capacity(rows.len());
+        for row in &rows {
+            workflows.push(self.definition(row).await?);
+        }
+        Ok(workflows)
+    }
+
+    async fn check_plan_refusal(&self, project_id: &str) -> Result<Option<String>, WorkflowError> {
+        let Some(ref resolver) = self.auth_resolver else {
+            return Ok(None);
+        };
+        let Some(plan) = resolver
+            .get_current_plan(project_id)
+            .await
+            .map_err(stored)?
+        else {
+            return Ok(None);
+        };
+        if plan.is_subscription_unpaid {
+            return Ok(Some(SUBSCRIPTION_UNPAID_REFUSAL.to_string()));
+        }
+        let allowed = runs_allowed(plan.plan);
+        if allowed == 0 {
+            return Ok(Some(format!(
+                "Workflows do not run on the {} plan. Upgrade to the {} plan or above to run them.",
+                plan.plan.as_str(),
+                PlanType::Growth.as_str()
+            )));
+        }
+        let ran: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM \"WorkflowLog\" WHERE \"projectId\" = $1::uuid \
+             AND \"createdAt\" BETWEEN now() - interval '30 days' AND now() \
+             AND \"workflowStatus\" NOT IN ('Workflow Count Exceeded', 'Not Scheduled') \
+             AND \"deletedAt\" IS NULL",
+        )
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(stored)?;
+        Ok((ran >= allowed).then(|| {
+            format!(
+                "Workflow cannot run because it already ran {ran} in the last 30 days. Your current plan limit is {allowed}"
+            )
+        }))
+    }
+
+    async fn resolve_run_as_grant(
+        &self,
+        workflow: &WorkflowDefinition,
+    ) -> Result<RunAsGrant, WorkflowError> {
+        if !workflow.run_as.is_raised() {
+            return Ok(RunAsGrant::default());
+        }
+        let Ok(wf_uuid) = Uuid::parse_str(&workflow.id) else {
+            return Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as));
+        };
+        let row: Option<(
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT \"runAs\", \"runAsCustomRoleId\"::text, \
+             \"runAsGivenByUserId\"::text, \"runAsGivenByApiKeyId\"::text \
+             FROM \"Workflow\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+        )
+        .bind(wf_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(stored)?;
+        let Some((run_as_str, custom_role_id, given_by_user_id, given_by_api_key_id)) = row else {
+            return Err(WorkflowError::NotFound("Workflow not found".to_string()));
+        };
+        let run_as_val = run_as_str.map(Value::String);
+        crate::run_as::resolve_for_run(
+            &self.pool,
+            &self.service,
+            &workflow.project_id,
+            run_as_val.as_ref(),
+            custom_role_id.as_deref(),
+            given_by_user_id.as_deref(),
+            given_by_api_key_id.as_deref(),
+        )
+        .await
+    }
 }
 
 /// A store failure, as the engine reports one.
@@ -831,10 +938,9 @@ fn variable(row: &PgRow) -> WorkflowVariable {
 }
 
 fn log_record(row: &PgRow) -> WorkflowLogRecord {
-    let step_trace: Vec<WorkflowStepTraceEntry> = row
+    let parsed_trace = row
         .get("stepTrace")
-        .cloned()
-        .and_then(|trace| serde_json::from_value(trace).ok())
+        .map(deserialize_step_trace)
         .unwrap_or_default();
     let trigger_values = row
         .get("triggerValues")
@@ -857,7 +963,7 @@ fn log_record(row: &PgRow) -> WorkflowLogRecord {
         workflow_id: text(row, "workflowId"),
         workflow_status: status_of(&text(row, "workflowStatus")),
         logs: text(row, "logs"),
-        step_trace,
+        step_trace: parsed_trace.steps,
         trigger_values,
         resume_data: row
             .get("resumeData")
@@ -871,7 +977,7 @@ fn log_record(row: &PgRow) -> WorkflowLogRecord {
         started_by_user_id: optional_text(row, "startedByUserId"),
         run_as,
         is_test_run: row.get("isTestRun") == Some(&Value::Bool(true)),
-        is_dry_run: false,
+        is_dry_run: parsed_trace.is_dry_run,
     }
 }
 

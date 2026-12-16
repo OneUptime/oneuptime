@@ -13,8 +13,8 @@ use chrono::{Duration, Utc};
 use common::{member_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::state::{
     AttachmentHolder, AttachmentOwner, FormRecord, PlatformConfig, PlatformDomainState,
-    PlatformStore, ScheduledMaintenanceRecord, StatusPageContent, StatusPageRecord,
-    StatusPageSubscriberRecord, StoredFile,
+    PlatformStore, ScheduledMaintenanceRecord, StatusPageContent, StatusPageDomainRecord,
+    StatusPageRecord, StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
     escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
@@ -124,6 +124,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         show_scheduled_maintenance_events: true,
         embedded_form_ids: vec![form_id.clone()],
         assets,
+        ..StatusPageRecord::default()
     });
     store.seed_status_page_content(
         &page_id,
@@ -154,6 +155,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         show_scheduled_maintenance_events: true,
         embedded_form_ids: vec![],
         assets: BTreeMap::new(),
+        ..StatusPageRecord::default()
     });
 
     state
@@ -1079,6 +1081,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         show_scheduled_maintenance_events: true,
         embedded_form_ids: vec![],
         assets: BTreeMap::new(),
+        ..StatusPageRecord::default()
     });
 
     store.seed_status_page(StatusPageRecord {
@@ -1097,6 +1100,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         show_scheduled_maintenance_events: true,
         embedded_form_ids: vec![form_id.clone()],
         assets: BTreeMap::new(),
+        ..StatusPageRecord::default()
     });
 
     store.seed_form(FormRecord {
@@ -1154,11 +1158,23 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::NOT_FOUND
     );
+    // Missing favicon falls back to the default status-green PNG (200 image/png),
+    // while missing logo returns 404.
+    let default_fav = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/favicon/{noindex_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(default_fav.status, StatusCode::OK);
+    assert_eq!(default_fav.header("content-type"), Some("image/png"));
     assert_eq!(
         send(
             &router,
             Method::GET,
-            &format!("/api/status-page/favicon/{noindex_id}"),
+            &format!("/api/status-page/logo/{noindex_id}"),
             &[],
             None
         )
@@ -1579,6 +1595,7 @@ fn plain_status_page(
             show_scheduled_maintenance_events: true,
             embedded_form_ids: vec![],
             assets: BTreeMap::new(),
+            ..StatusPageRecord::default()
         },
         StatusPageContent {
             overall_status: "Operational".to_string(),
@@ -1698,6 +1715,7 @@ fn private_page(
             show_scheduled_maintenance_events: true,
             embedded_form_ids: vec![],
             assets: BTreeMap::from([("note-1:file-1".to_string(), b"report".to_vec())]),
+            ..StatusPageRecord::default()
         },
         StatusPageContent {
             overall_status: "Degraded".to_string(),
@@ -2145,6 +2163,7 @@ fn page_record(id: &str, project_id: &str, domain: Option<&str>) -> StatusPageRe
         show_scheduled_maintenance_events: true,
         embedded_form_ids: Vec::new(),
         assets: BTreeMap::new(),
+        ..StatusPageRecord::default()
     }
 }
 
@@ -2996,6 +3015,205 @@ async fn a_private_status_page_accepts_signed_in_private_user_session_cookie() -
     )
     .await?;
     assert_eq!(wrong_resp.status, StatusCode::UNAUTHORIZED);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_page_public_api_shapes_caching_and_badge_parity() -> TestResult {
+    let (state, store) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+
+    let mut assets = BTreeMap::new();
+    assets.insert("logo".to_string(), b"WEBPBYTES".to_vec());
+    let mut asset_file_types = BTreeMap::new();
+    asset_file_types.insert("logo".to_string(), "image/webp".to_string());
+
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Internal Name".to_string(),
+        page_title: Some("Public Cloud Status".to_string()),
+        description: "Fallback desc".to_string(),
+        page_description: Some("Real-time public status".to_string()),
+        default_language: Some("en".to_string()),
+        theme: Some("Dark".to_string()),
+        visual_theme: Some("Bold".to_string()),
+        domains: vec![
+            common::verified_domain("status.verified.test", None),
+            StatusPageDomainRecord {
+                full_domain: "status.unverified.test".to_string(),
+                cname_verification_token: "tok".to_string(),
+                is_cname_verified: false,
+                is_ssl_provisioned: false,
+                is_custom_certificate: false,
+            },
+        ],
+        is_public: true,
+        is_archived: false,
+        is_search_engine_indexing_enabled: true,
+        sso_enabled: true,
+        oidc_enabled: true,
+        sso_providers: vec![json!({ "_id": "sso-1", "name": "Okta", "description": "SAML" })],
+        oidc_providers: vec![json!({ "_id": "oidc-1", "name": "Entra", "description": "OIDC" })],
+        assets,
+        asset_file_types,
+        ..StatusPageRecord::default()
+    });
+    store.seed_status_page_badge(&page_id, Some("badge-secret"));
+    store.seed_status_page_content(
+        &page_id,
+        StatusPageContent {
+            overall_status: "Degraded".to_string(),
+            uptime_percentage: 99.5,
+            resources: vec![json!({ "_id": "res-1", "displayName": "API" })],
+            incidents: vec![],
+            episodes: vec![],
+            scheduled_maintenances: vec![],
+            announcements: vec![],
+        },
+    );
+
+    let router = common::router(Arc::clone(&state));
+
+    // 1. SEO returns pageTitle/pageDescription/theme/visualTheme/defaultLanguage + ETag.
+    let seo = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/seo/{page_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(seo.status, StatusCode::OK);
+    let seo_json = seo.json()?;
+    assert_eq!(seo_json["_id"], page_id);
+    assert_eq!(seo_json["title"], "Public Cloud Status");
+    assert_eq!(seo_json["description"], "Real-time public status");
+    assert_eq!(seo_json["theme"], "Dark");
+    assert_eq!(seo_json["visualTheme"], "Bold");
+    assert_eq!(seo_json["defaultLanguage"], "en");
+
+    // 2. Dynamic image Content-Type (image/webp), ETag, nosniff, CSP, and 304 Not Modified.
+    let logo = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/logo/{page_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(logo.status, StatusCode::OK);
+    assert_eq!(logo.header("content-type"), Some("image/webp"));
+    assert_eq!(logo.header("x-content-type-options"), Some("nosniff"));
+    assert!(logo.header("content-security-policy").is_some());
+    let logo_etag = logo.header("etag").ok_or("logo ETag")?.to_string();
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/logo/{page_id}"),
+            &[("if-none-match", &logo_etag)],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_MODIFIED
+    );
+
+    // 3. Badge returns colored 150x20 SVG with 30s Cache-Control, ETag, 304, nosniff, and sandbox CSP.
+    let badge_uri = format!("/api/status-page/badge/{page_id}?token=badge-secret");
+    let badge = send(&router, Method::GET, &badge_uri, &[], None).await?;
+    assert_eq!(badge.status, StatusCode::OK);
+    assert_eq!(
+        badge.header("cache-control"),
+        Some("public, max-age=30, stale-while-revalidate=60")
+    );
+    assert_eq!(badge.header("x-content-type-options"), Some("nosniff"));
+    let badge_etag = badge.header("etag").ok_or("badge ETag")?.to_string();
+    let svg = badge.text()?;
+    assert!(svg.contains("width=\"150\"") && svg.contains("height=\"20\""));
+    assert!(svg.contains("Degraded"));
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &badge_uri,
+            &[("if-none-match", &badge_etag)],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_MODIFIED
+    );
+
+    // 4. SSO, OIDC, and Resources return `{ data, count, limit, skip }`.
+    let sso = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/sso/{page_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(sso.status, StatusCode::OK);
+    let sso_json = sso.json()?;
+    assert_eq!(sso_json["count"], 1);
+    assert_eq!(sso_json["data"][0]["name"], "Okta");
+
+    let oidc = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/oidc/{page_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(oidc.status, StatusCode::OK);
+    let oidc_json = oidc.json()?;
+    assert_eq!(oidc_json["count"], 1);
+    assert_eq!(oidc_json["data"][0]["name"], "Entra");
+
+    // 5. Uptime rejects ranges > 90 days or start > end with 400.
+    let bad_range = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/uptime/{page_id}"),
+        &[],
+        &json!({
+            "startDate": "2025-01-01T00:00:00Z",
+            "endDate": "2026-01-01T00:00:00Z"
+        }),
+    )
+    .await?;
+    assert_eq!(bad_range.status, StatusCode::BAD_REQUEST);
+
+    // 6. Domain lookup requires verified CNAME and returns 400 when missing/unverified.
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/status-page/domain",
+            &[],
+            &json!({ "domain": "status.verified.test" })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/status-page/domain",
+            &[],
+            &json!({ "domain": "status.unverified.test" })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
 
     Ok(())
 }

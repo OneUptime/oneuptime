@@ -20,9 +20,9 @@ use ou_domain_incidents::schedule_math::{
 };
 use ou_domain_incidents::state::{
     EscalationRuleRecord, HolidayCalendarRecord, MonitorSummary, OnCallPolicyRecord,
-    OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord,
-    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
-    TeamRecord, UserReadinessProfile,
+    OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderStep, ProjectRecord,
+    ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
+    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -578,8 +578,10 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
 
 async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() -> TestResult {
     let (auth, _admin_jwt, _member_jwt) = build_auth_resolver()?;
-    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
+    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, members) =
         ou_domain_incidents::testing::bundle(auth, "enc-secret");
+    members.add(PROJ_ID, USER_A).await?;
+    members.add(PROJ_ID, USER_B).await?;
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
@@ -746,8 +748,13 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
 
 async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     let (auth, admin_jwt, member_jwt) = build_auth_resolver()?;
-    let (state, inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
+    let (state, inc_store, oncall_store, dispatcher, _transcripts, clock, members) =
         ou_domain_incidents::testing::bundle(auth, "enc-secret");
+    inc_store
+        .upsert_project(ProjectRecord::new(PROJ_ID, "Acme"))
+        .await?;
+    members.add(PROJ_ID, USER_C).await?;
+    members.add_methods(PROJ_ID, USER_A, &["SMS"]).await?;
     let admin = Some((admin_jwt.as_str(), false));
     let member = Some((member_jwt.as_str(), false));
     let apikey = Some((API_KEY_UUID, true));
@@ -1135,7 +1142,32 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     );
     assert_eq!(po["answers"][0]["advance"]["executedRuleId"], RULE_3);
 
-    // Observer seen does NOT acknowledge.
+    // Observer `seen` works on observer runs and NEVER acknowledges the underlying incident!
+    let (_obs_exec, _) = state
+        .escalation_engine
+        .start_execution_with_options(
+            StartExecutionRequest {
+                project_id: PROJ_ID.to_string(),
+                on_call_duty_policy_id: POL_ID.to_string(),
+                record_kind: TriggeredRecordKind::Incident,
+                record_id: INC_1.to_string(),
+                trigger_title: "API 5xx (Observer)".to_string(),
+                is_test_page: false,
+            },
+            false,
+            true,
+        )
+        .await?;
+    let (st, seen_before) = send_json(
+        &app,
+        Method::GET,
+        &format!("/on-call-page/seen/incident/{INC_1}"),
+        admin,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(seen_before["pages"].as_array().map(Vec::len), Some(1));
     let (st, seen_resp) = send_json(
         &app,
         Method::POST,
@@ -1145,6 +1177,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(seen_resp["seen"], 1);
     assert_eq!(seen_resp["acknowledgedRecord"], false);
     let (st, seen_get) = send_json(
         &app,
@@ -1156,6 +1189,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(seen_get["seen"], true);
+    assert_eq!(seen_get["pages"], json!([]));
 
     let (st, ack_resp) = send_json(
         &app,
@@ -1372,16 +1406,28 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     }
 
     // 9. Paging ladder apply-default & apply (rejects API key!).
+    state
+        .oncall_store
+        .set_default_paging_ladder(
+            PROJ_ID,
+            vec![PagingLadderStep {
+                start_after_minutes: 0,
+                method_type: "Push".to_string(),
+                method_id: None,
+            }],
+        )
+        .await?;
     let (st, ladder) = send_json(
         &app,
         Method::POST,
         "/paging-ladder/apply-default",
         admin,
-        None,
+        Some(json!({ "userIds": [USER_A] })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ladder["steps"].as_array().map(Vec::len), Some(3));
+    assert_eq!(st, StatusCode::OK, "{ladder}");
+    assert_eq!(ladder["results"][0]["userId"], USER_A);
+    assert_eq!(ladder["results"][0]["outcome"], "Applied");
     let (st, _) = send_json(
         &app,
         Method::POST,

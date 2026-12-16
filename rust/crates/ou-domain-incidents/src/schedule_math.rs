@@ -681,6 +681,96 @@ fn local_time_in(tz: Tz, at: DateTime<Utc>) -> Option<NaiveDateTime> {
     utc.checked_add_offset(tz.offset_from_utc_datetime(&utc).fix())
 }
 
+/// Moves `moment` from `from_tz` to `to_tz` preserving its wall-clock reading
+/// (`WeeklyWindowDays.moveMomentToTimezone`, #11455 / #14417): a 09:00 hand-off in
+/// `Europe/London` stays 09:00 in `America/New_York`.
+pub fn move_moment_to_timezone(moment: DateTime<Utc>, from_tz: Tz, to_tz: Tz) -> DateTime<Utc> {
+    if from_tz == to_tz {
+        return moment;
+    }
+    let Some(local) = local_time_in(from_tz, moment) else {
+        return moment;
+    };
+    resolve_local_in_tz(to_tz, local)
+}
+
+/// Moves every `DateTime` value inside a serialized `RestrictionTimes` JSON payload from
+/// `from_tz` to `to_tz` so each daily/weekly active-hours boundary keeps its wall-clock reading
+/// (`WeeklyWindowDays.moveWindowsToTimezone`, #11455 / #14417).
+pub fn move_restriction_times_json_to_timezone(
+    value: &serde_json::Value,
+    from_tz: Tz,
+    to_tz: Tz,
+) -> serde_json::Value {
+    if from_tz == to_tz {
+        return value.clone();
+    }
+    fn parse_moment(v: &serde_json::Value) -> Option<(DateTime<Utc>, bool)> {
+        match v {
+            serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s.trim())
+                .ok()
+                .map(|dt| (dt.with_timezone(&Utc), false)),
+            serde_json::Value::Object(map)
+                if matches!(
+                    map.get("_type").and_then(serde_json::Value::as_str),
+                    Some("Date" | "DateTime")
+                ) =>
+            {
+                let raw = map.get("value")?.as_str()?;
+                DateTime::parse_from_rfc3339(raw.trim())
+                    .ok()
+                    .map(|dt| (dt.with_timezone(&Utc), true))
+            }
+            _ => None,
+        }
+    }
+    fn rewrite_time_field(
+        obj: &mut serde_json::Map<String, serde_json::Value>,
+        key: &str,
+        from_tz: Tz,
+        to_tz: Tz,
+    ) {
+        if let Some(existing) = obj.get(key) {
+            if let Some((dt, wrapped)) = parse_moment(existing) {
+                let moved = move_moment_to_timezone(dt, from_tz, to_tz);
+                let iso = moved.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let next_val = if wrapped {
+                    serde_json::json!({ "_type": "DateTime", "value": iso })
+                } else {
+                    serde_json::Value::String(iso)
+                };
+                obj.insert(key.to_string(), next_val);
+            }
+        }
+    }
+    fn rewrite_inner(obj: &mut serde_json::Map<String, serde_json::Value>, from_tz: Tz, to_tz: Tz) {
+        if let Some(serde_json::Value::Object(day)) = obj.get_mut("dayRestrictionTimes") {
+            rewrite_time_field(day, "startTime", from_tz, to_tz);
+            rewrite_time_field(day, "endTime", from_tz, to_tz);
+        }
+        if let Some(serde_json::Value::Array(weekly)) = obj.get_mut("weeklyRestrictionTimes") {
+            for entry in weekly.iter_mut() {
+                if let serde_json::Value::Object(w) = entry {
+                    rewrite_time_field(w, "startTime", from_tz, to_tz);
+                    rewrite_time_field(w, "endTime", from_tz, to_tz);
+                }
+            }
+        }
+    }
+
+    let mut cloned = value.clone();
+    if let serde_json::Value::Object(ref mut root) = cloned {
+        if root.get("_type").and_then(serde_json::Value::as_str) == Some("RestrictionTimes") {
+            if let Some(serde_json::Value::Object(inner)) = root.get_mut("value") {
+                rewrite_inner(inner, from_tz, to_tz);
+            }
+        } else {
+            rewrite_inner(root, from_tz, to_tz);
+        }
+    }
+    cloned
+}
+
 /// Adds `months` calendar months to `date`, clamping day to the last day of target month
 /// (e.g., Jan 31 + 1 month -> Feb 28 / Feb 29). `None` past the dates chrono holds.
 fn add_calendar_months(date: NaiveDate, months: i64) -> Option<NaiveDate> {
@@ -1744,11 +1834,135 @@ fn skip_identity(skip: &UserOverrideRecord) -> (&str, DateTime<Utc>, DateTime<Ut
     )
 }
 
+/// Complete computed roster snapshot for an on-call schedule at a point in time
+/// (`OnCallDutyPolicyScheduleService.refreshCurrentUserIdAndHandoffTimeInSchedule`, #14417).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleRosterSnapshot {
+    /// Currently on-call user ID at `now` (if any).
+    pub current_user_id: Option<String>,
+    /// Next on-call user ID after the current shift (or next upcoming shift if off-hours/gap).
+    pub next_user_id: Option<String>,
+    /// Start timestamp of the current shift (if any).
+    pub roster_start_at: Option<DateTime<Utc>>,
+    /// End / handoff timestamp of the current shift (if any).
+    pub roster_handoff_at: Option<DateTime<Utc>>,
+    /// Start timestamp of the next upcoming shift (if any).
+    pub roster_next_start_at: Option<DateTime<Utc>>,
+    /// End / handoff timestamp of the next upcoming shift (if any).
+    pub roster_next_handoff_at: Option<DateTime<Utc>>,
+    /// Stable turn key identifying the current shift (`layerId:turnIndex:periodStartMs` or override).
+    pub roster_turn_key: Option<String>,
+    /// When `covers_only_active_hours` is true and nobody is on call now, when active hours next resume.
+    pub roster_off_hours_until: Option<DateTime<Utc>>,
+}
+
 /// Complete 4-step on-call schedule resolution pipeline (`ScheduleResolution`).
 #[derive(Debug, Clone, Copy)]
 pub struct ScheduleResolution;
 
 impl ScheduleResolution {
+    /// Resolves the single user currently on call in `layers` at `now` (honoring `overrides`).
+    pub fn resolve_current_user(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        now: DateTime<Utc>,
+        caps: SimulationCaps,
+    ) -> Option<String> {
+        let resolved = Self::resolve(
+            layers,
+            overrides,
+            policy_id,
+            now,
+            now + Duration::minutes(1),
+            caps,
+        );
+        resolved
+            .events
+            .into_iter()
+            .find(|ev| ev.starts_at <= now && now < ev.ends_at)
+            .map(|ev| ev.user_id)
+    }
+
+    /// Computes the full roster snapshot (current user, next user, start/handoff timestamps,
+    /// turn key, and off-hours resume time) over a lookahead window from `now` (`#14417`).
+    pub fn roster_snapshot(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        covers_only_active_hours: bool,
+        now: DateTime<Utc>,
+    ) -> ScheduleRosterSnapshot {
+        // Look back 30 days (to find full shift start of current turn) and ahead 90 days
+        // (to find handoff and next shift for monthly/quarterly rotations).
+        let window_start = now - Duration::days(30);
+        let window_end = now + Duration::days(90);
+        let resolved = Self::resolve(
+            layers,
+            overrides,
+            policy_id,
+            window_start,
+            window_end,
+            SimulationCaps::calendar_feed(),
+        );
+        let shifts = group_events_into_timeline_shifts(&resolved.events);
+        let current_idx = shifts.iter().position(|s| s.start <= now && now < s.end);
+        let current_shift = current_idx.and_then(|idx| shifts.get(idx));
+        let next_shift = match current_idx {
+            Some(idx) => shifts.iter().skip(idx + 1).find(|s| s.end > now),
+            None => shifts.iter().find(|s| s.start >= now && s.end > s.start),
+        };
+        let current_event = resolved
+            .events
+            .iter()
+            .find(|ev| ev.starts_at <= now && now < ev.ends_at);
+        let roster_turn_key = current_event.map(|ev| {
+            let period_ms = ev.rotation_period_starts_at_ms;
+            if let Some(ref ov) = ev.override_meta {
+                format!(
+                    "override:{}:{}:{}:{}",
+                    ev.layer_id,
+                    ov.original_user_id.to_lowercase(),
+                    ev.user_id.to_lowercase(),
+                    period_ms
+                )
+            } else {
+                format!(
+                    "turn:{}:{}:{}:{}",
+                    ev.layer_id,
+                    ev.user_id.to_lowercase(),
+                    ev.rotation_turn_index,
+                    period_ms
+                )
+            }
+        });
+        let roster_off_hours_until = if current_shift.is_none() && covers_only_active_hours {
+            next_shift
+                .map(|s| s.start)
+                .or_else(|| {
+                    Self::next_active_start_after(
+                        layers,
+                        overrides,
+                        policy_id,
+                        now,
+                        Duration::days(90),
+                    )
+                })
+                .filter(|t| *t > now)
+        } else {
+            None
+        };
+        ScheduleRosterSnapshot {
+            current_user_id: current_shift.map(|s| s.user_id.clone()),
+            next_user_id: next_shift.map(|s| s.user_id.clone()),
+            roster_start_at: current_shift.map(|s| s.start),
+            roster_handoff_at: current_shift.map(|s| s.end),
+            roster_next_start_at: next_shift.map(|s| s.start),
+            roster_next_handoff_at: next_shift.map(|s| s.end),
+            roster_turn_key,
+            roster_off_hours_until,
+        }
+    }
     /// Resolves `layers` + `overrides` over `[window_start, window_end)`.
     pub fn resolve(
         layers: &[LayerInput],

@@ -638,6 +638,13 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         master_password: Some(common::hashed("dash-pass")),
         stored_promql_queries: stored_q,
         view_config: json!({
+            "variables": [
+                {
+                    "name": "env",
+                    "type": "TelemetryAttribute",
+                    "attributeKey": "service.environment"
+                }
+            ],
             "components": [
                 {
                     "componentId": slo_chart_comp_id,
@@ -647,6 +654,19 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
                         "sloMetric": "Sli",
                         "displayType": "Chart",
                         "widgetTitle": "API SLI Chart"
+                    }
+                },
+                {
+                    "componentId": "metric-chart-1",
+                    "componentType": "Chart",
+                    "arguments": {
+                        "metricQueryConfig": {
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "cpu.utilization"
+                                }
+                            }
+                        }
                     }
                 }
             ]
@@ -852,12 +872,38 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         .status,
         StatusCode::OK
     );
+    // Dashboard favicon carries ETag & nosniff and honors If-None-Match -> 304.
+    let fav_resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/dashboard/favicon/{pub_dash_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(fav_resp.status, StatusCode::OK);
+    assert_eq!(fav_resp.header("x-content-type-options"), Some("nosniff"));
+    let fav_etag = fav_resp
+        .header("etag")
+        .ok_or("expected dashboard favicon ETag")?
+        .to_string();
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/favicon/{pub_dash_id}"),
+            &[("if-none-match", &fav_etag)],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_MODIFIED
+    );
+
     for uri in [
         format!("/api/dashboard/metadata/{pub_dash_id}"),
         format!("/api/dashboard/view-config/{pub_dash_id}"),
-        format!("/api/dashboard/attribute-values/{pub_dash_id}"),
         format!("/api/dashboard/metric-types/{pub_dash_id}"),
-        format!("/api/dashboard/metrics-aggregate/{pub_dash_id}"),
         format!("/api/dashboard/resource-list/{pub_dash_id}/monitor"),
     ] {
         assert_eq!(
@@ -865,6 +911,68 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             StatusCode::OK
         );
     }
+    // attribute-values enforces dashboard variable allowlist and accepts configured keys.
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/attribute-values/{pub_dash_id}"),
+            &[],
+            &json!({ "attributeKey": "service.environment", "telemetryType": "Metric" })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/attribute-values/{pub_dash_id}"),
+            &[],
+            &json!({ "attributeKey": "secret.key", "telemetryType": "Metric" })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    // metrics-aggregate enforces dashboard drawn metric allowlist.
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/metrics-aggregate/{pub_dash_id}"),
+            &[],
+            &json!({
+                "aggregateBy": {
+                    "query": { "name": "cpu.utilization" },
+                    "startTimestamp": "2026-03-01T00:00:00Z",
+                    "endTimestamp": "2026-03-01T01:00:00Z"
+                }
+            })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/metrics-aggregate/{pub_dash_id}"),
+            &[],
+            &json!({
+                "aggregateBy": {
+                    "query": { "name": "unlisted.secret.metric" },
+                    "startTimestamp": "2026-03-01T00:00:00Z",
+                    "endTimestamp": "2026-03-01T01:00:00Z"
+                }
+            })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         send_json(
             &router,

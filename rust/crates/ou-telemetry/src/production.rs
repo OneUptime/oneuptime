@@ -234,7 +234,7 @@ pub fn build_production_otlp_router(
         .clone()
         .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
     let service_resolver = Arc::new(TelemetryServiceResolver::new(
-        Arc::new(PgTelemetryServiceStore::new(config.pool)),
+        Arc::new(PgTelemetryServiceStore::new(config.pool).with_valkey(config.valkey.clone())),
         service_cache,
     ));
 

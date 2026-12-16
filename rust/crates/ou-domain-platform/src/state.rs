@@ -29,6 +29,7 @@ use ou_db_pg::{
     PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
     WorkflowTriggerEmitter,
 };
+use ou_notifications::email_service::MailService;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
@@ -670,14 +671,32 @@ pub struct StatusPageRecord {
     pub project_id: String,
     /// Display name.
     pub name: String,
+    /// Public page title (`pageTitle`), preferred over internal `name` on public surfaces.
+    #[serde(default)]
+    pub page_title: Option<String>,
     /// Description / SEO summary.
     pub description: String,
+    /// Public page description (`pageDescription`), preferred over internal `description`.
+    #[serde(default)]
+    pub page_description: Option<String>,
+    /// Default language (`defaultLanguage`).
+    #[serde(default)]
+    pub default_language: Option<String>,
+    /// Color theme (`Light`, `Dark`, `System`).
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// Visual theme (`Modern`, `Classic`, etc.).
+    #[serde(default)]
+    pub visual_theme: Option<String>,
     /// Its custom domains (`StatusPageDomain`).
     pub domains: Vec<StatusPageDomainRecord>,
     /// Whether publicly visible.
     pub is_public: bool,
     /// Whether archived / disabled.
     pub is_archived: bool,
+    /// Whether the owning project is blocked.
+    #[serde(default)]
+    pub is_project_blocked: bool,
     /// Whether search engine indexing is enabled.
     pub is_search_engine_indexing_enabled: bool,
     /// Its master password, when one is turned on and set
@@ -687,6 +706,12 @@ pub struct StatusPageRecord {
     pub sso_enabled: bool,
     /// Whether OIDC is enabled.
     pub oidc_enabled: bool,
+    /// Enabled SAML SSO providers (used by in-memory store; PostgreSQL reads `"StatusPageSSO"`).
+    #[serde(default)]
+    pub sso_providers: Vec<Value>,
+    /// Enabled OIDC providers (used by in-memory store; PostgreSQL reads `"StatusPageOIDC"`).
+    #[serde(default)]
+    pub oidc_providers: Vec<Value>,
     /// Whether it shows announcements (`showAnnouncementsOnStatusPage`).
     pub show_announcements: bool,
     /// Whether it shows scheduled maintenance events
@@ -696,6 +721,9 @@ pub struct StatusPageRecord {
     pub embedded_form_ids: Vec<String>,
     /// Its images (favicon, logo, dark-theme-logo, cover-image) by key.
     pub assets: BTreeMap<String, Vec<u8>>,
+    /// MIME content types for `assets` keyed by asset name (`"logo"`, `"favicon"`, etc.).
+    #[serde(default)]
+    pub asset_file_types: BTreeMap<String, String>,
 }
 
 /// One header or footer link returned in a status page's master-page payload.
@@ -1130,12 +1158,22 @@ pub struct StatusPageSubscriberPolicy {
     pub project_id: String,
     /// Page display title (falls back to name).
     pub page_title: String,
-    /// Public base URL of the status page (custom domain or `/status-page/{id}`).
+    /// Public base URL of the status page (custom domain or empty to resolve from server config).
     pub status_page_url: String,
     /// Whether the status page is archived.
     pub is_archived: bool,
     /// Whether the owning project is blocked by a master admin.
     pub is_project_blocked: bool,
+    /// Whether subscriptions are shown/enabled on the status page (`showSubscriberPageOnStatusPage`).
+    pub show_subscriber_page_on_status_page: bool,
+    /// Whether the status page is public (`isPublicStatusPage`).
+    pub is_public_status_page: bool,
+    /// Optional status page logo URL (`{statusPageUrl}/logo` or API logo URL).
+    pub logo_url: Option<String>,
+    /// Optional custom `ProjectSmtpConfig` ID configured on the status page (`smtpConfigId`).
+    pub smtp_config_id: Option<String>,
+    /// Optional custom email footer text when `enableCustomSubscriberEmailNotificationFooterText` is enabled.
+    pub custom_footer_text: Option<String>,
     /// Channel enablement flags.
     pub enable_email_subscribers: bool,
     pub enable_sms_subscribers: bool,
@@ -1163,6 +1201,11 @@ impl Default for StatusPageSubscriberPolicy {
             status_page_url: String::new(),
             is_archived: false,
             is_project_blocked: false,
+            show_subscriber_page_on_status_page: true,
+            is_public_status_page: true,
+            logo_url: None,
+            smtp_config_id: None,
+            custom_footer_text: None,
             enable_email_subscribers: true,
             enable_sms_subscribers: true,
             enable_slack_subscribers: true,
@@ -1225,6 +1268,21 @@ pub struct SubscriberNotificationMessage {
     pub unsubscribe_url: String,
     /// Language code if set.
     pub language: Option<String>,
+    /// Public status page base URL (`https://...`).
+    #[serde(default)]
+    pub status_page_url: String,
+    /// Optional status page logo URL for branded email templates.
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    /// Whether the status page is public (`isPublicStatusPage`).
+    #[serde(default)]
+    pub is_public_status_page: bool,
+    /// Optional custom `ProjectSmtpConfig` ID (`smtpConfigId`).
+    #[serde(default)]
+    pub smtp_config_id: Option<String>,
+    /// Optional custom email footer text (`subscriberEmailNotificationFooterText`).
+    #[serde(default)]
+    pub footer_text: Option<String>,
 }
 
 /// Team notification emitted when a team-added subscriber unsubscribes itself.
@@ -2183,11 +2241,14 @@ pub struct ToolImportRunRecord {
 pub struct DataSourceQueryResult {
     /// `"TimeSeries"` or `"Table"`.
     pub result_kind: String,
-    /// Returned series or rows.
-    pub data: Value,
+    /// Returned `AggregatedResult` (`{ data, truncated }`) for `TimeSeries`, or
+    /// `DataSourceTableResult` (`{ columns, rows, truncated }`) for `Table`.
+    pub result: Value,
     /// Applied service narrowing IDs (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub narrowed_service_ids: Option<Vec<String>>,
     /// Applied series labels (if any).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub narrowed_series_labels: Option<Map<String, Value>>,
 }
 
@@ -2486,9 +2547,20 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         Ok(Some(StatusPageSubscriberPolicy {
             status_page_id: page.id.clone(),
             project_id: page.project_id.clone(),
-            page_title: page.name.clone(),
-            status_page_url: format!("/status-page/{}", page.id),
+            page_title: page
+                .page_title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| page.name.clone()),
+            status_page_url: page
+                .domains
+                .iter()
+                .find(|d| d.is_cname_verified && !d.full_domain.trim().is_empty())
+                .map(|d| format!("https://{}", d.full_domain.trim()))
+                .unwrap_or_default(),
             is_archived: page.is_archived,
+            is_project_blocked: page.is_project_blocked,
+            is_public_status_page: page.is_public,
             project_subscriber_count: count,
             ..StatusPageSubscriberPolicy::default()
         }))
@@ -3507,9 +3579,20 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(Some(StatusPageSubscriberPolicy {
             status_page_id: page.id.clone(),
             project_id: page.project_id.clone(),
-            page_title: page.name.clone(),
-            status_page_url: format!("/status-page/{}", page.id),
+            page_title: page
+                .page_title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| page.name.clone()),
+            status_page_url: page
+                .domains
+                .iter()
+                .find(|d| d.is_cname_verified && !d.full_domain.trim().is_empty())
+                .map(|d| format!("https://{}", d.full_domain.trim()))
+                .unwrap_or_default(),
             is_archived: page.is_archived,
+            is_project_blocked: page.is_project_blocked,
+            is_public_status_page: page.is_public,
             project_subscriber_count: count,
             ..StatusPageSubscriberPolicy::default()
         }))
@@ -4172,31 +4255,42 @@ impl DataSourceExecutor for InMemoryDataSourceExecutor {
         req: DataSourceQueryRequest<'_>,
     ) -> Result<DataSourceQueryResult, String> {
         let source_name = req.source.map_or("project-metrics", |s| s.name.as_str());
-        let data = if req.result_kind == "Table" {
+        let result = if req.result_kind == "Table" {
             json!({
-                "columns": ["timestamp", "source", "query", "value"],
+                "columns": [
+                    { "name": "timestamp", "type": "date" },
+                    { "name": "source", "type": "string" },
+                    { "name": "query", "type": "string" },
+                    { "name": "value", "type": "number" }
+                ],
                 "rows": [{
                     "timestamp": req.start_date.to_rfc3339(),
                     "source": source_name,
                     "query": req.query,
                     "value": 1.0
-                }]
+                }],
+                "truncated": false
             })
         } else {
             json!({
-                "series": [{
-                    "name": source_name,
-                    "stepInSeconds": req.step_in_seconds.unwrap_or(60),
-                    "points": [
-                        { "timestamp": req.start_date.to_rfc3339(), "value": 1.0 },
-                        { "timestamp": req.end_date.to_rfc3339(), "value": 1.0 }
-                    ]
-                }]
+                "data": [
+                    {
+                        "timestamp": req.start_date.to_rfc3339(),
+                        "value": 1.0,
+                        "attributes": { "source": source_name }
+                    },
+                    {
+                        "timestamp": req.end_date.to_rfc3339(),
+                        "value": 1.0,
+                        "attributes": { "source": source_name }
+                    }
+                ],
+                "truncated": false
             })
         };
         Ok(DataSourceQueryResult {
             result_kind: req.result_kind.to_string(),
-            data,
+            result,
             narrowed_service_ids: req.service_ids.map(<[String]>::to_vec),
             narrowed_series_labels: req.series_labels.cloned(),
         })
@@ -4457,6 +4551,10 @@ pub struct PlatformDomainState {
     pub calendar_rate_limit: OnCallCalendarFeedRateLimit,
     /// Public dashboard rate limiter (`ou-security`).
     pub public_dashboard_rate_limit: PublicDashboardRateLimit,
+    /// Shared rate-limit counter store (Valkey in production, in-memory in tests).
+    pub rate_limit_store: Arc<dyn RateLimitStore>,
+    /// Optional production mail service for form follow-ups and notifications.
+    pub mail_service: Option<Arc<MailService>>,
     /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
     pub calendar_render_semaphore: Arc<Semaphore>,
     /// Stale-while-error & body cache for `.ics` feeds keyed by feed ID.
@@ -4529,9 +4627,11 @@ impl PlatformDomainState {
                 OnCallCalendarFeedRateLimitConfig::default(),
             ),
             public_dashboard_rate_limit: PublicDashboardRateLimit::new(
-                rl_store,
+                rl_store.clone(),
                 PublicDashboardRateLimitConfig::default(),
             ),
+            rate_limit_store: rl_store,
+            mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
             calendar_body_cache: RwLock::new(HashMap::new()),
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
@@ -4582,7 +4682,8 @@ impl PlatformDomainState {
             is_billing_enabled,
             &host,
         ));
-        let state = Self::with_components(
+        let mail_service = notifier.mail_service();
+        let mut state = Self::with_components(
             config,
             store.clone(),
             data_source_executor,
@@ -4592,6 +4693,7 @@ impl PlatformDomainState {
         )
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);
+        state.mail_service = mail_service;
         let mut sp_warnings = Vec::new();
         if let Some(pool) = store.pg_pool() {
             let service = Arc::new(PgService::new(
@@ -4643,8 +4745,11 @@ impl PlatformDomainState {
             store.clone(),
             OnCallCalendarFeedRateLimitConfig::from_env(env),
         );
-        self.public_dashboard_rate_limit =
-            PublicDashboardRateLimit::new(store, PublicDashboardRateLimitConfig::from_env(env));
+        self.public_dashboard_rate_limit = PublicDashboardRateLimit::new(
+            store.clone(),
+            PublicDashboardRateLimitConfig::from_env(env),
+        );
+        self.rate_limit_store = store;
         self
     }
 

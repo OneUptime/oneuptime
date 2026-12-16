@@ -14,6 +14,7 @@ pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
 pub mod hashed_address;
+pub mod llm_conversations;
 pub mod pprof;
 pub mod promql_loki;
 pub mod query_rewrites;

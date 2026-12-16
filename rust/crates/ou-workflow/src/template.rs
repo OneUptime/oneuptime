@@ -211,12 +211,8 @@ impl TemplateEngine {
     ) -> Result<Value, UnreadableJsonArgument> {
         let is_read = is_json_arg && js::is_truthy(value);
         match Self::replace_value_in_place(storage, value, is_json_arg, empty_values) {
-            Value::String(text) if is_read => {
-                serde_json::from_str(&text).map_err(|err| UnreadableJsonArgument {
-                    reason: err.to_string(),
-                    text,
-                })
-            }
+            Value::String(text) if is_read => crate::json_tolerant::parse_tolerant_json(&text)
+                .map_err(|reason| UnreadableJsonArgument { reason, text }),
             other => Ok(other),
         }
     }

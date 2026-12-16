@@ -71,6 +71,26 @@ async fn seed_user(pool: &PgPool, id: Uuid, name: &str, email: &str) -> TestResu
     Ok(())
 }
 
+/// Seeds an accepted `TeamMember` row on a soft-deleted helper team so the user is
+/// recognized as an accepted project member (`TeamMember.hasAcceptedInvitation = TRUE`).
+async fn seed_project_member(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> TestResult {
+    sqlx::query(
+        r#"WITH team AS (INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version",
+               "createdByActorType", "createdAt", "updatedAt", "deletedAt")
+               VALUES (gen_random_uuid(), $1, 'Members', gen_random_uuid()::text, 1,
+               'System', now(), now(), now()) RETURNING "_id")
+           INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
+               "hasAcceptedInvitation", "version", "createdByActorType", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), team."_id", $1, $2, true, 1, 'System', now(), now()
+           FROM team"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn seed_project_with_incident(
     pool: &PgPool,
@@ -181,6 +201,8 @@ async fn execute_pending_escalates_users_teams_schedules_repeats_waiting_and_sto
     seed_user(&pool, alice, "Alice", "alice@example.com").await?;
     seed_user(&pool, bob, "Bob", "bob@example.com").await?;
     seed_user(&pool, carol, "Carol", "carol@example.com").await?;
+    seed_project_member(&pool, project_id, alice).await?;
+    seed_project_member(&pool, project_id, carol).await?;
 
     let team_id = Uuid::new_v4();
     oncall_store
@@ -459,6 +481,8 @@ async fn page_again_claims_clock_in_valkey_repaging_acknowledger_and_recovers_st
     let new_on_call = Uuid::new_v4();
     seed_user(&pool, acknowledger, "Alice Ack", "alice@example.com").await?;
     seed_user(&pool, new_on_call, "Bob Next", "bob@example.com").await?;
+    seed_project_member(&pool, project_id, acknowledger).await?;
+    seed_project_member(&pool, project_id, new_on_call).await?;
 
     let policy_id = Uuid::new_v4();
     oncall_store

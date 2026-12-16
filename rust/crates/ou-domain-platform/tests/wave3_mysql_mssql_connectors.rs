@@ -498,9 +498,9 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
         })
         .await?;
     assert_eq!(tbl.result_kind, "Table");
-    assert_eq!(tbl.data["rows"].as_array().map(Vec::len), Some(2));
-    assert_eq!(tbl.data["rows"][0]["value"], json!(42.0));
-    assert_eq!(tbl.data["rows"][0]["host"], json!("web-01"));
+    assert_eq!(tbl.result["rows"].as_array().map(Vec::len), Some(2));
+    assert_eq!(tbl.result["rows"][0]["value"], json!(42.0));
+    assert_eq!(tbl.result["rows"][0]["host"], json!("web-01"));
 
     let stmts = fake.recorded();
     assert!(stmts
@@ -527,8 +527,7 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
         })
         .await?;
     assert_eq!(ts.result_kind, "TimeSeries");
-    let ts_pts = ts
-        .data
+    let ts_pts = ts.result["data"]
         .as_array()
         .ok_or("expected array of TimeSeries points")?;
     assert_eq!(ts_pts.len(), 2);
@@ -702,8 +701,8 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
         })
         .await?;
     assert_eq!(tbl.result_kind, "Table");
-    assert_eq!(tbl.data["rows"][0]["answer"], json!(99));
-    assert_eq!(tbl.data["rows"][0]["service"], json!("checkout"));
+    assert_eq!(tbl.result["rows"][0]["answer"], json!(99));
+    assert_eq!(tbl.result["rows"][0]["service"], json!("checkout"));
     assert!(fake.recorded().iter().any(|s| s == "SET ROWCOUNT 1001"));
 
     // 5. TimeSeries query shapes timestamp + value.
@@ -721,8 +720,7 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
         })
         .await?;
     assert_eq!(ts.result_kind, "TimeSeries");
-    let ts_pts = ts
-        .data
+    let ts_pts = ts.result["data"]
         .as_array()
         .ok_or("expected array of TimeSeries points")?;
     assert_eq!(ts_pts.len(), 1);

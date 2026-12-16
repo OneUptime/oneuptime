@@ -209,8 +209,15 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
         })
         .collect();
 
+    // Match Node `CustomCodeMonitor.ts:128`: `scriptResult.result = result?.returnValue?.data;`.
+    // Only an object's `data` property becomes `result`; primitives (`return 5`) or objects without
+    // a `data` key produce `None` (Node's `undefined`).
     let result = if sandbox_result.script_error.is_none() && sandbox_result.has_return_value {
-        Some(issuer.redact_value(&sandbox_result.return_value))
+        sandbox_result
+            .return_value
+            .as_object()
+            .and_then(|obj| obj.get("data"))
+            .map(|data| issuer.redact_value(data))
     } else {
         None
     };
@@ -298,9 +305,34 @@ mod tests {
 
     #[tokio::test]
     async fn numbers_are_equal_only_when_they_are_the_same_double() {
-        let res = run("return [0.1 + 0.2 === 0.3, 0.5 + 0.25 === 0.75, 0 === 0 * -1, 1 === 1.0000000000000002];")
+        let res = run("return { data: [0.1 + 0.2 === 0.3, 0.5 + 0.25 === 0.75, 0 === 0 * -1, 1 === 1.0000000000000002] };")
             .await;
         assert_eq!(res.result, Some(json!([false, true, true, false])));
+    }
+
+    #[tokio::test]
+    async fn unwraps_data_property_from_return_value_matching_node() {
+        assert_eq!(
+            run("return { data: 'Hello World' };").await.result,
+            Some(json!("Hello World"))
+        );
+        assert_eq!(run("return { data: 95 };").await.result, Some(json!(95)));
+        assert_eq!(
+            run("return { data: true };").await.result,
+            Some(json!(true))
+        );
+        assert_eq!(
+            run("return { data: { status: 'UP' } };").await.result,
+            Some(json!({ "status": "UP" }))
+        );
+        assert_eq!(
+            run("return { data: null };").await.result,
+            Some(Value::Null)
+        );
+        // Primitives and objects without `data` yield `None` (Node `result?.returnValue?.data === undefined`).
+        assert_eq!(run("return 5;").await.result, None);
+        assert_eq!(run("return 'UP';").await.result, None);
+        assert_eq!(run("return { status: 'UP' };").await.result, None);
     }
 
     #[tokio::test]
@@ -321,7 +353,7 @@ mod tests {
             const values = {{ a: 5, b: 2 + 3, c: 5 / 2, d: 0 * -1, e: Math.floor(4.7), f: -7 }};
             await axios.post("http://{addr}/echo", values);
             console.log(JSON.stringify(values));
-            return values;
+            return {{ data: values }};
             "#
         );
         let res = execute_custom_code(&CustomCodeOptions {
@@ -343,7 +375,7 @@ mod tests {
         let res = run(r#"
             const big = 1000000 * 1000000 * 1000000 * 1000;
             console.log(0.00000015, big, -big, 0 * -1, 0.000001, 100);
-            return "" + 0.00000015 + " " + big;
+            return { data: "" + 0.00000015 + " " + big };
         "#)
         .await;
         assert_eq!(res.script_error, None);
@@ -356,7 +388,7 @@ mod tests {
         let res = run(r#"
             const big = 1000000 * 1000000 * 1000000 * 1000;
             console.log([big, JSON.parse("2.0")], { n: 0 * -1 });
-            return JSON.stringify({
+            return { data: JSON.stringify({
                 a: big,
                 b: 0.00000015,
                 c: JSON.parse("1.0"),
@@ -365,7 +397,7 @@ mod tests {
                 f: "x",
                 g: true,
                 h: null
-            });
+            }) };
         "#)
         .await;
         assert_eq!(res.script_error, None);
@@ -381,7 +413,7 @@ mod tests {
     #[tokio::test]
     async fn an_index_held_as_a_whole_float_reads_its_element() {
         let res = run(
-            r#"return [[5, 6][JSON.parse("1.0")], [5, 6][1.5], [5, 6][10000000000 * 1000000000]];"#,
+            r#"return { data: [[5, 6][JSON.parse("1.0")], [5, 6][1.5], [5, 6][10000000000 * 1000000000]] };"#,
         )
         .await;
         assert_eq!(res.script_error, None);
@@ -418,7 +450,7 @@ mod tests {
                 throw new Error("unhealthy");
             }}
             oneuptime.captureMetric("api.latency." + otp, resp.data.latency, {{ region: "us-east", code: otp }});
-            return {{ status: resp.status, ok: true, leakedOtp: otp }};
+            return {{ data: {{ status: resp.status, ok: true, leakedOtp: otp }} }};
             "#
         );
 
@@ -521,7 +553,7 @@ mod tests {
         assert_eq!(bare_ret.script_error, None);
         assert_eq!(bare_ret.result, None);
 
-        let explicit_null = run("return null;").await;
+        let explicit_null = run("return { data: null };").await;
         assert_eq!(explicit_null.script_error, None);
         assert_eq!(explicit_null.result, Some(Value::Null));
 
@@ -544,7 +576,7 @@ mod tests {
         // 1. A 2 MiB response (previously rejected by the 1 MiB cap) succeeds!
         let two_mib = execute_custom_code(&CustomCodeOptions {
             script: format!(
-                r#"const r = await axios.get("http://{addr}/m2"); return {{ status: r.status, len: r.data.length }};"#
+                r#"const r = await axios.get("http://{addr}/m2"); return {{ data: {{ status: r.status, len: r.data.length }} }};"#
             ),
             ssrf_policy: policy.clone(),
             ..CustomCodeOptions::default()
@@ -562,15 +594,17 @@ mod tests {
                 r#"
                 try {{
                     await axios.get("http://{addr}/m11", {{ responseType: "arraybuffer" }});
-                    return {{ ok: true }};
+                    return {{ data: {{ ok: true }} }};
                 }} catch (e) {{
                     return {{
-                        message: e.message,
-                        code: e.code,
-                        isAxiosError: e.isAxiosError,
-                        status: e.status,
-                        responseStatus: e.response && e.response.status,
-                        responseLen: e.response && e.response.data.length,
+                        data: {{
+                            message: e.message,
+                            code: e.code,
+                            isAxiosError: e.isAxiosError,
+                            status: e.status,
+                            responseStatus: e.response && e.response.status,
+                            responseLen: e.response && e.response.data.length,
+                        }}
                     }};
                 }}
                 "#
@@ -601,15 +635,17 @@ mod tests {
                 const b = await axios.get("http://{addr}/m4", {{ responseType: "arraybuffer" }});
                 try {{
                     await axios.get("http://{addr}/small");
-                    return {{ spent: false }};
+                    return {{ data: {{ spent: false }} }};
                 }} catch (e) {{
                     return {{
-                        aLen: a.data.length,
-                        bLen: b.data.length,
-                        message: e.message,
-                        code: e.code,
-                        isAxiosError: e.isAxiosError,
-                        status: e.status,
+                        data: {{
+                            aLen: a.data.length,
+                            bLen: b.data.length,
+                            message: e.message,
+                            code: e.code,
+                            isAxiosError: e.isAxiosError,
+                            status: e.status,
+                        }}
                     }};
                 }}
                 "#
@@ -658,18 +694,20 @@ mod tests {
                 r#"
                 try {{
                     await axios.get("http://{addr}/fail500");
-                    return {{ threw: false }};
+                    return {{ data: {{ threw: false }} }};
                 }} catch (e) {{
                     return {{
-                        threw: true,
-                        name: e.name,
-                        message: e.message,
-                        code: e.code,
-                        isAxiosError: e.isAxiosError,
-                        isAxiosCheck: axios.isAxiosError(e),
-                        status: e.status,
-                        responseStatus: e.response.status,
-                        responseData: e.response.data,
+                        data: {{
+                            threw: true,
+                            name: e.name,
+                            message: e.message,
+                            code: e.code,
+                            isAxiosError: e.isAxiosError,
+                            isAxiosCheck: axios.isAxiosError(e),
+                            status: e.status,
+                            responseStatus: e.response.status,
+                            responseData: e.response.data,
+                        }}
                     }};
                 }}
                 "#
@@ -701,13 +739,15 @@ mod tests {
                 r#"
                 try {{
                     await axios.get("http://127.0.0.1:{closed_port}/");
-                    return {{ threw: false }};
+                    return {{ data: {{ threw: false }} }};
                 }} catch (e) {{
                     return {{
-                        name: e.name,
-                        message: e.message,
-                        isAxiosError: e.isAxiosError === undefined,
-                        hasResponse: e.response !== undefined,
+                        data: {{
+                            name: e.name,
+                            message: e.message,
+                            isAxiosError: e.isAxiosError === undefined,
+                            hasResponse: e.response !== undefined,
+                        }}
                     }};
                 }}
                 "#
@@ -746,7 +786,7 @@ mod tests {
         // 1. Default (untrusted local CA) fails in Node's exact certificate words.
         let untrusted = execute_custom_code(&CustomCodeOptions {
             script: format!(
-                r#"const r = await axios.get("https://127.0.0.1:{}/"); return r.data;"#,
+                r#"const r = await axios.get("https://127.0.0.1:{}/"); return {{ data: r.data }};"#,
                 addr.port()
             ),
             ssrf_policy: policy.clone(),
@@ -761,7 +801,7 @@ mod tests {
         // 2. `new https.Agent({ rejectUnauthorized: false })` succeeds.
         let skipped = execute_custom_code(&CustomCodeOptions {
             script: format!(
-                r#"const r = await axios.get("https://127.0.0.1:{}/", {{ httpsAgent: new https.Agent({{ rejectUnauthorized: false }}) }}); return r.data;"#,
+                r#"const r = await axios.get("https://127.0.0.1:{}/", {{ httpsAgent: new https.Agent({{ rejectUnauthorized: false }}) }}); return {{ data: r.data }};"#,
                 addr.port()
             ),
             ssrf_policy: policy.clone(),
@@ -775,7 +815,7 @@ mod tests {
         let ca_json = serde_json::to_string(&ca.pem())?;
         let with_agent_ca = execute_custom_code(&CustomCodeOptions {
             script: format!(
-                r#"const r = await axios.get("https://127.0.0.1:{}/", {{ httpsAgent: new https.Agent({{ ca: {ca_json} }}) }}); return r.data;"#,
+                r#"const r = await axios.get("https://127.0.0.1:{}/", {{ httpsAgent: new https.Agent({{ ca: {ca_json} }}) }}); return {{ data: r.data }};"#,
                 addr.port()
             ),
             ssrf_policy: policy.clone(),
@@ -790,7 +830,7 @@ mod tests {
         assert_eq!(unreadable, 0);
         let with_probe_ca = execute_custom_code(&CustomCodeOptions {
             script: format!(
-                r#"const r = await axios.get("https://127.0.0.1:{}/"); return r.data;"#,
+                r#"const r = await axios.get("https://127.0.0.1:{}/"); return {{ data: r.data }};"#,
                 addr.port()
             ),
             ssrf_policy: policy,
@@ -823,7 +863,7 @@ mod tests {
     #[tokio::test]
     async fn log_and_metric_capture_follow_vmrunner_caps() {
         let res = run("let i = 0; while (i < 1200) { console.log(i); \
-             if (i < 150) { oneuptime.captureMetric('m', i); } i = i + 1; } return i;")
+             if (i < 150) { oneuptime.captureMetric('m', i); } i = i + 1; } return { data: i };")
         .await;
         assert_eq!(res.script_error, None);
         assert_eq!(res.result, Some(json!(1200)));
@@ -846,7 +886,7 @@ mod tests {
             const c = new Checker(arr);
             const m = "status=200".match(/status=(\d+)/);
             const delayed = await new Promise((resolve) => setTimeout(() => resolve("ok"), 5));
-            return { sorted: c.sorted(), code: m[1], delayed };
+            return { data: { sorted: c.sorted(), code: m[1], delayed } };
         "#)
         .await;
         assert_eq!(res.script_error, None, "{res:?}");

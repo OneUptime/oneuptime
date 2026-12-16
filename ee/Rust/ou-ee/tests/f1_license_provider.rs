@@ -40,6 +40,7 @@ fn snapshot(status: LicenseStatus, user_limit: Option<u64>) -> LicenseSnapshot {
         expires_at: None,
         grace_ends_at: None,
         can_be_white_labelled: true,
+        environment: None,
         valid_until_ms: 0,
     }
 }

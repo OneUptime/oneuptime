@@ -16,7 +16,9 @@ use crate::criteria::{
     check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
     MetCriteria, NotJudged, StepVerdict,
 };
-use crate::criteria_types::{is_telemetry_monitor_type, monitor_type};
+use crate::criteria_types::{
+    is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
+};
 use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
 use crate::evidence_redaction::{redact_json, strip_agent_credentials, to_stored_check};
 use crate::grouping::{
@@ -387,6 +389,77 @@ impl StatusMove {
             Self::BackToDefault => "revert to default status",
         }
     }
+}
+
+/// Whether a telemetry check of an infrastructure monitor read nothing at all
+/// (`MonitorResourceUtil.isSilentInfrastructureWindow`, `#14425` Finding 5):
+/// agent/collector silence is NOT recovery, so open incidents/alerts must stay
+/// open and the monitor must keep its current status until data returns.
+pub fn is_silent_infrastructure_window(monitor_type_str: &str, check: &Value) -> bool {
+    if matches!(
+        monitor_type_str,
+        monitor_type::TRACES | monitor_type::METRICS
+    ) && check.get("isQuietWindow") == Some(&Value::Bool(true))
+    {
+        return true;
+    }
+    if !is_infrastructure_monitor_type(monitor_type_str) {
+        return false;
+    }
+    let Some(metric_result) = check.get("metricResult").and_then(Value::as_array) else {
+        return false;
+    };
+    let has_data = |results: &[Value]| -> bool {
+        results.iter().any(|r| {
+            r.get("data")
+                .and_then(Value::as_array)
+                .is_some_and(|d| !d.is_empty())
+        })
+    };
+    if has_data(metric_result) {
+        return false;
+    }
+    let series_has_data = check
+        .get("seriesBreakdown")
+        .and_then(Value::as_array)
+        .is_some_and(|series| {
+            series.iter().any(|s| {
+                s.get("aggregatedResults")
+                    .and_then(Value::as_array)
+                    .is_some_and(|res| has_data(res))
+            })
+        });
+    !series_has_data
+}
+
+/// Whether a Network Device check carries no fresh positive measurement (`#14425` Finding 6):
+/// a stale-poll sweep (`isStalePoll: true`), a ping-only unreachable sweep without SNMP data,
+/// or an SNMP trap event that matched no criteria must NEVER resolve open incidents/alerts
+/// or revert the monitor to Online.
+pub fn is_unmeasured_network_device_check(monitor_type_str: &str, check: &Value) -> bool {
+    if monitor_type_str != monitor_type::NETWORK_DEVICE {
+        return false;
+    }
+    if check.get("isStalePoll") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    if check.get("snmpTrapResponse").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
+    let has_snmp = check.get("snmpResponse").is_some_and(|v| !v.is_null());
+    if !has_snmp && check.get("isOnline") != Some(&Value::Bool(true)) {
+        let ping_offline = check.get("pingResponse").is_some_and(|p| {
+            p.get("isOnline") == Some(&Value::Bool(false))
+                || p.get("isReachable") == Some(&Value::Bool(false))
+                || p.get("packetLossPercent")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|loss| loss >= 100.0)
+        });
+        if ping_offline || check.get("isOnline") == Some(&Value::Bool(false)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// What one evaluation works with once its monitor is read.
@@ -1662,6 +1735,12 @@ impl PgMonitorEvaluator {
         }
 
         // setStatusOfCheck.
+        let preserve_status_on_alert_only =
+            is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
+                || is_unmeasured_network_device_check(
+                    &judged.monitor.identity.monitor_type,
+                    judged.check,
+                );
         if !judged.hold_status {
             ensure_lock_held(guard)?;
             let status_criteria = status_met.and_then(|status| {
@@ -1678,18 +1757,20 @@ impl PgMonitorEvaluator {
                 evaluation.status_changed_to = self
                     .apply_status(judged, status_criteria, root_cause)
                     .await?;
-            } else if let Some(default) = judged
-                .default_status
-                .as_deref()
-                .filter(|default| !same_id(judged.current.as_deref(), default))
-            {
-                evaluation.status_changed_to = self
-                    .move_to_default(
-                        judged,
-                        default,
-                        default_status_root_causes::NO_STATUS_CRITERIA_MET,
-                    )
-                    .await?;
+            } else if !preserve_status_on_alert_only {
+                if let Some(default) = judged
+                    .default_status
+                    .as_deref()
+                    .filter(|default| !same_id(judged.current.as_deref(), default))
+                {
+                    evaluation.status_changed_to = self
+                        .move_to_default(
+                            judged,
+                            default,
+                            default_status_root_causes::NO_STATUS_CRITERIA_MET,
+                        )
+                        .await?;
+                }
             }
         }
 
@@ -1786,6 +1867,17 @@ impl PgMonitorEvaluator {
         evaluation: &mut Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
+        // Silence on an infrastructure monitor or an unmeasured/stale Network Device sweep is
+        // NOT recovery (`MonitorResource.ts:370`, `#14425` Findings 5 & 6): keep open incidents
+        // and alerts open and keep the monitor's current status.
+        if is_silent_infrastructure_window(&judged.monitor.identity.monitor_type, judged.check)
+            || is_unmeasured_network_device_check(
+                &judged.monitor.identity.monitor_type,
+                judged.check,
+            )
+        {
+            return Ok(());
+        }
         let Some(default) = judged.default_status.as_deref() else {
             return Ok(());
         };
@@ -2430,5 +2522,63 @@ fn populate_summary_events(
             series_fingerprint: None,
             not_evaluated_reason: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod silent_window_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn silent_infrastructure_window_protects_infra_and_quiet_telemetry_monitors() {
+        // Host monitor with empty metricResult -> silent window (do NOT auto-resolve open incidents).
+        assert!(is_silent_infrastructure_window(
+            "Host",
+            &json!({ "metricResult": [{ "alias": "a", "data": [] }] })
+        ));
+        assert!(is_silent_infrastructure_window(
+            "Kubernetes",
+            &json!({ "metricResult": [] })
+        ));
+        // Host monitor with real points -> NOT silent.
+        assert!(!is_silent_infrastructure_window(
+            "Host",
+            &json!({ "metricResult": [{ "alias": "a", "data": [{ "value": 42.0 }] }] })
+        ));
+        // Non-infra Website monitor is never treated as a silent infrastructure window.
+        assert!(!is_silent_infrastructure_window(
+            "Website",
+            &json!({ "isOnline": true })
+        ));
+        // Traces/Metrics monitor with explicit isQuietWindow: true -> silent.
+        assert!(is_silent_infrastructure_window(
+            "Traces",
+            &json!({ "isQuietWindow": true })
+        ));
+    }
+
+    #[test]
+    fn unmeasured_network_device_check_protects_stale_and_unmatched_sweeps() {
+        // Stale poll sweep without fresh SNMP measurement -> unmeasured.
+        assert!(is_unmeasured_network_device_check(
+            "Network Device",
+            &json!({ "isStalePoll": true, "pingResponse": { "isOnline": false } })
+        ));
+        // Ping-only offline payload lacking snmpResponse -> unmeasured.
+        assert!(is_unmeasured_network_device_check(
+            "Network Device",
+            &json!({ "pingResponse": { "isOnline": false } })
+        ));
+        // Fresh poll with snmpResponse -> measured (normal recovery allowed).
+        assert!(!is_unmeasured_network_device_check(
+            "Network Device",
+            &json!({ "snmpResponse": { "isOnline": true } })
+        ));
+        // Unmatched SNMP trap -> unmeasured.
+        assert!(is_unmeasured_network_device_check(
+            "Network Device",
+            &json!({ "snmpTrapResponse": { "oid": "1.3.6.1.4.1.9" } })
+        ));
     }
 }

@@ -192,6 +192,7 @@ struct RecordSnapshot {
 struct LoadedOnCallRule {
     id: Uuid,
     page_as_observers: bool,
+    ai_hold_time_in_minutes: Option<i32>,
     criteria: Option<Value>,
     title_pattern: Option<String>,
     description_pattern: Option<String>,
@@ -207,21 +208,42 @@ struct LoadedOnCallRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PolicyHoldState {
     RightAway,
-    HeldUntil(DateTime<Utc>),
+    HeldUntil {
+        until: DateTime<Utc>,
+        is_ai_hold: bool,
+    },
 }
 
 impl PolicyHoldState {
-    fn merge(&mut self, incoming: Option<DateTime<Utc>>) {
+    fn merge(&mut self, incoming: Option<(DateTime<Utc>, bool)>) {
         match (*self, incoming) {
             (Self::RightAway, _) | (_, None) => *self = Self::RightAway,
-            (Self::HeldUntil(prev), Some(next)) => *self = Self::HeldUntil(prev.min(next)),
+            (
+                Self::HeldUntil {
+                    until: prev,
+                    is_ai_hold: prev_ai,
+                },
+                Some((next, next_ai)),
+            ) => {
+                if next < prev {
+                    *self = Self::HeldUntil {
+                        until: next,
+                        is_ai_hold: next_ai,
+                    };
+                } else if next == prev {
+                    *self = Self::HeldUntil {
+                        until: prev,
+                        is_ai_hold: prev_ai || next_ai,
+                    };
+                }
+            }
         }
     }
 
-    const fn as_hold_until(self) -> Option<DateTime<Utc>> {
+    const fn as_hold_until(self) -> Option<(DateTime<Utc>, bool)> {
         match self {
             Self::RightAway => None,
-            Self::HeldUntil(until) => Some(until),
+            Self::HeldUntil { until, is_ai_hold } => Some((until, is_ai_hold)),
         }
     }
 }
@@ -320,9 +342,19 @@ async fn schedule_on_call_policies_for_record_with_clock(
         }
         matched_rule_ids.push(rule.id);
 
-        let rule_hold = match rule_records_by_id.get(&rule.id) {
+        let working_hours_hold = match rule_records_by_id.get(&rule.id) {
             Some(rule_rec) => engine.compute_rule_paging_hold(rule_rec, now).await?,
             None => None,
+        };
+        let ai_hold = rule
+            .ai_hold_time_in_minutes
+            .filter(|&m| m > 0)
+            .map(|m| now + chrono::Duration::minutes(i64::from(m)));
+        let rule_hold: Option<(DateTime<Utc>, bool)> = match (working_hours_hold, ai_hold) {
+            (Some(wh), Some(ai)) if ai >= wh => Some((ai, true)),
+            (Some(wh), _) => Some((wh, false)),
+            (None, Some(ai)) => Some((ai, true)),
+            (None, None) => None,
         };
 
         for &pid in &rule.policy_ids {
@@ -330,7 +362,7 @@ async fn schedule_on_call_policies_for_record_with_clock(
                 .entry(pid)
                 .and_modify(|state| state.merge(rule_hold))
                 .or_insert_with(|| match rule_hold {
-                    Some(until) => PolicyHoldState::HeldUntil(until),
+                    Some((until, is_ai_hold)) => PolicyHoldState::HeldUntil { until, is_ai_hold },
                     None => PolicyHoldState::RightAway,
                 });
 
@@ -420,11 +452,13 @@ async fn schedule_on_call_policies_for_record_with_clock(
             continue;
         }
 
-        let hold_until = hold_by_policy
+        let hold_pair = hold_by_policy
             .get(&pid)
             .copied()
             .unwrap_or(PolicyHoldState::RightAway)
             .as_hold_until();
+        let hold_until = hold_pair.map(|(u, _)| u);
+        let is_ai_hold = hold_pair.is_some_and(|(_, ai)| ai);
 
         match engine
             .schedule_execution_with_hold(
@@ -443,6 +477,20 @@ async fn schedule_on_call_policies_for_record_with_clock(
         {
             Ok(log) => {
                 if let Ok(log_uuid) = Uuid::parse_str(&log.id) {
+                    if is_ai_hold {
+                        // Mark AI first-responder hold outcome so ReviewAiFirstResponderHolds
+                        // and Page Now track it (`#14414` Finding 4b).
+                        let _ = sqlx::query(
+                            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                               SET "aiHoldOutcome" = 'Holding',
+                                   "statusMessage" = 'Waiting for OneUptime AI first-responder check.',
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(log_uuid)
+                        .execute(pool)
+                        .await;
+                    }
                     execution_log_ids.push(log_uuid);
                 }
             }
@@ -642,6 +690,7 @@ async fn load_enabled_on_call_rules(
     let sql = format!(
         r#"SELECT r."_id",
                   r."pageAs",
+                  r."aiHoldTimeInMinutes",
                   r."criteria",
                   r."{title_pat}" AS "titlePattern",
                   r."{desc_pat}" AS "descPattern"
@@ -715,6 +764,8 @@ async fn load_enabled_on_call_rules(
         let page_as_observers = page_as
             .as_deref()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("Observers"));
+        let ai_hold_time_in_minutes: Option<i32> =
+            row.try_get("aiHoldTimeInMinutes").ok().flatten();
         let criteria: Option<Value> = row.try_get("criteria").map_err(pg_failed)?;
         let title_pattern: Option<String> = row
             .try_get::<Option<String>, _>("titlePattern")
@@ -736,6 +787,7 @@ async fn load_enabled_on_call_rules(
         out.push(LoadedOnCallRule {
             id,
             page_as_observers,
+            ai_hold_time_in_minutes,
             criteria,
             title_pattern,
             description_pattern,
@@ -1203,6 +1255,257 @@ async fn load_already_started_policy_ids(
     Ok(ids.into_iter().collect())
 }
 
+/// Updates on-call acknowledgement timeout clocks and answers open person pages when an
+/// Incident, Alert, IncidentEpisode, or AlertEpisode changes state (`#14414` Finding 6).
+pub async fn on_record_state_changed(
+    pool: &PgPool,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    state_table: &str,
+    new_state_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
+        return Ok(());
+    };
+    let state_flags: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COALESCE("isAcknowledgedState", FALSE), COALESCE("isResolvedState", FALSE)
+           FROM "{state_table}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(new_state_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_failed)?;
+    let Some((is_ack, is_resolved)) = state_flags else {
+        return Ok(());
+    };
+
+    if is_resolved {
+        // Record resolved: stop any acknowledgement timeout clocks and answer open person pages.
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "acknowledgementTimeoutStartedAt" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "acknowledgementTimeoutStartedAt" IS NOT NULL
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .execute(pool)
+        .await;
+
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = 'Completed',
+                   "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
+                   "statusMessage" = 'Record resolved.',
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .bind(now)
+        .execute(pool)
+        .await;
+    } else if is_ack {
+        // Record acknowledged: start acknowledgement timeout clock on eligible policies
+        // (`OnCallAcknowledgementTimeout.onRecordStateChanged`, `#14414` Finding 6) and
+        // answer open person pages (`OnCallPersonPageAnswer`).
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog" AS log
+               SET "acknowledgementTimeoutStartedAt" = COALESCE(log."acknowledgementTimeoutStartedAt", $3),
+                   "updatedAt" = NOW()
+               FROM "OnCallDutyPolicy" AS pol
+               WHERE log."onCallDutyPolicyId" = pol."_id"
+                 AND log."projectId" = $1
+                 AND log."{col}" = $2
+                 AND log."deletedAt" IS NULL
+                 AND pol."deletedAt" IS NULL
+                 AND COALESCE(pol."acknowledgementTimeoutInMinutes", 0) > 0"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .bind(now)
+        .execute(pool)
+        .await;
+
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = 'Completed',
+                   "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
+                   "statusMessage" = 'Record acknowledged.',
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .bind(now)
+        .execute(pool)
+        .await;
+    } else {
+        // Record reopened / moved back before acknowledged: clear any armed ack timeout clock.
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "acknowledgementTimeoutStartedAt" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "acknowledgementTimeoutStartedAt" IS NOT NULL
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .execute(pool)
+        .await;
+    }
+
+    Ok(())
+}
+
+/// Re-evaluates `Waiting` on-call runs when a record's severity, title, description, or labels
+/// change (`WaitingRunsOnRecordChange`, `#14414` Finding 4f). If a matching rule now pages
+/// immediately (e.g., severity upgraded from Sev-3 to Sev-1), releases the held run right away.
+pub async fn reevaluate_waiting_runs_on_record_change(
+    pool: &PgPool,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<u64, DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
+        return Ok(0);
+    };
+    let waiting_rows: Vec<(Uuid, Option<Uuid>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", "onCallDutyPolicyId", "pagingStartsAt"
+               FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "projectId" = $1
+                 AND "{col}" = $2
+                 AND "status" = 'Waiting'
+                 AND "deletedAt" IS NULL"#,
+            col = spec.triggered_by_col
+        )))
+        .bind(project_id)
+        .bind(record_id)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_failed)?;
+
+    if waiting_rows.is_empty() {
+        return Ok(0);
+    }
+
+    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
+        return Ok(0);
+    };
+    let now = Utc::now();
+    let oncall_store: Arc<dyn OnCallStore> =
+        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let dispatcher: Arc<dyn NotificationDispatcher> =
+        Arc::new(RecordingNotificationDispatcher::default());
+    let engine =
+        EscalationEngine::new(Arc::clone(&oncall_store), dispatcher, Arc::new(SystemClock));
+
+    let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
+    let rule_records_by_id: HashMap<Uuid, OnCallRuleRecord> = oncall_store
+        .list_on_call_rules(&project_id.to_string(), spec.rule_kind)
+        .await?
+        .into_iter()
+        .filter_map(|rec| Uuid::parse_str(&rec.id).ok().map(|id| (id, rec)))
+        .collect();
+
+    let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
+    for rule in &loaded_rules {
+        if rule.policy_ids.is_empty() || !rule_matches_record(pool, rule, &snapshot).await? {
+            continue;
+        }
+        let wh = match rule_records_by_id.get(&rule.id) {
+            Some(rule_rec) => engine.compute_rule_paging_hold(rule_rec, now).await?,
+            None => None,
+        };
+        let ai = rule
+            .ai_hold_time_in_minutes
+            .filter(|&m| m > 0)
+            .map(|m| now + chrono::Duration::minutes(i64::from(m)));
+        let combined = match (wh, ai) {
+            (Some(w), Some(a)) if a >= w => Some((a, true)),
+            (Some(w), _) => Some((w, false)),
+            (None, Some(a)) => Some((a, true)),
+            (None, None) => None,
+        };
+        for &pid in &rule.policy_ids {
+            hold_by_policy
+                .entry(pid)
+                .and_modify(|s| s.merge(combined))
+                .or_insert_with(|| match combined {
+                    Some((until, is_ai_hold)) => PolicyHoldState::HeldUntil { until, is_ai_hold },
+                    None => PolicyHoldState::RightAway,
+                });
+        }
+    }
+
+    let mut released = 0u64;
+    for (run_id, policy_id_opt, current_starts_at) in waiting_rows {
+        let Some(pid) = policy_id_opt else {
+            continue;
+        };
+        match hold_by_policy.get(&pid).copied() {
+            Some(PolicyHoldState::RightAway) => {
+                let res = sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                       SET "status" = 'Scheduled',
+                           "pagingStartsAt" = NULL,
+                           "aiHoldOutcome" = NULL,
+                           "statusMessage" = 'Record updated; starting on-call paging now.',
+                           "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "status" = 'Waiting' AND "deletedAt" IS NULL"#,
+                )
+                .bind(run_id)
+                .execute(pool)
+                .await
+                .map_err(pg_failed)?;
+                released = released.saturating_add(res.rows_affected());
+            }
+            Some(PolicyHoldState::HeldUntil { until, .. })
+                if current_starts_at.is_none_or(|cur| until < cur) =>
+            {
+                let res = sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                       SET "pagingStartsAt" = $2,
+                           "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "status" = 'Waiting' AND "deletedAt" IS NULL"#,
+                )
+                .bind(run_id)
+                .bind(until)
+                .execute(pool)
+                .await
+                .map_err(pg_failed)?;
+                released = released.saturating_add(res.rows_affected());
+            }
+            _ => {}
+        }
+    }
+
+    // Also schedule any newly matching policies that hadn't been started yet!
+    let _ = schedule_on_call_policies_for_record(pool, kind, project_id, record_id).await;
+    Ok(released)
+}
+
 fn pg_failed(err: sqlx::Error) -> DomainError {
     tracing::error!(error = %err, "record_on_call: database error");
     DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
@@ -1222,16 +1525,25 @@ mod tests {
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
 
-        let mut state = PolicyHoldState::HeldUntil(t2);
-        state.merge(Some(t1));
-        assert_eq!(state, PolicyHoldState::HeldUntil(t1));
-        assert_eq!(state.as_hold_until(), Some(t1));
+        let mut state = PolicyHoldState::HeldUntil {
+            until: t2,
+            is_ai_hold: false,
+        };
+        state.merge(Some((t1, true)));
+        assert_eq!(
+            state,
+            PolicyHoldState::HeldUntil {
+                until: t1,
+                is_ai_hold: true
+            }
+        );
+        assert_eq!(state.as_hold_until(), Some((t1, true)));
 
         state.merge(None);
         assert_eq!(state, PolicyHoldState::RightAway);
         assert_eq!(state.as_hold_until(), None);
 
-        state.merge(Some(t1));
+        state.merge(Some((t1, false)));
         assert_eq!(state, PolicyHoldState::RightAway);
     }
 

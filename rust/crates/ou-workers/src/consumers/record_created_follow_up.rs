@@ -192,17 +192,12 @@ async fn handle_record_created_follow_up(
                 .map_err(failed)?;
             }
 
-            sqlx::query(
-                r#"UPDATE "Incident"
-                   SET "onCallPoliciesStartedAt" = COALESCE("onCallPoliciesStartedAt", $2),
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
+            if let Some(starter) = &deps.on_call_policy_starter {
+                starter
+                    .start_policies_for_record("Incident", project_id, record_id)
+                    .await
+                    .map_err(failed)?;
+            }
         }
         "Alert" => {
             let row = sqlx::query(
@@ -278,17 +273,12 @@ async fn handle_record_created_follow_up(
                 .map_err(failed)?;
             }
 
-            sqlx::query(
-                r#"UPDATE "Alert"
-                   SET "onCallPoliciesStartedAt" = COALESCE("onCallPoliciesStartedAt", $2),
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
+            if let Some(starter) = &deps.on_call_policy_starter {
+                starter
+                    .start_policies_for_record("Alert", project_id, record_id)
+                    .await
+                    .map_err(failed)?;
+            }
         }
         "IncidentEpisode" => {
             let row = sqlx::query(
@@ -365,6 +355,13 @@ async fn handle_record_created_follow_up(
                 .await
                 .map_err(failed)?;
             }
+
+            if let Some(starter) = &deps.on_call_policy_starter {
+                starter
+                    .start_policies_for_record("IncidentEpisode", project_id, record_id)
+                    .await
+                    .map_err(failed)?;
+            }
         }
         "AlertEpisode" => {
             let row = sqlx::query(
@@ -439,6 +436,13 @@ async fn handle_record_created_follow_up(
                 .execute(&deps.pool)
                 .await
                 .map_err(failed)?;
+            }
+
+            if let Some(starter) = &deps.on_call_policy_starter {
+                starter
+                    .start_policies_for_record("AlertEpisode", project_id, record_id)
+                    .await
+                    .map_err(failed)?;
             }
         }
         _ => {}

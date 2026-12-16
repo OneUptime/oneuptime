@@ -1084,6 +1084,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
         expires_at: None,
         grace_ends_at: None,
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms: 0,
     };
     assert!(!evaluate_seat_limit(false, &unlimited_snap, "i1", 100, None, &[]).enforced);

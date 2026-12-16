@@ -1,7 +1,7 @@
 //! Probe capability gating for monitor and monitor-test steps
 //! (`ProbeStepGate.ts`, `TotpProbeGate.ts`, `RequestBodyProbeGate.ts`, `ProbeStepNeeds.ts`).
 //!
-//! Keeps steps that require newer probe capabilities (`totp-codes`, `any-request-body`)
+//! Keeps steps that require newer probe capabilities (`totpCodes`, `anyRequestBody`)
 //! away from older probes that do not declare them in `probeCapabilities`, generating
 //! synthetic `ProbeMonitorResponse` failure records (`build_step_not_run`) so criteria
 //! report an actionable upgrade message instead of failing obscurely on the probe.
@@ -12,14 +12,54 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-/// Probe capabilities declared by probes in `probeCapabilities` (`ProbeCapability`).
+/// Maximum capabilities parsed from a probe request (`MAX_PROBE_CAPABILITIES`).
+pub const MAX_PROBE_CAPABILITIES: usize = 32;
+/// Maximum length of a single capability name (`MAX_PROBE_CAPABILITY_LENGTH`).
+pub const MAX_PROBE_CAPABILITY_LENGTH: usize = 64;
+
+/// Probe capabilities declared by probes in `probeCapabilities`
+/// (`packages/Common/Types/Probe/ProbeCapability.ts` and `ou-probe::wire::PROBE_CAPABILITIES`).
 pub mod probe_capability {
+    /// Probe can ping credential-less network devices.
+    pub const NETWORK_DEVICE_PING: &str = "networkDevicePing";
+    /// Probe walks SNMP tables and reports `tableResults`.
+    pub const SNMP_TABLES: &str = "snmpTables";
+    /// Probe executes SNMP Walk diagnostics.
+    pub const SNMP_WALK: &str = "snmpWalk";
+    /// Probe runs Data Security database scans.
+    pub const DATA_SECURITY_SCAN: &str = "dataSecurityScan";
+    /// Probe runs Data Security search cluster scans.
+    pub const DATA_SECURITY_SEARCH_SCAN: &str = "dataSecuritySearchScan";
+    /// Probe collects Data Observability table health.
+    pub const DATA_OBSERVABILITY_COLLECT: &str = "dataObservabilityCollect";
+    /// Probe handles HTTP 429 on scheduling endpoints without treating it as an error.
+    pub const RETRY_WHEN_BUSY: &str = "retryWhenBusy";
+    /// Probe handles HTTP 429 on every work-fetch endpoint.
+    pub const RETRY_ALL_WORK_WHEN_BUSY: &str = "retryAllWorkWhenBusy";
     /// Probe can generate TOTP codes from `step.totpSecrets` (>= 17.1.0).
-    pub const TOTP_CODES: &str = "totp-codes";
-    /// Probe can send JSON arrays, scalars, and plain text API bodies (>= 17.3.0).
-    pub const ANY_REQUEST_BODY: &str = "any-request-body";
+    pub const TOTP_CODES: &str = "totpCodes";
+    /// Probe can send JSON arrays, scalars, and plain text API bodies (>= 17.2.1).
+    pub const ANY_REQUEST_BODY: &str = "anyRequestBody";
     /// Probe masks `step.secretValuesToHide` in its own logs.
-    pub const HIDE_SECRET_VALUES_IN_LOGS: &str = "hide-secret-values-in-logs";
+    pub const HIDE_SECRET_VALUES_IN_LOGS: &str = "hideSecretValuesInLogs";
+    /// Probe polls SNMPv3 devices using `contextName`.
+    pub const SNMP_V3_CONTEXT: &str = "snmpV3Context";
+
+    /// Full capability set declared by current probes (`PROBE_CAPABILITIES`).
+    pub const ALL: &[&str] = &[
+        NETWORK_DEVICE_PING,
+        SNMP_TABLES,
+        SNMP_WALK,
+        DATA_SECURITY_SCAN,
+        DATA_SECURITY_SEARCH_SCAN,
+        DATA_OBSERVABILITY_COLLECT,
+        RETRY_WHEN_BUSY,
+        RETRY_ALL_WORK_WHEN_BUSY,
+        TOTP_CODES,
+        ANY_REQUEST_BODY,
+        HIDE_SECRET_VALUES_IN_LOGS,
+        SNMP_V3_CONTEXT,
+    ];
 }
 
 /// Default failure message when a probe is too old to generate TOTP codes.
@@ -64,7 +104,7 @@ pub struct GatedItems {
     pub withheld_reports: Vec<WithheldStepReport>,
 }
 
-/// Parses `probeCapabilities` from a probe request JSON body.
+/// Parses `probeCapabilities` from a probe request JSON body (`ProbeCapabilityUtil.parse`).
 pub fn parse_probe_capabilities(request_body: &Value) -> HashSet<String> {
     let mut caps = HashSet::new();
     let Some(arr) = request_body
@@ -74,7 +114,14 @@ pub fn parse_probe_capabilities(request_body: &Value) -> HashSet<String> {
         return caps;
     };
     for item in arr {
-        if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if caps.len() >= MAX_PROBE_CAPABILITIES {
+            break;
+        }
+        if let Some(s) = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_PROBE_CAPABILITY_LENGTH)
+        {
             caps.insert(s.to_string());
         }
     }
@@ -377,15 +424,54 @@ mod tests {
             probe_capability::ANY_REQUEST_BODY
         );
 
-        // Modern probe declaring both capabilities gets everything untouched.
+        // Modern probe declaring the probe's real capability list gets everything untouched.
         let modern = keep_steps_from_probes_too_old(
-            items,
+            items.clone(),
             "probe-2",
-            &json!({"probeCapabilities": ["totp-codes", "any-request-body"]}),
+            &json!({"probeCapabilities": probe_capability::ALL}),
             ItemForProbeKind::Monitor,
             now,
         );
         assert_eq!(modern.items.len(), 2);
         assert!(modern.withheld_reports.is_empty());
+
+        // Legacy hyphenated typos must NOT satisfy the camelCase ProbeCapability enum values.
+        let typo = keep_steps_from_probes_too_old(
+            items,
+            "probe-3",
+            &json!({"probeCapabilities": ["totp-codes", "any-request-body"]}),
+            ItemForProbeKind::Monitor,
+            now,
+        );
+        assert_eq!(typo.withheld_reports.len(), 2);
+    }
+
+    #[test]
+    fn server_capability_list_matches_ou_probe_wire_capabilities() {
+        let probe_wire_src = include_str!("../../ou-probe/src/wire.rs");
+        let start = probe_wire_src
+            .find("pub const PROBE_CAPABILITIES: &[&str] = &[")
+            .unwrap_or(0);
+        assert!(
+            start > 0,
+            "PROBE_CAPABILITIES declaration missing in ou-probe/src/wire.rs"
+        );
+        let after = &probe_wire_src[start..];
+        let end = after.find("];").unwrap_or(0);
+        assert!(end > 0, "PROBE_CAPABILITIES closing bracket missing");
+        let block = &after[..end];
+
+        let mut probe_caps = Vec::new();
+        for line in block.lines().skip(1) {
+            let trimmed = line.trim().trim_end_matches(',');
+            if let Some(quoted) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                probe_caps.push(quoted);
+            }
+        }
+        assert_eq!(
+            probe_caps.as_slice(),
+            probe_capability::ALL,
+            "server probe_capability::ALL must match ou-probe::wire::PROBE_CAPABILITIES verbatim"
+        );
     }
 }

@@ -5,14 +5,15 @@
 
 use crate::marketplace::{
     CloudMarketplaceKind, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    ResolvedMarketplacePurchase,
+    ResolvedMarketplacePurchase, SelfHostedMarketplaceConfig, SelfHostedReportOutcome,
+    SelfHostedUsageTransport, SELF_HOSTED_USAGE_DIMENSION,
 };
 use async_trait::async_trait;
 use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use aws_lc_rs::{digest, hmac};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use reqwest::Client;
@@ -32,12 +33,28 @@ pub const AWS_METERING_ENDPOINT: &str = "https://metering.marketplace.us-east-1.
 /// Default Azure SaaS Fulfillment API base URL.
 pub const AZURE_SAAS_API_BASE_URL: &str = "https://marketplaceapi.microsoft.com/api";
 
+/// Default Azure AKS IMDS managed-identity token URL.
+pub const AZURE_IMDS_TOKEN_URL: &str = "http://169.254.169.254/metadata/identity/oauth2/token";
+
 /// Default Google Cloud Marketplace signup token issuer.
 pub const GOOGLE_CLOUD_SIGNUP_TOKEN_ISSUER: &str =
     "https://www.googleapis.com/robot/v1/metadata/x509/cloud-commerce-partner@system.gserviceaccount.com";
 
+/// Default Google Cloud Marketplace signup JWKS URL (built in, matching Node).
+pub const GOOGLE_CLOUD_SIGNUP_JWKS_URL: &str =
+    "https://www.googleapis.com/robot/v1/metadata/jwk/cloud-commerce-partner@system.gserviceaccount.com";
+
 /// Default Google OIDC JWKS URL for Pub/Sub push tokens.
 pub const GOOGLE_OIDC_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+
+/// Default Google Service Control API base URL.
+pub const GOOGLE_SERVICE_CONTROL_BASE_URL: &str = "https://servicecontrol.googleapis.com/v1";
+
+/// Default Vercel Marketplace OIDC issuer (`VercelMarketplaceAuth.ts`).
+pub const VERCEL_MARKETPLACE_ISSUER: &str = "https://marketplace.vercel.com";
+
+/// Default Vercel Marketplace OIDC JWKS URL (`VercelMarketplaceAuth.ts`).
+pub const VERCEL_MARKETPLACE_JWKS_URL: &str = "https://marketplace.vercel.com/.well-known/jwks";
 
 /// Valid Google OIDC token issuers.
 pub const GOOGLE_OIDC_ISSUERS: &[&str] = &["https://accounts.google.com", "accounts.google.com"];
@@ -417,24 +434,23 @@ impl HttpMarketplacePurchaseResolver {
             _ => None,
         };
 
-        let gcp_jwks = env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_JWKS_URL");
+        let gcp_jwks = env
+            .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_JWKS_URL")
+            .unwrap_or_else(|| GOOGLE_CLOUD_SIGNUP_JWKS_URL.to_string());
         let gcp_aud = env
             .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE")
             .or_else(|| env.get_non_empty("HOST"));
-        let gcp = match (gcp_jwks, gcp_aud) {
-            (Some(jwks_url), Some(audience)) => Some(GcpResolverConfig {
-                audience,
-                issuer: env
-                    .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_SIGNUP_ISSUER")
-                    .unwrap_or_else(|| GOOGLE_CLOUD_SIGNUP_TOKEN_ISSUER.to_string()),
-                jwks_url,
-                provider_id: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID"),
-                procurement_base_url: env
-                    .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROCUREMENT_BASE_URL"),
-                access_token: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_ACCESS_TOKEN"),
-            }),
-            _ => None,
-        };
+        let gcp = gcp_aud.map(|audience| GcpResolverConfig {
+            audience,
+            issuer: env
+                .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_SIGNUP_ISSUER")
+                .unwrap_or_else(|| GOOGLE_CLOUD_SIGNUP_TOKEN_ISSUER.to_string()),
+            jwks_url: gcp_jwks,
+            provider_id: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID"),
+            procurement_base_url: env
+                .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PROCUREMENT_BASE_URL"),
+            access_token: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_ACCESS_TOKEN"),
+        });
 
         Self {
             client,
@@ -526,11 +542,12 @@ impl HttpMarketplacePurchaseResolver {
         })
     }
 
-    async fn resolve_azure(
+    async fn fetch_azure_access_token(
         &self,
         cfg: &AzureResolverConfig,
-        token: &str,
-    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
+    ) -> Result<String, MarketplaceTokenRefusal> {
+        // Entra ID v2.0 token endpoint takes `scope=<resource>/.default` (Node AzureMarketplaceAPI.ts:470-476).
+        let scope = format!("{AZURE_MARKETPLACE_API_RESOURCE_ID}/.default");
         let token_resp = self
             .client
             .post(&cfg.token_url)
@@ -538,7 +555,7 @@ impl HttpMarketplacePurchaseResolver {
                 ("grant_type", "client_credentials"),
                 ("client_id", cfg.client_id.as_str()),
                 ("client_secret", cfg.client_secret.as_str()),
-                ("resource", AZURE_MARKETPLACE_API_RESOURCE_ID),
+                ("scope", scope.as_str()),
             ])
             .send()
             .await
@@ -550,11 +567,20 @@ impl HttpMarketplacePurchaseResolver {
             .json()
             .await
             .map_err(|_| MarketplaceTokenRefusal::Failed)?;
-        let access_token = token_body
+        token_body
             .get("access_token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or(MarketplaceTokenRefusal::Failed)?;
+            .map(ToString::to_string)
+            .ok_or(MarketplaceTokenRefusal::Failed)
+    }
+
+    async fn resolve_azure(
+        &self,
+        cfg: &AzureResolverConfig,
+        token: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
+        let access_token = self.fetch_azure_access_token(cfg).await?;
 
         let resolve_url = format!(
             "{}/saas/subscriptions/resolve?api-version=2018-08-31",
@@ -563,7 +589,7 @@ impl HttpMarketplacePurchaseResolver {
         let resp = self
             .client
             .post(resolve_url)
-            .bearer_auth(access_token)
+            .bearer_auth(&access_token)
             .header("x-ms-marketplace-token", token)
             .send()
             .await
@@ -831,4 +857,1178 @@ pub fn vercel_event_installation_id(payload: &Map<String, Value>) -> Option<Stri
                 .filter(|s| !s.is_empty())
         })
         .map(ToString::to_string)
+}
+
+// ============================================================================
+// AWS EventBridge & Legacy Event Parser (`AwsMarketplaceInbound.ts`)
+// ============================================================================
+
+/// Parsed AWS Marketplace event (EventBridge `aws.agreement-marketplace` or legacy SNS JSON).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwsMarketplaceInboundEvent {
+    /// External subscription/license identifier (`detail.license.arn`, `detail.agreement.id`,
+    /// or legacy `licenseArn`/`subscriptionId`).
+    pub external_id: String,
+    /// Optional agreement/entitlement ID (`detail.agreement.id`).
+    pub agreement_id: Option<String>,
+    /// Canonical `MarketplaceSubscriptionStatus` (`"Active"`, `"Cancelled"`, `"Pending"`).
+    pub status: &'static str,
+    /// Raw event name (`detail-type` or legacy `action`).
+    pub external_state: String,
+    /// Optional offer/plan ID (`detail.offer.id`).
+    pub offer_id: Option<String>,
+}
+
+/// Parses an AWS EventBridge event (`detail-type`, `source`, `detail.license.arn`,
+/// `detail.agreement.id`) or legacy SNS marketplace event JSON.
+pub fn parse_aws_marketplace_event(body: &Value) -> Option<AwsMarketplaceInboundEvent> {
+    let obj = body.as_object()?;
+    if let Some(detail_type) = obj
+        .get("detail-type")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+        if !source.is_empty() && source != "aws.agreement-marketplace" {
+            return None;
+        }
+        let detail = obj.get("detail").and_then(Value::as_object);
+        let read_nested = |k1: &str, k2: &str| -> Option<String> {
+            detail
+                .and_then(|d| d.get(k1))
+                .and_then(Value::as_object)
+                .and_then(|nested| nested.get(k2))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        };
+        let license_arn = read_nested("license", "arn");
+        let agreement_id = read_nested("agreement", "id");
+        let offer_id = read_nested("offer", "id");
+        let external_id = license_arn.or_else(|| agreement_id.clone())?;
+        let status = if detail_type.starts_with("License Deprovisioned")
+            || detail_type.starts_with("Purchase Agreement Ended")
+        {
+            "Cancelled"
+        } else if detail_type.starts_with("License Updated")
+            || detail_type.starts_with("Purchase Agreement Created")
+        {
+            "Active"
+        } else {
+            return None;
+        };
+        return Some(AwsMarketplaceInboundEvent {
+            external_id,
+            agreement_id,
+            status,
+            external_state: detail_type.to_string(),
+            offer_id,
+        });
+    }
+
+    let external_id = obj
+        .get("licenseArn")
+        .or_else(|| obj.get("subscriptionId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let action = obj
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let status = match action {
+        "unsubscribe-success" | "unsubscribe-pending" => "Cancelled",
+        "entitlement-updated" | "subscribe-success" => "Active",
+        _ => "Pending",
+    };
+    Some(AwsMarketplaceInboundEvent {
+        external_id,
+        agreement_id: None,
+        status,
+        external_state: action.to_string(),
+        offer_id: None,
+    })
+}
+
+/// Confirms an Azure Marketplace SaaS Fulfillment webhook operation (`ChangePlan`,
+/// `ChangeQuantity`, `Reinstate`) back to Microsoft (`PATCH .../operations/{opId}`).
+#[allow(clippy::too_many_arguments)]
+pub async fn confirm_azure_webhook_operation(
+    client: &Client,
+    token_url: &str,
+    api_base_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    subscription_id: &str,
+    operation_id: &str,
+    plan_id: Option<&str>,
+    quantity: Option<i32>,
+) -> Result<(), String> {
+    let scope = format!("{AZURE_MARKETPLACE_API_RESOURCE_ID}/.default");
+    let token_resp = client
+        .post(token_url)
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("scope", scope.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("azure token request failed: {e}"))?;
+    if !token_resp.status().is_success() {
+        return Err(format!("azure token HTTP {}", token_resp.status()));
+    }
+    let token_body: Value = token_resp
+        .json()
+        .await
+        .map_err(|e| format!("azure token decode failed: {e}"))?;
+    let access_token = token_body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "azure token missing access_token".to_string())?;
+
+    let mut patch_body = serde_json::json!({ "status": "Success" });
+    if let Some(plan) = plan_id {
+        patch_body["planId"] = serde_json::json!(plan);
+    }
+    if let Some(qty) = quantity {
+        patch_body["quantity"] = serde_json::json!(qty);
+    }
+    let op_url = format!(
+        "{}/saas/subscriptions/{subscription_id}/operations/{operation_id}?api-version=2018-08-31",
+        api_base_url.trim_end_matches('/')
+    );
+    let resp = client
+        .patch(op_url)
+        .bearer_auth(access_token)
+        .json(&patch_body)
+        .send()
+        .await
+        .map_err(|e| format!("azure operation confirm failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("azure operation confirm HTTP {}", resp.status()));
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Self-Hosted Kubernetes Marketplace HTTP Reporters (AWS / Azure / GCP)
+// ============================================================================
+
+/// Production [`SelfHostedUsageTransport`] implementing AWS Marketplace `MeterUsage`,
+/// Azure AKS `batchUsageEvent` (via IMDS), and Google Cloud Service Control `:report`.
+pub struct HttpSelfHostedUsageTransport {
+    client: Client,
+    config: SelfHostedMarketplaceConfig,
+    endpoint_override: Option<String>,
+    token_url_override: Option<String>,
+    aws_access_key: Option<String>,
+    aws_secret_key: Option<String>,
+    gcp_access_token_override: Option<String>,
+}
+
+impl fmt::Debug for HttpSelfHostedUsageTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpSelfHostedUsageTransport")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpSelfHostedUsageTransport {
+    /// Builds a production transport from `config` and environment (`env`).
+    pub fn from_env(config: SelfHostedMarketplaceConfig, env: &EnvSource) -> Self {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_default();
+        Self {
+            client,
+            config,
+            endpoint_override: None,
+            token_url_override: None,
+            aws_access_key: env.get_non_empty("AWS_ACCESS_KEY_ID"),
+            aws_secret_key: env.get_non_empty("AWS_SECRET_ACCESS_KEY"),
+            gcp_access_token_override: None,
+        }
+    }
+
+    /// Overrides the outbound cloud metering endpoint URL (for tests).
+    pub fn with_endpoint_override(mut self, url: impl Into<String>) -> Self {
+        self.endpoint_override = Some(url.into());
+        self
+    }
+
+    /// Overrides the cloud metadata / OAuth token URL (for tests).
+    pub fn with_token_url_override(mut self, url: impl Into<String>) -> Self {
+        self.token_url_override = Some(url.into());
+        self
+    }
+
+    /// Overrides the GCP bearer access token directly (for tests).
+    pub fn with_gcp_access_token(mut self, token: impl Into<String>) -> Self {
+        self.gcp_access_token_override = Some(token.into());
+        self
+    }
+
+    fn resolved_aws_endpoint(&self, region: &str) -> String {
+        match &self.endpoint_override {
+            Some(u) => u.clone(),
+            None => format!("https://metering.marketplace.{region}.amazonaws.com"),
+        }
+    }
+
+    fn resolved_azure_imds_url(&self, client_id: &str) -> String {
+        match &self.token_url_override {
+            Some(u) => u.clone(),
+            None => format!(
+                "{AZURE_IMDS_TOKEN_URL}?api-version=2018-02-01&resource={AZURE_MARKETPLACE_METERING_RESOURCE}&client_id={client_id}"
+            ),
+        }
+    }
+
+    fn resolved_azure_usage_endpoint(&self) -> String {
+        match &self.endpoint_override {
+            Some(u) => u.clone(),
+            None => format!("{AZURE_SAAS_API_BASE_URL}/batchUsageEvent?api-version=2018-08-31"),
+        }
+    }
+
+    fn resolved_gcp_endpoint(&self, service_name: &str) -> String {
+        match &self.endpoint_override {
+            Some(u) => u.clone(),
+            None => format!("{GOOGLE_SERVICE_CONTROL_BASE_URL}/services/{service_name}:report"),
+        }
+    }
+
+    fn host_header_for_url(parsed_url: &Url) -> Option<String> {
+        match (parsed_url.host_str(), parsed_url.port()) {
+            (Some(h), Some(p)) => Some(format!("{h}:{p}")),
+            (Some(h), None) => Some(h.to_string()),
+            _ => None,
+        }
+    }
+
+    async fn report_aws(
+        &self,
+        product_code: &str,
+        region: &str,
+        web_identity_token_file: &str,
+        hour: DateTime<Utc>,
+        user_count: u64,
+    ) -> SelfHostedReportOutcome {
+        let Ok(token_raw) = std::fs::read_to_string(web_identity_token_file) else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        if token_raw.trim().is_empty() {
+            return SelfHostedReportOutcome::TransientError;
+        }
+        let endpoint = self.resolved_aws_endpoint(region);
+        let Ok(parsed_url) = Url::parse(&endpoint) else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        let Some(host) = Self::host_header_for_url(&parsed_url) else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        let payload = serde_json::json!({
+            "ProductCode": product_code,
+            "Timestamp": hour.timestamp(),
+            "UsageDimension": SELF_HOSTED_USAGE_DIMENSION,
+            "UsageQuantity": user_count,
+            "ClientToken": format!("ou-{}-{}", product_code, hour.timestamp()),
+        })
+        .to_string();
+        let content_type = "application/x-amz-json-1.1";
+        let target = "AWSMPMeteringService.MeterUsage";
+        let ak = self.aws_access_key.as_deref().unwrap_or("irsa");
+        let sk = self.aws_secret_key.as_deref().unwrap_or(token_raw.trim());
+        let (amz_date, auth) = sign_aws_sigv4_headers(
+            ak,
+            sk,
+            &host,
+            target,
+            content_type,
+            payload.as_bytes(),
+            Utc::now(),
+        );
+        let Ok(resp) = self
+            .client
+            .post(&endpoint)
+            .header("content-type", content_type)
+            .header("x-amz-target", target)
+            .header("x-amz-date", amz_date)
+            .header("authorization", auth)
+            .body(payload)
+            .send()
+            .await
+        else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        if resp.status().is_success() {
+            return SelfHostedReportOutcome::Accepted;
+        }
+        let body = resp.json::<Value>().await.unwrap_or_default();
+        let err_type = body
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if err_type.contains("CustomerNotEntitled") {
+            SelfHostedReportOutcome::Refused
+        } else {
+            SelfHostedReportOutcome::TransientError
+        }
+    }
+
+    async fn report_azure(
+        &self,
+        resource_id: &str,
+        plan_id: &str,
+        client_id: &str,
+        hour: DateTime<Utc>,
+        user_count: u64,
+    ) -> SelfHostedReportOutcome {
+        let imds_url = self.resolved_azure_imds_url(client_id);
+        let Ok(tok_resp) = self
+            .client
+            .get(&imds_url)
+            .header("Metadata", "true")
+            .send()
+            .await
+        else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        if !tok_resp.status().is_success() {
+            return SelfHostedReportOutcome::TransientError;
+        }
+        let Ok(tok_body) = tok_resp.json::<Value>().await else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        let Some(access_token) = tok_body
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        let endpoint = self.resolved_azure_usage_endpoint();
+        let body = serde_json::json!({
+            "request": [{
+                "resourceUri": resource_id,
+                "planId": plan_id,
+                "dimension": SELF_HOSTED_USAGE_DIMENSION,
+                "quantity": user_count,
+                "effectiveStartTime": hour.to_rfc3339_opts(SecondsFormat::Secs, true),
+            }]
+        });
+        let Ok(resp) = self
+            .client
+            .post(&endpoint)
+            .bearer_auth(access_token)
+            .json(&body)
+            .send()
+            .await
+        else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        if !resp.status().is_success() {
+            return SelfHostedReportOutcome::TransientError;
+        }
+        let Ok(resp_json) = resp.json::<Value>().await else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        let item_status = resp_json
+            .get("result")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|r| r.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match item_status {
+            "Accepted" | "Duplicate" => SelfHostedReportOutcome::Accepted,
+            "ResourceNotActive" | "ResourceNotFound" => SelfHostedReportOutcome::Refused,
+            _ => SelfHostedReportOutcome::TransientError,
+        }
+    }
+
+    async fn report_gcp(
+        &self,
+        service_name: &str,
+        consumer_id: &str,
+        hour: DateTime<Utc>,
+        user_count: u64,
+    ) -> SelfHostedReportOutcome {
+        let access_token = if let Some(ref tok) = self.gcp_access_token_override {
+            tok.clone()
+        } else if let Some(ref token_url) = self.token_url_override {
+            let Ok(resp) = self.client.post(token_url).send().await else {
+                return SelfHostedReportOutcome::TransientError;
+            };
+            let Ok(val) = resp.json::<Value>().await else {
+                return SelfHostedReportOutcome::TransientError;
+            };
+            let Some(t) = val
+                .get("access_token")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return SelfHostedReportOutcome::TransientError;
+            };
+            t.to_string()
+        } else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+
+        let endpoint = self.resolved_gcp_endpoint(service_name);
+        let start_iso = hour.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let end_iso = (hour + ChronoDuration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let metric_name = format!("{service_name}/{SELF_HOSTED_USAGE_DIMENSION}");
+        let body = serde_json::json!({
+            "operations": [{
+                "operationId": format!("ou-{}-{}", consumer_id, hour.timestamp()),
+                "operationName": "oneuptime.usage.report",
+                "consumerId": consumer_id,
+                "startTime": start_iso,
+                "endTime": end_iso,
+                "metricValueSets": [{
+                    "metricName": metric_name,
+                    "metricValues": [{
+                        "int64Value": user_count.to_string(),
+                        "startTime": start_iso,
+                        "endTime": end_iso,
+                    }]
+                }]
+            }]
+        });
+        let Ok(resp) = self
+            .client
+            .post(&endpoint)
+            .bearer_auth(&access_token)
+            .json(&body)
+            .send()
+            .await
+        else {
+            return SelfHostedReportOutcome::TransientError;
+        };
+        if !resp.status().is_success() {
+            return SelfHostedReportOutcome::TransientError;
+        }
+        let resp_json = resp.json::<Value>().await.unwrap_or_default();
+        let errors = resp_json.get("reportErrors").and_then(Value::as_array);
+        let Some(errors) = errors.filter(|e| !e.is_empty()) else {
+            return SelfHostedReportOutcome::Accepted;
+        };
+        let is_refused = errors.iter().any(|err| {
+            let code = err
+                .get("status")
+                .and_then(|s| s.get("code"))
+                .and_then(Value::as_i64);
+            let msg = err
+                .get("status")
+                .and_then(|s| s.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            code == Some(7)
+                || msg.contains("SERVICE_NOT_ACTIVATED")
+                || msg.contains("BILLING_DISABLED")
+                || msg.contains("PROJECT_DELETED")
+        });
+        if is_refused {
+            SelfHostedReportOutcome::Refused
+        } else {
+            SelfHostedReportOutcome::TransientError
+        }
+    }
+}
+
+/// Azure Marketplace metering service resource ID (`AzureKubernetesAppMeteringAPI.ts`).
+pub const AZURE_MARKETPLACE_METERING_RESOURCE: &str = AZURE_MARKETPLACE_API_RESOURCE_ID;
+
+#[async_trait]
+impl SelfHostedUsageTransport for HttpSelfHostedUsageTransport {
+    async fn report_usage(&self, hour: DateTime<Utc>, user_count: u64) -> SelfHostedReportOutcome {
+        match &self.config {
+            SelfHostedMarketplaceConfig::Aws {
+                product_code,
+                region,
+                web_identity_token_file,
+            } => {
+                self.report_aws(
+                    product_code,
+                    region,
+                    web_identity_token_file,
+                    hour,
+                    user_count,
+                )
+                .await
+            }
+            SelfHostedMarketplaceConfig::Azure {
+                resource_id,
+                plan_id,
+                client_id,
+            } => {
+                self.report_azure(resource_id, plan_id, client_id, hour, user_count)
+                    .await
+            }
+            SelfHostedMarketplaceConfig::GoogleCloud {
+                service_name,
+                consumer_id,
+                ..
+            } => {
+                self.report_gcp(service_name, consumer_id, hour, user_count)
+                    .await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::{get, patch, post};
+    use axum::{Json, Router};
+    use serde_json::json;
+
+    #[test]
+    fn parses_aws_eventbridge_and_legacy_events() {
+        let eb_ended = json!({
+            "source": "aws.agreement-marketplace",
+            "detail-type": "Purchase Agreement Ended",
+            "detail": {
+                "agreement": { "id": "agmt-1" },
+                "license": { "arn": "arn:aws:license-manager::123:license:l-1" },
+                "offer": { "id": "offer-1" }
+            }
+        });
+        let parsed = parse_aws_marketplace_event(&eb_ended);
+        assert_eq!(
+            parsed,
+            Some(AwsMarketplaceInboundEvent {
+                external_id: "arn:aws:license-manager::123:license:l-1".to_string(),
+                agreement_id: Some("agmt-1".to_string()),
+                status: "Cancelled",
+                external_state: "Purchase Agreement Ended".to_string(),
+                offer_id: Some("offer-1".to_string()),
+            })
+        );
+
+        let eb_updated = json!({
+            "source": "aws.agreement-marketplace",
+            "detail-type": "License Updated",
+            "detail": { "agreement": { "id": "agmt-2" } }
+        });
+        assert_eq!(
+            parse_aws_marketplace_event(&eb_updated).map(|e| (e.external_id, e.status)),
+            Some(("agmt-2".to_string(), "Active"))
+        );
+
+        let eb_advisory = json!({
+            "source": "aws.agreement-marketplace",
+            "detail-type": "Purchase Agreement Advisory",
+            "detail": { "agreement": { "id": "agmt-3" } }
+        });
+        assert!(parse_aws_marketplace_event(&eb_advisory).is_none());
+
+        let eb_other_source = json!({
+            "source": "aws.ec2",
+            "detail-type": "License Updated",
+            "detail": { "agreement": { "id": "agmt-4" } }
+        });
+        assert!(parse_aws_marketplace_event(&eb_other_source).is_none());
+
+        let legacy_unsub = json!({
+            "licenseArn": "lic-legacy",
+            "action": "unsubscribe-success"
+        });
+        assert_eq!(
+            parse_aws_marketplace_event(&legacy_unsub).map(|e| e.status),
+            Some("Cancelled")
+        );
+        let legacy_sub = json!({ "subscriptionId": "sub-1", "action": "subscribe-success" });
+        assert_eq!(
+            parse_aws_marketplace_event(&legacy_sub).map(|e| e.status),
+            Some("Active")
+        );
+        let legacy_other = json!({ "subscriptionId": "sub-1", "action": "pending-review" });
+        assert_eq!(
+            parse_aws_marketplace_event(&legacy_other).map(|e| e.status),
+            Some("Pending")
+        );
+        assert!(parse_aws_marketplace_event(&json!("not-object")).is_none());
+    }
+
+    #[tokio::test]
+    async fn self_hosted_http_transports_and_azure_confirm_cover_all_outcomes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/aws-ok",
+                post(|| async { (StatusCode::OK, Json(json!({"MeteringRecordId": "m-1"}))) }),
+            )
+            .route(
+                "/aws-refused",
+                post(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"__type": "CustomerNotEntitledException"})),
+                    )
+                }),
+            )
+            .route(
+                "/aws-500",
+                post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))) }),
+            )
+            .route(
+                "/imds-ok",
+                get(|| async { (StatusCode::OK, Json(json!({"access_token": "tok-az"}))) }),
+            )
+            .route(
+                "/imds-empty",
+                get(|| async { (StatusCode::OK, Json(json!({}))) }),
+            )
+            .route(
+                "/imds-fail",
+                get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/imds-bad-json",
+                get(|| async { (StatusCode::OK, "not-json") }),
+            )
+            .route(
+                "/az-accepted",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"result": [{"status": "Accepted"}]})),
+                    )
+                }),
+            )
+            .route(
+                "/az-refused",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"result": [{"status": "ResourceNotActive"}]})),
+                    )
+                }),
+            )
+            .route(
+                "/az-error",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"result": [{"status": "Error"}]})),
+                    )
+                }),
+            )
+            .route(
+                "/az-bad-json",
+                post(|| async { (StatusCode::OK, "not-json") }),
+            )
+            .route(
+                "/az-500",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/gcp-tok-ok",
+                post(|| async { (StatusCode::OK, Json(json!({"access_token": "tok-gcp"}))) }),
+            )
+            .route(
+                "/gcp-tok-empty",
+                post(|| async { (StatusCode::OK, Json(json!({}))) }),
+            )
+            .route(
+                "/gcp-ok",
+                post(|| async { (StatusCode::OK, Json(json!({}))) }),
+            )
+            .route(
+                "/gcp-refused",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"reportErrors": [{"status": {"code": 7, "message": "SERVICE_NOT_ACTIVATED"}}]})),
+                    )
+                }),
+            )
+            .route(
+                "/gcp-transient",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"reportErrors": [{"status": {"code": 14, "message": "UNAVAILABLE"}}]})),
+                    )
+                }),
+            )
+            .route(
+                "/gcp-500",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/oauth/token",
+                post(|body: String| async move {
+                    assert!(body.contains("scope="));
+                    (StatusCode::OK, Json(json!({"access_token": "az-v2-tok"})))
+                }),
+            )
+            .route(
+                "/oauth/token-empty",
+                post(|| async { (StatusCode::OK, Json(json!({}))) }),
+            )
+            .route(
+                "/oauth/token-bad",
+                post(|| async { (StatusCode::OK, "bad-json") }),
+            )
+            .route(
+                "/oauth/token-500",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                "/saas/subscriptions/sub-1/operations/op-1",
+                patch(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/saas/subscriptions/sub-1/operations/op-fail",
+                patch(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        let now = Utc::now();
+        let token_file = tempfile::NamedTempFile::new()?;
+        std::fs::write(token_file.path(), "irsa-jwt")?;
+        let empty_file = tempfile::NamedTempFile::new()?;
+        std::fs::write(empty_file.path(), "   ")?;
+
+        // Default endpoint resolution & host-header helpers (including portless https URL).
+        let aws_default = HttpSelfHostedUsageTransport::from_env(
+            SelfHostedMarketplaceConfig::Aws {
+                product_code: "pc-1".to_string(),
+                region: "us-east-1".to_string(),
+                web_identity_token_file: token_file.path().to_string_lossy().into_owned(),
+            },
+            &EnvSource::new(),
+        );
+        assert_eq!(
+            aws_default.resolved_aws_endpoint("us-east-1"),
+            "https://metering.marketplace.us-east-1.amazonaws.com"
+        );
+        assert!(aws_default
+            .resolved_azure_imds_url("cid-1")
+            .contains("client_id=cid-1"));
+        assert!(aws_default
+            .resolved_azure_usage_endpoint()
+            .contains("/batchUsageEvent"));
+        assert!(aws_default
+            .resolved_gcp_endpoint("svc-1")
+            .ends_with("/services/svc-1:report"));
+        assert_eq!(
+            HttpSelfHostedUsageTransport::host_header_for_url(&Url::parse("https://example.com")?),
+            Some("example.com".to_string())
+        );
+
+        // AWS outcomes
+        let aws_cfg = SelfHostedMarketplaceConfig::Aws {
+            product_code: "pc-1".to_string(),
+            region: "us-east-1".to_string(),
+            web_identity_token_file: token_file.path().to_string_lossy().into_owned(),
+        };
+        let t_aws_ok = HttpSelfHostedUsageTransport::from_env(aws_cfg.clone(), &EnvSource::new())
+            .with_endpoint_override(format!("http://{addr}/aws-ok"));
+        assert!(format!("{t_aws_ok:?}").contains("HttpSelfHostedUsageTransport"));
+        assert_eq!(
+            t_aws_ok.report_usage(now, 5).await,
+            SelfHostedReportOutcome::Accepted
+        );
+        let t_aws_ref = HttpSelfHostedUsageTransport::from_env(aws_cfg.clone(), &EnvSource::new())
+            .with_endpoint_override(format!("http://{addr}/aws-refused"));
+        assert_eq!(
+            t_aws_ref.report_usage(now, 5).await,
+            SelfHostedReportOutcome::Refused
+        );
+        let t_aws_500 = HttpSelfHostedUsageTransport::from_env(aws_cfg.clone(), &EnvSource::new())
+            .with_endpoint_override(format!("http://{addr}/aws-500"));
+        assert_eq!(
+            t_aws_500.report_usage(now, 5).await,
+            SelfHostedReportOutcome::TransientError
+        );
+        let t_aws_bad_url =
+            HttpSelfHostedUsageTransport::from_env(aws_cfg.clone(), &EnvSource::new())
+                .with_endpoint_override("not-a-url");
+        assert_eq!(
+            t_aws_bad_url.report_usage(now, 5).await,
+            SelfHostedReportOutcome::TransientError
+        );
+        let t_aws_no_host = HttpSelfHostedUsageTransport::from_env(aws_cfg, &EnvSource::new())
+            .with_endpoint_override("mailto:a@b.c");
+        assert_eq!(
+            t_aws_no_host.report_usage(now, 5).await,
+            SelfHostedReportOutcome::TransientError
+        );
+        let t_aws_unreachable = HttpSelfHostedUsageTransport::from_env(
+            SelfHostedMarketplaceConfig::Aws {
+                product_code: "pc-1".to_string(),
+                region: "us-east-1".to_string(),
+                web_identity_token_file: token_file.path().to_string_lossy().into_owned(),
+            },
+            &EnvSource::new(),
+        )
+        .with_endpoint_override("http://127.0.0.1:1/aws");
+        assert_eq!(
+            t_aws_unreachable.report_usage(now, 5).await,
+            SelfHostedReportOutcome::TransientError
+        );
+        let t_aws_missing_file = HttpSelfHostedUsageTransport::from_env(
+            SelfHostedMarketplaceConfig::Aws {
+                product_code: "pc-1".to_string(),
+                region: "us-east-1".to_string(),
+                web_identity_token_file: "/nonexistent/irsa/token".to_string(),
+            },
+            &EnvSource::new(),
+        );
+        assert_eq!(
+            t_aws_missing_file.report_usage(now, 5).await,
+            SelfHostedReportOutcome::TransientError
+        );
+        let t_aws_empty_file = HttpSelfHostedUsageTransport::from_env(
+            SelfHostedMarketplaceConfig::Aws {
+                product_code: "pc-1".to_string(),
+                region: "us-east-1".to_string(),
+                web_identity_token_file: empty_file.path().to_string_lossy().into_owned(),
+            },
+            &EnvSource::new(),
+        );
+        assert_eq!(
+            t_aws_empty_file.report_usage(now, 5).await,
+            SelfHostedReportOutcome::TransientError
+        );
+
+        // Azure outcomes
+        let az_cfg = SelfHostedMarketplaceConfig::Azure {
+            resource_id: "/subscriptions/1/res".to_string(),
+            plan_id: "plan-1".to_string(),
+            client_id: "cid-1".to_string(),
+        };
+        for (imds, ep, expected) in [
+            (
+                format!("http://{addr}/imds-ok"),
+                format!("http://{addr}/az-accepted"),
+                SelfHostedReportOutcome::Accepted,
+            ),
+            (
+                format!("http://{addr}/imds-ok"),
+                format!("http://{addr}/az-refused"),
+                SelfHostedReportOutcome::Refused,
+            ),
+            (
+                format!("http://{addr}/imds-ok"),
+                format!("http://{addr}/az-error"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                format!("http://{addr}/imds-ok"),
+                format!("http://{addr}/az-bad-json"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                format!("http://{addr}/imds-ok"),
+                format!("http://{addr}/az-500"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                format!("http://{addr}/imds-ok"),
+                "http://127.0.0.1:1/az".to_string(),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                format!("http://{addr}/imds-empty"),
+                format!("http://{addr}/az-accepted"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                format!("http://{addr}/imds-fail"),
+                format!("http://{addr}/az-accepted"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                format!("http://{addr}/imds-bad-json"),
+                format!("http://{addr}/az-accepted"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+            (
+                "http://127.0.0.1:1/imds".to_string(),
+                format!("http://{addr}/az-accepted"),
+                SelfHostedReportOutcome::TransientError,
+            ),
+        ] {
+            let t = HttpSelfHostedUsageTransport::from_env(az_cfg.clone(), &EnvSource::new())
+                .with_token_url_override(imds)
+                .with_endpoint_override(ep);
+            assert_eq!(t.report_usage(now, 3).await, expected);
+        }
+
+        // GCP outcomes
+        let gcp_cfg = SelfHostedMarketplaceConfig::GoogleCloud {
+            service_name: "svc.example".to_string(),
+            consumer_id: "project_number:123".to_string(),
+            reporting_key: "{}".to_string(),
+            entitlement_id: None,
+        };
+        let t_gcp_ok = HttpSelfHostedUsageTransport::from_env(gcp_cfg.clone(), &EnvSource::new())
+            .with_gcp_access_token("direct-tok")
+            .with_endpoint_override(format!("http://{addr}/gcp-ok"));
+        assert_eq!(
+            t_gcp_ok.report_usage(now, 4).await,
+            SelfHostedReportOutcome::Accepted
+        );
+        let t_gcp_ref = HttpSelfHostedUsageTransport::from_env(gcp_cfg.clone(), &EnvSource::new())
+            .with_token_url_override(format!("http://{addr}/gcp-tok-ok"))
+            .with_endpoint_override(format!("http://{addr}/gcp-refused"));
+        assert_eq!(
+            t_gcp_ref.report_usage(now, 4).await,
+            SelfHostedReportOutcome::Refused
+        );
+        for (tok_url, ep) in [
+            (
+                Some(format!("http://{addr}/gcp-tok-ok")),
+                format!("http://{addr}/gcp-transient"),
+            ),
+            (
+                Some(format!("http://{addr}/gcp-tok-ok")),
+                format!("http://{addr}/gcp-500"),
+            ),
+            (
+                Some(format!("http://{addr}/gcp-tok-ok")),
+                "http://127.0.0.1:1/gcp".to_string(),
+            ),
+            (
+                Some(format!("http://{addr}/oauth/token-bad")),
+                format!("http://{addr}/gcp-ok"),
+            ),
+            (
+                Some(format!("http://{addr}/gcp-tok-empty")),
+                format!("http://{addr}/gcp-ok"),
+            ),
+            (
+                Some("http://127.0.0.1:1/tok".to_string()),
+                format!("http://{addr}/gcp-ok"),
+            ),
+            (None, format!("http://{addr}/gcp-ok")),
+        ] {
+            let mut t = HttpSelfHostedUsageTransport::from_env(gcp_cfg.clone(), &EnvSource::new())
+                .with_endpoint_override(ep);
+            if let Some(u) = tok_url {
+                t = t.with_token_url_override(u);
+            }
+            assert_eq!(
+                t.report_usage(now, 4).await,
+                SelfHostedReportOutcome::TransientError
+            );
+        }
+
+        // Azure confirm operation (verifies `scope=` v2.0 request and error paths).
+        let client = Client::new();
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            &format!("http://{addr}/oauth/token"),
+            &format!("http://{addr}"),
+            "cid",
+            "sec",
+            "sub-1",
+            "op-1",
+            Some("pro"),
+            Some(5),
+        )
+        .await
+        .is_ok());
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            &format!("http://{addr}/oauth/token"),
+            &format!("http://{addr}"),
+            "cid",
+            "sec",
+            "sub-1",
+            "op-fail",
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            &format!("http://{addr}/oauth/token-500"),
+            &format!("http://{addr}"),
+            "cid",
+            "sec",
+            "sub-1",
+            "op-1",
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            &format!("http://{addr}/oauth/token-empty"),
+            &format!("http://{addr}"),
+            "cid",
+            "sec",
+            "sub-1",
+            "op-1",
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            &format!("http://{addr}/oauth/token-bad"),
+            &format!("http://{addr}"),
+            "cid",
+            "sec",
+            "sub-1",
+            "op-1",
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            "http://127.0.0.1:1/tok",
+            &format!("http://{addr}"),
+            "cid",
+            "sec",
+            "sub-1",
+            "op-1",
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(confirm_azure_webhook_operation(
+            &client,
+            &format!("http://{addr}/oauth/token"),
+            "http://127.0.0.1:1",
+            "cid",
+            "sec",
+            "sub-1",
+            "op-1",
+            None,
+            None,
+        )
+        .await
+        .is_err());
+
+        // GCP Pub/Sub & Vercel webhook parsers.
+        let inner_gcp = json!({
+            "eventId": "ev-1",
+            "eventType": "ENTITLEMENT_ACTIVE",
+            "providerId": "prov-1",
+            "entitlement": { "id": "ent-1", "newPendingPlan": "pro" },
+            "account": { "id": "acc-1" }
+        })
+        .to_string();
+        let pubsub_body = json!({
+            "message": {
+                "messageId": "msg-fallback",
+                "data": BASE64_STD.encode(inner_gcp.as_bytes()),
+            }
+        });
+        let parsed_gcp = parse_gcp_pubsub_event(&pubsub_body);
+        assert_eq!(
+            parsed_gcp.as_ref().and_then(|e| e.event_id.as_deref()),
+            Some("ev-1")
+        );
+        assert_eq!(
+            parsed_gcp.as_ref().and_then(|e| e.account_id.as_deref()),
+            Some("acc-1")
+        );
+        assert_eq!(
+            parsed_gcp.as_ref().and_then(|e| e.plan_id.as_deref()),
+            Some("pro")
+        );
+        let urlsafe_gcp = json!({
+            "message": {
+                "messageId": "msg-2",
+                "data": URL_SAFE_NO_PAD
+                    .encode(json!({ "account": { "id": "acc-2" } }).to_string().as_bytes()),
+            }
+        });
+        let parsed_gcp_2 = parse_gcp_pubsub_event(&urlsafe_gcp);
+        assert_eq!(
+            parsed_gcp_2.as_ref().and_then(|e| e.event_id.as_deref()),
+            Some("msg-2")
+        );
+        // Exercise EventBridge missing external_id + legacy missing external_id / action.
+        assert!(parse_aws_marketplace_event(&json!(42)).is_none());
+        assert!(parse_aws_marketplace_event(&json!({
+            "detail-type": "License Updated",
+            "source": "aws.agreement-marketplace",
+            "detail": {}
+        }))
+        .is_none());
+        assert!(parse_aws_marketplace_event(&json!({
+            "licenseArn": "arn:aws:license:1",
+            "action": ""
+        }))
+        .is_none());
+        assert!(parse_aws_marketplace_event(&json!({ "licenseArn": "" })).is_none());
+        assert!(parse_gcp_pubsub_event(&json!({})).is_none());
+        assert!(parse_gcp_pubsub_event(&json!(42)).is_none());
+        assert!(parse_gcp_pubsub_event(&json!({ "message": {} })).is_none());
+        assert!(parse_gcp_pubsub_event(&json!({ "message": { "data": "!!!" } })).is_none());
+        assert!(parse_gcp_pubsub_event(&json!({
+            "message": { "data": BASE64_STD.encode(b"not-json") }
+        }))
+        .is_none());
+        assert!(parse_gcp_pubsub_event(&json!({
+            "message": { "data": BASE64_STD.encode(b"[]") }
+        }))
+        .is_none());
+        assert!(decode_base64_flex("!!!not-base64!!!").is_none());
+
+        let vercel_raw = json!({
+            "id": "v-1",
+            "type": "marketplace.invoice.overdue",
+            "payload": { "installationId": "icfg_1" }
+        })
+        .to_string();
+        let vercel_ev = parse_vercel_webhook_event(vercel_raw.as_bytes());
+        assert_eq!(vercel_ev.as_ref().map(|e| e.id.as_str()), Some("v-1"));
+        assert_eq!(
+            vercel_ev
+                .as_ref()
+                .and_then(|e| vercel_event_installation_id(&e.payload)),
+            Some("icfg_1".to_string())
+        );
+        let cfg_payload = json!({
+            "configuration": { "id": "icfg_nested" }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(
+            vercel_event_installation_id(&cfg_payload),
+            Some("icfg_nested".to_string())
+        );
+        assert!(parse_vercel_webhook_event(b"{}").is_none());
+        assert!(parse_vercel_webhook_event(b"not-json").is_none());
+        assert!(parse_vercel_webhook_event(b"[]").is_none());
+
+        let _ = shutdown_tx.send(());
+        let _ = srv.await;
+        Ok(())
+    }
 }

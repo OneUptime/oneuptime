@@ -55,10 +55,45 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
+use tokio::time::MissedTickBehavior;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
+
+/// Per-subsystem wake-up handles used by `/alive` and `/pending-work` to trigger
+/// independent daemon tasks without blocking the heartbeat loop.
+#[derive(Clone, Default)]
+struct DaemonWakeups {
+    monitors: Arc<Notify>,
+    monitor_tests: Arc<Notify>,
+    network_devices: Arc<Notify>,
+    fast_aux: Arc<Notify>,
+    slow_aux: Arc<Notify>,
+}
+
+impl DaemonWakeups {
+    fn notify_features(&self, features: &[ProbePendingWorkFeature]) {
+        for &feature in features {
+            match feature {
+                ProbePendingWorkFeature::Monitors => self.monitors.notify_one(),
+                ProbePendingWorkFeature::MonitorTests => self.monitor_tests.notify_one(),
+                ProbePendingWorkFeature::NetworkDevices
+                | ProbePendingWorkFeature::DiscoveryScans => self.network_devices.notify_one(),
+                ProbePendingWorkFeature::NetworkDeviceDiagnostics
+                | ProbePendingWorkFeature::PacketCaptures
+                | ProbePendingWorkFeature::HostCollection
+                | ProbePendingWorkFeature::VMware
+                | ProbePendingWorkFeature::XcpNg
+                | ProbePendingWorkFeature::StorageArray
+                | ProbePendingWorkFeature::OpenStackWork
+                | ProbePendingWorkFeature::OpenStackChecks => self.fast_aux.notify_one(),
+                ProbePendingWorkFeature::DataSecurity
+                | ProbePendingWorkFeature::DataObservability => self.slow_aux.notify_one(),
+            }
+        }
+    }
+}
 
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
 const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
@@ -165,8 +200,16 @@ impl ProbeDaemon {
         let (rss_bytes, heap_used_bytes) = read_process_memory_bytes();
         let monitor_total = self.config.max_concurrent_monitor_checks();
         let monitor_used = monitor_total.saturating_sub(self.lightweight_sem.available_permits());
-        let synthetic_total = self.config.synthetic_max_concurrency.max(1);
-        let synthetic_used = synthetic_total.saturating_sub(self.synthetic_sem.available_permits());
+        let synthetic_total = if playwright_ready {
+            self.config.synthetic_max_concurrency.max(1)
+        } else {
+            0
+        };
+        let synthetic_used = if playwright_ready {
+            synthetic_total.saturating_sub(self.synthetic_sem.available_permits())
+        } else {
+            0
+        };
         let nd_snap = self.network_device_poll.snapshot();
         let mut diagnostics = json!({
             "instanceId": self.instance_id,
@@ -358,11 +401,93 @@ impl ProbeDaemon {
         &self.batcher
     }
 
-    /// Polls `/monitor/list` once, executes every claimed monitor under the appropriate
-    /// concurrency semaphore (lightweight vs. synthetic), and enqueues responses into `ProbeResponseBatcher`.
-    /// Respects [`ProbePendingWorkGate`] and HTTP 429 [`ServerBusyTracker`] backoff.
-    pub async fn poll_and_execute_monitors_once(
+    /// Number of synthetic monitor slots this probe can advertise when claiming work:
+    /// `0` whenever Playwright / the browser runner is not ready so the probe never claims
+    /// synthetic monitors it cannot execute.
+    fn available_synthetic_slots(&self) -> usize {
+        if self.executor.playwright_status().0 {
+            self.synthetic_sem.available_permits()
+        } else {
+            0
+        }
+    }
+
+    /// Spawns one claimed monitor check onto `tasks`, acquiring its concurrency permit and
+    /// notifying `slot_freed` (when supplied) upon completion.
+    fn spawn_monitor_check(
         &self,
+        tasks: &mut JoinSet<()>,
+        monitor: Value,
+        probe_id: String,
+        slot_freed: Option<Arc<Notify>>,
+    ) {
+        let is_synthetic =
+            monitor.get("monitorType").and_then(Value::as_str) == Some("Synthetic Monitor");
+        let sem = if is_synthetic {
+            Arc::clone(&self.synthetic_sem)
+        } else {
+            Arc::clone(&self.lightweight_sem)
+        };
+        let exec = self.executor.clone();
+        let batcher = self.batcher.clone();
+        let deadline_ms = self.config.monitor_check_timeout_ms;
+
+        tasks.spawn(
+            async move {
+                // The semaphores are never closed, so this always holds a permit.
+                let _permit = sem.acquire_owned().await;
+                // Within its time budget: 90% of its interval, at most the deadline. Every
+                // attempt, retry and traceroute of the check fits in it; the deadline stays,
+                // for a check that never settles.
+                let budget = check_budget::budget_for(
+                    monitor.get("monitoringInterval").and_then(Value::as_str),
+                    Duration::from_millis(deadline_ms),
+                    Utc::now(),
+                );
+                let check = async {
+                    let results = probe_egress::run_scheduled(check_budget::run(
+                        budget,
+                        exec.execute_monitor_json(&monitor, &probe_id),
+                    ))
+                    .await;
+                    for result in results {
+                        let label = format!("monitor {}", result.monitor_id.as_str());
+                        if let Err(err) = batcher.enqueue(result, label).await {
+                            tracing::warn!(error = %err, "failed to enqueue probe monitor response");
+                        }
+                    }
+                };
+                // A check that does not settle is abandoned at the deadline, reporting
+                // nothing, as the TS probe's `probeMonitorWithDeadline` does.
+                if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
+                    .await
+                    .is_err()
+                {
+                    let message = format!(
+                        "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning \
+                         this check \u{2014} the monitor implementation is not settling. Raise \
+                         PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs \
+                         longer.",
+                        monitor_label(&monitor, &["_id", "id"]),
+                        monitor_label(&monitor, &["monitorType"]),
+                    );
+                    tracing::error!("{message}");
+                }
+                drop(_permit);
+                if let Some(notify) = slot_freed {
+                    notify.notify_one();
+                }
+            }
+            .with_current_subscriber(),
+        );
+    }
+
+    /// Claims one batch of due monitors and spawns them onto `in_flight` without waiting for
+    /// them to complete, so slow monitors never head-of-line block faster monitors or refill.
+    async fn claim_and_dispatch_monitors_once(
+        &self,
+        in_flight: &mut JoinSet<()>,
+        slot_freed: Option<Arc<Notify>>,
     ) -> Result<(usize, MonitorsDueHint), ProbeClientError> {
         let now_ms = now_epoch_ms();
         if !self
@@ -378,8 +503,11 @@ impl ProbeDaemon {
             .client
             .probe_id()
             .ok_or_else(|| ProbeClientError::Config("probe not registered".to_string()))?;
-        let synthetic_avail = self.synthetic_sem.available_permits();
+        let synthetic_avail = self.available_synthetic_slots();
         let light_avail = self.lightweight_sem.available_permits();
+        if light_avail == 0 && synthetic_avail == 0 {
+            return Ok((0, MonitorsDueHint::Unknown));
+        }
         let limit = self.config.monitor_fetch_limit.min(light_avail.max(1));
 
         self.pending_work
@@ -417,65 +545,24 @@ impl ProbeDaemon {
             .note_answer(ProbePendingWorkFeature::Monitors, now_ms, answer_hint);
         let count = resp.list.data.len();
 
-        let mut tasks = JoinSet::new();
         for monitor in resp.list.data {
-            let is_synthetic =
-                monitor.get("monitorType").and_then(Value::as_str) == Some("Synthetic Monitor");
-            let sem = if is_synthetic {
-                Arc::clone(&self.synthetic_sem)
-            } else {
-                Arc::clone(&self.lightweight_sem)
-            };
-            let exec = self.executor.clone();
-            let batcher = self.batcher.clone();
-            let pid = probe_id.clone();
-            let deadline_ms = self.config.monitor_check_timeout_ms;
-
-            tasks.spawn(async move {
-                // The semaphores are never closed, so this always holds a permit.
-                let _permit = sem.acquire_owned().await;
-                // Within its time budget: 90% of its interval, at most the deadline. Every
-                // attempt, retry and traceroute of the check fits in it; the deadline stays,
-                // for a check that never settles.
-                let budget = check_budget::budget_for(
-                    monitor.get("monitoringInterval").and_then(Value::as_str),
-                    Duration::from_millis(deadline_ms),
-                    Utc::now(),
-                );
-                let check = async {
-                    let results = probe_egress::run_scheduled(check_budget::run(
-                        budget,
-                        exec.execute_monitor_json(&monitor, &pid),
-                    ))
-                    .await;
-                    for result in results {
-                        let label = format!("monitor {}", result.monitor_id.as_str());
-                        if let Err(err) = batcher.enqueue(result, label).await {
-                            tracing::warn!(error = %err, "failed to enqueue probe monitor response");
-                        }
-                    }
-                };
-                // A check that does not settle is abandoned at the deadline, reporting
-                // nothing, as the TS probe's `probeMonitorWithDeadline` does.
-                if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
-                    .await
-                    .is_err()
-                {
-                    let message = format!(
-                        "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning \
-                         this check \u{2014} the monitor implementation is not settling. Raise \
-                         PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs \
-                         longer.",
-                        monitor_label(&monitor, &["_id", "id"]),
-                        monitor_label(&monitor, &["monitorType"]),
-                    );
-                    tracing::error!("{message}");
-                }
-            });
+            self.spawn_monitor_check(in_flight, monitor, probe_id.clone(), slot_freed.clone());
         }
-
-        while tasks.join_next().await.is_some() {}
         Ok((count, resp.monitors_due_hint))
+    }
+
+    /// Polls `/monitor/list` once, executes every claimed monitor under the appropriate
+    /// concurrency semaphore (lightweight vs. synthetic), and enqueues responses into `ProbeResponseBatcher`.
+    /// Respects [`ProbePendingWorkGate`] and HTTP 429 [`ServerBusyTracker`] backoff.
+    pub async fn poll_and_execute_monitors_once(
+        &self,
+    ) -> Result<(usize, MonitorsDueHint), ProbeClientError> {
+        let mut tasks = JoinSet::new();
+        let (count, hint) = self
+            .claim_and_dispatch_monitors_once(&mut tasks, None)
+            .await?;
+        while tasks.join_next().await.is_some() {}
+        Ok((count, hint))
     }
 
     /// Polls `/monitor-test/list` once and posts each result to `/probe/response/monitor-test-ingest/:testId`.
@@ -792,9 +879,11 @@ impl ProbeDaemon {
         }
     }
 
-    async fn run_fast_auxiliary_tick(&self) {
+    async fn run_fast_auxiliary_tick(&self, wakeups: &DaemonWakeups) {
         let now_ms = now_epoch_ms();
-        let _ = Box::pin(self.refresh_pending_work_once()).await;
+        if let Ok(woken) = self.refresh_pending_work_flags_once().await {
+            wakeups.notify_features(&woken);
+        }
         let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
         let _ = self.agentless.poll_packet_captures_once(now_ms).await;
         let _ = self.agentless.poll_host_work_once(now_ms).await;
@@ -805,13 +894,45 @@ impl ProbeDaemon {
         let _ = self.agentless.poll_openstack_checks_once(now_ms).await;
     }
 
-    async fn run_minute_auxiliary_tick(&self) {
+    /// Fetches `/probe/pending-work` and returns newly active features without executing them
+    /// inline, so the caller can dispatch notifications to independent daemon tasks.
+    async fn refresh_pending_work_flags_once(
+        &self,
+    ) -> Result<Vec<ProbePendingWorkFeature>, ProbeClientError> {
+        let now_ms = now_epoch_ms();
+        if !self.pending_work.should_refresh(now_ms) {
+            return Ok(Vec::new());
+        }
+        if self.server_busy.is_backing_off(WORK_PENDING_WORK) {
+            return Ok(Vec::new());
+        }
+        self.pending_work.mark_refresh_asked(now_ms);
+        match self.client.fetch_pending_work().await {
+            Ok(body) => Ok(self
+                .pending_work
+                .update_from_alive_response(&body, now_epoch_ms())),
+            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
+                self.server_busy.note(WORK_PENDING_WORK, &err);
+                Ok(Vec::new())
+            }
+            Err(ProbeClientError::HttpStatus { status, .. }) if status == StatusCode::NOT_FOUND => {
+                self.pending_work.stop_refreshing();
+                Ok(Vec::new())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn run_minute_auxiliary_tick(&self, shutdown: &ShutdownSignal) {
         // Apply minute cron jitter (`ProbeCronJitter`, up to 15s) on real 1-minute schedules
         // so fleets of probes do not thundering-herd `/probe/network-device/list`.
         if self.auxiliary_minute_interval >= Duration::from_secs(30) {
             let jitter_ms = rand::thread_rng().gen_range(0..=NETWORK_DEVICE_MINUTE_JITTER_MAX_MS);
             if jitter_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                tokio::select! {
+                    () = shutdown.clone().wait() => return,
+                    () = tokio::time::sleep(Duration::from_millis(jitter_ms)) => {}
+                }
             }
         }
         let now_ms = now_epoch_ms();
@@ -821,6 +942,7 @@ impl ProbeDaemon {
 
     async fn run_slow_auxiliary_tick(&self) {
         let now_ms = now_epoch_ms();
+        let _ = self.executor.sync_browser_runner_concurrency().await;
         if self.config.snmp_trap_receiver_enabled {
             let _ = self.agentless.sync_snmp_trap_receiver_once().await;
         }
@@ -1058,75 +1180,222 @@ impl ProbeDaemon {
 
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");
 
-        let mut poll_tick = tokio::time::interval(self.poll_interval);
-        let mut alive_tick = tokio::time::interval(self.alive_interval);
-        let mut aux_fast_tick = tokio::time::interval(self.auxiliary_fast_interval);
-        let mut aux_minute_tick = tokio::time::interval(self.auxiliary_minute_interval);
-        let mut aux_slow_tick = tokio::time::interval(self.auxiliary_slow_interval);
-        // Consume immediate first ticks so startup registration/monitors run cleanly first.
-        alive_tick.tick().await;
-        aux_fast_tick.tick().await;
-        aux_minute_tick.tick().await;
-        aux_slow_tick.tick().await;
-        let mut shutdown_fut = Box::pin(shutdown.wait());
+        let wakeups = DaemonWakeups::default();
 
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_fut => {
-                    tracing::info!("probe shutdown triggered; draining in-flight work and batcher");
-                    break;
-                }
-                _ = alive_tick.tick() => {
-                    let now = Utc::now();
-                    let check_in = self.build_alive_check_in(now);
-                    match self.client.send_alive(check_in).await {
-                        Ok(resp) => {
-                            readiness.mark_alive_success();
-                            self.recent_problems.mark_check_in_answered();
-                            let woken = self
-                                .pending_work
-                                .update_from_alive_response(&resp.json, now_epoch_ms());
-                            self.wake_features(&woken).await;
-                        }
-                        Err(err) => {
-                            let reason = alive_failure_reason(&err);
-                            readiness.mark_alive_failure(reason.clone());
-                            let seq_before = self.recent_problems.next_seq();
-                            tracing::warn!(error = %err, "probe /alive heartbeat failed");
-                            if self.recent_problems.next_seq() == seq_before {
-                                self.recent_problems.record_log(
-                                    ProbeRecentLogLevel::Warn,
-                                    format!("probe /alive heartbeat failed: {reason}"),
-                                    Utc::now(),
-                                );
+        // 1. Dedicated `/alive` heartbeat task — NEVER blocked by slow monitors, network
+        // device polls, discovery scans, or auxiliary ticks (`#14425`).
+        {
+            let daemon = self.clone();
+            let readiness = readiness.clone();
+            let wakeups = wakeups.clone();
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut alive_tick = tokio::time::interval(daemon.alive_interval);
+                    alive_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    // Startup registration already checked in; wait one interval before next heartbeat.
+                    alive_tick.tick().await;
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = alive_tick.tick() => {
+                                let now = Utc::now();
+                                let check_in = daemon.build_alive_check_in(now);
+                                match daemon.client.send_alive(check_in).await {
+                                    Ok(resp) => {
+                                        readiness.mark_alive_success();
+                                        daemon.recent_problems.mark_check_in_answered();
+                                        let woken = daemon
+                                            .pending_work
+                                            .update_from_alive_response(&resp.json, now_epoch_ms());
+                                        wakeups.notify_features(&woken);
+                                    }
+                                    Err(err) => {
+                                        let reason = alive_failure_reason(&err);
+                                        readiness.mark_alive_failure(reason.clone());
+                                        let seq_before = daemon.recent_problems.next_seq();
+                                        tracing::warn!(error = %err, "probe /alive heartbeat failed");
+                                        if daemon.recent_problems.next_seq() == seq_before {
+                                            daemon.recent_problems.record_log(
+                                                ProbeRecentLogLevel::Warn,
+                                                format!("probe /alive heartbeat failed: {reason}"),
+                                                Utc::now(),
+                                            );
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                _ = poll_tick.tick() => {
-                    if let Err(err) = Box::pin(self.poll_and_execute_monitors_once()).await {
-                        tracing::debug!(error = %err, "monitor list poll failed");
-                    }
-                    if let Err(err) = Box::pin(self.poll_and_execute_monitor_tests_once()).await {
-                        tracing::debug!(error = %err, "monitor test poll failed");
-                    }
-                }
-                _ = aux_fast_tick.tick() => {
-                    self.run_fast_auxiliary_tick().await;
-                }
-                _ = aux_minute_tick.tick() => {
-                    self.run_minute_auxiliary_tick().await;
-                }
-                _ = aux_slow_tick.tick() => {
-                    self.run_slow_auxiliary_tick().await;
-                }
-            }
+                .with_current_subscriber(),
+            );
         }
 
-        // Flush pending monitor & network device responses before exiting
+        // 2. Dedicated monitor claim + concurrent execution loop: spawns each claimed monitor
+        // onto `in_flight` without blocking on the slowest check in a batch and refills free
+        // slots while work remains.
+        {
+            let daemon = self.clone();
+            let wake = Arc::clone(&wakeups.monitors);
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut poll_tick = tokio::time::interval(daemon.poll_interval);
+                    poll_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    let mut in_flight: JoinSet<()> = JoinSet::new();
+                    let slot_freed = Arc::new(Notify::new());
+                    let mut stop = Box::pin(stop_sig.wait());
+                    let mut may_have_more = false;
+                    loop {
+                        // Reap any completed checks without blocking.
+                        while in_flight.try_join_next().is_some() {}
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = poll_tick.tick() => {}
+                            () = wake.notified() => {}
+                            () = slot_freed.notified(), if may_have_more => {}
+                        }
+                        while in_flight.try_join_next().is_some() {}
+                        match Box::pin(daemon.claim_and_dispatch_monitors_once(
+                            &mut in_flight,
+                            Some(Arc::clone(&slot_freed)),
+                        ))
+                        .await
+                        {
+                            Ok((count, hint)) => {
+                                may_have_more =
+                                    count > 0 && !matches!(hint, MonitorsDueHint::NoneDue);
+                                // If we got a full batch and still have free permits, refill
+                                // immediately without waiting for the next poll tick.
+                                if count >= daemon.config.monitor_fetch_limit
+                                    && daemon.lightweight_sem.available_permits() > 0
+                                {
+                                    wake.notify_one();
+                                }
+                            }
+                            Err(err) => {
+                                may_have_more = false;
+                                tracing::debug!(error = %err, "monitor list poll failed");
+                            }
+                        }
+                    }
+                    // Drain in-flight monitor checks cleanly on shutdown.
+                    while in_flight.join_next().await.is_some() {}
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        // 3. Dedicated interactive monitor-test polling task.
+        {
+            let daemon = self.clone();
+            let wake = Arc::clone(&wakeups.monitor_tests);
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut test_tick = tokio::time::interval(daemon.poll_interval);
+                    test_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = test_tick.tick() => {}
+                            () = wake.notified() => {}
+                        }
+                        if let Err(err) =
+                            Box::pin(daemon.poll_and_execute_monitor_tests_once()).await
+                        {
+                            tracing::debug!(error = %err, "monitor test poll failed");
+                        }
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        // 4. Dedicated fast auxiliary task (pending work, diagnostics, packet captures, agentless).
+        {
+            let daemon = self.clone();
+            let wakeups = wakeups.clone();
+            let wake = Arc::clone(&wakeups.fast_aux);
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut tick = tokio::time::interval(daemon.auxiliary_fast_interval);
+                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    tick.tick().await;
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = tick.tick() => {}
+                            () = wake.notified() => {}
+                        }
+                        daemon.run_fast_auxiliary_tick(&wakeups).await;
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        // 5. Dedicated minute auxiliary task (network devices & discovery scans).
+        {
+            let daemon = self.clone();
+            let wake = Arc::clone(&wakeups.network_devices);
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut tick = tokio::time::interval(daemon.auxiliary_minute_interval);
+                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    tick.tick().await;
+                    let mut stop = Box::pin(stop_sig.clone().wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = tick.tick() => {}
+                            () = wake.notified() => {}
+                        }
+                        daemon.run_minute_auxiliary_tick(&stop_sig).await;
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        // 6. Dedicated slow auxiliary task (SNMP trap sync, capability reports, data monitors).
+        {
+            let daemon = self.clone();
+            let wake = Arc::clone(&wakeups.slow_aux);
+            let stop_sig = shutdown.clone();
+            bg_tasks.spawn(
+                async move {
+                    let mut tick = tokio::time::interval(daemon.auxiliary_slow_interval);
+                    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    tick.tick().await;
+                    let mut stop = Box::pin(stop_sig.wait());
+                    loop {
+                        tokio::select! {
+                            () = &mut stop => break,
+                            _ = tick.tick() => {}
+                            () = wake.notified() => {}
+                        }
+                        daemon.run_slow_auxiliary_tick().await;
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+
+        shutdown.wait().await;
+        tracing::info!("probe shutdown triggered; draining in-flight work and batcher");
+
+        // Wait for all daemon loops & in-flight checks to finish, then flush both batchers so
+        // no completed monitor or network-device response is lost on exit.
+        while bg_tasks.join_next().await.is_some() {}
         self.batcher.flush().await;
         self.network_device_batcher.flush().await;
-        while bg_tasks.join_next().await.is_some() {}
 
         Ok(format!("stopped probe {local_control_addr}"))
     }
@@ -2915,6 +3184,154 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .contains("deadline"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_heartbeats_and_fast_monitors_never_block_behind_a_slow_monitor() -> TestResult {
+        #[derive(Clone, Default)]
+        struct St {
+            alive_count: Arc<AtomicUsize>,
+            monitor_list_calls: Arc<AtomicUsize>,
+            synthetic_slots_seen: Arc<Mutex<Vec<u64>>>,
+            ingested: Arc<Mutex<Vec<Value>>>,
+            slow_target: String,
+            fast_target: String,
+        }
+
+        // Slow target pauses 700ms; fast target answers immediately.
+        let target_app = Router::new()
+            .route(
+                "/slow",
+                axum_get(|| async {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    "slow-ok"
+                }),
+            )
+            .route("/fast", axum_get(|| async { "fast-ok" }));
+        let target_addr = serve(target_app).await?;
+        let st = St {
+            slow_target: format!("http://{target_addr}/slow"),
+            fast_target: format!("http://{target_addr}/fast"),
+            ..St::default()
+        };
+
+        let control_app = Router::new()
+            .route(
+                "/probe-ingest/alive",
+                post(|State(s): State<St>| async move {
+                    s.alive_count.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "status": "ok" }))
+                }),
+            )
+            .route(
+                "/probe-ingest/monitor/list",
+                post(|State(s): State<St>, Json(body): Json<Value>| async move {
+                    if let Some(slots) = body.get("syntheticLimit").and_then(Value::as_u64) {
+                        s.synthetic_slots_seen.lock().push(slots);
+                    }
+                    let call = s.monitor_list_calls.fetch_add(1, Ordering::SeqCst);
+                    let list = match call {
+                        0 => vec![json!({
+                            "_id": "mon-slow",
+                            "projectId": "proj-1",
+                            "monitorType": "Website",
+                            "monitorSteps": { "monitorStepsInstanceArray": [{
+                                "id": "step-1",
+                                "monitorDestination": { "_type": "URL", "value": s.slow_target }
+                            }] }
+                        })],
+                        1 => vec![json!({
+                            "_id": "mon-fast",
+                            "projectId": "proj-1",
+                            "monitorType": "Website",
+                            "monitorSteps": { "monitorStepsInstanceArray": [{
+                                "id": "step-1",
+                                "monitorDestination": { "_type": "URL", "value": s.fast_target }
+                            }] }
+                        })],
+                        _ => Vec::new(),
+                    };
+                    Json(json!({ "data": list }))
+                }),
+            )
+            .route(
+                "/probe-ingest/monitor-test/list",
+                post(|| async { Json(json!({ "data": [] })) }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(|State(s): State<St>, Json(body): Json<Value>| async move {
+                    if let Some(arr) = body["probeMonitorResponses"].as_array() {
+                        s.ingested.lock().extend(arr.iter().cloned());
+                    }
+                    Json(json!({ "ok": true }))
+                }),
+            )
+            .with_state(st.clone());
+
+        let control_addr = serve(control_app).await?;
+        let mut cfg = daemon_config(
+            &format!("http://{control_addr}"),
+            &[
+                ("PROBE_MONITORING_WORKERS", "2"),
+                ("PROBE_MONITOR_FETCH_LIMIT", "1"),
+                ("PROBE_INGEST_FLUSH_INTERVAL_MS", "20"),
+            ],
+        )?;
+        cfg.port = 0;
+
+        let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
+            ..SsrfPolicy::default()
+        });
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
+            .with_intervals(Duration::from_millis(40), Duration::from_millis(60))
+            .with_passive_receivers(false);
+
+        let rt = RuntimeState::new("probe", "OneUptime", "18.7.0", "dev");
+        let shutdown = ShutdownController::new();
+        let sig = shutdown.subscribe();
+        let gate = rt.gate().clone();
+        let run = tokio::spawn(async move { daemon.run_with_shutdown(rt, sig).await });
+
+        let mon_id = |r: &Value| {
+            r["monitorId"]
+                .as_str()
+                .or_else(|| r["monitorId"]["value"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+
+        // Wait until mon-fast is ingested AND multiple /alive heartbeats fired WHILE mon-slow
+        // is still in flight (mon-fast completes before mon-slow!).
+        wait_until(&|| {
+            st.alive_count.load(Ordering::SeqCst) >= 4
+                && st.ingested.lock().iter().any(|r| mon_id(r) == "mon-fast")
+        })
+        .await?;
+
+        // Wait for mon-slow too before clean shutdown.
+        wait_until(&|| st.ingested.lock().iter().any(|r| mon_id(r) == "mon-slow")).await?;
+
+        shutdown.trigger(&gate);
+        let _ = joined(run).await??;
+
+        let order: Vec<String> = st.ingested.lock().iter().map(mon_id).collect();
+        assert_eq!(
+            order.first().map(String::as_str),
+            Some("mon-fast"),
+            "fast monitor must finish without waiting for slow monitor; order={order:?}"
+        );
+        // Without a browser runner configured, syntheticLimit must be advertised as 0.
+        let synth_slots = st.synthetic_slots_seen.lock().clone();
+        assert!(!synth_slots.is_empty());
+        assert!(
+            synth_slots.iter().all(|&n| n == 0),
+            "expected syntheticLimit=0 when browser runner is not ready, got {synth_slots:?}"
+        );
         Ok(())
     }
 }

@@ -618,6 +618,21 @@ pub trait ClosedLoopEventPublisher: Send + Sync + std::fmt::Debug {
     async fn publish(&self, event: ClosedLoopEventNotification);
 }
 
+/// Hook wired in `ou-app` so `POST /ai-first-responder/page-now` releases live
+/// AI first-responder holds on `OnCallDutyPolicyExecutionLog` (`#14416`).
+#[async_trait::async_trait]
+pub trait AiFirstResponderHoldReleaser: Send + Sync {
+    /// Releases waiting AI-held policy executions for `(project_id, is_alert, record_id)`
+    /// and returns the number of runs scheduled to page immediately.
+    async fn release_holds(
+        &self,
+        project_id: &str,
+        is_alert: bool,
+        record_id: &str,
+        reason: &str,
+    ) -> Result<u64, AiError>;
+}
+
 /// Shared application state for `ou-ai` HTTP pipelines.
 #[derive(Clone)]
 pub struct AiState {
@@ -660,6 +675,8 @@ pub struct AiState {
     dashboard_url: Option<String>,
     /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
     closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
+    /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
+    first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -732,6 +749,7 @@ impl AiState {
             notifier: Arc::new(NoopAiNotificationSender),
             dashboard_url: None,
             closed_loop_publisher: None,
+            first_responder_hold_releaser: None,
         }
     }
 
@@ -806,6 +824,16 @@ impl AiState {
         publisher: Arc<dyn ClosedLoopEventPublisher>,
     ) -> Self {
         self.closed_loop_publisher = Some(publisher);
+        self
+    }
+
+    /// Attaches an [`AiFirstResponderHoldReleaser`] so `POST /ai-first-responder/page-now`
+    /// releases waiting AI-held on-call runs instead of returning a stub response (`#14416`).
+    pub fn with_first_responder_hold_releaser(
+        mut self,
+        releaser: Arc<dyn AiFirstResponderHoldReleaser>,
+    ) -> Self {
+        self.first_responder_hold_releaser = Some(releaser);
         self
     }
 
@@ -2791,14 +2819,35 @@ async fn first_responder_page_now(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let _project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let subject_id = opt_str(&body, "incidentId")
-        .or_else(|| opt_str(&body, "alertId"))
-        .ok_or_else(|| AiError::BadData("incidentId or alertId is required".to_string()))?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let (is_alert, subject_id) = if let Some(inc) = opt_str(&body, "incidentId") {
+        (false, inc)
+    } else if let Some(al) = opt_str(&body, "alertId") {
+        (true, al)
+    } else {
+        return Err(AiError::BadData(
+            "incidentId or alertId is required".to_string(),
+        ));
+    };
+    let reason = opt_str(&body, "reason")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Responder requested immediate on-call paging.");
+    if let Some(releaser) = &state.first_responder_hold_releaser {
+        let started_runs = releaser
+            .release_holds(&project_id, is_alert, subject_id, reason)
+            .await?;
+        return Ok(Json(json!({
+            "startedRuns": started_runs,
+            "subjectId": subject_id,
+            "paged": started_runs > 0,
+            "holdReleased": started_runs > 0
+        })));
+    }
     Ok(Json(json!({
+        "startedRuns": 0,
         "subjectId": subject_id,
-        "paged": true,
-        "holdReleased": true
+        "paged": false,
+        "holdReleased": false
     })))
 }
 

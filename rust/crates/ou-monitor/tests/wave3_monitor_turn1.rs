@@ -800,7 +800,7 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
 
     assert!(
         !old_claim.withheld_reports.is_empty(),
-        "old probe without totp-codes/any-request-body must withhold API step"
+        "old probe without totpCodes/anyRequestBody must withhold API step"
     );
     let hydrated_net = old_claim
         .monitors
@@ -832,11 +832,7 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
             10,
             None,
             &json!({
-                "probeCapabilities": [
-                    "totp-codes",
-                    "any-request-body",
-                    "hide-secret-values-in-logs"
-                ]
+                "probeCapabilities": ou_monitor::probe_step_gate::probe_capability::ALL
             }),
         )
         .await?;

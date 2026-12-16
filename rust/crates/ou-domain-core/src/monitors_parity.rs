@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -45,6 +46,41 @@ pub const SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL: &str = "Template sync settings nee
 
 /// Refusal when a protected template step cannot be matched to an existing monitor step.
 pub const STEP_MATCH_FAILED_REFUSAL: &str = "Cannot preserve fields because a template step cannot be matched to an existing monitor step. Match step IDs, or use a single-step template with a single-step monitor.";
+
+/// Refusal when a Website, API, or SSL Certificate template step has no URL (`DeviceUrlTarget.ts`).
+pub const URL_TEMPLATE_NEEDS_URL: &str = "Every step of a Website, API or SSL Certificate template must check a URL. Add one to the template, then pick it again.";
+/// Refusal when a Website, API, or SSL Certificate template URL is not `http://` or `https://`.
+pub const URL_TEMPLATE_NEEDS_WEB_SCHEME: &str = "A Website, API or SSL Certificate template's URL must start with http:// or https:// for each device's address to be put in it. Change the template's URL, then pick it again.";
+/// Refusal when a Website, API, or SSL Certificate template URL has no host.
+pub const URL_TEMPLATE_NEEDS_HOST: &str = "Each device's address takes the place of the host in the template's URL, and this URL has none. Write one in, such as https://device/, then pick it again.";
+/// Refusal when a Website, API, or SSL Certificate template URL host is a template variable.
+pub const URL_TEMPLATE_HOST_IS_VARIABLE: &str = "This template's URL names its host with a variable, which is read when the check runs, so each device's address cannot take its place. Write a host into the URL, such as https://device/, then pick it again.";
+/// Refusal when a Website, API, or SSL Certificate template URL port is not a valid number.
+pub const URL_TEMPLATE_PORT_NOT_A_NUMBER: &str = "The port in this template's URL is not a number. Write the port each device answers on, such as https://device:8443/, then pick it again.";
+/// Refusal when a device address cannot be used as a URL host.
+pub const DEVICE_ADDRESS_NOT_A_URL_HOST: &str = "This device's address cannot be the host of a URL, so a Website, API or SSL Certificate monitor cannot check it.";
+
+/// Monitor types whose device-provisioned monitors check a device address directly (`DeviceMonitorTemplateUtil.ts`).
+pub const DEVICE_ADDRESS_MONITOR_TYPES: &[&str] = &["Ping", "IP", "Port", "NTP"];
+
+/// Monitor types whose device-provisioned monitors check a URL hosted on the device (`DeviceMonitorTemplateUtil.ts`).
+pub const DEVICE_URL_MONITOR_TYPES: &[&str] = &["Website", "API", "SSL Certificate"];
+
+/// Returns `true` for Ping, IP, Port, and NTP monitors.
+pub fn is_device_address_monitor_type(monitor_type: &str) -> bool {
+    DEVICE_ADDRESS_MONITOR_TYPES.contains(&monitor_type.trim())
+}
+
+/// Returns `true` for Website, API, and SSL Certificate monitors.
+pub fn is_device_url_monitor_type(monitor_type: &str) -> bool {
+    DEVICE_URL_MONITOR_TYPES.contains(&monitor_type.trim())
+}
+
+/// Returns `true` for any target monitor type provisioned per network device
+/// (`DEVICE_TARGET_MONITOR_TYPES` in `DeviceMonitorTemplateUtil.ts`).
+pub fn is_device_target_monitor_type(monitor_type: &str) -> bool {
+    is_device_address_monitor_type(monitor_type) || is_device_url_monitor_type(monitor_type)
+}
 
 const ALL_MONITOR_TYPES_WITH_SYNC_FIELDS: &[&str] = &[
     "Website",
@@ -1072,39 +1108,951 @@ fn strip_do_not_sync_fields_from_steps(steps: &Value) -> Value {
     cloned
 }
 
+/// Extracts a trimmed non-empty string from a plain string or `{ value: "..." }` wrapper.
+fn read_id_string(val: &Value) -> Option<&str> {
+    val.as_str()
+        .or_else(|| val.get("value").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Deep-clones Network Device template steps and binds every step's
+/// `networkDeviceMonitor.networkDeviceId` to `network_device_id`
+/// (`NetworkDeviceMonitorTemplateUtil.rebindMonitorSteps`).
+pub fn rebind_network_device_monitor_steps(
+    monitor_steps: Option<&Value>,
+    network_device_id: &str,
+) -> Result<Value, DomainError> {
+    let trimmed_id = network_device_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(DomainError::BadData(
+            "Network Device ID is required to bind monitor template steps.".to_string(),
+        ));
+    }
+
+    let Some(steps_val) = monitor_steps else {
+        return Err(DomainError::BadData(
+            "Monitor template monitor steps are required.".to_string(),
+        ));
+    };
+
+    let mut cloned = strip_do_not_sync_fields_from_steps(steps_val);
+    let Some(steps_arr) = unwrap_step_container_mut(&mut cloned)
+        .and_then(|c| c.get_mut("monitorStepsInstanceArray"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Err(DomainError::BadData(
+            "Monitor template monitor steps are required.".to_string(),
+        ));
+    };
+
+    if steps_arr.is_empty() {
+        return Err(DomainError::BadData(
+            "Monitor template monitor steps are required.".to_string(),
+        ));
+    }
+
+    for step in steps_arr {
+        let Some(ndm) = unwrap_step_container_mut(step)
+            .and_then(|s| s.get_mut("networkDeviceMonitor"))
+            .and_then(Value::as_object_mut)
+        else {
+            return Err(DomainError::BadData(
+                "Monitor template contains a Network Device step without Network Device configuration."
+                    .to_string(),
+            ));
+        };
+        ndm.insert(
+            "networkDeviceId".to_string(),
+            Value::String(trimmed_id.to_string()),
+        );
+    }
+
+    Ok(cloned)
+}
+
+/// Clones template steps for a linked Network Device monitor while retaining its
+/// instance-specific `networkDeviceId` binding (`NetworkDeviceMonitorTemplateUtil.buildSyncedMonitorSteps`).
+pub fn build_synced_network_device_monitor_steps(
+    template_monitor_steps: Option<&Value>,
+    current_monitor_steps: Option<&Value>,
+    fallback_network_device_id: Option<&str>,
+) -> Result<Value, DomainError> {
+    let mut current_device_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(arr) = current_monitor_steps
+        .and_then(unwrap_step_container)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+    {
+        for step in arr {
+            if let Some(id) = unwrap_step_container(step)
+                .and_then(|s| s.get("networkDeviceMonitor"))
+                .and_then(|n| n.get("networkDeviceId"))
+                .and_then(read_id_string)
+            {
+                if seen.insert(id.to_string()) {
+                    current_device_ids.push(id.to_string());
+                }
+            }
+        }
+    }
+
+    if current_device_ids.len() > 1 {
+        return Err(DomainError::BadData(
+            "Linked Network Device monitor must have exactly one distinct Network Device binding."
+                .to_string(),
+        ));
+    }
+
+    let preserved_id = current_device_ids
+        .into_iter()
+        .next()
+        .or_else(|| {
+            fallback_network_device_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+
+    if preserved_id.is_empty() {
+        return Err(DomainError::BadData(
+            "Linked Network Device monitor has no Network Device binding to preserve.".to_string(),
+        ));
+    }
+
+    rebind_network_device_monitor_steps(template_monitor_steps, &preserved_id)
+}
+
+/// Parts of a URL cut verbatim around its host (`DeviceUrlParts` in `DeviceUrlTarget.ts`),
+/// preserving template variables like `{{monitorSecrets.ApiKey}}` without URL re-encoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceUrlParts {
+    /// Lowercased scheme (`http` or `https`).
+    pub scheme: String,
+    /// Optional `user[:pass]@` verbatim.
+    pub user_info: String,
+    /// Host verbatim (IPv6 literals keep brackets).
+    pub host: String,
+    /// Optional `:port` verbatim.
+    pub port: String,
+    /// Path, query, and fragment verbatim.
+    pub rest: String,
+}
+
+fn contains_template_variable(text: &str) -> bool {
+    text.contains("{{") || text.contains("}}")
+}
+
+/// Cuts a URL around its host without re-encoding (`DeviceUrlTarget.readParts`).
+pub fn read_device_url_parts(raw: &str) -> Option<DeviceUrlParts> {
+    let trimmed = raw.trim();
+    let scheme_end = trimmed.find("://")?;
+    let scheme_raw = &trimmed[..scheme_end];
+    let mut chars = scheme_raw.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    {
+        return None;
+    }
+
+    let after_scheme = &trimmed[scheme_end + 3..];
+    let rest_idx = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..rest_idx];
+    let rest = &after_scheme[rest_idx..];
+
+    let (user_info, host_and_port) = match authority.rfind('@') {
+        Some(at) => (&authority[..=at], &authority[at + 1..]),
+        None => ("", authority),
+    };
+
+    let (host, port) = if host_and_port.starts_with('[') {
+        match host_and_port.find(']') {
+            Some(closing) => (&host_and_port[..=closing], &host_and_port[closing + 1..]),
+            None => (host_and_port, ""),
+        }
+    } else if let Some(colon) = host_and_port.find(':') {
+        (&host_and_port[..colon], &host_and_port[colon..])
+    } else {
+        (host_and_port, "")
+    };
+
+    Some(DeviceUrlParts {
+        scheme: scheme_raw.to_ascii_lowercase(),
+        user_info: user_info.to_string(),
+        host: host.to_string(),
+        port: port.to_string(),
+        rest: rest.to_string(),
+    })
+}
+
+/// Validates a template URL whose host will be replaced by each device's address
+/// (`DeviceUrlTarget.assertTemplateUrl`).
+pub fn assert_device_template_url(url: &str) -> Result<DeviceUrlParts, DomainError> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::BadData(URL_TEMPLATE_NEEDS_URL.to_string()));
+    }
+    let Some(parts) = read_device_url_parts(trimmed) else {
+        return Err(DomainError::BadData(
+            URL_TEMPLATE_NEEDS_WEB_SCHEME.to_string(),
+        ));
+    };
+    if parts.scheme != "http" && parts.scheme != "https" {
+        return Err(DomainError::BadData(
+            URL_TEMPLATE_NEEDS_WEB_SCHEME.to_string(),
+        ));
+    }
+    if contains_template_variable(&parts.host) {
+        return Err(DomainError::BadData(
+            URL_TEMPLATE_HOST_IS_VARIABLE.to_string(),
+        ));
+    }
+    if parts.host.is_empty() || parts.host == "[]" {
+        return Err(DomainError::BadData(URL_TEMPLATE_NEEDS_HOST.to_string()));
+    }
+    if !parts.port.is_empty() {
+        let digits = parts.port.strip_prefix(':').unwrap_or("");
+        if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DomainError::BadData(
+                URL_TEMPLATE_PORT_NOT_A_NUMBER.to_string(),
+            ));
+        }
+    }
+    Ok(parts)
+}
+
+/// Extracts the host portion of a device address (`DeviceWebUiUtil.getHost`).
+fn extract_device_host(address: &str) -> String {
+    let host = address.trim();
+    if host.starts_with('[') {
+        return match host.find(']') {
+            Some(closing) if closing > 1 => host[1..closing].to_string(),
+            _ => String::new(),
+        };
+    }
+    if host.find(':') != host.rfind(':') {
+        return host.to_string();
+    }
+    match host.find(':') {
+        Some(colon) => host[..colon].to_string(),
+        None => host.to_string(),
+    }
+}
+
+/// Validates a host suitable for a URL authority (`DeviceUrlTarget.toUrlHost`).
+fn device_address_to_url_host(address: &str) -> Result<String, DomainError> {
+    let host = extract_device_host(address);
+    if host.is_empty() {
+        return Err(DomainError::BadData(
+            "This device has no address, so a monitor cannot check it.".to_string(),
+        ));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(match ip {
+            IpAddr::V4(_) => host,
+            IpAddr::V6(_) => format!("[{host}]"),
+        });
+    }
+    let valid_hostname = !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && host.split('.').all(|label| !label.is_empty());
+    if !valid_hostname {
+        return Err(DomainError::BadData(
+            DEVICE_ADDRESS_NOT_A_URL_HOST.to_string(),
+        ));
+    }
+    Ok(host)
+}
+
+/// Replaces only the host in `template_url` with `address`, preserving scheme, userinfo,
+/// port, path, query, and fragment verbatim (`DeviceUrlTarget.buildDeviceUrl`).
+pub fn build_device_url(template_url: &str, address: &str) -> Result<String, DomainError> {
+    let parts = assert_device_template_url(template_url)?;
+    let url_host = device_address_to_url_host(address)?;
+    Ok(format!(
+        "{}://{}{}{}{}",
+        parts.scheme, parts.user_info, url_host, parts.port, parts.rest
+    ))
+}
+
+/// Reads the host from a URL (without IPv6 brackets) (`DeviceUrlTarget.readHost`).
+pub fn read_device_url_host(url: &str) -> Option<String> {
+    let parts = read_device_url_parts(url)?;
+    if parts.host.is_empty() || contains_template_variable(&parts.host) {
+        return None;
+    }
+    let stripped = parts
+        .host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&parts.host);
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
+    }
+}
+
+/// Reads a step's `monitorDestination` as a URL string if it represents a URL.
+fn read_step_url_text(step: &Value) -> Option<String> {
+    let dest = unwrap_step_container(step)?.get("monitorDestination")?;
+    if let Some(s) = dest.as_str() {
+        let trimmed = s.trim();
+        if read_device_url_parts(trimmed).is_some() {
+            return Some(trimmed.to_string());
+        }
+        return None;
+    }
+    let obj = dest.as_object()?;
+    let is_url_type = obj
+        .get("_type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t == "URL");
+    if let Some(s) = obj.get("value").and_then(Value::as_str) {
+        let trimmed = s.trim();
+        if is_url_type || read_device_url_parts(trimmed).is_some() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+/// Writes `new_url` into a step's `monitorDestination`, keeping `{ "_type": "URL", "value": ... }`
+/// shape if the original step destination was a tagged object.
+fn write_step_url_text(step_data: &mut Map<String, Value>, new_url: String) {
+    let keep_tagged_wrapper = step_data
+        .get("monitorDestination")
+        .and_then(Value::as_object)
+        .is_some();
+    if keep_tagged_wrapper {
+        step_data.insert(
+            "monitorDestination".to_string(),
+            json!({ "_type": "URL", "value": new_url }),
+        );
+    } else {
+        step_data.insert("monitorDestination".to_string(), Value::String(new_url));
+    }
+}
+
+/// Returns `true` if a `monitorDestination` JSON value is non-empty.
+fn is_non_empty_destination(dest: &Value) -> bool {
+    match dest {
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Object(obj) => {
+            obj.get("value")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                || obj
+                    .get("hostname")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// Syncs template steps onto a device-provisioned target monitor (Ping, IP, Port, NTP,
+/// Website, API, SSL Certificate) while keeping the monitor's own device address or URL host
+/// (`DeviceMonitorTemplateUtil.keepTargetAddress`).
+pub fn keep_device_target_address(
+    template_monitor_steps: Option<&Value>,
+    current_monitor_steps: Option<&Value>,
+    monitor_type: Option<&str>,
+) -> Result<Value, DomainError> {
+    let empty_steps: Vec<Value> = Vec::new();
+    let template_steps_slice: &[Value] = template_monitor_steps
+        .and_then(unwrap_step_container)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .map_or(&empty_steps, Vec::as_slice);
+    let current_steps_slice: &[Value] = current_monitor_steps
+        .and_then(unwrap_step_container)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .map_or(&empty_steps, Vec::as_slice);
+
+    let checks_urls = match monitor_type.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(mt) => is_device_url_monitor_type(mt),
+        None => template_steps_slice
+            .iter()
+            .find_map(read_step_url_text)
+            .is_some(),
+    };
+
+    if checks_urls {
+        let host = current_steps_slice
+            .iter()
+            .find_map(|step| read_step_url_text(step).and_then(|u| read_device_url_host(&u)));
+        let Some(host) = host else {
+            return Err(DomainError::BadData(
+                "This monitor was made for a network device but its URL names no host, so a sync cannot tell which device to keep checking. Set its URL's host to the device's address, then sync again."
+                    .to_string(),
+            ));
+        };
+
+        let Some(tpl_val) = template_monitor_steps else {
+            return Err(DomainError::BadData(
+                "Monitor template monitor steps are required.".to_string(),
+            ));
+        };
+        if template_steps_slice.is_empty() {
+            return Err(DomainError::BadData(
+                "Monitor template monitor steps are required.".to_string(),
+            ));
+        }
+        let mut cloned = strip_do_not_sync_fields_from_steps(tpl_val);
+        if let Some(arr) = unwrap_step_container_mut(&mut cloned)
+            .and_then(|c| c.get_mut("monitorStepsInstanceArray"))
+            .and_then(Value::as_array_mut)
+        {
+            for step in arr {
+                let tpl_url = read_step_url_text(step).unwrap_or_default();
+                let new_url = build_device_url(&tpl_url, &host)?;
+                if let Some(step_data) = unwrap_step_container_mut(step) {
+                    write_step_url_text(step_data, new_url);
+                }
+            }
+        }
+        return Ok(cloned);
+    }
+
+    let destination = current_steps_slice.iter().find_map(|step| {
+        unwrap_step_container(step)
+            .and_then(|s| s.get("monitorDestination"))
+            .filter(|d| is_non_empty_destination(d))
+            .cloned()
+    });
+    let Some(destination) = destination else {
+        return Err(DomainError::BadData(
+            "This monitor was made for a network device but checks no address, so a sync cannot tell which address to keep. Set its destination to the device's address, then sync again."
+                .to_string(),
+        ));
+    };
+
+    let Some(tpl_val) = template_monitor_steps else {
+        return Err(DomainError::BadData(
+            "Monitor template monitor steps are required.".to_string(),
+        ));
+    };
+    if template_steps_slice.is_empty() {
+        return Err(DomainError::BadData(
+            "Monitor template monitor steps are required.".to_string(),
+        ));
+    }
+    let mut cloned = strip_do_not_sync_fields_from_steps(tpl_val);
+    if let Some(arr) = unwrap_step_container_mut(&mut cloned)
+        .and_then(|c| c.get_mut("monitorStepsInstanceArray"))
+        .and_then(Value::as_array_mut)
+    {
+        for step in arr {
+            if let Some(step_data) = unwrap_step_container_mut(step) {
+                step_data.insert("monitorDestination".to_string(), destination.clone());
+            }
+        }
+    }
+    Ok(cloned)
+}
+
+/// Returns `true` when a custom field value is considered blank and should not overwrite
+/// an existing monitor value during template sync (`MonitorTemplateCustomFieldUtil.isBlank`).
+/// `false` and `0` are real defaults and return `false`.
+pub fn is_blank_custom_field_value(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(arr) => arr.is_empty(),
+        Value::Bool(_) | Value::Number(_) | Value::Object(_) => false,
+    }
+}
+
+/// Extracts only non-blank default entries from a template's `customFields` bag
+/// (`MonitorTemplateCustomFieldUtil.getDefaults`).
+pub fn template_custom_field_defaults(
+    template_custom_fields: Option<&Value>,
+) -> Map<String, Value> {
+    let Some(obj) = template_custom_fields.and_then(Value::as_object) else {
+        return Map::new();
+    };
+    let mut out = Map::new();
+    for (k, v) in obj {
+        if !is_blank_custom_field_value(v) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+/// Returns `true` if `template_custom_fields` carries at least one non-blank default
+/// (`MonitorTemplateCustomFieldUtil.hasDefaults`).
+pub fn has_template_custom_field_defaults(template_custom_fields: Option<&Value>) -> bool {
+    !template_custom_field_defaults(template_custom_fields).is_empty()
+}
+
+/// Overlays non-blank defaults from `template_custom_fields` onto `monitor_custom_fields`,
+/// preserving any keys the monitor already holds that the template does not default
+/// (`MonitorTemplateCustomFieldUtil.applyDefaults`).
+pub fn overlay_template_custom_fields(
+    monitor_custom_fields: Option<&Value>,
+    template_custom_fields: Option<&Value>,
+) -> Option<Value> {
+    let defaults = template_custom_field_defaults(template_custom_fields);
+    if defaults.is_empty() {
+        return monitor_custom_fields.cloned();
+    }
+    let mut merged = monitor_custom_fields
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in defaults {
+        merged.insert(k, v);
+    }
+    Some(Value::Object(merged))
+}
+
+/// Returns `true` if any step in `monitor_steps` holds at least one criteria instance
+/// (`MonitorCriteriaClear.hasCriteria`).
+pub fn has_monitor_criteria(monitor_steps: Option<&Value>) -> bool {
+    monitor_steps
+        .and_then(unwrap_step_container)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .is_some_and(|steps| {
+            steps.iter().any(|step| {
+                unwrap_step_container(step)
+                    .and_then(|s| s.get("monitorCriteria"))
+                    .and_then(unwrap_step_container)
+                    .and_then(|mc| mc.get("monitorCriteriaInstanceArray"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+            })
+        })
+}
+
+/// Clones `monitor_steps` and clears every step's `monitorCriteriaInstanceArray`, leaving
+/// step destinations, request settings, and default status untouched (`MonitorCriteriaClear.clearCriteria`).
+pub fn clear_monitor_criteria(monitor_steps: &Value) -> Value {
+    let mut cloned = monitor_steps.clone();
+    if let Some(arr) = unwrap_step_container_mut(&mut cloned)
+        .and_then(|c| c.get_mut("monitorStepsInstanceArray"))
+        .and_then(Value::as_array_mut)
+    {
+        for step in arr {
+            if let Some(step_data) = unwrap_step_container_mut(step) {
+                if let Some(mc_val) = step_data.get_mut("monitorCriteria") {
+                    if let Some(mc_data) = unwrap_step_container_mut(mc_val) {
+                        mc_data.insert(
+                            "monitorCriteriaInstanceArray".to_string(),
+                            Value::Array(Vec::new()),
+                        );
+                        continue;
+                    }
+                }
+                step_data.insert(
+                    "monitorCriteria".to_string(),
+                    json!({
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": []
+                        }
+                    }),
+                );
+            }
+        }
+    }
+    cloned
+}
+
+/// Why a monitor's criteria were replaced (`CriteriaReplacedBecause` in `MonitorCriteriaReplaced.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CriteriaReplacedBecause {
+    /// Linked to a template whose criteria replaced the monitor's.
+    LinkedToTemplate,
+    /// Unlinked from its template with `clearTemplateSettings: true`.
+    ClearedOnUnlink,
+    /// Synced from its template which no longer carries the criteria.
+    SyncedFromTemplate,
+    /// Direct criteria edit outside a template operation.
+    CriteriaChanged,
+}
+
+/// Auto-resolving incident and alert template IDs keyed by criteria ID
+/// (`MonitorAutoResolveTemplateIds` in `MonitorAutoResolveTemplates.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AutoResolveTemplateIds {
+    /// `criteriaId -> [incidentTemplateId (may be empty string if template had no id)]`.
+    pub incidents: HashMap<String, Vec<String>>,
+    /// `criteriaId -> [alertTemplateId (may be empty string if template had no id)]`.
+    pub alerts: HashMap<String, Vec<String>>,
+    /// For `of_templates_removed`: criteria IDs whose remaining incident template list is empty,
+    /// used when matching open incidents that carry no `createdIncidentTemplateId`.
+    pub incidents_naming_no_template: Option<HashMap<String, Vec<String>>>,
+}
+
+impl AutoResolveTemplateIds {
+    /// Returns `true` if there are neither incident nor alert templates to resolve.
+    pub fn is_empty(&self) -> bool {
+        self.incidents.is_empty() && self.alerts.is_empty()
+    }
+
+    /// Returns `true` if an open incident with `(created_criteria_id, created_incident_template_id)`
+    /// would have been auto-resolved by these templates (`MonitorIncident.isAutoResolveConfiguredForIncident`).
+    pub fn matches_incident(
+        &self,
+        created_criteria_id: Option<&str>,
+        created_incident_template_id: Option<&str>,
+    ) -> bool {
+        let Some(cid) = created_criteria_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let tid = created_incident_template_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match tid {
+            Some(template_id) => self.incidents.get(cid).is_some_and(|list| {
+                list.iter()
+                    .any(|id| !id.is_empty() && id.eq_ignore_ascii_case(template_id))
+            }),
+            None => {
+                let map = self
+                    .incidents_naming_no_template
+                    .as_ref()
+                    .unwrap_or(&self.incidents);
+                map.get(cid).is_some_and(|list| !list.is_empty())
+            }
+        }
+    }
+
+    /// Returns `true` if an open alert with `created_criteria_id` would have been auto-resolved
+    /// by these templates (`MonitorAlert.isAutoResolveConfiguredForAlert`).
+    pub fn matches_alert(&self, created_criteria_id: Option<&str>) -> bool {
+        let Some(cid) = created_criteria_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        self.alerts.get(cid).is_some_and(|list| !list.is_empty())
+    }
+}
+
+#[derive(Default)]
+struct CriteriaTemplatePresence {
+    incident_ids: HashSet<String>,
+    has_incidents: bool,
+    has_alerts: bool,
+}
+
+fn criteria_instances_from_steps(steps: Option<&Value>) -> Vec<&Map<String, Value>> {
+    let mut out = Vec::new();
+    let Some(steps_arr) = steps
+        .and_then(unwrap_step_container)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for step in steps_arr {
+        if let Some(criteria_arr) = unwrap_step_container(step)
+            .and_then(|s| s.get("monitorCriteria"))
+            .and_then(unwrap_step_container)
+            .and_then(|mc| mc.get("monitorCriteriaInstanceArray"))
+            .and_then(Value::as_array)
+        {
+            for inst in criteria_arr {
+                if let Some(inst_data) = unwrap_step_container(inst) {
+                    out.push(inst_data);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn templates_by_criteria(steps: Option<&Value>) -> HashMap<String, CriteriaTemplatePresence> {
+    let mut by_criteria: HashMap<String, CriteriaTemplatePresence> = HashMap::new();
+    for inst in criteria_instances_from_steps(steps) {
+        let Some(cid) = inst.get("id").and_then(read_id_string) else {
+            continue;
+        };
+        let entry = by_criteria.entry(cid.to_string()).or_default();
+        if let Some(incidents) = inst.get("incidents").and_then(Value::as_array) {
+            for inc in incidents {
+                if let Some(inc_obj) = inc.as_object() {
+                    entry.has_incidents = true;
+                    if let Some(tid) = inc_obj.get("id").and_then(read_id_string) {
+                        entry.incident_ids.insert(tid.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(alerts) = inst.get("alerts").and_then(Value::as_array) {
+            for alert in alerts {
+                if alert.is_object() {
+                    entry.has_alerts = true;
+                }
+            }
+        }
+    }
+    by_criteria
+}
+
+/// Extracts all auto-resolving incident and alert template IDs from `monitor_steps`
+/// (`MonitorAutoResolveTemplates.fromMonitorSteps`).
+pub fn extract_auto_resolve_templates(monitor_steps: Option<&Value>) -> AutoResolveTemplateIds {
+    let mut out = AutoResolveTemplateIds::default();
+    for inst in criteria_instances_from_steps(monitor_steps) {
+        let Some(cid) = inst.get("id").and_then(read_id_string) else {
+            continue;
+        };
+        if let Some(incidents) = inst.get("incidents").and_then(Value::as_array) {
+            for inc in incidents {
+                let Some(inc_obj) = inc.as_object() else {
+                    continue;
+                };
+                if !inc_obj
+                    .get("autoResolveIncident")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let tid = inc_obj
+                    .get("id")
+                    .and_then(read_id_string)
+                    .unwrap_or_default()
+                    .to_string();
+                out.incidents.entry(cid.to_string()).or_default().push(tid);
+            }
+        }
+        if let Some(alerts) = inst.get("alerts").and_then(Value::as_array) {
+            for alert in alerts {
+                let Some(alert_obj) = alert.as_object() else {
+                    continue;
+                };
+                if !alert_obj
+                    .get("autoResolveAlert")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let tid = alert_obj
+                    .get("id")
+                    .and_then(read_id_string)
+                    .unwrap_or_default()
+                    .to_string();
+                out.alerts.entry(cid.to_string()).or_default().push(tid);
+            }
+        }
+    }
+    out
+}
+
+/// Returns auto-resolve templates from criteria present in `before` whose criteria IDs were
+/// removed in `after` (`MonitorAutoResolveTemplates.ofCriteriaRemoved`).
+pub fn auto_resolve_templates_of_criteria_removed(
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> AutoResolveTemplateIds {
+    let kept = templates_by_criteria(after);
+    let before_map = extract_auto_resolve_templates(before);
+    let mut removed = AutoResolveTemplateIds::default();
+
+    for (cid, tids) in before_map.incidents {
+        if !kept.contains_key(&cid) {
+            removed.incidents.insert(cid, tids);
+        }
+    }
+    for (cid, tids) in before_map.alerts {
+        if !kept.contains_key(&cid) {
+            removed.alerts.insert(cid, tids);
+        }
+    }
+    removed
+}
+
+/// Returns auto-resolve templates from criteria kept in `after` whose incident/alert templates
+/// were removed from those criteria (`MonitorAutoResolveTemplates.ofTemplatesRemoved`).
+pub fn auto_resolve_templates_of_templates_removed(
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> AutoResolveTemplateIds {
+    let kept = templates_by_criteria(after);
+    let before_map = extract_auto_resolve_templates(before);
+    let mut removed = AutoResolveTemplateIds {
+        incidents: HashMap::new(),
+        alerts: HashMap::new(),
+        incidents_naming_no_template: Some(HashMap::new()),
+    };
+
+    for (cid, tids) in before_map.incidents {
+        let Some(presence) = kept.get(&cid) else {
+            continue;
+        };
+        let gone: Vec<String> = tids
+            .iter()
+            .filter(|tid| {
+                if tid.is_empty() {
+                    !presence.has_incidents
+                } else {
+                    !presence.incident_ids.contains(tid.as_str())
+                }
+            })
+            .cloned()
+            .collect();
+        if !gone.is_empty() {
+            removed.incidents.insert(cid.clone(), gone);
+        }
+        if !presence.has_incidents {
+            if let Some(no_tpl) = removed.incidents_naming_no_template.as_mut() {
+                no_tpl.insert(cid, tids);
+            }
+        }
+    }
+
+    for (cid, tids) in before_map.alerts {
+        if let Some(presence) = kept.get(&cid) {
+            if !presence.has_alerts {
+                removed.alerts.insert(cid, tids);
+            }
+        }
+    }
+
+    removed
+}
+
+/// Formats the timeline root-cause Markdown for an incident or alert resolved when a
+/// template operation removes its opening criteria or template (`MonitorCriteriaReplaced.getRootCause`).
+pub fn criteria_replaced_root_cause(
+    is_incident: bool,
+    because: CriteriaReplacedBecause,
+    monitor_name: &str,
+    template_name: &str,
+    is_criteria_kept: bool,
+) -> String {
+    let noun = if is_incident { "incident" } else { "alert" };
+    if is_criteria_kept {
+        match because {
+            CriteriaReplacedBecause::SyncedFromTemplate => {
+                return format!(
+                    "The criteria of the template **{template_name}** were synced to the monitor **{monitor_name}**, and the template took this {noun} out of the criteria that opened it. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
+                );
+            }
+            CriteriaReplacedBecause::CriteriaChanged => {
+                return format!(
+                    "The criteria of the monitor **{monitor_name}** were changed, and this {noun} was taken out of the criteria that opened it. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
+                );
+            }
+            CriteriaReplacedBecause::LinkedToTemplate
+            | CriteriaReplacedBecause::ClearedOnUnlink => {}
+        }
+    }
+
+    match because {
+        CriteriaReplacedBecause::LinkedToTemplate => format!(
+            "The monitor **{monitor_name}** was linked to the template **{template_name}**, and its criteria replaced the ones that opened this {noun}. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new {noun}."
+        ),
+        CriteriaReplacedBecause::ClearedOnUnlink => format!(
+            "The monitor **{monitor_name}** was unlinked from the template **{template_name}**, and the template's criteria were cleared from it. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+        ),
+        CriteriaReplacedBecause::SyncedFromTemplate => format!(
+            "The criteria of the template **{template_name}** were synced to the monitor **{monitor_name}**, and the template no longer has the criteria that opened this {noun}. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
+        ),
+        CriteriaReplacedBecause::CriteriaChanged => format!(
+            "The criteria of the monitor **{monitor_name}** were changed, and the ones that opened this {noun} were removed. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
+        ),
+    }
+}
+
+/// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
+/// 1. Preserves `doNotSyncFields` declared on template steps (or strips the policy key).
+/// 2. For `Network Device` templates, rebinds every step to the monitor's own device ID.
+/// 3. For device-provisioned target monitors (`Ping`, `IP`, `Port`, `NTP`, `Website`, `API`,
+///    `SSL Certificate` with `auto_provisioned_network_device_id`), preserves each monitor's own
+///    target address or URL host.
+pub fn build_monitor_steps_for_template_sync(
+    template_monitor_type: &str,
+    template_monitor_steps: Option<&Value>,
+    current_monitor_steps: Option<&Value>,
+    auto_provisioned_network_device_id: Option<&str>,
+) -> Result<Value, DomainError> {
+    let Some(steps) = template_monitor_steps else {
+        return Err(DomainError::BadData(
+            "Monitor template steps are required to sync criteria.".to_string(),
+        ));
+    };
+
+    let has_steps_array = unwrap_step_container(steps)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .is_some_and(Value::is_array);
+    if !has_steps_array {
+        return Ok(steps.clone());
+    }
+
+    let mut merged = if has_excluded_sync_fields(Some(steps))? {
+        if template_monitor_type.trim().is_empty() {
+            return Err(DomainError::BadData(
+                TEMPLATE_WITHOUT_TYPE_REFUSAL.to_string(),
+            ));
+        }
+        build_synced_monitor_steps(Some(steps), current_monitor_steps, template_monitor_type)?
+    } else {
+        strip_do_not_sync_fields_from_steps(steps)
+    };
+
+    let provenance_device_id = auto_provisioned_network_device_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if template_monitor_type.trim() == "Network Device" {
+        merged = if let Some(dev_id) = provenance_device_id {
+            rebind_network_device_monitor_steps(Some(&merged), dev_id)?
+        } else {
+            build_synced_network_device_monitor_steps(Some(&merged), current_monitor_steps, None)?
+        };
+    } else if is_device_target_monitor_type(template_monitor_type) && provenance_device_id.is_some()
+    {
+        merged = keep_device_target_address(
+            Some(&merged),
+            current_monitor_steps,
+            Some(template_monitor_type),
+        )?;
+    }
+
+    Ok(merged)
+}
+
 /// Applies the requested `fields` from `template` onto `monitor`, preserving excluded
-/// step fields declared in `doNotSyncFields` (`MonitorTemplateService.buildMonitorStepsUpdate`).
-pub fn apply_template_fields_to_monitor(
+/// step fields (`doNotSyncFields`), Network Device bindings, device-provisioned target
+/// addresses/hosts, and overlaying non-blank `customFields` defaults
+/// (`MonitorTemplateService.buildMonitorStepsUpdate` + `MonitorTemplateCustomFieldUtil.applyDefaults`).
+pub fn apply_template_fields_to_monitor_with_provenance(
     template: &MonitorTemplateRecord,
     monitor: &mut MonitorRecord,
     fields: &[String],
+    auto_provisioned_network_device_id: Option<&str>,
 ) -> Result<(), DomainError> {
     for field in fields {
         match field.as_str() {
             "monitorSteps" => {
                 if let Some(steps) = &template.monitor_steps {
-                    let has_steps_array = unwrap_step_container(steps)
-                        .and_then(|c| c.get("monitorStepsInstanceArray"))
-                        .is_some_and(Value::is_array);
-                    if has_steps_array {
-                        if has_excluded_sync_fields(Some(steps))? {
-                            if template.monitor_type.trim().is_empty() {
-                                return Err(DomainError::BadData(
-                                    TEMPLATE_WITHOUT_TYPE_REFUSAL.to_string(),
-                                ));
-                            }
-                            monitor.monitor_steps = Some(build_synced_monitor_steps(
-                                Some(steps),
-                                monitor.monitor_steps.as_ref(),
-                                &template.monitor_type,
-                            )?);
-                        } else {
-                            monitor.monitor_steps =
-                                Some(strip_do_not_sync_fields_from_steps(steps));
-                        }
+                    let effective_type = if !template.monitor_type.trim().is_empty() {
+                        template.monitor_type.as_str()
                     } else {
-                        monitor.monitor_steps = Some(steps.clone());
-                    }
+                        monitor.monitor_type.as_str()
+                    };
+                    monitor.monitor_steps = Some(build_monitor_steps_for_template_sync(
+                        effective_type,
+                        Some(steps),
+                        monitor.monitor_steps.as_ref(),
+                        auto_provisioned_network_device_id,
+                    )?);
                 }
             }
             "monitoringInterval" => {
@@ -1122,15 +2070,34 @@ pub fn apply_template_fields_to_monitor(
                     monitor.label_ids = template.label_ids.clone();
                 }
             }
-            "customFields" => {
-                if let Some(cf) = &template.custom_fields {
-                    monitor.custom_fields = Some(cf.clone());
-                }
+            "customFields"
+                if has_template_custom_field_defaults(template.custom_fields.as_ref()) =>
+            {
+                monitor.custom_fields = overlay_template_custom_fields(
+                    monitor.custom_fields.as_ref(),
+                    template.custom_fields.as_ref(),
+                );
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Applies the requested `fields` from `template` onto `monitor`, using `monitor.network_device_id`
+/// as fallback device provenance when called without an explicit PostgreSQL provenance lookup.
+pub fn apply_template_fields_to_monitor(
+    template: &MonitorTemplateRecord,
+    monitor: &mut MonitorRecord,
+    fields: &[String],
+) -> Result<(), DomainError> {
+    let provenance = monitor.network_device_id.clone();
+    apply_template_fields_to_monitor_with_provenance(
+        template,
+        monitor,
+        fields,
+        provenance.as_deref(),
+    )
 }
 
 /// Parses & validates `MonitorTemplateChangeSettings` matching Node's `assertMonitorTemplateChangeSettings`.

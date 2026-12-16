@@ -161,6 +161,7 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         last_reported_hour: Some(now),
         verified_at: Some(now),
         refused_at: None,
+        ..SelfHostedUsageState::default()
     };
     store.save(&updated_state).await?;
     assert_eq!(store.load().await?.observed_users, 12);
@@ -661,14 +662,14 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     // Usage reporting + charges + GET /marketplace/usage.
     sqlx::query(
         r#"UPDATE "MarketplaceSubscription"
-           SET status = 'active', "projectId" = $1, "unreportedUsageInUSD" = 12.5
-           WHERE "externalSubscriptionId" = 'sub-ext-1' AND marketplace = 'aws'"#,
+           SET status = 'Active', "projectId" = $1, "unreportedUsageInUSD" = 12.5
+           WHERE "externalSubscriptionId" = 'sub-ext-1' AND marketplace = 'AWS'"#,
     )
     .bind(project_id)
     .execute(&pool)
     .await?;
     let sub_id: Uuid = sqlx::query_scalar(
-        r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-1' AND marketplace = 'aws'"#,
+        r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-1' AND marketplace = 'AWS'"#,
     )
     .fetch_one(&pool)
     .await?;
@@ -692,7 +693,7 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .record_claim(CloudMarketplaceKind::Aws, "sub-ext-unlinked-opt")
         .await?;
     let opt_sub_id: Uuid = sqlx::query_scalar(
-        r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-unlinked-opt' AND marketplace = 'aws'"#,
+        r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-unlinked-opt' AND marketplace IN ('AWS', 'aws')"#,
     )
     .fetch_one(&pool)
     .await?;
@@ -718,16 +719,17 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .find_claim_by_hash("unknown-vendor-hash")
         .await?
         .is_none());
-    assert_eq!(store.sync_purchases().await?, 4);
-    assert_eq!(store.report_cloud_usage(now).await?, 1);
-    // Same UTC hour skipped by AWS 1-report-per-hour deduplication.
-    sqlx::query(
-        r#"UPDATE "MarketplaceSubscription" SET "unreportedUsageInUSD" = 3.0 WHERE _id = $1"#,
+    // Without configured upstream Cloud Marketplace adapters, sync/usage jobs fail honestly
+    // instead of falsely marking usage as reported (#14480 Finding 2).
+    assert!(store.sync_purchases().await.is_err());
+    assert!(store.report_cloud_usage(now).await.is_err());
+    let still_unreported: f64 = sqlx::query_scalar(
+        r#"SELECT "unreportedUsageInUSD"::float8 FROM "MarketplaceSubscription" WHERE _id = $1"#,
     )
     .bind(sub_id)
-    .execute(&pool)
+    .fetch_one(&pool)
     .await?;
-    assert_eq!(store.report_cloud_usage(now).await?, 0);
+    assert!(still_unreported > 0.0);
 
     assert_eq!(
         send(&api_app, "GET", "/marketplace/usage", &[], None, None)
@@ -1104,7 +1106,8 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(store.bill_vercel_installations().await?, 1);
+    // Without Vercel billing API submission configured, bill_vercel_installations refuses honestly.
+    assert!(store.bill_vercel_installations().await.is_err());
     assert_eq!(
         send(
             &api_app,

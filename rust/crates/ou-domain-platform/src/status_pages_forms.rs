@@ -4,7 +4,10 @@
 //! foreign-page origin guard, JSON body enforcement, separate read/submit rate limits),
 //! and `FormFollowUpRecordAPI`.
 
-use crate::file_response::attachment_response;
+use crate::file_response::{
+    attachment_response, cached_image_response, compute_etag, is_etag_matched,
+    DEFAULT_STATUS_GREEN_FAVICON_PNG,
+};
 use crate::node_rows::object_id;
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
@@ -34,17 +37,23 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put, MethodFilter};
 use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{encrypt, sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DatabaseRequestType, PlanType};
+use ou_db_pg::{AuditEvent, DatabaseRequestType, PlanType, WorkflowTriggerEvent};
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::request_host::{normalize_request_host, request_host};
+use ou_http_kit::ssrf::{is_forbidden_hostname, SsrfPolicy};
+use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{
     FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     RateLimitDecision, SameOriginRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::Row;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -804,66 +813,177 @@ pub fn llms_txt_ok_response(body: String, allow_indexing: bool) -> Response {
     (StatusCode::OK, headers, body).into_response()
 }
 
+/// Public status page image cache lifetime (`STATUS_PAGE_IMAGE_MAX_AGE_SECONDS = 300`).
+const PUBLIC_STATUS_PAGE_IMAGE_CACHE_CONTROL: &str = "public, max-age=300";
+/// Private status page image cache policy.
+const PRIVATE_STATUS_PAGE_IMAGE_CACHE_CONTROL: &str = "private, max-age=300";
+/// Public status page badge cache policy (`PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL`).
+const PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL: &str =
+    "public, max-age=30, stale-while-revalidate=60";
+
+fn status_page_public_title(page: &StatusPageRecord) -> &str {
+    page.page_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let trimmed = page.name.trim();
+            if trimmed.is_empty() {
+                "Status Page"
+            } else {
+                trimmed
+            }
+        })
+}
+
+fn status_page_public_description(page: &StatusPageRecord) -> &str {
+    page.page_description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(page.description.as_str())
+}
+
+fn is_status_page_record_open_to_everyone(page: &StatusPageRecord) -> bool {
+    !page.is_archived
+        && !page.is_project_blocked
+        && page.is_public
+        && page.master_password.is_none()
+}
+
 async fn status_page_seo(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
     let page = resolve_status_page(&state, &id_or_domain).await?;
-    Ok(Json(json!({
+    if page.is_project_blocked {
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    let payload = json!({
+        "_id": page.id,
         "id": page.id,
-        "title": page.name,
-        "description": page.description,
+        "title": status_page_public_title(&page),
+        "description": status_page_public_description(&page),
+        "defaultLanguage": page.default_language,
         "isPublic": page.is_public,
         "isSearchEngineIndexingEnabled": page.is_search_engine_indexing_enabled,
-    })))
+        "theme": page.theme.as_deref().unwrap_or("Light"),
+        "visualTheme": page.visual_theme.as_deref().unwrap_or("Modern"),
+    });
+    Ok(status_page_content::status_page_json(
+        &Method::GET,
+        &headers,
+        is_status_page_record_open_to_everyone(&page),
+        &payload,
+    ))
 }
 
 async fn status_page_asset_inner(
     state: &PlatformDomainState,
+    headers: &HeaderMap,
     id_or_domain: &str,
     asset_key: &str,
-    content_type: &'static str,
+    default_content_type: &'static str,
+    not_found_message: &'static str,
+    default_fallback: Option<(&'static [u8], &'static str)>,
 ) -> Result<Response, PlatformError> {
     let page = resolve_status_page(state, id_or_domain).await?;
-    let bytes = page
-        .assets
-        .get(asset_key)
-        .cloned()
-        .ok_or_else(|| PlatformError::NotFound(format!("Asset {asset_key} not found.")))?;
-    Ok((
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
-        bytes,
-    )
-        .into_response())
+    if page.is_project_blocked {
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    let cache_control = if is_status_page_record_open_to_everyone(&page) {
+        PUBLIC_STATUS_PAGE_IMAGE_CACHE_CONTROL
+    } else {
+        PRIVATE_STATUS_PAGE_IMAGE_CACHE_CONTROL
+    };
+    if let Some(bytes) = page.assets.get(asset_key).cloned() {
+        return Ok(cached_image_response(
+            bytes,
+            page.asset_file_types.get(asset_key).map(String::as_str),
+            default_content_type,
+            cache_control,
+            headers,
+        ));
+    }
+    if let Some((fallback_bytes, fallback_ct)) = default_fallback {
+        return Ok(cached_image_response(
+            fallback_bytes.to_vec(),
+            Some(fallback_ct),
+            fallback_ct,
+            cache_control,
+            headers,
+        ));
+    }
+    Err(PlatformError::NotFound(not_found_message.to_string()))
 }
 
 async fn status_page_favicon(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
-    status_page_asset_inner(&state, &id_or_domain, "favicon", "image/x-icon").await
+    status_page_asset_inner(
+        &state,
+        &headers,
+        &id_or_domain,
+        "favicon",
+        "image/x-icon",
+        "Status Page not found",
+        Some((DEFAULT_STATUS_GREEN_FAVICON_PNG, "image/png")),
+    )
+    .await
 }
 
 async fn status_page_logo(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
-    status_page_asset_inner(&state, &id_or_domain, "logo", "image/png").await
+    status_page_asset_inner(
+        &state,
+        &headers,
+        &id_or_domain,
+        "logo",
+        "image/png",
+        "Status Page logo not found",
+        None,
+    )
+    .await
 }
 
 async fn status_page_dark_logo(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
-    status_page_asset_inner(&state, &id_or_domain, "dark-theme-logo", "image/png").await
+    status_page_asset_inner(
+        &state,
+        &headers,
+        &id_or_domain,
+        "dark-theme-logo",
+        "image/png",
+        "Status Page dark theme logo not found",
+        None,
+    )
+    .await
 }
 
 async fn status_page_cover_image(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
-    status_page_asset_inner(&state, &id_or_domain, "cover-image", "image/png").await
+    status_page_asset_inner(
+        &state,
+        &headers,
+        &id_or_domain,
+        "cover-image",
+        "image/png",
+        "Status Page cover image not found",
+        None,
+    )
+    .await
 }
 
 /// What the badge route's `?token=` holds, as Express's query parser reads it.
@@ -913,6 +1033,7 @@ fn badge_text(status: StatusCode, text: &'static str) -> Response {
 /// compared in constant time). Every failure is Node's catch-all 500.
 async fn status_page_badge(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
@@ -946,35 +1067,105 @@ async fn status_page_badge(
     if badge.is_none() || stored.is_empty() || !is_equal {
         return badge_text(StatusCode::NOT_FOUND, "Status badge not found or disabled");
     }
-    match render_badge(&state, &status_page_id).await {
+    match render_badge(&state, &headers, &status_page_id).await {
         Ok(response) => response,
         Err(_) => badge_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
     }
 }
 
+/// Renders Node's exact 150x20 colored status SVG badge (`StatusPageAPI.ts:1473-1491`).
+pub fn render_status_badge_svg(status_name: &str, status_color: &str) -> String {
+    let name = escape_xml(status_name);
+    let color = escape_xml(status_color);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"150\" height=\"20\">\n\
+  <linearGradient id=\"b\" x2=\"0\" y2=\"100%\">\n\
+    <stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/>\n\
+    <stop offset=\"1\" stop-opacity=\".1\"/>\n\
+  </linearGradient>\n\
+  <mask id=\"a\">\n\
+    <rect width=\"150\" height=\"20\" rx=\"3\" fill=\"#fff\"/>\n\
+  </mask>\n\
+  <g mask=\"url(#a)\">\n\
+    <path fill=\"#555\" d=\"M0 0h50v20H0z\"/>\n\
+    <path fill=\"{color}\" d=\"M50 0h100v20H50z\"/>\n\
+    <path fill=\"url(#b)\" d=\"M0 0h150v20H0z\"/>\n\
+  </g>\n\
+  <g fill=\"#fff\" text-anchor=\"middle\" font-family=\"DejaVu Sans,Verdana,Geneva,sans-serif\" font-size=\"11\">\n\
+    <text x=\"25\" y=\"15\" fill=\"#010101\" fill-opacity=\".3\">status</text>\n\
+    <text x=\"25\" y=\"14\">status</text>\n\
+    <text x=\"100\" y=\"15\" fill=\"#010101\" fill-opacity=\".3\">{name}</text>\n\
+    <text x=\"100\" y=\"14\">{name}</text>\n\
+  </g>\n\
+</svg>"
+    )
+}
+
+fn default_color_for_status_name(name: &str) -> &'static str {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("operational") || lower == "up" {
+        "#2ab57d"
+    } else if lower.contains("degraded") || lower.contains("partial") || lower.contains("warning") {
+        "#f59e0b"
+    } else if lower.contains("offline") || lower.contains("outage") || lower.contains("down") {
+        "#ef4444"
+    } else if lower.contains("not monitored") {
+        "#6b7280"
+    } else {
+        "#808080"
+    }
+}
+
 async fn render_badge(
     state: &PlatformDomainState,
+    request_headers: &HeaderMap,
     status_page_id: &str,
 ) -> Result<Response, PlatformError> {
-    let page = resolve_status_page(state, status_page_id).await?;
-    let content = state.store.status_page_content(&page.id).await?;
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"220\" height=\"20\"><text x=\"6\" y=\"14\">{}: {}</text></svg>",
-        escape_xml(&page.name),
-        escape_xml(&content.overall_status)
+    let (status_name, status_color) =
+        if state.store.pg_pool().is_some() && id_of(status_page_id).is_some() {
+            let page_uuid = id_of(status_page_id)
+                .ok_or_else(|| PlatformError::BadData("Invalid status page ID.".to_string()))?;
+            status_page_content::badge_status(state, page_uuid).await?
+        } else {
+            let page = resolve_status_page(state, status_page_id).await?;
+            let content = state.store.status_page_content(&page.id).await?;
+            let name = if content.overall_status.trim().is_empty() {
+                "Unknown".to_string()
+            } else {
+                content.overall_status
+            };
+            let color = default_color_for_status_name(&name).to_string();
+            (name, color)
+        };
+
+    let svg = render_status_badge_svg(&status_name, &status_color);
+    let etag = compute_etag(svg.as_bytes());
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL),
     );
-    Ok((
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-            ),
-            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-        ],
-        svg,
-    )
-        .into_response())
+    if let Ok(etag_val) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, etag_val);
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; script-src 'none'; object-src 'none'"),
+    );
+
+    if is_etag_matched(request_headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, headers, Vec::new()).into_response());
+    }
+
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+    );
+    Ok((StatusCode::OK, headers, svg).into_response())
 }
 
 /// A file of `holder`, uploaded in `project_id` (`FileOwnership.findProjectAttachment`):
@@ -1145,19 +1336,139 @@ async fn status_page_overview(
 
 async fn status_page_summary(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::summary(&state, &method, &headers, &id_or_domain).await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(json!({
-        "statusPageId": page.id,
-        "name": page.name,
-        "overallStatus": content.overall_status,
-        "uptimePercentage": content.uptime_percentage,
-        "activeIncidentCount": content.incidents.len(),
-        "scheduledMaintenanceCount": content.scheduled_maintenances.len(),
-    })))
+    let overall_status = if content.overall_status.trim().is_empty() {
+        Value::Null
+    } else {
+        let color = default_color_for_status_name(&content.overall_status);
+        let is_op = content
+            .overall_status
+            .trim()
+            .eq_ignore_ascii_case("Operational");
+        json!({
+            "name": content.overall_status,
+            "color": color,
+            "isOperational": is_op,
+        })
+    };
+    let resources: Vec<Value> = content
+        .resources
+        .iter()
+        .filter_map(|r| {
+            let id = r
+                .get("id")
+                .or_else(|| r.get("_id"))
+                .and_then(Value::as_str)?
+                .to_string();
+            let name = r
+                .get("displayName")
+                .or_else(|| r.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let status_name = r
+                .get("currentStatus")
+                .and_then(|s| s.get("name").and_then(Value::as_str))
+                .or_else(|| r.get("status").and_then(Value::as_str))
+                .unwrap_or("Operational");
+            let is_monitored = r
+                .get("isMonitored")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let current_status = if is_monitored {
+                json!({
+                    "name": status_name,
+                    "color": default_color_for_status_name(status_name),
+                    "isOperational": status_name.eq_ignore_ascii_case("Operational"),
+                })
+            } else {
+                Value::Null
+            };
+            Some(json!({
+                "id": id,
+                "name": name,
+                "groupName": r.get("groupName").cloned().unwrap_or(Value::Null),
+                "currentStatus": current_status,
+                "isMonitored": is_monitored,
+                "isUnderMaintenance": r.get("isUnderMaintenance").and_then(Value::as_bool).unwrap_or(false),
+            }))
+        })
+        .collect();
+    let active_incidents: Vec<Value> = content
+        .incidents
+        .iter()
+        .filter(|inc| {
+            inc.get("isResolved").and_then(Value::as_bool) != Some(true)
+                && inc.get("isResolvedState").and_then(Value::as_bool) != Some(true)
+                && inc
+                    .get("currentIncidentState")
+                    .and_then(|s| s.get("isResolvedState").and_then(Value::as_bool))
+                    != Some(true)
+        })
+        .filter_map(|inc| {
+            let id = inc
+                .get("id")
+                .or_else(|| inc.get("_id"))
+                .and_then(Value::as_str)?;
+            Some(json!({
+                "id": id,
+                "title": inc.get("title").and_then(Value::as_str).unwrap_or(""),
+                "declaredAt": inc.get("declaredAt").cloned().unwrap_or(Value::Null),
+                "state": inc.get("state").cloned().unwrap_or(Value::Null),
+                "severity": inc.get("severity").cloned().unwrap_or(Value::Null),
+                "affectedResourceIds": inc.get("affectedResourceIds").cloned().unwrap_or_else(|| json!([])),
+            }))
+        })
+        .collect();
+    let mut ongoing = Vec::new();
+    let mut upcoming = Vec::new();
+    for ev in &content.scheduled_maintenances {
+        let Some(id) = ev
+            .get("id")
+            .or_else(|| ev.get("_id"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let state_str = ev.get("state").and_then(Value::as_str).unwrap_or("");
+        if state_str.eq_ignore_ascii_case("Ended") || state_str.eq_ignore_ascii_case("Completed") {
+            continue;
+        }
+        let item = json!({
+            "id": id,
+            "title": ev.get("title").and_then(Value::as_str).unwrap_or(""),
+            "startsAt": ev.get("startsAt").cloned().unwrap_or(Value::Null),
+            "endsAt": ev.get("endsAt").cloned().unwrap_or(Value::Null),
+            "state": if state_str.is_empty() { Value::Null } else { json!(state_str) },
+            "affectedResourceIds": ev.get("affectedResourceIds").cloned().unwrap_or_else(|| json!([])),
+        });
+        if state_str.eq_ignore_ascii_case("Ongoing") {
+            ongoing.push(item);
+        } else {
+            upcoming.push(item);
+        }
+    }
+    let payload = json!({
+        "overallStatus": overall_status,
+        "resources": resources,
+        "activeIncidents": active_incidents,
+        "ongoingScheduledMaintenance": ongoing,
+        "upcomingScheduledMaintenance": upcoming,
+    });
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        is_status_page_record_open_to_everyone(&page),
+        &payload,
+    ))
 }
 
 async fn status_page_incidents(
@@ -1315,46 +1626,192 @@ async fn status_page_maintenance_item(
     ))
 }
 
+async fn load_subscribable_resources(
+    state: &PlatformDomainState,
+    page_id: &str,
+) -> Result<Vec<Value>, PlatformError> {
+    if let (Some(pool), Some(page_uuid)) = (state.store.pg_pool(), id_of(page_id)) {
+        let rows = sqlx::query(
+            r#"SELECT r."_id",
+                      r."displayName",
+                      r."order",
+                      g."_id" AS "groupId",
+                      g."name" AS "groupName",
+                      g."order" AS "groupOrder"
+               FROM "StatusPageResource" r
+               LEFT JOIN "Monitor" m
+                 ON m."_id" = r."monitorId" AND m."deletedAt" IS NULL
+               LEFT JOIN "StatusPageGroup" g
+                 ON g."_id" = r."statusPageGroupId" AND g."deletedAt" IS NULL
+               WHERE r."statusPageId" = $1
+                 AND r."deletedAt" IS NULL
+                 AND (r."monitorId" IS NULL OR COALESCE(m."isArchived", FALSE) = FALSE)
+               ORDER BY r."order" ASC NULLS LAST, r."createdAt" ASC
+               LIMIT 1000"#,
+        )
+        .bind(page_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let rid: Uuid = row.try_get("_id").map_err(failed)?;
+            let display_name: Option<String> = row.try_get("displayName").map_err(failed)?;
+            let order: Option<i32> = row.try_get("order").map_err(failed)?;
+            let group_id: Option<Uuid> = row.try_get("groupId").map_err(failed)?;
+            let mut item = Map::new();
+            item.insert("_id".to_string(), json!(rid.to_string()));
+            if let Some(name) = display_name {
+                item.insert("displayName".to_string(), json!(name));
+            }
+            if let Some(ord) = order {
+                item.insert("order".to_string(), json!(ord));
+            }
+            if let Some(gid) = group_id {
+                let gname: Option<String> = row.try_get("groupName").map_err(failed)?;
+                let gorder: Option<i32> = row.try_get("groupOrder").map_err(failed)?;
+                item.insert(
+                    "statusPageGroup".to_string(),
+                    json!({
+                        "_id": gid.to_string(),
+                        "name": gname,
+                        "order": gorder,
+                    }),
+                );
+            }
+            out.push(Value::Object(item));
+        }
+        return Ok(out);
+    }
+    let content = state.store.status_page_content(page_id).await?;
+    Ok(content.resources)
+}
+
+fn entity_array_response(items: Vec<Value>) -> Value {
+    let count = items.len();
+    json!({
+        "data": items,
+        "count": count,
+        "limit": 1000,
+        "skip": 0,
+    })
+}
+
 async fn status_page_resources(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(json!({ "resources": content.resources })))
+    let items = load_subscribable_resources(&state, &page.id).await?;
+    Ok(Json(entity_array_response(items)))
 }
 
+/// Token-authenticated resources list for the manage subscription page
+/// (`POST /status-page/resources/:statusPageId/:subscriberId/:token`):
+/// authenticates by subscriber manage token rather than page sign-in so
+/// subscribers on private status pages can choose resources (#14445 Finding 5).
 async fn status_page_subscriber_resources(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
     Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    let content = state.store.status_page_content(&page.id).await?;
-    let sub = status_page_subscribers::verify_subscriber_token(
-        &state,
-        &status_page_id,
-        &subscriber_id,
-        &token,
-    )
-    .await?;
-    Ok(Json(json!({
-        "resources": content.resources,
-        "subscribedResourceIds": sub.subscribed_resource_ids,
-    })))
+) -> Result<Response, PlatformError> {
+    let page = resolve_status_page(&state, &status_page_id).await?;
+    if page.is_project_blocked {
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    let _sub =
+        status_page_subscribers::verify_subscriber_token(&state, &page.id, &subscriber_id, &token)
+            .await?;
+    let items = load_subscribable_resources(&state, &page.id).await?;
+    let payload = entity_array_response(items);
+    let mut headers = HeaderMap::new();
+    insert_no_cache_headers(&mut headers);
+    Ok((StatusCode::OK, headers, Json(payload)).into_response())
+}
+
+fn parse_uptime_date_param(raw: Option<&Value>) -> Result<Option<DateTime<Utc>>, PlatformError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let s = val
+        .as_str()
+        .or_else(|| val.get("value").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PlatformError::BadData("Invalid date format.".to_string()))?;
+    DateTime::parse_from_rfc3339(s)
+        .map(|d| Some(d.with_timezone(&Utc)))
+        .map_err(|_| PlatformError::BadData("Invalid date format.".to_string()))
 }
 
 async fn status_page_uptime(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
     Path(status_page_id): Path<String>,
+    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
+    let parsed_body: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        json!({})
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?
+    };
+    let now = state.config.now();
+    let end_date = parse_uptime_date_param(parsed_body.get("endDate"))?.unwrap_or(now);
+    let start_date = parse_uptime_date_param(parsed_body.get("startDate"))?
+        .unwrap_or_else(|| end_date - Duration::days(14));
+    if start_date > end_date {
+        return Err(PlatformError::BadData(
+            "Start date cannot be after end date".to_string(),
+        ));
+    }
+    let whole_days = (end_date - start_date).num_days();
+    if whole_days + 1 > 90 {
+        return Err(PlatformError::BadData(
+            "You can only get uptime for 90 days. Please select a date range within 90 days."
+                .to_string(),
+        ));
+    }
+
+    if state.store.pg_pool().is_some() {
+        let payload =
+            status_page_content::uptime(&state, &headers, &status_page_id, start_date, end_date)
+                .await?;
+        return Ok(Json(payload));
+    }
+
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     let content = state.store.status_page_content(&page.id).await?;
+    let resource_uptimes: Vec<Value> = content
+        .resources
+        .iter()
+        .filter_map(|r| {
+            let rid = r
+                .get("id")
+                .or_else(|| r.get("_id"))
+                .and_then(Value::as_str)?;
+            let name = r
+                .get("displayName")
+                .or_else(|| r.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(json!({
+                "statusPageResourceId": rid,
+                "statusPageResourceName": name,
+                "uptimePercent": content.uptime_percentage,
+                "currentStatus": Value::Null,
+                "isMonitored": true,
+            }))
+        })
+        .collect();
     Ok(Json(json!({
-        "statusPageId": page.id,
-        "uptimePercentage": content.uptime_percentage,
+        "statusPageResourceUptimes": resource_uptimes,
+        "groupUptimes": [],
+        "startDate": start_date.to_rfc3339(),
+        "endDate": end_date.to_rfc3339(),
     })))
 }
 
@@ -1367,9 +1824,21 @@ async fn status_page_domain_lookup(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("domain is required.".to_string()))?;
-    let page = resolve_status_page(&state, domain).await?;
-    Ok(Json(json!({ "statusPageId": page.id, "domain": domain })))
+        .ok_or_else(|| PlatformError::BadData("domain is required in request body".to_string()))?;
+
+    let found = state.store.find_status_page(domain).await?;
+    let Some(page) = found.filter(|p| {
+        !p.is_archived
+            && !p.is_project_blocked
+            && p.domains
+                .iter()
+                .any(|d| d.full_domain.eq_ignore_ascii_case(domain) && d.is_cname_verified)
+    }) else {
+        return Err(PlatformError::BadData(
+            "No status page found with this domain".to_string(),
+        ));
+    };
+    Ok(Json(json!({ "statusPageId": page.id })))
 }
 
 /// Whether `hostname` (already normalized) is a primary application host where
@@ -1796,10 +2265,51 @@ async fn status_page_sso(
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_status_page(&state, &status_page_id).await?;
-    Ok(Json(json!({
-        "statusPageId": page.id,
-        "ssoEnabled": page.sso_enabled,
-    })))
+    if page.is_project_blocked {
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    if let (Some(pool), Some(page_uuid)) = (state.store.pg_pool(), id_of(&page.id)) {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "description", "signOnURL"
+               FROM "StatusPageSSO"
+               WHERE "statusPageId" = $1
+                 AND "isEnabled" = TRUE
+                 AND "deletedAt" IS NULL
+               ORDER BY "name" ASC
+               LIMIT 1000"#,
+        )
+        .bind(page_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let items: Vec<Value> = rows
+            .into_iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id: Uuid = row.try_get("_id")?;
+                let name: Option<String> = row.try_get("name")?;
+                let description: Option<String> = row.try_get("description")?;
+                let sign_on_url: Option<String> = row.try_get("signOnURL")?;
+                let mut obj = Map::new();
+                obj.insert("_id".to_string(), json!(id.to_string()));
+                if let Some(n) = name {
+                    obj.insert("name".to_string(), json!(n));
+                }
+                if let Some(d) = description {
+                    obj.insert("description".to_string(), json!(d));
+                }
+                if let Some(url) = sign_on_url {
+                    obj.insert(
+                        "signOnURL".to_string(),
+                        json!({ "_type": "URL", "value": url }),
+                    );
+                }
+                Ok(Value::Object(obj))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        return Ok(Json(entity_array_response(items)));
+    }
+    Ok(Json(entity_array_response(page.sso_providers)))
 }
 
 async fn status_page_oidc(
@@ -1807,10 +2317,44 @@ async fn status_page_oidc(
     Path(status_page_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_status_page(&state, &status_page_id).await?;
-    Ok(Json(json!({
-        "statusPageId": page.id,
-        "oidcEnabled": page.oidc_enabled,
-    })))
+    if page.is_project_blocked {
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    if let (Some(pool), Some(page_uuid)) = (state.store.pg_pool(), id_of(&page.id)) {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "description"
+               FROM "StatusPageOIDC"
+               WHERE "statusPageId" = $1
+                 AND "isEnabled" = TRUE
+                 AND "deletedAt" IS NULL
+               ORDER BY "name" ASC
+               LIMIT 1000"#,
+        )
+        .bind(page_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let items: Vec<Value> = rows
+            .into_iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id: Uuid = row.try_get("_id")?;
+                let name: Option<String> = row.try_get("name")?;
+                let description: Option<String> = row.try_get("description")?;
+                let mut obj = Map::new();
+                obj.insert("_id".to_string(), json!(id.to_string()));
+                if let Some(n) = name {
+                    obj.insert("name".to_string(), json!(n));
+                }
+                if let Some(d) = description {
+                    obj.insert("description".to_string(), json!(d));
+                }
+                Ok(Value::Object(obj))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        return Ok(Json(entity_array_response(items)));
+    }
+    Ok(Json(entity_array_response(page.oidc_providers)))
 }
 
 /// `StatusPageAPI`'s CNAME check, which the domain sweep reads as proof that
@@ -2133,17 +2677,14 @@ async fn status_page_get_form(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
     let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
-    Ok(Json(json!({
-        "id": form.id,
-        "title": form.title,
-        "description": form.description,
-        "fields": form.fields,
-    })))
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form).await?;
+    let built = build_public_form(&form, &inputs, state.config.captcha.is_enabled());
+    Ok(no_cache_json_response(built.public_json))
 }
 
 async fn status_page_submit_form(
@@ -2156,7 +2697,7 @@ async fn status_page_submit_form(
     let form = resolve_embedded_form(&state, &status_page_id, &form_id).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    submit_form_core(&state, &form, &headers, &payload).await
+    submit_form_core(&state, &form, &headers, &payload, Some(&status_page_id)).await
 }
 
 async fn status_page_form_follow_up(
@@ -2672,7 +3213,7 @@ async fn form_public_submit(
     let form = resolve_public_form(&state, &share_key, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    submit_form_core(&state, &form, &headers, &payload).await
+    submit_form_core(&state, &form, &headers, &payload, None).await
 }
 
 async fn form_public_follow_up(
@@ -2794,7 +3335,7 @@ async fn form_custom_domain_submit(
     let form = resolve_custom_domain_form(&state, &headers).await?;
     let payload: Value = serde_json::from_slice(&body)
         .map_err(|_| PlatformError::BadData("Request body must be valid JSON.".to_string()))?;
-    submit_form_core(&state, &form, &headers, &payload).await
+    submit_form_core(&state, &form, &headers, &payload, None).await
 }
 
 async fn form_custom_domain_follow_up(
@@ -2895,11 +3436,144 @@ async fn form_custom_domain_cname_verification(
         .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
 }
 
+/// Builds the standalone public URL of a form (`FormService.getPublicFormUrl`),
+/// preferring its verified custom domain over `/accounts/form/{shareKey}`.
+fn build_public_form_url(config: &PlatformConfig, form: &FormRecord) -> String {
+    let protocol = if config.http_protocol.eq_ignore_ascii_case("https") {
+        "https://"
+    } else {
+        "http://"
+    };
+    if let Some(domain) = form
+        .custom_domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        format!("https://{domain}")
+    } else {
+        format!("{protocol}{}/accounts/form/{}", config.host, form.share_key)
+    }
+}
+
+/// Builds the public follow-up URL emailed to a follower (`FormFollowUp.getLinkWithContext`).
+fn build_form_follow_up_url(
+    config: &PlatformConfig,
+    form: &FormRecord,
+    submission_id: &str,
+    follower_id: &str,
+    access_token: &str,
+) -> String {
+    let base = build_public_form_url(config, form);
+    let sep = if base.contains('?') { '&' } else { '?' };
+    if form.require_sign_in {
+        format!("{base}{sep}request={submission_id}")
+    } else {
+        let cred = format_follow_up_credential(follower_id, access_token);
+        format!("{base}{sep}followUp={cred}")
+    }
+}
+
+async fn send_form_follow_up_email(
+    state: &PlatformDomainState,
+    project_id: &str,
+    to_email: &str,
+    subject: String,
+    template_type: &'static str,
+    vars: Map<String, Value>,
+) {
+    let Some(ref mail) = state.mail_service else {
+        return;
+    };
+    let email = OutgoingEmail {
+        to_email: to_email.to_string(),
+        envelope: EmailEnvelope {
+            subject,
+            is_subject_literal: true,
+            template_type: Some(template_type.to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        project_log_subject: None,
+        cc_emails: Vec::new(),
+        reply_to_email: None,
+        attachments: Vec::new(),
+    };
+    let options = EmailSendOptions {
+        project_id: Some(project_id.to_string()),
+        ..EmailSendOptions::default()
+    };
+    if let Err(err) = mail.send(&email, &options).await {
+        tracing::warn!(
+            error = %err,
+            template = template_type,
+            to = to_email,
+            "Form follow-up email could not be delivered"
+        );
+    }
+}
+
+/// Best-effort SSRF-safe POST to `Form.targetSettings.webhookUrl` after submission creation.
+async fn dispatch_form_submission_webhook(webhook_url: &str, payload: &Value) {
+    let trimmed = webhook_url.trim();
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return;
+    }
+    let Some(host) = parsed.host_str() else {
+        return;
+    };
+    let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if is_forbidden_hostname(unbracketed) {
+        return;
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let ips: Vec<std::net::IpAddr> = if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+        vec![ip]
+    } else {
+        match tokio::net::lookup_host((unbracketed, port)).await {
+            Ok(iter) => iter.map(|addr| addr.ip()).collect(),
+            Err(_) => return,
+        }
+    };
+    let policy = SsrfPolicy::default();
+    if ips.is_empty() || policy.validate_url_and_ips(trimmed, &ips).is_err() {
+        return;
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let retry = RetryConfig {
+        max_attempts: 1,
+        request_timeout: std::time::Duration::from_secs(10),
+        ..RetryConfig::default()
+    };
+    if let Err(err) = send_pinned_request(
+        &policy,
+        &retry,
+        Method::POST,
+        trimmed,
+        ips,
+        headers,
+        Some(Bytes::from(payload.to_string())),
+    )
+    .await
+    {
+        tracing::warn!(error = %err, "Form post-submission webhook failed");
+    }
+}
+
 async fn submit_form_core(
     state: &PlatformDomainState,
     form: &FormRecord,
     headers: &RequestHeaders,
     payload: &Value,
+    status_page_id: Option<&str>,
 ) -> Result<Json<Value>, PlatformError> {
     let settings = state.store.get_form_security_settings(&form.id).await?;
     let verified_session = if form.require_sign_in {
@@ -2983,6 +3657,36 @@ async fn submit_form_core(
         }
 
         let sorted = sort_form_answers(&built, &answers);
+
+        // Per-form hourly ceiling (`FormRateLimit.reserveFormSubmission`), checked
+        // only after every validation passes so invalid requests never consume the
+        // form's shared submission allowance.
+        match state
+            .form_rate_limit
+            .reserve_form_submission(Some(&form.share_key))
+            .await
+        {
+            RateLimitDecision::Allowed => {}
+            RateLimitDecision::RateLimited {
+                retry_after_seconds,
+                ..
+            } => {
+                return Err(PlatformError::TooManyRequests {
+                    message: "This form has reached its submission limit for now. Please try again later."
+                        .to_string(),
+                    retry_after_secs: retry_after_seconds.max(1),
+                });
+            }
+            RateLimitDecision::CounterUnavailable => {
+                return Err(PlatformError::ServiceUnavailable {
+                    message:
+                        "Submissions cannot be accepted right now. Please try again in a few minutes."
+                            .to_string(),
+                    retry_after_secs: None,
+                });
+            }
+        }
+
         let created = create_form_target_and_submission(
             state.store.pg_pool(),
             form,
@@ -2990,9 +3694,74 @@ async fn submit_form_core(
             &answers,
             &sorted,
             matched_template.map(|t| t.name.as_str()),
-            None,
+            status_page_id,
         )
         .await?;
+
+        // Best-effort audit, workflow trigger, and post-submission webhook.
+        if let Some(ref audit) = state.audit_emitter {
+            audit
+                .emit_audit(AuditEvent {
+                    table_name: "FormSubmission".to_string(),
+                    operation: "Create".to_string(),
+                    record_id: created.submission_id.clone(),
+                    tenant_id: Some(form.project_id.clone()),
+                    user_id: None,
+                    actor_type: "System".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                })
+                .await;
+        }
+        if let Some(ref wf) = state.workflow_emitter {
+            let mut wf_data = Map::new();
+            wf_data.insert("_id".to_string(), json!(created.submission_id));
+            wf_data.insert("formId".to_string(), json!(form.id));
+            wf_data.insert(
+                "targetType".to_string(),
+                json!(FormTargetType::from_stored(&form.target_type).as_str()),
+            );
+            wf_data.insert("createdRecordId".to_string(), json!(created.record_id));
+            if let Some(ref reference) = created.reference {
+                wf_data.insert("reference".to_string(), json!(reference));
+            }
+            wf_data.insert("title".to_string(), json!(created.title));
+            wf.emit_workflow(WorkflowTriggerEvent {
+                table_name: "FormSubmission".to_string(),
+                trigger: "on-create".to_string(),
+                record_id: created.submission_id.clone(),
+                tenant_id: Some(form.project_id.clone()),
+                data: wf_data,
+                is_part_of_create: true,
+                heard_only_where_watched: false,
+                updated_custom_fields: None,
+            })
+            .await;
+        }
+        if let Some(webhook_url) = form
+            .target_settings
+            .as_ref()
+            .and_then(|s| s.get("webhookUrl"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let webhook_payload = json!({
+                "formId": form.id,
+                "formName": form.title,
+                "targetType": FormTargetType::from_stored(&form.target_type).as_str(),
+                "submissionId": created.submission_id,
+                "createdRecordId": created.record_id,
+                "reference": created.reference.as_deref().unwrap_or(""),
+                "title": created.title,
+                "submitterName": sorted.submitter_name.as_deref().unwrap_or(""),
+                "submitterEmail": sorted.submitter_email.as_deref().unwrap_or(""),
+                "answers": answers,
+            });
+            dispatch_form_submission_webhook(webhook_url, &webhook_payload).await;
+        }
 
         let follow_up_email = if form.require_sign_in {
             verified_email.clone()
@@ -3059,6 +3828,39 @@ async fn submit_form_core(
                         .set_follow_up_follower_token(&follower_id.to_string(), &access_token)
                         .await?;
                 }
+
+                // Email the submitter their follow-up link (`FormFollowUpStarted.hbs`).
+                let request_title = match created.reference.as_deref() {
+                    Some(r) if !r.is_empty() && !created.title.is_empty() => {
+                        format!("{r}: {}", created.title)
+                    }
+                    Some(r) if !r.is_empty() => r.to_string(),
+                    _ => created.title.clone(),
+                };
+                let request_url = build_form_follow_up_url(
+                    &state.config,
+                    form,
+                    &created.submission_id,
+                    &follower_id.to_string(),
+                    &access_token,
+                );
+                let mut vars = Map::new();
+                vars.insert("formName".to_string(), json!(form.title));
+                vars.insert("requestTitle".to_string(), json!(request_title));
+                vars.insert("requestUrl".to_string(), json!(request_url));
+                vars.insert(
+                    "isSignInRequired".to_string(),
+                    json!(if form.require_sign_in { "true" } else { "" }),
+                );
+                send_form_follow_up_email(
+                    state,
+                    &form.project_id,
+                    &email,
+                    format!("Your request: {request_title}"),
+                    "FormFollowUpStarted.hbs",
+                    vars,
+                )
+                .await;
 
                 follow_up_json = if form.require_sign_in || verified_email.is_some() {
                     Some(json!({
@@ -3474,6 +4276,48 @@ async fn handle_public_follow_up_reply(
         state.store.set_follow_up_follower_token(&fid, &tok).await?;
     }
 
+    // Email every other follower on the submission (`FormFollowUpMessage.hbs`).
+    let request_title = if form.title.trim().is_empty() {
+        "Form submission".to_string()
+    } else {
+        form.title.clone()
+    };
+    for person in &reader.detail.followers {
+        if person.email.eq_ignore_ascii_case(&author_email) {
+            continue;
+        }
+        let Some(ref tok) = person.access_token else {
+            continue;
+        };
+        let request_url = build_form_follow_up_url(
+            &state.config,
+            form,
+            &reader.detail.submission_id,
+            &person.id,
+            tok,
+        );
+        let mut vars = Map::new();
+        vars.insert("formName".to_string(), json!(form.title));
+        vars.insert("requestTitle".to_string(), json!(request_title));
+        vars.insert("authorName".to_string(), json!(author_name));
+        vars.insert("message".to_string(), json!(escape_xml(raw_message)));
+        vars.insert("fileNames".to_string(), json!(""));
+        vars.insert("requestUrl".to_string(), json!(request_url));
+        vars.insert(
+            "isSignInRequired".to_string(),
+            json!(if form.require_sign_in { "true" } else { "" }),
+        );
+        send_form_follow_up_email(
+            state,
+            &form.project_id,
+            &person.email,
+            format!("New message on your request: {request_title}"),
+            "FormFollowUpMessage.hbs",
+            vars,
+        )
+        .await;
+    }
+
     Ok(Json(build_public_follow_up_view(form, &reader)))
 }
 
@@ -3524,6 +4368,42 @@ async fn handle_public_follow_up_add_person(
         .store
         .set_follow_up_follower_token(&follower_id, &access_token)
         .await?;
+
+    // Email the newly added person their own follow-up link (`FormFollowUpPersonAdded.hbs`).
+    let added_by = reader
+        .follower
+        .as_ref()
+        .and_then(|f| f.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| reader.follower.as_ref().map(|f| f.email.clone()))
+        .or_else(|| reader.signed_in_as.clone())
+        .unwrap_or_else(|| "Someone on the request".to_string());
+    let request_url = build_form_follow_up_url(
+        &state.config,
+        form,
+        &reader.detail.submission_id,
+        &follower_id,
+        &access_token,
+    );
+    let mut vars = Map::new();
+    vars.insert("formName".to_string(), json!(form.title));
+    vars.insert("requestTitle".to_string(), json!(form.title));
+    vars.insert("addedBy".to_string(), json!(added_by));
+    vars.insert("requestUrl".to_string(), json!(request_url));
+    vars.insert(
+        "isSignInRequired".to_string(),
+        json!(if form.require_sign_in { "true" } else { "" }),
+    );
+    send_form_follow_up_email(
+        state,
+        &form.project_id,
+        &email,
+        format!("You were added to a request: {}", form.title),
+        "FormFollowUpPersonAdded.hbs",
+        vars,
+    )
+    .await;
+
     reader.detail.followers.push(FormFollowerRecord {
         id: follower_id,
         email,

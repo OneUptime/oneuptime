@@ -393,13 +393,26 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
         .get::<Option<chrono::DateTime<Utc>>, _>("acknowledgedAt")
         .is_some());
 
-    let exec_status: String = sqlx::query_scalar(
-        r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
+    let user_log_row =
+        sqlx::query(r#"SELECT "status", "acknowledgedAt" FROM "UserOnCallLog" WHERE "_id" = $1"#)
+            .bind(user_log_ack_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(user_log_row.get::<String, _>("status"), "Completed");
+    assert!(user_log_row
+        .get::<Option<chrono::DateTime<Utc>>, _>("acknowledgedAt")
+        .is_some());
+
+    let exec_row = sqlx::query(
+        r#"SELECT "status", "acknowledgedAt" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
     )
     .bind(exec_ack_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(exec_status, "Acknowledged");
+    assert_eq!(exec_row.get::<String, _>("status"), "Execution Completed");
+    assert!(exec_row
+        .get::<Option<chrono::DateTime<Utc>>, _>("acknowledgedAt")
+        .is_some());
 
     // 5. Reusing the exact same token after acknowledgement -> 403 Forbidden (replay refused!)
     let replay_reply = send(
@@ -409,7 +422,7 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
     .await?;
     assert_eq!(replay_reply.status, StatusCode::FORBIDDEN);
 
-    // 6. Digit "2" (Pass On / Escalate) -> 200 TwiML & mutates Postgres to "Passed On" / "Escalated"!
+    // 6. Digit "2" (Pass On / Escalate) -> 200 TwiML & keeps canonical 'Executing' on run + 'Passed On' on timeline!
     let path_esc = format!("/api/notification/call/gather-input/{tl_esc_id}?token={tok_esc}");
     let public_esc =
         format!("{PUBLIC_BASE}/notification/call/gather-input/{tl_esc_id}?token={tok_esc}");
@@ -429,13 +442,17 @@ async fn keypad_acknowledge_escalate_wrong_key_forged_and_replayed_in_live_pg() 
             .await?;
     assert_eq!(esc_tl_status, "Passed On");
 
-    let esc_exec_status: String = sqlx::query_scalar(
-        r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
+    let esc_exec_row = sqlx::query(
+        r#"SELECT "status", "executeNextEscalationRuleInMinutes" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
     )
     .bind(exec_esc_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(esc_exec_status, "Escalated");
+    assert_eq!(esc_exec_row.get::<String, _>("status"), "Executing");
+    assert_eq!(
+        esc_exec_row.get::<Option<i32>, _>("executeNextEscalationRuleInMinutes"),
+        Some(0)
+    );
 
     // 7. Replaying escalation token -> 403 Forbidden!
     let esc_replay = send(

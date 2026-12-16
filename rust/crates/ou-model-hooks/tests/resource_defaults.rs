@@ -1742,3 +1742,274 @@ async fn monitor_initial_timeline_owners_and_status_page_defaults() -> TestResul
 
     Ok(())
 }
+
+#[tokio::test]
+async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+
+    let cfg = PgServiceConfig {
+        hooks,
+        ..Default::default()
+    };
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let root = InteractionProps::root();
+
+    let project_table = find_table("Project").ok_or("Project")?;
+    let project = svc
+        .create(
+            project_table,
+            obj(json!({ "name": "Status Page Hooks Project" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = project["_id"].as_str().ok_or("project _id")?.to_string();
+
+    let sp_table = find_table("StatusPage").ok_or("StatusPage")?;
+    // Invalid session length is refused on create.
+    assert!(svc
+        .create(
+            sp_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Bad Session Page",
+                "privateUserSessionLengthInHours": 0
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    let sp = svc
+        .create(
+            sp_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Hooks Page",
+                "allowedSubscriberEmailDomains": "@Acme.TEST\npartner.test"
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let sp_id = sp["_id"].as_str().ok_or("sp _id")?.to_string();
+    assert_eq!(
+        sp["allowedSubscriberEmailDomains"],
+        json!("acme.test\npartner.test")
+    );
+
+    // StatusPageResource: rejects neither target, rejects duplicates.
+    let monitor_table = find_table("Monitor").ok_or("Monitor")?;
+    let status_table = find_table("MonitorStatus").ok_or("MonitorStatus")?;
+    let _op = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Operational",
+                "color": "#22c55e",
+                "priority": 1,
+                "isOperationalState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let monitor = svc
+        .create(
+            monitor_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "API Monitor",
+                "monitorType": "Manual",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let monitor_id = monitor["_id"].as_str().ok_or("monitor _id")?.to_string();
+
+    let res_table = find_table("StatusPageResource").ok_or("StatusPageResource")?;
+    assert!(svc
+        .create(
+            res_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "displayName": "No Target",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    let _res1 = svc
+        .create(
+            res_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "monitorId": monitor_id,
+                "displayName": "API",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    // Duplicate monitor on same status page is refused.
+    assert!(svc
+        .create(
+            res_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "monitorId": monitor_id,
+                "displayName": "API Duplicate",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    // StatusPageGroup: rejects cycle & invalid aggregation.
+    let grp_table = find_table("StatusPageGroup").ok_or("StatusPageGroup")?;
+    let g1 = svc
+        .create(
+            grp_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "name": "Parent",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let g1_id = g1["_id"].as_str().ok_or("g1 _id")?.to_string();
+    let g2 = svc
+        .create(
+            grp_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "name": "Child",
+                "parentStatusPageGroupId": g1_id,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let g2_id = g2["_id"].as_str().ok_or("g2 _id")?.to_string();
+    assert!(svc
+        .update_by(
+            grp_table,
+            UpdateBy::new(
+                obj(json!({ "_id": g1_id }))?,
+                obj(json!({ "parentStatusPageGroupId": g2_id }))?,
+                root.clone(),
+            ),
+        )
+        .await
+        .is_err());
+
+    // StatusPagePrivateUser: normalizes email, rejects duplicate, mints hashed resetPasswordToken.
+    let pu_table = find_table("StatusPagePrivateUser").ok_or("StatusPagePrivateUser")?;
+    let pu = svc
+        .create(
+            pu_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "email": "VIP@Acme.TEST",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    assert_eq!(pu["email"], json!("vip@acme.test"));
+    assert!(pu["resetPasswordToken"]
+        .as_str()
+        .is_some_and(|s| s.len() == 64));
+    assert!(pu["resetPasswordExpires"].is_string());
+    // Duplicate email (different case) on same page is refused.
+    assert!(svc
+        .create(
+            pu_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "email": "vip@acme.test",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    // StatusPageSubscriber: rejects disallowed domain, auto-mints tokens, rejects active duplicate.
+    let sub_table = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
+    assert!(svc
+        .create(
+            sub_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "subscriberEmail": "outsider@other.test",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+    let sub = svc
+        .create(
+            sub_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "subscriberEmail": "Reader@Acme.TEST",
+                "language": "da",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    assert_eq!(sub["subscriberEmail"], json!("reader@acme.test"));
+    assert_eq!(sub["language"], json!("da"));
+    assert_eq!(sub["isSubscriptionConfirmed"], json!(false));
+    assert_eq!(sub["sendYouHaveSubscribedMessage"], json!(true));
+    assert!(sub["unsubscribeToken"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    // Duplicate while unconfirmed within 24h is refused.
+    assert!(svc
+        .create(
+            sub_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "subscriberEmail": "reader@acme.test",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await
+        .is_err());
+
+    Ok(())
+}

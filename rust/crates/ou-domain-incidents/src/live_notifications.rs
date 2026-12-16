@@ -5,24 +5,33 @@
 //! (`dispatch_setup_reminder`), and external holiday calendar refreshes
 //! (`refresh_holiday_calendar`).
 
-use crate::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypadPrompt};
+use crate::page_links::{
+    acknowledge_page_url, call_gather_input_url, pass_on_page_url, short_link_url,
+    sign_page_link_token,
+};
 use crate::schedule_math::HolidayDates;
 use crate::state::{
-    DomainError, HolidayCalendarRecord, NotificationDispatcher, SETUP_REMINDER_NOT_SENT_MESSAGE,
+    DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
+    SETUP_REMINDER_NOT_SENT_MESSAGE,
 };
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::Engine;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use ou_config::EnvSource;
-use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
+use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
 };
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient, WhatsAppClient,
+    send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget,
+    PushDeliveryLevel, PushEndpointOutcome, TelegramClient, UnifiedPushSubscription,
+    WhatsAppClient,
 };
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
@@ -31,13 +40,14 @@ use ou_notifications::rules::{
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::voice_sms::{sign_keypad_token, TwimlStep};
+use ou_notifications::voice_sms::{get_call_voice_for_language, get_spoken_call_voice, TwimlStep};
 use ou_workers::user_notifications::{
     record_timeline_send_result, ChannelDispatcher, NotificationAbout,
 };
-use serde_json::{json, Map};
+use rand::Rng;
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -45,14 +55,242 @@ use std::time::Duration as StdDuration;
 use url::Url;
 use uuid::Uuid;
 
+type UserPushRow = (
+    Uuid,
+    String,
+    String,
+    Option<String>,
+    bool,
+    bool,
+    Option<String>,
+    Option<i32>,
+);
+type ExecutionMetaRow = (Option<i32>, Option<String>, bool, Option<Uuid>);
+
+struct PushLogEntry<'a> {
+    title: &'a str,
+    body: &'a str,
+    device_type: Option<&'a str>,
+    device_name: Option<&'a str>,
+    log_status: &'a str,
+    status_message: &'a str,
+    about: &'a NotificationAbout,
+}
+
 /// Prefix of values encrypted by OneUptime (`ENCRYPTED_VALUE_PREFIX`).
 const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
 
-/// Maximum external holiday calendar payload size: 2 MiB.
-pub const MAX_HOLIDAY_CALENDAR_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum external holiday calendar payload size: 5 MiB (`EXTERNAL_CALENDAR_MAX_BYTES`).
+pub const MAX_HOLIDAY_CALENDAR_BYTES: usize = 5 * 1024 * 1024;
 
-/// Timeout for fetching an external holiday calendar link.
-const HOLIDAY_CALENDAR_FETCH_TIMEOUT: StdDuration = StdDuration::from_secs(15);
+/// Maximum redirects followed while fetching an external calendar (`EXTERNAL_CALENDAR_MAX_REDIRECTS`).
+pub const MAX_HOLIDAY_CALENDAR_REDIRECTS: usize = 3;
+
+/// Maximum length of an external calendar URL (`EXTERNAL_CALENDAR_MAX_LINK_LENGTH`).
+pub const MAX_EXTERNAL_CALENDAR_LINK_LENGTH: usize = 2048;
+
+/// Longest single holiday span in days (`HOLIDAY_MAX_LENGTH_IN_DAYS`).
+pub const HOLIDAY_MAX_LENGTH_IN_DAYS: i64 = 366;
+
+/// Maximum holidays retained per calendar (`HOLIDAYS_PER_CALENDAR`).
+pub const HOLIDAYS_PER_CALENDAR: usize = 1000;
+
+/// Days in the past for recurring calendar expansion (`EXTERNAL_CALENDAR_PAST_DAYS`).
+pub const EXTERNAL_CALENDAR_PAST_DAYS: i64 = 90;
+
+/// Days in the future for recurring calendar expansion (`EXTERNAL_CALENDAR_FUTURE_DAYS`).
+pub const EXTERNAL_CALENDAR_FUTURE_DAYS: i64 = 365;
+
+/// Recurrence step limits (`EXTERNAL_CALENDAR_MAX_RECURRENCE_STEPS*`).
+const MAX_RECURRENCE_STEPS_PER_EVENT: usize = 50_000;
+const MAX_RECURRENCE_STEPS_TOTAL: usize = 200_000;
+
+/// Timeout for fetching an external holiday calendar link (`EXTERNAL_CALENDAR_FETCH_TIMEOUT_IN_MS`).
+const HOLIDAY_CALENDAR_FETCH_TIMEOUT: StdDuration = StdDuration::from_secs(20);
+
+/// Default name for a holiday whose VEVENT has no SUMMARY (`HOLIDAY_DEFAULT_NAME`).
+const HOLIDAY_DEFAULT_NAME: &str = "Holiday";
+
+/// Structured error codes shared with the Dashboard's `HolidayCalendarStatus.ts`
+/// (`ExternalCalendarReadError`, `#14417` Finding 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalCalendarReadError {
+    /// HTTP 404 or 410.
+    NotFound,
+    /// HTTP 401 or 403.
+    AccessDenied,
+    /// Any other non-2xx HTTP status.
+    ServerError,
+    /// DNS or transport failure.
+    Unreachable,
+    /// Blocked by SSRF policy or invalid URL scheme.
+    NotAllowed,
+    /// Request timed out.
+    Timeout,
+    /// Payload exceeded 5 MiB.
+    TooLarge,
+    /// Exceeded 3 redirects.
+    TooManyRedirects,
+    /// Not a valid iCalendar payload.
+    NotACalendar,
+    /// Recurrence expansion exceeded step budget.
+    TooComplex,
+}
+
+impl ExternalCalendarReadError {
+    /// Canonical string code expected by Dashboard `HolidayCalendarStatus.ts`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "NotFound",
+            Self::AccessDenied => "AccessDenied",
+            Self::ServerError => "ServerError",
+            Self::Unreachable => "Unreachable",
+            Self::NotAllowed => "NotAllowed",
+            Self::Timeout => "Timeout",
+            Self::TooLarge => "TooLarge",
+            Self::TooManyRedirects => "TooManyRedirects",
+            Self::NotACalendar => "NotACalendar",
+            Self::TooComplex => "TooComplex",
+        }
+    }
+
+    /// Parses an exact error code string.
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "NotFound" => Some(Self::NotFound),
+            "AccessDenied" => Some(Self::AccessDenied),
+            "ServerError" => Some(Self::ServerError),
+            "Unreachable" => Some(Self::Unreachable),
+            "NotAllowed" => Some(Self::NotAllowed),
+            "Timeout" => Some(Self::Timeout),
+            "TooLarge" => Some(Self::TooLarge),
+            "TooManyRedirects" => Some(Self::TooManyRedirects),
+            "NotACalendar" => Some(Self::NotACalendar),
+            "TooComplex" => Some(Self::TooComplex),
+            _ => None,
+        }
+    }
+}
+
+/// Encodes `(error_code, http_status)` inside a `DomainError` message so callers of the
+/// `NotificationDispatcher::refresh_holiday_calendar` trait can recover both without breaking
+/// the trait signature.
+fn encode_calendar_read_error(
+    code: ExternalCalendarReadError,
+    http_status: Option<u16>,
+) -> DomainError {
+    let text = match http_status {
+        Some(status) => format!("{}:{status}", code.as_str()),
+        None => code.as_str().to_string(),
+    };
+    match code {
+        ExternalCalendarReadError::NotAllowed
+        | ExternalCalendarReadError::TooLarge
+        | ExternalCalendarReadError::NotACalendar
+        | ExternalCalendarReadError::TooComplex => DomainError::BadData(text),
+        _ => DomainError::ServiceUnavailable(text),
+    }
+}
+
+/// Decodes a `DomainError` returned by `refresh_holiday_calendar` into the exact
+/// `ExternalCalendarReadError` code string and optional HTTP status (`#14417` Finding 2).
+pub fn parse_calendar_read_error(err: &DomainError) -> (ExternalCalendarReadError, Option<u16>) {
+    let msg = err.to_string();
+    let trimmed = msg.trim();
+    if let Some((code_part, status_part)) = trimmed.split_once(':') {
+        if let Some(code) = ExternalCalendarReadError::from_code(code_part) {
+            let status = status_part.trim().parse::<u16>().ok();
+            return (code, status);
+        }
+    }
+    if let Some(code) = ExternalCalendarReadError::from_code(trimmed) {
+        return (code, None);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("404") || lower.contains("410") {
+        return (
+            ExternalCalendarReadError::NotFound,
+            Some(if lower.contains("410") { 410 } else { 404 }),
+        );
+    }
+    if lower.contains("401") || lower.contains("403") {
+        return (
+            ExternalCalendarReadError::AccessDenied,
+            Some(if lower.contains("401") { 401 } else { 403 }),
+        );
+    }
+    if lower.contains("timeout") || lower.contains("timed out") {
+        return (ExternalCalendarReadError::Timeout, None);
+    }
+    if lower.contains("redirect") {
+        return (ExternalCalendarReadError::TooManyRedirects, None);
+    }
+    if lower.contains("size limit") || lower.contains("too large") {
+        return (ExternalCalendarReadError::TooLarge, None);
+    }
+    if lower.contains("blocked") || lower.contains("not allowed") || lower.contains("disallowed") {
+        return (ExternalCalendarReadError::NotAllowed, None);
+    }
+    if lower.contains("vcalendar") || lower.contains("icalendar") {
+        return (ExternalCalendarReadError::NotACalendar, None);
+    }
+    if lower.contains("complex") || lower.contains("budget") {
+        return (ExternalCalendarReadError::TooComplex, None);
+    }
+    if lower.contains("http ") {
+        let status = trimmed
+            .split_whitespace()
+            .find_map(|tok| tok.trim_end_matches('.').parse::<u16>().ok())
+            .filter(|&s| (100..600).contains(&s));
+        return (ExternalCalendarReadError::ServerError, status);
+    }
+    (ExternalCalendarReadError::Unreachable, None)
+}
+
+/// Normalizes an external `.ics` calendar URL exactly like Node's
+/// `normalizeExternalCalendarLink`: trims whitespace, enforces 2,048-char limit, rewrites
+/// `webcal://` and `webcals://` to `https://`, requires `http://` or `https://` with a host,
+/// and drops any URL fragment (`#14417` Finding 4).
+pub fn normalize_external_calendar_link(value: &str) -> Result<(String, String), &'static str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("Enter the calendar's link.");
+    }
+    if trimmed.chars().count() > MAX_EXTERNAL_CALENDAR_LINK_LENGTH {
+        return Err("The link is longer than 2,048 characters.");
+    }
+    let rewritten = if let Some(rest) = trimmed
+        .strip_prefix("webcal://")
+        .or_else(|| trimmed.strip_prefix("WEBCAL://"))
+        .or_else(|| trimmed.strip_prefix("webcals://"))
+        .or_else(|| trimmed.strip_prefix("WEBCALS://"))
+    {
+        format!("https://{rest}")
+    } else if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("webcal") || scheme.eq_ignore_ascii_case("webcals") {
+            format!("https://{rest}")
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+    let mut parsed = Url::parse(&rewritten).map_err(|_| {
+        "This is not a link. Copy the calendar's iCalendar (.ics) address, starting with https:// or webcal://."
+    })?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err("The link must start with https://, http:// or webcal://.");
+    }
+    let host = parsed
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or("This is not a link. Copy the calendar's iCalendar (.ics) address, starting with https:// or webcal://.")?
+        .to_ascii_lowercase();
+    parsed.set_fragment(None);
+    Ok((parsed.to_string(), host))
+}
 
 /// Subject used when sending an on-call setup reminder email.
 pub const SETUP_REMINDER_SUBJECT: &str = "Finish setting up your on-call notifications";
@@ -93,6 +331,7 @@ pub struct LiveNotificationDispatcher {
     twilio_base_url: Option<String>,
     webhook_ssrf_policy: SsrfPolicy,
     calendar_ssrf_policy: SsrfPolicy,
+    calendar_ssrf_policy_overridden: bool,
     http_client: reqwest::Client,
     billing_enabled: bool,
     public_base_url: String,
@@ -150,6 +389,7 @@ impl LiveNotificationDispatcher {
             twilio_base_url: None,
             webhook_ssrf_policy: SsrfPolicy::default(),
             calendar_ssrf_policy: SsrfPolicy::default(),
+            calendar_ssrf_policy_overridden: false,
             http_client,
             billing_enabled: false,
             public_base_url: "http://localhost".to_string(),
@@ -255,7 +495,73 @@ impl LiveNotificationDispatcher {
     /// allow loopback test servers).
     pub fn with_calendar_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.calendar_ssrf_policy = policy;
+        self.calendar_ssrf_policy_overridden = true;
         self
+    }
+
+    /// Resolves the effective token signing key matching `ou-app/src/keys.rs`: uses
+    /// `self.signing_key` when it is non-empty and not a shipped insecure placeholder; otherwise
+    /// reads the persisted installation signing key from `"InstanceTokenSigningKey"` (`#14415`).
+    async fn resolve_signing_key(&self) -> String {
+        if !self.signing_key.is_empty()
+            && !ou_crypto::is_encryption_secret_insecure(Some(&self.signing_key))
+        {
+            return self.signing_key.clone();
+        }
+        let stored: Option<String> = sqlx::query_scalar(
+            r#"SELECT "signingKey" FROM "InstanceTokenSigningKey"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        if let Some(key) = stored.filter(|k| !k.trim().is_empty()) {
+            return key;
+        }
+        self.signing_key.clone()
+    }
+
+    /// Creates a `ShortLink` row pointing to `target_url` and returns `{base}/l/{shortId}`,
+    /// falling back to `target_url` if the short link cannot be stored.
+    async fn create_short_link(&self, target_url: &str) -> String {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let short_id: String = {
+            let mut rng = rand::thread_rng();
+            (0..8)
+                .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+                .collect()
+        };
+        let inserted = sqlx::query(
+            r#"INSERT INTO "ShortLink" ("_id", "shortId", "link", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 1, 'System', now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(&short_id)
+        .bind(target_url)
+        .execute(&self.pool)
+        .await;
+        if inserted.is_ok() {
+            short_link_url(&self.public_base_url, &short_id)
+        } else {
+            target_url.to_string()
+        }
+    }
+
+    /// Resolves the effective calendar SSRF policy: on self-hosted installations
+    /// (`!self.billing_enabled`) where no explicit policy override was supplied, allows private
+    /// RFC1918 LAN addresses while still forbidding loopback, link-local, and cloud IMDS
+    /// (`DataSourceEgressGuard`, `#14417` Finding 2).
+    fn effective_calendar_ssrf_policy(&self) -> SsrfPolicy {
+        if self.calendar_ssrf_policy_overridden {
+            return self.calendar_ssrf_policy.clone();
+        }
+        let mut policy = self.calendar_ssrf_policy.clone();
+        if !self.billing_enabled {
+            policy.allow_private_networks = true;
+        }
+        policy
     }
 
     /// Overrides the SSRF policy used when delivering user/custom webhooks.
@@ -330,19 +636,21 @@ impl LiveNotificationDispatcher {
     ) -> Result<Vec<DispatchTargetMethod>, DomainError> {
         let mut out = Vec::new();
 
-        // Push
-        let pushes: Vec<(Uuid, String, String, bool, bool)> = sqlx::query_as(
-            r#"SELECT "_id", "deviceToken", "deviceType", "isVerified", "isCriticalAlertEnabled"
-               FROM "UserPush"
-               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        // Push (includes criticalAlertSound, criticalAlertVolume, deviceName for #14415 Finding 3)
+        let pushes: Vec<UserPushRow> = sqlx::query_as(
+            r#"SELECT "_id", "deviceToken", "deviceType", "deviceName", "isVerified",
+                          "isCriticalAlertEnabled", "criticalAlertSound", "criticalAlertVolume"
+                   FROM "UserPush"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" ASC, "_id" ASC"#,
         )
         .bind(project_id)
         .bind(user_id)
         .fetch_all(&self.pool)
         .await
         .map_err(db_unavailable)?;
-        for (id, token, device_type, is_verified, is_critical) in pushes {
+        for (id, token, device_type, device_name, is_verified, is_critical, sound, volume) in pushes
+        {
             let method = UserNotificationMethod {
                 id: id.to_string(),
                 project_id: project_id.to_string(),
@@ -359,8 +667,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: token,
                     extra: Some(device_type),
+                    device_name,
                     secret: None,
                     is_critical,
+                    critical_sound: sound.filter(|s| !s.trim().is_empty()),
+                    critical_volume: volume.map(|v| v.clamp(0, 100) as u8),
                     is_verified,
                     added_by_admin: false,
                 });
@@ -396,8 +707,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: addr,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin,
                 });
@@ -436,8 +750,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: slack_uid,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin: false,
                 });
@@ -476,8 +793,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: teams_uid,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin: false,
                 });
@@ -516,8 +836,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: mm_uid,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin: false,
                 });
@@ -553,8 +876,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: phone,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin,
                 });
@@ -590,8 +916,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: phone,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin,
                 });
@@ -627,8 +956,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: phone,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin,
                 });
@@ -667,8 +999,11 @@ impl LiveNotificationDispatcher {
                     method_id: id,
                     destination: chat_id,
                     extra: None,
+                    device_name: None,
                     secret: None,
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified,
                     added_by_admin: false,
                 });
@@ -693,8 +1028,11 @@ impl LiveNotificationDispatcher {
                 method_id: id,
                 destination: url,
                 extra: None,
+                device_name: None,
                 secret: self.decrypt_secret(secret),
                 is_critical: false,
+                critical_sound: None,
+                critical_volume: None,
                 is_verified: true,
                 added_by_admin: false,
             });
@@ -721,8 +1059,11 @@ impl LiveNotificationDispatcher {
                     } else {
                         "explicit".to_string()
                     }),
+                    device_name: None,
                     secret: self.decrypt_secret(Some(secret)),
                     is_critical: false,
+                    critical_sound: None,
+                    critical_volume: None,
                     is_verified: true,
                     added_by_admin: false,
                 });
@@ -732,39 +1073,499 @@ impl LiveNotificationDispatcher {
         Ok(out)
     }
 
-    /// Sends one notification via [`ChannelDispatcher`] (writing the channel's log
-    /// table, enforcing project switches/balance, using `AlternativeTelephonyDispatcher`
-    /// where configured, rendering Node's Handlebars/TwiML/WhatsApp templates with
-    /// signed `pageToken`/`keypadToken` links, and updating `UserOnCallLogTimeline`
-    /// via optimistic CAS).
+    async fn load_page_content(&self, page: &LoadedPageRow, message: &str) -> PageContent {
+        let project_row: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "callVoice" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let (project_name, project_call_voice) =
+            project_row.unwrap_or_else(|| ("OneUptime".to_string(), None));
+
+        let user_lang_raw: Option<String> = sqlx::query_scalar(
+            r#"SELECT "language" FROM "User"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        let user_language = user_lang_raw
+            .as_deref()
+            .and_then(to_supported_language)
+            .unwrap_or(DEFAULT_LANGUAGE)
+            .to_string();
+
+        let gc_voice_row: Option<(Option<String>, bool)> = sqlx::query_as(
+            r#"SELECT "twilioCallVoice", COALESCE("letProjectsChooseCallVoice", TRUE)
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let (global_call_voice, let_projects_choose) = gc_voice_row.unwrap_or((None, true));
+        let chosen_voice = if let_projects_choose {
+            project_call_voice
+                .as_deref()
+                .and_then(|v| get_spoken_call_voice(Some(v)))
+                .or_else(|| {
+                    global_call_voice
+                        .as_deref()
+                        .and_then(|v| get_spoken_call_voice(Some(v)))
+                })
+        } else {
+            global_call_voice
+                .as_deref()
+                .and_then(|v| get_spoken_call_voice(Some(v)))
+        }
+        .and_then(|chosen| {
+            get_call_voice_for_language(Some(chosen), Some(&user_language))
+                .or(Some(chosen))
+                .map(|c| c.value.to_string())
+        });
+
+        let exec_meta: Option<ExecutionMetaRow> = sqlx::query_as(
+            r#"SELECT "pageAgainNumber", "pageMessage", COALESCE("isObserverPage", FALSE), "triggeredByUserId"
+               FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.execution_log_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let (page_again_number, page_message, is_observer_page, triggered_by_user_id) =
+            exec_meta.unwrap_or((None, None, false, None));
+
+        let triggered_by_name: Option<String> = if let Some(uid) = triggered_by_user_id {
+            sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT COALESCE(NULLIF(BTRIM("name"), ''), "email")
+                   FROM "User"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(uid)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+        } else {
+            None
+        };
+
+        let mut content = PageContent {
+            project_name,
+            user_language,
+            call_voice: chosen_voice,
+            record_number: String::new(),
+            record_title: message.to_string(),
+            record_description: String::new(),
+            root_cause: String::new(),
+            severity_name: String::new(),
+            severity_color: "#6b7280".to_string(),
+            state_name: String::new(),
+            state_color: "#6b7280".to_string(),
+            resources_affected: String::new(),
+            page_again_number,
+            page_message: page_message.filter(|s| !s.trim().is_empty()),
+            is_observer_page,
+            triggered_by_name,
+        };
+
+        if let Some(inc_id) = page.incident_id {
+            if let Ok(Some(row)) = sqlx::query(
+                r#"SELECT i."title", i."description", i."rootCause",
+                          COALESCE(NULLIF(BTRIM(i."incidentNumberWithPrefix"), ''), '#' || i."incidentNumber"::text) AS "num",
+                          s."name" AS "sevName", s."color" AS "sevColor",
+                          st."name" AS "stName", st."color" AS "stColor"
+                   FROM "Incident" i
+                   LEFT JOIN "IncidentSeverity" s ON s."_id" = i."incidentSeverityId" AND s."deletedAt" IS NULL
+                   LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
+                   WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+            )
+            .bind(inc_id)
+            .fetch_optional(&self.pool)
+            .await
+            {
+                if let Ok(Some(t)) = row.try_get::<Option<String>, _>("title") {
+                    if !t.trim().is_empty() {
+                        content.record_title = t;
+                    }
+                }
+                content.record_number = row
+                    .try_get::<Option<String>, _>("num")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.record_description = row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.root_cause = row
+                    .try_get::<Option<String>, _>("rootCause")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.severity_name = row
+                    .try_get::<Option<String>, _>("sevName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("sevColor") {
+                    if !c.trim().is_empty() {
+                        content.severity_color = c;
+                    }
+                }
+                content.state_name = row
+                    .try_get::<Option<String>, _>("stName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("stColor") {
+                    if !c.trim().is_empty() {
+                        content.state_color = c;
+                    }
+                }
+            }
+            if let Ok(monitors) = sqlx::query_scalar::<_, String>(
+                r#"SELECT m."name"
+                   FROM "IncidentMonitor" im
+                   JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
+                   WHERE im."incidentId" = $1
+                   ORDER BY m."name" ASC"#,
+            )
+            .bind(inc_id)
+            .fetch_all(&self.pool)
+            .await
+            {
+                if !monitors.is_empty() {
+                    content.resources_affected = monitors.join(", ");
+                }
+            }
+        } else if let Some(alert_id) = page.alert_id {
+            if let Ok(Some(row)) = sqlx::query(
+                r#"SELECT a."title", a."description", a."rootCause",
+                          COALESCE(NULLIF(BTRIM(a."alertNumberWithPrefix"), ''), '#' || a."alertNumber"::text) AS "num",
+                          s."name" AS "sevName", s."color" AS "sevColor",
+                          st."name" AS "stName", st."color" AS "stColor",
+                          m."name" AS "monName"
+                   FROM "Alert" a
+                   LEFT JOIN "AlertSeverity" s ON s."_id" = a."alertSeverityId" AND s."deletedAt" IS NULL
+                   LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
+                   LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
+                   WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
+            )
+            .bind(alert_id)
+            .fetch_optional(&self.pool)
+            .await
+            {
+                if let Ok(Some(t)) = row.try_get::<Option<String>, _>("title") {
+                    if !t.trim().is_empty() {
+                        content.record_title = t;
+                    }
+                }
+                content.record_number = row
+                    .try_get::<Option<String>, _>("num")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.record_description = row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.root_cause = row
+                    .try_get::<Option<String>, _>("rootCause")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.severity_name = row
+                    .try_get::<Option<String>, _>("sevName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("sevColor") {
+                    if !c.trim().is_empty() {
+                        content.severity_color = c;
+                    }
+                }
+                content.state_name = row
+                    .try_get::<Option<String>, _>("stName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("stColor") {
+                    if !c.trim().is_empty() {
+                        content.state_color = c;
+                    }
+                }
+                content.resources_affected = row
+                    .try_get::<Option<String>, _>("monName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+            }
+        } else if let Some(ep_id) = page.incident_episode_id {
+            if let Ok(Some(row)) = sqlx::query(
+                r#"SELECT e."title", e."description", e."rootCause",
+                          COALESCE(NULLIF(BTRIM(e."episodeNumberWithPrefix"), ''), '#' || e."episodeNumber"::text) AS "num",
+                          s."name" AS "sevName", s."color" AS "sevColor",
+                          st."name" AS "stName", st."color" AS "stColor"
+                   FROM "IncidentEpisode" e
+                   LEFT JOIN "IncidentSeverity" s ON s."_id" = e."incidentSeverityId" AND s."deletedAt" IS NULL
+                   LEFT JOIN "IncidentState" st ON st."_id" = e."currentIncidentStateId" AND st."deletedAt" IS NULL
+                   WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
+            )
+            .bind(ep_id)
+            .fetch_optional(&self.pool)
+            .await
+            {
+                if let Ok(Some(t)) = row.try_get::<Option<String>, _>("title") {
+                    if !t.trim().is_empty() {
+                        content.record_title = t;
+                    }
+                }
+                content.record_number = row
+                    .try_get::<Option<String>, _>("num")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.record_description = row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.root_cause = row
+                    .try_get::<Option<String>, _>("rootCause")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.severity_name = row
+                    .try_get::<Option<String>, _>("sevName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("sevColor") {
+                    if !c.trim().is_empty() {
+                        content.severity_color = c;
+                    }
+                }
+                content.state_name = row
+                    .try_get::<Option<String>, _>("stName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("stColor") {
+                    if !c.trim().is_empty() {
+                        content.state_color = c;
+                    }
+                }
+            }
+        } else if let Some(ep_id) = page.alert_episode_id {
+            if let Ok(Some(row)) = sqlx::query(
+                r#"SELECT e."title", e."description", e."rootCause",
+                          COALESCE(NULLIF(BTRIM(e."episodeNumberWithPrefix"), ''), '#' || e."episodeNumber"::text) AS "num",
+                          s."name" AS "sevName", s."color" AS "sevColor",
+                          st."name" AS "stName", st."color" AS "stColor"
+                   FROM "AlertEpisode" e
+                   LEFT JOIN "AlertSeverity" s ON s."_id" = e."alertSeverityId" AND s."deletedAt" IS NULL
+                   LEFT JOIN "AlertState" st ON st."_id" = e."currentAlertStateId" AND st."deletedAt" IS NULL
+                   WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
+            )
+            .bind(ep_id)
+            .fetch_optional(&self.pool)
+            .await
+            {
+                if let Ok(Some(t)) = row.try_get::<Option<String>, _>("title") {
+                    if !t.trim().is_empty() {
+                        content.record_title = t;
+                    }
+                }
+                content.record_number = row
+                    .try_get::<Option<String>, _>("num")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.record_description = row
+                    .try_get::<Option<String>, _>("description")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.root_cause = row
+                    .try_get::<Option<String>, _>("rootCause")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                content.severity_name = row
+                    .try_get::<Option<String>, _>("sevName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("sevColor") {
+                    if !c.trim().is_empty() {
+                        content.severity_color = c;
+                    }
+                }
+                content.state_name = row
+                    .try_get::<Option<String>, _>("stName")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if let Ok(Some(c)) = row.try_get::<Option<String>, _>("stColor") {
+                    if !c.trim().is_empty() {
+                        content.state_color = c;
+                    }
+                }
+            }
+        }
+
+        content
+    }
+
+    async fn resolve_vapid_credentials(&self) -> Option<(String, Vec<u8>)> {
+        let env = self
+            .env
+            .clone()
+            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        let env_pub = env.get_non_empty("VAPID_PUBLIC_KEY");
+        let env_priv = env.get_non_empty("VAPID_PRIVATE_KEY");
+        let (pub_b64, priv_b64) = match (env_pub, env_priv) {
+            (Some(p), Some(s)) => (p, s),
+            _ => {
+                let row: Option<(String, String)> = sqlx::query_as(
+                    r#"SELECT "publicKey", "privateKey" FROM "InstanceVapidKey"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(GLOBAL_CONFIG_ID)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+                row?
+            }
+        };
+        let pkcs8 = assemble_p256_pkcs8_der(&pub_b64, &priv_b64)?;
+        let subject = env
+            .get_non_empty("VAPID_SUBJECT")
+            .unwrap_or_else(|| format!("mailto:noreply@{}", host_from_url(&self.public_base_url)));
+        Some((subject, pkcs8))
+    }
+
+    async fn record_push_log(&self, entry: PushLogEntry<'_>) {
+        if let Some(project_id) = entry.about.project_id {
+            let _ = sqlx::query(
+                r#"INSERT INTO "PushNotificationLog" (
+                       "_id", "createdAt", "updatedAt", "version", "projectId",
+                       "title", "body", "deviceType", "deviceName", "status", "statusMessage",
+                       "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
+                       "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
+                       "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                       "onCallDutyPolicyScheduleId"
+                   ) VALUES (
+                       $1, NOW(), NOW(), 1, $2,
+                       $3, $4, $5, $6, $7, $8,
+                       $9, $10, $11, $12,
+                       $13, $14, $15, $16,
+                       $17, $18, $19
+                   )"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(fit(entry.title, 500))
+            .bind(entry.body)
+            .bind(entry.device_type.map(|s| fit(s, 100)))
+            .bind(entry.device_name.map(|s| fit(s, 100)))
+            .bind(entry.log_status)
+            .bind(fit(entry.status_message, 500))
+            .bind(entry.about.incident_id)
+            .bind(entry.about.alert_id)
+            .bind(entry.about.monitor_id)
+            .bind(entry.about.scheduled_maintenance_id)
+            .bind(entry.about.status_page_id)
+            .bind(entry.about.status_page_announcement_id)
+            .bind(entry.about.user_id)
+            .bind(entry.about.team_id)
+            .bind(entry.about.on_call_duty_policy_id)
+            .bind(entry.about.on_call_duty_policy_escalation_rule_id)
+            .bind(entry.about.on_call_duty_policy_schedule_id)
+            .execute(&self.pool)
+            .await;
+        }
+    }
+
+    async fn unverify_push_device(&self, method_id: Uuid) {
+        let _ = sqlx::query(
+            r#"UPDATE "UserPush"
+               SET "isVerified" = FALSE, "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(method_id)
+        .execute(&self.pool)
+        .await;
+    }
+
+    /// Sends one notification via [`ChannelDispatcher`] (or `send_web_push` / `send_unified_push`
+    /// for browser & UnifiedPush devices), writing channel logs, using canonical signed
+    /// `pageToken`/`keypadToken` links (`#14415`), and updating `UserOnCallLogTimeline` via CAS.
+    #[allow(clippy::too_many_arguments)]
     async fn deliver_to_method(
         &self,
         channel_dispatcher: &ChannelDispatcher,
         page: &LoadedPageRow,
+        content: &PageContent,
         timeline_id: Uuid,
         target: &DispatchTargetMethod,
+        push_level_override: Option<&str>,
         message: &str,
         repeat_number: u32,
     ) -> Result<String, String> {
         let now = Utc::now();
-        let page_token = if !self.signing_key.is_empty() {
-            sign_page_link_token(&self.signing_key, &timeline_id.to_string(), now)
+        let signing_key = self.resolve_signing_key().await;
+        let timeline_id_str = timeline_id.to_string();
+        let page_token = if !signing_key.is_empty() {
+            sign_page_link_token(&signing_key, &timeline_id_str, now)
         } else {
             None
         };
         let base_url = self.public_base_url.trim_end_matches('/');
-        let ack_link = match &page_token {
-            Some(tok) => format!(
-                "{base_url}/api/notification/user-on-call-log/acknowledge/{timeline_id}?{PAGE_LINK_TOKEN_PARAM}={tok}"
-            ),
-            None => format!("{base_url}/api/notification/user-on-call-log/acknowledge/{timeline_id}"),
+        let ack_link = acknowledge_page_url(base_url, &timeline_id_str, page_token.as_deref());
+        let pass_on_link = pass_on_page_url(base_url, &timeline_id_str, page_token.as_deref());
+        let view_link = if page.is_test_page {
+            format!(
+                "{base_url}/dashboard/{}/on-call-duty/policies",
+                page.project_id
+            )
+        } else if let Some(inc_id) = page.incident_id {
+            format!(
+                "{base_url}/dashboard/{}/incidents/{inc_id}",
+                page.project_id
+            )
+        } else if let Some(alert_id) = page.alert_id {
+            format!("{base_url}/dashboard/{}/alerts/{alert_id}", page.project_id)
+        } else if let Some(ep_id) = page.incident_episode_id {
+            format!(
+                "{base_url}/dashboard/{}/incidents/episodes/{ep_id}",
+                page.project_id
+            )
+        } else if let Some(ep_id) = page.alert_episode_id {
+            format!(
+                "{base_url}/dashboard/{}/alerts/episodes/{ep_id}",
+                page.project_id
+            )
+        } else {
+            format!("{base_url}/dashboard/{}", page.project_id)
         };
-        let pass_on_link = match &page_token {
-            Some(tok) => format!(
-                "{base_url}/api/notification/user-on-call-log/escalate/{timeline_id}?{PAGE_LINK_TOKEN_PARAM}={tok}"
-            ),
-            None => format!("{base_url}/api/notification/user-on-call-log/escalate/{timeline_id}"),
-        };
+
         let about = NotificationAbout {
             project_id: Some(page.project_id),
             user_id: Some(page.user_id),
@@ -778,97 +1579,214 @@ impl LiveNotificationDispatcher {
             ..NotificationAbout::default()
         };
 
+        let display_title = if content.record_title.trim().is_empty() {
+            message.trim()
+        } else {
+            content.record_title.trim()
+        };
+        let clean_title = strip_duplicate_page_prefix(display_title);
+
         match target.channel {
             DispatchChannel::Email => {
-                let project_name: String = sqlx::query_scalar(
-                    r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(page.project_id)
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "OneUptime".to_string());
-
-                let (template_name, subject, view_link, kind_title_key, ack_key) =
-                    if page.is_test_page {
-                        (
-                            "OnCallTestPage.hbs",
-                            format!("OneUptime On-Call Test Page: {}", fit(message, 120)),
-                            format!(
-                                "{base_url}/dashboard/{}/on-call-duty/policies",
-                                page.project_id
-                            ),
-                            "incidentTitle",
-                            "acknowledgeIncidentLink",
-                        )
-                    } else if let Some(inc_id) = page.incident_id {
-                        (
-                            "AcknowledgeIncident.hbs",
-                            format!("On-Call Page: {}", fit(message, 120)),
-                            format!(
-                                "{base_url}/dashboard/{}/incidents/{inc_id}",
-                                page.project_id
-                            ),
-                            "incidentTitle",
-                            "acknowledgeIncidentLink",
-                        )
-                    } else if let Some(alert_id) = page.alert_id {
-                        (
-                            "AcknowledgeAlert.hbs",
-                            format!("On-Call Page: {}", fit(message, 120)),
-                            format!("{base_url}/dashboard/{}/alerts/{alert_id}", page.project_id),
-                            "alertTitle",
-                            "acknowledgeAlertLink",
-                        )
-                    } else if let Some(ep_id) = page.incident_episode_id {
-                        (
-                            "AcknowledgeIncidentEpisode.hbs",
-                            format!("On-Call Page: {}", fit(message, 120)),
-                            format!(
-                                "{base_url}/dashboard/{}/incidents/episodes/{ep_id}",
-                                page.project_id
-                            ),
-                            "episodeTitle",
-                            "acknowledgeEpisodeLink",
-                        )
-                    } else if let Some(ep_id) = page.alert_episode_id {
-                        (
-                            "AcknowledgeAlertEpisode.hbs",
-                            format!("On-Call Page: {}", fit(message, 120)),
-                            format!(
-                                "{base_url}/dashboard/{}/alerts/episodes/{ep_id}",
-                                page.project_id
-                            ),
-                            "episodeTitle",
-                            "acknowledgeEpisodeLink",
-                        )
-                    } else {
-                        (
-                            "SimpleMessage.hbs",
-                            format!("On-Call Page: {}", fit(message, 120)),
-                            format!("{base_url}/dashboard/{}", page.project_id),
-                            "incidentTitle",
-                            "acknowledgeIncidentLink",
-                        )
-                    };
-
                 let mut vars = Map::new();
-                vars.insert("subject".to_string(), json!(subject));
-                vars.insert("projectName".to_string(), json!(project_name));
-                vars.insert(kind_title_key.to_string(), json!(message));
-                vars.insert("title".to_string(), json!(message));
-                vars.insert("description".to_string(), json!(escape_html(message)));
-                vars.insert(
-                    "message".to_string(),
-                    json!(format!("<p>{}</p>", escape_html(message))),
-                );
-                vars.insert("incidentViewLink".to_string(), json!(view_link));
-                vars.insert("alertViewLink".to_string(), json!(view_link));
-                vars.insert("episodeViewLink".to_string(), json!(view_link));
-                vars.insert(ack_key.to_string(), json!(ack_link));
+                vars.insert("projectName".to_string(), json!(content.project_name));
                 vars.insert("passOnLink".to_string(), json!(pass_on_link));
-                vars.insert("preheader".to_string(), json!(fit(message, 140)));
+                vars.insert("currentState".to_string(), json!(content.state_name));
+                vars.insert("currentStateColor".to_string(), json!(content.state_color));
+                vars.insert("currentStateTextColor".to_string(), json!("#ffffff"));
+                vars.insert(
+                    "resourcesAffected".to_string(),
+                    json!(content.resources_affected),
+                );
+                vars.insert(
+                    "rootCause".to_string(),
+                    json!(escape_html(&content.root_cause)),
+                );
+                if let Some(n) = content.page_again_number.filter(|&n| n > 0) {
+                    vars.insert(
+                        "pageAgainInfo".to_string(),
+                        json!(format!(
+                            "Page again #{n}: this record has not been resolved yet."
+                        )),
+                    );
+                }
+                if let Some(ref by) = content.triggered_by_name {
+                    vars.insert(
+                        "personPageInfo".to_string(),
+                        json!(format!("{by} paged you.")),
+                    );
+                }
+                if let Some(ref note) = content.page_message {
+                    vars.insert("personPageMessage".to_string(), json!(escape_html(note)));
+                }
+                if content.is_observer_page {
+                    vars.insert(
+                        "observerPageInfo".to_string(),
+                        json!("FYI — you are being kept informed as an observer."),
+                    );
+                    vars.insert(
+                        "observerPageWhy".to_string(),
+                        json!("Responders are already handling this; marking it seen lets the team know you saw it."),
+                    );
+                }
+
+                let (template_name, subject) = if page.is_test_page {
+                    let subj = format!("[TEST] On-Call Test Page — {}", content.project_name);
+                    vars.insert("productName".to_string(), json!("OneUptime"));
+                    vars.insert(
+                        "whatItTests".to_string(),
+                        json!(if clean_title.is_empty() {
+                            "This is a test page to confirm on-call notifications reach you."
+                        } else {
+                            clean_title
+                        }),
+                    );
+                    vars.insert(
+                        "sentBy".to_string(),
+                        json!(content.triggered_by_name.as_deref().unwrap_or("OneUptime")),
+                    );
+                    vars.insert("acknowledgeLink".to_string(), json!(ack_link));
+                    ("OnCallTestPage.hbs", subj)
+                } else if page.incident_id.is_some() {
+                    let num = if content.record_number.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", content.record_number)
+                    };
+                    let subj = format!(
+                        "ACTION REQUIRED: Incident {num}{} — {}",
+                        fit(clean_title, 120),
+                        content.project_name
+                    );
+                    vars.insert("incidentNumber".to_string(), json!(content.record_number));
+                    vars.insert("incidentTitle".to_string(), json!(clean_title));
+                    vars.insert("incidentSeverity".to_string(), json!(content.severity_name));
+                    vars.insert(
+                        "incidentSeverityColor".to_string(),
+                        json!(content.severity_color),
+                    );
+                    vars.insert("incidentSeverityTextColor".to_string(), json!("#ffffff"));
+                    vars.insert(
+                        "incidentDescription".to_string(),
+                        json!(escape_html(&content.record_description)),
+                    );
+                    vars.insert("incidentViewLink".to_string(), json!(view_link));
+                    vars.insert("acknowledgeIncidentLink".to_string(), json!(ack_link));
+                    ("AcknowledgeIncident.hbs", subj)
+                } else if page.alert_id.is_some() {
+                    let num = if content.record_number.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", content.record_number)
+                    };
+                    let subj = format!(
+                        "ACTION REQUIRED: Alert {num}{} — {}",
+                        fit(clean_title, 120),
+                        content.project_name
+                    );
+                    vars.insert("alertNumber".to_string(), json!(content.record_number));
+                    vars.insert("alertTitle".to_string(), json!(clean_title));
+                    vars.insert("alertSeverity".to_string(), json!(content.severity_name));
+                    vars.insert(
+                        "alertSeverityColor".to_string(),
+                        json!(content.severity_color),
+                    );
+                    vars.insert("alertSeverityTextColor".to_string(), json!("#ffffff"));
+                    vars.insert(
+                        "alertDescription".to_string(),
+                        json!(escape_html(&content.record_description)),
+                    );
+                    vars.insert("alertViewLink".to_string(), json!(view_link));
+                    vars.insert("acknowledgeAlertLink".to_string(), json!(ack_link));
+                    ("AcknowledgeAlert.hbs", subj)
+                } else if page.incident_episode_id.is_some() {
+                    let num = if content.record_number.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", content.record_number)
+                    };
+                    let subj = format!(
+                        "ACTION REQUIRED: Incident Episode {num}{} — {}",
+                        fit(clean_title, 120),
+                        content.project_name
+                    );
+                    vars.insert("episodeNumber".to_string(), json!(content.record_number));
+                    vars.insert("incidentEpisodeTitle".to_string(), json!(clean_title));
+                    vars.insert(
+                        "incidentEpisodeSeverity".to_string(),
+                        json!(content.severity_name),
+                    );
+                    vars.insert(
+                        "incidentEpisodeSeverityColor".to_string(),
+                        json!(content.severity_color),
+                    );
+                    vars.insert(
+                        "incidentEpisodeSeverityTextColor".to_string(),
+                        json!("#ffffff"),
+                    );
+                    vars.insert(
+                        "incidentEpisodeDescription".to_string(),
+                        json!(escape_html(&content.record_description)),
+                    );
+                    vars.insert("episodeViewLink".to_string(), json!(view_link));
+                    vars.insert(
+                        "acknowledgeIncidentEpisodeLink".to_string(),
+                        json!(ack_link),
+                    );
+                    ("AcknowledgeIncidentEpisode.hbs", subj)
+                } else if page.alert_episode_id.is_some() {
+                    let num = if content.record_number.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", content.record_number)
+                    };
+                    let subj = format!(
+                        "ACTION REQUIRED: Alert Episode {num}{} — {}",
+                        fit(clean_title, 120),
+                        content.project_name
+                    );
+                    vars.insert("episodeNumber".to_string(), json!(content.record_number));
+                    vars.insert("alertEpisodeTitle".to_string(), json!(clean_title));
+                    vars.insert(
+                        "alertEpisodeSeverity".to_string(),
+                        json!(content.severity_name),
+                    );
+                    vars.insert(
+                        "alertEpisodeSeverityColor".to_string(),
+                        json!(content.severity_color),
+                    );
+                    vars.insert(
+                        "alertEpisodeSeverityTextColor".to_string(),
+                        json!("#ffffff"),
+                    );
+                    vars.insert(
+                        "alertEpisodeDescription".to_string(),
+                        json!(escape_html(&content.record_description)),
+                    );
+                    vars.insert("episodeViewLink".to_string(), json!(view_link));
+                    vars.insert("acknowledgeAlertEpisodeLink".to_string(), json!(ack_link));
+                    ("AcknowledgeAlertEpisode.hbs", subj)
+                } else {
+                    let subj = format!(
+                        "ACTION REQUIRED: {} — {}",
+                        fit(clean_title, 120),
+                        content.project_name
+                    );
+                    vars.insert("title".to_string(), json!(clean_title));
+                    vars.insert(
+                        "message".to_string(),
+                        json!(format!(
+                            "<p>{}</p><p><a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a></p>",
+                            escape_html(clean_title),
+                            escape_html(&ack_link),
+                            escape_html(&pass_on_link),
+                        )),
+                    );
+                    ("SimpleMessage.hbs", subj)
+                };
+
+                vars.insert("subject".to_string(), json!(subject));
+                vars.insert("preheader".to_string(), json!(fit(clean_title, 140)));
 
                 let envelope = EmailEnvelope {
                     subject,
@@ -887,11 +1805,29 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::Sms => {
-                let sms_body = format!(
-                    "OneUptime: {}. Acknowledge: {}",
-                    fit(message, 120),
-                    ack_link
-                );
+                let short_ack = self.create_short_link(&ack_link).await;
+                let sms_body = if page.is_test_page {
+                    format!(
+                        "TEST page from OneUptime ({}): {}. Confirm: {}",
+                        content.project_name,
+                        fit(clean_title, 90),
+                        short_ack
+                    )
+                } else if content.is_observer_page {
+                    format!(
+                        "OneUptime FYI ({}): {}. Mark seen: {}",
+                        content.project_name,
+                        fit(clean_title, 95),
+                        short_ack
+                    )
+                } else {
+                    format!(
+                        "OneUptime ({}): {}. Ack: {}",
+                        content.project_name,
+                        fit(clean_title, 100),
+                        short_ack
+                    )
+                };
                 let out = channel_dispatcher
                     .send_sms(&target.destination, &sms_body, &about)
                     .await;
@@ -902,31 +1838,95 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::Call => {
-                let keypad_exp = (now + Duration::hours(1)).timestamp();
-                let keypad_token = sign_keypad_token(
-                    &self.signing_key,
-                    &timeline_id.to_string(),
-                    "on-call-keypad",
-                    keypad_exp,
+                let prompt_text = if page.is_test_page {
+                    "Press 1 to acknowledge this test page.".to_string()
+                } else if content.is_observer_page {
+                    "Press 1 to mark this page as seen.".to_string()
+                } else {
+                    "Press 1 to acknowledge, or press 2 to escalate.".to_string()
+                };
+                let no_input_text = "No input received. Good bye.".to_string();
+                let mut answers = Map::new();
+                answers.insert(
+                    "1".to_string(),
+                    json!({
+                        "sayMessage": if page.is_test_page {
+                            "Thank you. This test page has been acknowledged. Good bye."
+                        } else if content.is_observer_page {
+                            "Thank you. This page has been marked as seen. Good bye."
+                        } else {
+                            "Thank you. This page has been acknowledged. Good bye."
+                        }
+                    }),
                 );
-                let gather_action = format!(
-                    "{base_url}/api/notification/call/gather-input/{timeline_id}?keypadToken={keypad_token}"
+                if !page.is_test_page && !content.is_observer_page {
+                    answers.insert(
+                        "2".to_string(),
+                        json!({
+                            "sayMessage": "This page has been escalated to the next responder. Good bye."
+                        }),
+                    );
+                }
+                answers.insert(
+                    "default".to_string(),
+                    json!({
+                        "sayMessage": "Invalid input. Good bye."
+                    }),
                 );
-                let spoken = format!(
-                    "This is an on-call page from OneUptime. {message}. Press 1 to acknowledge, or press 2 to escalate."
-                );
+                let prompt = CallKeypadPrompt {
+                    say_message: prompt_text.clone(),
+                    no_input_message: no_input_text.clone(),
+                    timeout_in_seconds: 10,
+                };
+                let keypad_token = if !signing_key.is_empty() {
+                    sign_on_call_keypad_jwt(
+                        &signing_key,
+                        Some(&timeline_id_str),
+                        &answers,
+                        Some(&prompt),
+                        content.call_voice.as_deref(),
+                        now,
+                    )
+                    .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let gather_action =
+                    call_gather_input_url(base_url, &timeline_id_str, &keypad_token);
+                let spoken = if page.is_test_page {
+                    format!(
+                        "This is a test on-call page from One Uptime for project {}. {}. {}",
+                        content.project_name, clean_title, prompt_text
+                    )
+                } else {
+                    format!(
+                        "This is an on-call page from One Uptime for project {}. {}. {}",
+                        content.project_name, clean_title, prompt_text
+                    )
+                };
                 let steps = [
                     TwimlStep::Gather {
                         action_url: gather_action,
                         num_digits: 1,
                         timeout_seconds: 10,
                         intro_message: spoken.clone(),
-                        no_input_message: Some("No input received. Goodbye.".to_string()),
+                        no_input_message: Some(no_input_text),
                     },
                     TwimlStep::Hangup,
                 ];
+                // NOTE: Pass `None` as the 5th arg (`voice`) to `ChannelDispatcher::make_call`
+                // until `ou-workers/src/user_notifications.rs:1480,1494` fixes passing `voice`
+                // into Twilio's 6th parameter (`voicemail_callback_url`). The voice is carried
+                // inside `keypad_token` so gather callbacks speak in the chosen voice.
                 let out = channel_dispatcher
-                    .make_call(&target.destination, &spoken, &steps, "en", None, &about)
+                    .make_call(
+                        &target.destination,
+                        &spoken,
+                        &steps,
+                        &content.user_language,
+                        None,
+                        &about,
+                    )
                     .await;
                 if out.sent {
                     Ok(out.status_message)
@@ -935,59 +1935,337 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::Push => {
-                let platform = if target
-                    .extra
-                    .as_deref()
-                    .is_some_and(|d| d.eq_ignore_ascii_case("ios"))
-                {
-                    ExpoPlatform::Ios
-                } else {
-                    ExpoPlatform::Android
-                };
-                let level = if target.is_critical {
-                    PushDeliveryLevel::Critical
-                } else {
-                    PushDeliveryLevel::Standard
-                };
-                let title = if page.is_test_page {
-                    "OneUptime Test Page".to_string()
+                let device_type = target.extra.as_deref().unwrap_or("");
+                let push_title = if page.is_test_page {
+                    "TEST: OneUptime On-Call Test Page".to_string()
+                } else if content.is_observer_page {
+                    format!("FYI: {}", fit(clean_title, 120))
                 } else if repeat_number > 0 {
-                    format!("OneUptime On-Call Page (Repeat #{repeat_number})")
+                    format!(
+                        "On-Call Page (Repeat #{repeat_number}): {}",
+                        fit(clean_title, 100)
+                    )
+                } else if !content.record_number.is_empty() {
+                    format!("{} — {}", content.record_number, fit(clean_title, 120))
                 } else {
-                    "OneUptime On-Call Page".to_string()
+                    fit(clean_title, 120)
                 };
-                let push_target = ExpoPushTarget {
-                    to: target.destination.clone(),
-                    title,
-                    body: message.to_string(),
-                    url: Some(ack_link),
-                    level,
-                    sound_name: None,
-                    volume: None,
-                    platform,
-                    category_id: Some(if page.is_test_page {
-                        "ON_CALL_TEST_PAGE".to_string()
+                let push_body = if page.is_test_page {
+                    format!(
+                        "Test page for {}. Tap to confirm pages reach you.",
+                        content.project_name
+                    )
+                } else if let Some(ref note) = content.page_message {
+                    format!("{} — {}", content.project_name, fit(note, 180))
+                } else {
+                    format!(
+                        "Project: {} — {}",
+                        content.project_name,
+                        fit(clean_title, 180)
+                    )
+                };
+
+                let (entity_type, entity_id, event_type_key, title_field) = if page.is_test_page {
+                    (
+                        "test-page",
+                        timeline_id_str.clone(),
+                        "on-call-test-page",
+                        "title",
+                    )
+                } else if let Some(inc_id) = page.incident_id {
+                    (
+                        "incident",
+                        inc_id.to_string(),
+                        "incident-created",
+                        "incidentTitle",
+                    )
+                } else if let Some(alert_id) = page.alert_id {
+                    ("alert", alert_id.to_string(), "alert-created", "alertTitle")
+                } else if let Some(ep_id) = page.incident_episode_id {
+                    (
+                        "incident-episode",
+                        ep_id.to_string(),
+                        "incident-episode-created",
+                        "episodeTitle",
+                    )
+                } else if let Some(ep_id) = page.alert_episode_id {
+                    (
+                        "alert-episode",
+                        ep_id.to_string(),
+                        "alert-episode-created",
+                        "episodeTitle",
+                    )
+                } else {
+                    (
+                        "test-page",
+                        timeline_id_str.clone(),
+                        "on-call-page",
+                        "title",
+                    )
+                };
+
+                let mut data: BTreeMap<String, String> = BTreeMap::new();
+                data.insert("type".to_string(), event_type_key.to_string());
+                data.insert("entityType".to_string(), entity_type.to_string());
+                data.insert("entityId".to_string(), entity_id);
+                data.insert("projectId".to_string(), page.project_id.to_string());
+                data.insert("projectName".to_string(), content.project_name.clone());
+                data.insert(title_field.to_string(), clean_title.to_string());
+                data.insert("url".to_string(), view_link.clone());
+                data.insert("acknowledgeUrl".to_string(), ack_link.clone());
+                data.insert(
+                    "userOnCallLogTimelineId".to_string(),
+                    timeline_id_str.clone(),
+                );
+                if content.is_observer_page {
+                    data.insert("isObserverPage".to_string(), "true".to_string());
+                }
+
+                let rule_wants_critical = match push_level_override.map(str::trim) {
+                    Some(lvl) if lvl.eq_ignore_ascii_case("Standard") => false,
+                    Some(lvl) if lvl.eq_ignore_ascii_case("Critical") => true,
+                    _ => true,
+                };
+                let is_critical_delivery =
+                    target.is_critical && rule_wants_critical && !content.is_observer_page;
+                let urgency = if is_critical_delivery {
+                    "high"
+                } else {
+                    "normal"
+                };
+
+                if device_type.eq_ignore_ascii_case("Web") {
+                    let sub_val: Value = serde_json::from_str(&target.destination)
+                        .map_err(|e| format!("Invalid Web Push subscription JSON: {e}"))?;
+                    let endpoint = sub_val
+                        .get("endpoint")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "Web Push subscription missing endpoint.".to_string())?;
+                    let p256dh = sub_val
+                        .get("keys")
+                        .and_then(|k| k.get("p256dh"))
+                        .or_else(|| sub_val.get("p256dh"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "Web Push subscription missing p256dh key.".to_string())?;
+                    let auth = sub_val
+                        .get("keys")
+                        .and_then(|k| k.get("auth"))
+                        .or_else(|| sub_val.get("auth"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "Web Push subscription missing auth secret.".to_string())?;
+                    let Some((vapid_subject, vapid_pkcs8)) = self.resolve_vapid_credentials().await
+                    else {
+                        let msg = "Web Push VAPID keys are not configured.".to_string();
+                        self.record_push_log(PushLogEntry {
+                            title: &push_title,
+                            body: &push_body,
+                            device_type: Some(device_type),
+                            device_name: target.device_name.as_deref(),
+                            log_status: "Error",
+                            status_message: &msg,
+                            about: &about,
+                        })
+                        .await;
+                        return Err(msg);
+                    };
+                    let payload = json!({
+                        "title": push_title,
+                        "body": push_body,
+                        "url": view_link,
+                        "clickAction": view_link,
+                        "requireInteraction": true,
+                        "data": data,
+                    });
+                    let bytes = serde_json::to_vec(&payload)
+                        .map_err(|e| format!("Could not serialize Web Push payload: {e}"))?;
+                    match send_web_push(
+                        endpoint,
+                        p256dh,
+                        auth,
+                        &bytes,
+                        &vapid_subject,
+                        &vapid_pkcs8,
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(PushEndpointOutcome::Delivered) => {
+                            let msg = "Web push notification sent.".to_string();
+                            self.record_push_log(PushLogEntry {
+                                title: &push_title,
+                                body: &push_body,
+                                device_type: Some(device_type),
+                                device_name: target.device_name.as_deref(),
+                                log_status: "Success",
+                                status_message: &msg,
+                                about: &about,
+                            })
+                            .await;
+                            Ok(msg)
+                        }
+                        Ok(PushEndpointOutcome::UnverifySubscription) => {
+                            self.unverify_push_device(target.method_id).await;
+                            let msg = "Web push subscription expired (404/410) and was unverified."
+                                .to_string();
+                            self.record_push_log(PushLogEntry {
+                                title: &push_title,
+                                body: &push_body,
+                                device_type: Some(device_type),
+                                device_name: target.device_name.as_deref(),
+                                log_status: "Error",
+                                status_message: &msg,
+                                about: &about,
+                            })
+                            .await;
+                            Err(msg)
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            self.record_push_log(PushLogEntry {
+                                title: &push_title,
+                                body: &push_body,
+                                device_type: Some(device_type),
+                                device_name: target.device_name.as_deref(),
+                                log_status: "Error",
+                                status_message: &msg,
+                                about: &about,
+                            })
+                            .await;
+                            Err(msg)
+                        }
+                    }
+                } else if device_type.eq_ignore_ascii_case("UnifiedPush") {
+                    let sub: UnifiedPushSubscription = serde_json::from_str(&target.destination)
+                        .map_err(|e| format!("Invalid UnifiedPush subscription JSON: {e}"))?;
+                    let payload = json!({
+                        "title": push_title,
+                        "body": push_body,
+                        "url": view_link,
+                        "data": data,
+                    });
+                    let bytes = serde_json::to_vec(&payload)
+                        .map_err(|e| format!("Could not serialize UnifiedPush payload: {e}"))?;
+                    match send_unified_push(&sub, &bytes, urgency).await {
+                        Ok(PushEndpointOutcome::Delivered) => {
+                            let msg = "UnifiedPush notification sent.".to_string();
+                            self.record_push_log(PushLogEntry {
+                                title: &push_title,
+                                body: &push_body,
+                                device_type: Some(device_type),
+                                device_name: target.device_name.as_deref(),
+                                log_status: "Success",
+                                status_message: &msg,
+                                about: &about,
+                            })
+                            .await;
+                            Ok(msg)
+                        }
+                        Ok(PushEndpointOutcome::UnverifySubscription) => {
+                            self.unverify_push_device(target.method_id).await;
+                            let msg =
+                                "UnifiedPush subscription expired (404/410) and was unverified."
+                                    .to_string();
+                            self.record_push_log(PushLogEntry {
+                                title: &push_title,
+                                body: &push_body,
+                                device_type: Some(device_type),
+                                device_name: target.device_name.as_deref(),
+                                log_status: "Error",
+                                status_message: &msg,
+                                about: &about,
+                            })
+                            .await;
+                            Err(msg)
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            self.record_push_log(PushLogEntry {
+                                title: &push_title,
+                                body: &push_body,
+                                device_type: Some(device_type),
+                                device_name: target.device_name.as_deref(),
+                                log_status: "Error",
+                                status_message: &msg,
+                                about: &about,
+                            })
+                            .await;
+                            Err(msg)
+                        }
+                    }
+                } else {
+                    let platform = if device_type.eq_ignore_ascii_case("ios") {
+                        ExpoPlatform::Ios
                     } else {
-                        "ON_CALL_PAGE".to_string()
-                    }),
-                    data: BTreeMap::new(),
-                };
-                let out = channel_dispatcher
-                    .send_push(push_target, target.extra.as_deref(), None, &about)
-                    .await;
-                if out.sent {
-                    Ok(out.status_message)
-                } else {
-                    Err(out.status_message)
+                        ExpoPlatform::Android
+                    };
+                    let level = if is_critical_delivery {
+                        PushDeliveryLevel::Critical
+                    } else {
+                        PushDeliveryLevel::Standard
+                    };
+                    let category_id = if page.is_test_page {
+                        "ON_CALL_TEST_PAGE"
+                    } else if content.is_observer_page {
+                        "ON_CALL_OBSERVER_PAGE"
+                    } else {
+                        "ON_CALL_PAGE"
+                    };
+                    let push_target = ExpoPushTarget {
+                        to: target.destination.clone(),
+                        title: push_title,
+                        body: push_body,
+                        url: Some(view_link),
+                        level,
+                        sound_name: if is_critical_delivery {
+                            target.critical_sound.clone()
+                        } else {
+                            None
+                        },
+                        volume: if is_critical_delivery {
+                            target
+                                .critical_volume
+                                .map(|v| (f32::from(v) / 100.0).clamp(0.1, 1.0))
+                        } else {
+                            None
+                        },
+                        platform,
+                        category_id: Some(category_id.to_string()),
+                        data,
+                    };
+                    let out = channel_dispatcher
+                        .send_push(
+                            push_target,
+                            target.extra.as_deref(),
+                            target.device_name.as_deref(),
+                            &about,
+                        )
+                        .await;
+                    if out.sent {
+                        Ok(out.status_message)
+                    } else {
+                        Err(out.status_message)
+                    }
                 }
             }
             DispatchChannel::Telegram => {
-                let html = format!(
-                    "🚨 <b>OneUptime On-Call Page</b>\n\n{}\n\n<a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a>",
-                    escape_html(message),
-                    escape_html(&ack_link),
-                    escape_html(&pass_on_link)
-                );
+                let short_ack = self.create_short_link(&ack_link).await;
+                let short_pass = self.create_short_link(&pass_on_link).await;
+                let html = if page.is_test_page {
+                    format!(
+                        "<b>[TEST] OneUptime On-Call Test Page</b>\n\nProject: {}\n{}\n\n<a href=\"{}\">Acknowledge test page</a>",
+                        escape_html(&content.project_name),
+                        escape_html(clean_title),
+                        escape_html(&short_ack),
+                    )
+                } else {
+                    format!(
+                        "🚨 <b>OneUptime On-Call Page</b>\n\nProject: {}\n{}\n\n<a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a>",
+                        escape_html(&content.project_name),
+                        escape_html(clean_title),
+                        escape_html(&short_ack),
+                        escape_html(&short_pass)
+                    )
+                };
                 let out = channel_dispatcher
                     .send_telegram(&target.destination, &html, Some("HTML"), &about)
                     .await;
@@ -998,29 +2276,123 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::WhatsApp => {
-                let template_name = if page.incident_id.is_some() {
-                    "oneuptime_created_incident"
-                } else if page.alert_id.is_some() {
-                    "oneuptime_created_alert"
-                } else if page.incident_episode_id.is_some() {
-                    "oneuptime_created_incident_episode"
-                } else if page.alert_episode_id.is_some() {
-                    "oneuptime_created_alert_episode"
+                let short_ack = self.create_short_link(&ack_link).await;
+                let short_view = self.create_short_link(&view_link).await;
+                let display_num = content
+                    .record_number
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_string();
+                let num_or_dash = if display_num.is_empty() {
+                    "1".to_string()
                 } else {
-                    "oneuptime_created_incident"
+                    display_num
                 };
-                let mut vars = HashMap::new();
-                vars.insert("1".to_string(), message.to_string());
-                vars.insert("2".to_string(), ack_link.clone());
+                let (template_name, body_template, var_order, vars, preview) = if page
+                    .alert_id
+                    .is_some()
+                {
+                    let mut v = HashMap::new();
+                    v.insert("alert_number".to_string(), num_or_dash.clone());
+                    v.insert("alert_title".to_string(), clean_title.to_string());
+                    v.insert("project_name".to_string(), content.project_name.clone());
+                    v.insert("acknowledge_url".to_string(), short_ack.clone());
+                    v.insert("alert_link".to_string(), short_view.clone());
+                    (
+                            "oneuptime_created_alert",
+                            "A new alert #{{alert_number}} ({{alert_title}}) has been created for project {{project_name}}. To acknowledge this alert, open {{acknowledge_url}} to respond. For more information, please check out this alert {{alert_link}} on the OneUptime dashboard.",
+                            vec![
+                                "alert_number".to_string(),
+                                "alert_title".to_string(),
+                                "project_name".to_string(),
+                                "acknowledge_url".to_string(),
+                                "alert_link".to_string(),
+                            ],
+                            v,
+                            format!(
+                                "Alert #{num_or_dash} ({clean_title}) in {} — {short_ack}",
+                                content.project_name
+                            ),
+                        )
+                } else if page.incident_episode_id.is_some() {
+                    let mut v = HashMap::new();
+                    v.insert("episode_number".to_string(), num_or_dash.clone());
+                    v.insert("episode_title".to_string(), clean_title.to_string());
+                    v.insert("project_name".to_string(), content.project_name.clone());
+                    v.insert("acknowledge_url".to_string(), short_ack.clone());
+                    v.insert("episode_link".to_string(), short_view.clone());
+                    (
+                            "oneuptime_created_incident_episode",
+                            "A new incident episode #{{episode_number}} ({{episode_title}}) has been created for project {{project_name}}. To acknowledge this incident episode, open {{acknowledge_url}} to respond. For more information, please check out this incident episode {{episode_link}} on the OneUptime dashboard.",
+                            vec![
+                                "episode_number".to_string(),
+                                "episode_title".to_string(),
+                                "project_name".to_string(),
+                                "acknowledge_url".to_string(),
+                                "episode_link".to_string(),
+                            ],
+                            v,
+                            format!(
+                                "Incident Episode #{num_or_dash} ({clean_title}) in {} — {short_ack}",
+                                content.project_name
+                            ),
+                        )
+                } else if page.alert_episode_id.is_some() {
+                    let mut v = HashMap::new();
+                    v.insert("episode_number".to_string(), num_or_dash.clone());
+                    v.insert("episode_title".to_string(), clean_title.to_string());
+                    v.insert("project_name".to_string(), content.project_name.clone());
+                    v.insert("acknowledge_url".to_string(), short_ack.clone());
+                    v.insert("episode_link".to_string(), short_view.clone());
+                    (
+                            "oneuptime_created_alert_episode",
+                            "A new alert episode #{{episode_number}} ({{episode_title}}) has been created for project {{project_name}}. To acknowledge this alert episode, open {{acknowledge_url}} to respond. For more information, please check out this alert episode {{episode_link}} on the OneUptime dashboard.",
+                            vec![
+                                "episode_number".to_string(),
+                                "episode_title".to_string(),
+                                "project_name".to_string(),
+                                "acknowledge_url".to_string(),
+                                "episode_link".to_string(),
+                            ],
+                            v,
+                            format!(
+                                "Alert Episode #{num_or_dash} ({clean_title}) in {} — {short_ack}",
+                                content.project_name
+                            ),
+                        )
+                } else {
+                    let mut v = HashMap::new();
+                    v.insert("incident_number".to_string(), num_or_dash.clone());
+                    v.insert("incident_title".to_string(), clean_title.to_string());
+                    v.insert("project_name".to_string(), content.project_name.clone());
+                    v.insert("acknowledge_url".to_string(), short_ack.clone());
+                    v.insert("incident_link".to_string(), short_view.clone());
+                    (
+                            "oneuptime_created_incident",
+                            "A new incident #{{incident_number}} ({{incident_title}}) has been created for project {{project_name}}. To acknowledge this incident, open {{acknowledge_url}} to respond. For more information, please check out this incident {{incident_link}} on the OneUptime dashboard.",
+                            vec![
+                                "incident_number".to_string(),
+                                "incident_title".to_string(),
+                                "project_name".to_string(),
+                                "acknowledge_url".to_string(),
+                                "incident_link".to_string(),
+                            ],
+                            v,
+                            format!(
+                                "Incident #{num_or_dash} ({clean_title}) in {} — {short_ack}",
+                                content.project_name
+                            ),
+                        )
+                };
                 let out = channel_dispatcher
                     .send_whatsapp(
                         &target.destination,
                         template_name,
                         "en",
-                        "{{1}} {{2}}",
-                        &["1".to_string(), "2".to_string()],
+                        body_template,
+                        &var_order,
                         &vars,
-                        message,
+                        &preview,
                         &about,
                     )
                     .await;
@@ -1031,8 +2403,11 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::Slack => {
+                let short_ack = self.create_short_link(&ack_link).await;
+                let short_pass = self.create_short_link(&pass_on_link).await;
                 let md = format!(
-                    "🚨 **OneUptime On-Call Page**\n\n{message}\n\n<{ack_link}|Acknowledge> | <{pass_on_link}|Escalate>"
+                    "🚨 *OneUptime On-Call Page* ({})\n\n{clean_title}\n\n<{short_ack}|Acknowledge> | <{short_pass}|Escalate>",
+                    content.project_name
                 );
                 let out = channel_dispatcher
                     .send_workspace_dm(
@@ -1050,8 +2425,11 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::MicrosoftTeams => {
+                let short_ack = self.create_short_link(&ack_link).await;
+                let short_pass = self.create_short_link(&pass_on_link).await;
                 let md = format!(
-                    "🚨 **OneUptime On-Call Page**\n\n{message}\n\n[Acknowledge]({ack_link}) | [Escalate]({pass_on_link})"
+                    "🚨 **OneUptime On-Call Page** ({})\n\n{clean_title}\n\n[Acknowledge]({short_ack}) | [Escalate]({short_pass})",
+                    content.project_name
                 );
                 let out = channel_dispatcher
                     .send_workspace_dm(
@@ -1069,8 +2447,11 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::Mattermost => {
+                let short_ack = self.create_short_link(&ack_link).await;
+                let short_pass = self.create_short_link(&pass_on_link).await;
                 let md = format!(
-                    "🚨 **OneUptime On-Call Page**\n\n{message}\n\n[Acknowledge]({ack_link}) | [Escalate]({pass_on_link})"
+                    "🚨 **OneUptime On-Call Page** ({})\n\n{clean_title}\n\n[Acknowledge]({short_ack}) | [Escalate]({short_pass})",
+                    content.project_name
                 );
                 let out = channel_dispatcher
                     .send_workspace_dm(
@@ -1088,7 +2469,9 @@ impl LiveNotificationDispatcher {
                 }
             }
             DispatchChannel::Webhook | DispatchChannel::CustomChannel => {
-                let event_name = if page.incident_id.is_some() {
+                let event_name = if page.is_test_page {
+                    "on-call.testPage.created"
+                } else if page.incident_id.is_some() {
                     "on-call.incident.created"
                 } else if page.alert_id.is_some() {
                     "on-call.alert.created"
@@ -1102,11 +2485,19 @@ impl LiveNotificationDispatcher {
                 let payload = json!({
                     "eventType": event_name,
                     "projectId": page.project_id.to_string(),
+                    "projectName": content.project_name,
                     "executionLogId": page.execution_log_id.to_string(),
                     "userId": page.user_id.to_string(),
-                    "userOnCallLogTimelineId": timeline_id.to_string(),
+                    "userOnCallLogTimelineId": timeline_id_str,
+                    "title": clean_title,
+                    "recordNumber": content.record_number,
+                    "severity": content.severity_name,
+                    "state": content.state_name,
+                    "viewUrl": view_link,
                     "acknowledgeUrl": ack_link,
                     "escalateUrl": pass_on_link,
+                    "isObserverPage": content.is_observer_page,
+                    "isTestPage": page.is_test_page,
                     "message": message,
                 });
                 let out = channel_dispatcher
@@ -1254,6 +2645,50 @@ impl LiveNotificationDispatcher {
         message: &str,
         repeat_number: u32,
     ) -> Result<bool, DomainError> {
+        let content = self.load_page_content(page, message).await;
+        let push_level_override: Option<String> = if target.channel == DispatchChannel::Push {
+            if let Some(rid) = rule_id {
+                sqlx::query_scalar(
+                    r#"SELECT "pushNotificationLevel" FROM "UserNotificationRule"
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(rid)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.deliver_one_timeline_with_content(
+            channel_dispatcher,
+            page,
+            &content,
+            rule_id,
+            target,
+            push_level_override.as_deref(),
+            message,
+            repeat_number,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn deliver_one_timeline_with_content(
+        &self,
+        channel_dispatcher: &ChannelDispatcher,
+        page: &LoadedPageRow,
+        content: &PageContent,
+        rule_id: Option<Uuid>,
+        target: &DispatchTargetMethod,
+        push_level_override: Option<&str>,
+        message: &str,
+        repeat_number: u32,
+    ) -> Result<bool, DomainError> {
         let timeline_id = Uuid::new_v4();
         let method_col = target.channel.timeline_column();
         let initial_msg = target
@@ -1299,8 +2734,10 @@ impl LiveNotificationDispatcher {
             .deliver_to_method(
                 channel_dispatcher,
                 page,
+                content,
                 timeline_id,
                 target,
+                push_level_override,
                 message,
                 repeat_number,
             )
@@ -1407,12 +2844,25 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         user_id: &str,
         message: &str,
     ) -> Result<bool, DomainError> {
+        Ok(self
+            .dispatch_page_outcome(project_id, execution_log_id, user_id, message)
+            .await?
+            .is_reached())
+    }
+
+    async fn dispatch_page_outcome(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        user_id: &str,
+        message: &str,
+    ) -> Result<DispatchPageOutcome, DomainError> {
         let (Ok(project_uuid), Ok(exec_uuid), Ok(user_uuid)) = (
             Uuid::parse_str(project_id.trim()),
             Uuid::parse_str(execution_log_id.trim()),
             Uuid::parse_str(user_id.trim()),
         ) else {
-            return Ok(false);
+            return Ok(DispatchPageOutcome::Failed);
         };
 
         // 1. Load UserOnCallLog + ExecutionLog from PostgreSQL.
@@ -1457,7 +2907,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .map_err(db_unavailable)?;
 
         let Some(r) = row else {
-            return Ok(false);
+            return Ok(DispatchPageOutcome::Failed);
         };
         let is_test_page = r.7.eq_ignore_ascii_case("Test Page") || r.12.is_some();
         let page = LoadedPageRow {
@@ -1518,9 +2968,13 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .collect();
 
         // 5. Evaluate matching UserNotificationRule rows.
+        //    Only rules that either opt out or reference a live, eligible method count as
+        //    matched (`#14414` Finding 8: a dangling rule pointing to a deleted/unverified
+        //    method must NOT silently suppress zero-rule fallback!).
         let rules = sqlx::query(
             r#"SELECT "_id", "notifyAfterMinutes", COALESCE("repeatEveryMinutes", 0) AS "repeatEveryMinutes",
                       COALESCE("isOptOut", false) AS "isOptOut",
+                      "pushNotificationLevel",
                       "incidentSeverityId", "alertSeverityId",
                       "userEmailId", "userSmsId", "userCallId", "userPushId",
                       "userWhatsAppId", "userTelegramId", "userSlackId",
@@ -1538,10 +2992,10 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
 
-        let mut matched_any_rule = false;
+        let mut matched_any_live_rule = false;
         let mut has_delayed_or_repeating_rules = false;
         let mut claimed_keys: Vec<String> = Vec::new();
-        let mut planned: Vec<(Option<Uuid>, &DispatchTargetMethod)> = Vec::new();
+        let mut planned: Vec<(Option<Uuid>, Option<String>, &DispatchTargetMethod)> = Vec::new();
         let mut seen: HashSet<(DispatchChannel, Uuid)> = HashSet::new();
 
         for rule in &rules {
@@ -1549,6 +3003,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             let notify_after: i32 = rule.try_get("notifyAfterMinutes").unwrap_or(0);
             let repeat_every: i32 = rule.try_get("repeatEveryMinutes").unwrap_or(0);
             let opt_out: bool = rule.try_get("isOptOut").unwrap_or(false);
+            let push_level: Option<String> = rule.try_get("pushNotificationLevel").ok().flatten();
             let inc_sev: Option<Uuid> = rule.try_get("incidentSeverityId").ok().flatten();
             let alert_sev: Option<Uuid> = rule.try_get("alertSeverityId").ok().flatten();
             let rule_sev = if is_incident_sev { inc_sev } else { alert_sev };
@@ -1557,16 +3012,8 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                     continue;
                 }
             }
-            matched_any_rule = true;
             if is_opted_out(Some(opt_out)) {
-                return Ok(false);
-            }
-            if repeat_every > 0 {
-                has_delayed_or_repeating_rules = true;
-            }
-            if notify_after > 0 && !page.is_test_page {
-                has_delayed_or_repeating_rules = true;
-                continue;
+                return Ok(DispatchPageOutcome::Failed);
             }
             let candidates = [
                 (
@@ -1614,24 +3061,35 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                     rule.try_get("customNotificationChannelId").ok().flatten(),
                 ),
             ];
-            let mut matched_method_for_rule = false;
-            for (ch, mid_opt) in candidates {
-                if let Some(mid) = mid_opt {
-                    if let Some(&method) = method_lookup.get(&(ch, mid)) {
-                        matched_method_for_rule = true;
-                        if seen.insert((ch, mid)) {
-                            planned.push((Some(rule_id), method));
-                        }
-                    }
+            let live_methods: Vec<&DispatchTargetMethod> = candidates
+                .into_iter()
+                .filter_map(|(ch, mid_opt)| {
+                    mid_opt.and_then(|mid| method_lookup.get(&(ch, mid)).copied())
+                })
+                .collect();
+            if live_methods.is_empty() {
+                // Rule references a deleted or unverified method — ignore it so fallback
+                // or other live rules can still reach the responder (#14414 Finding 8).
+                continue;
+            }
+            matched_any_live_rule = true;
+            if repeat_every > 0 {
+                has_delayed_or_repeating_rules = true;
+            }
+            if notify_after > 0 && !page.is_test_page {
+                has_delayed_or_repeating_rules = true;
+                continue;
+            }
+            for method in live_methods {
+                if seen.insert((method.channel, method.method_id)) {
+                    planned.push((Some(rule_id), push_level.clone(), method));
                 }
             }
-            if matched_method_for_rule {
-                claimed_keys.push(rule_id.to_string());
-            }
+            claimed_keys.push(rule_id.to_string());
         }
 
         // 6. Zero-rule fallback via Node's `choose_fallback_methods` (#14110).
-        if !matched_any_rule && (page.is_test_page || !disable_fallback) {
+        if !matched_any_live_rule && (page.is_test_page || !disable_fallback) {
             let fallback_targets = self
                 .select_zero_rule_fallback(project_uuid, user_uuid, &available_methods, eval_policy)
                 .await?;
@@ -1640,7 +3098,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             }
             for method in fallback_targets {
                 if seen.insert((method.channel, method.method_id)) {
-                    planned.push((None, method));
+                    planned.push((None, None, method));
                 }
             }
         }
@@ -1682,17 +3140,28 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .execute(&self.pool)
                 .await
                 .map_err(db_unavailable)?;
+                return Ok(DispatchPageOutcome::WaitingForDelayedRules);
             }
-            return Ok(false);
+            return Ok(DispatchPageOutcome::Failed);
         }
 
-        // 7. Insert UserOnCallLogTimeline ('Sending'), deliver via ChannelDispatcher
-        // (writing channel logs + billing), and CAS-settle to 'Sent' or 'Error'.
+        // 7. Load rich record details once, insert UserOnCallLogTimeline ('Sending'),
+        // deliver via ChannelDispatcher / WebPush / UnifiedPush, and CAS-settle.
+        let content = self.load_page_content(&page, message).await;
         let channel_dispatcher = self.build_channel_dispatcher().await;
         let mut any_succeeded = false;
-        for (rule_id, target) in planned {
+        for (rule_id, push_level, target) in planned {
             if self
-                .deliver_one_timeline(&channel_dispatcher, &page, rule_id, target, message, 0)
+                .deliver_one_timeline_with_content(
+                    &channel_dispatcher,
+                    &page,
+                    &content,
+                    rule_id,
+                    target,
+                    push_level.as_deref(),
+                    message,
+                    0,
+                )
                 .await?
             {
                 any_succeeded = true;
@@ -1701,13 +3170,17 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
 
         let next_log_status = if has_delayed_or_repeating_rules {
             UserOnCallPageStatus::Executing.as_str()
-        } else {
+        } else if any_succeeded {
             UserOnCallPageStatus::Completed.as_str()
+        } else {
+            UserOnCallPageStatus::Error.as_str()
         };
         let next_log_msg = if has_delayed_or_repeating_rules {
             "Immediate notification rules executed; delayed rules pending."
-        } else {
+        } else if any_succeeded {
             "All notification rules executed."
+        } else {
+            "All configured notification channels failed to deliver."
         };
         sqlx::query(
             r#"UPDATE "UserOnCallLog"
@@ -1725,7 +3198,13 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
 
-        Ok(any_succeeded)
+        if any_succeeded {
+            Ok(DispatchPageOutcome::Sent)
+        } else if has_delayed_or_repeating_rules {
+            Ok(DispatchPageOutcome::WaitingForDelayedRules)
+        } else {
+            Ok(DispatchPageOutcome::Failed)
+        }
     }
 
     async fn dispatch_setup_reminder(
@@ -1823,63 +3302,130 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| DomainError::BadData("Holiday calendar has no URL.".to_string()))?;
-
-        let resolved_ips = resolve_url_ips(raw_url)
-            .await
-            .map_err(DomainError::BadData)?;
-        let validated = self
-            .calendar_ssrf_policy
-            .validate_url_and_ips(raw_url, &resolved_ips)
-            .map_err(|err| DomainError::BadData(format!("Calendar URL blocked: {err}")))?;
-
-        let client = if let Some(url::Host::Domain(domain)) = validated.host() {
-            ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT)
-                .dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)))
-                .build()
-                .map_err(|err| {
-                    DomainError::ServiceUnavailable(format!(
-                        "Could not create HTTP client for holiday calendar: {err}"
-                    ))
-                })?
-        } else {
-            self.http_client.clone()
-        };
-
-        let mut resp = client
-            .get(validated.as_str())
-            .header(reqwest::header::ACCEPT, "text/calendar, text/plain;q=0.9")
-            .send()
-            .await
-            .map_err(|err| {
-                DomainError::ServiceUnavailable(format!(
-                    "Could not reach holiday calendar URL: {err}"
-                ))
+            .ok_or_else(|| {
+                encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None)
             })?;
 
+        let (mut current_url, _host) = normalize_external_calendar_link(raw_url)
+            .map_err(|_| encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None))?;
+        let ssrf_policy = self.effective_calendar_ssrf_policy();
+
+        let mut resp = None;
+        for hop in 0..=MAX_HOLIDAY_CALENDAR_REDIRECTS {
+            let resolved_ips = resolve_url_ips(&current_url).await.map_err(|_| {
+                encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
+            })?;
+            let validated = ssrf_policy
+                .validate_url_and_ips(&current_url, &resolved_ips)
+                .map_err(|err| match err {
+                    SsrfError::ResolutionFailed(_) => {
+                        encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
+                    }
+                    _ => encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None),
+                })?;
+
+            let client = if let Some(url::Host::Domain(domain)) = validated.host() {
+                ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT)
+                    .dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)))
+                    .build()
+                    .map_err(|_| {
+                        encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
+                    })?
+            } else {
+                self.http_client.clone()
+            };
+
+            let r = client
+                .get(validated.as_str())
+                .header(reqwest::header::ACCEPT, "text/calendar, text/plain;q=0.9")
+                .send()
+                .await
+                .map_err(|err| {
+                    if err.is_timeout() {
+                        encode_calendar_read_error(ExternalCalendarReadError::Timeout, None)
+                    } else {
+                        encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
+                    }
+                })?;
+
+            let code = r.status().as_u16();
+            if matches!(code, 301 | 302 | 303 | 307 | 308) {
+                if hop >= MAX_HOLIDAY_CALENDAR_REDIRECTS {
+                    return Err(encode_calendar_read_error(
+                        ExternalCalendarReadError::TooManyRedirects,
+                        Some(code),
+                    ));
+                }
+                let loc = r
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        encode_calendar_read_error(
+                            ExternalCalendarReadError::ServerError,
+                            Some(code),
+                        )
+                    })?;
+                let next_url = validated.join(loc).map_err(|_| {
+                    encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None)
+                })?;
+                let (norm, _) =
+                    normalize_external_calendar_link(next_url.as_str()).map_err(|_| {
+                        encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None)
+                    })?;
+                current_url = norm;
+                continue;
+            }
+
+            resp = Some(r);
+            break;
+        }
+
+        let mut resp = resp.ok_or_else(|| {
+            encode_calendar_read_error(ExternalCalendarReadError::TooManyRedirects, None)
+        })?;
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
-            return Err(DomainError::ServiceUnavailable(format!(
-                "Holiday calendar URL returned HTTP {status}."
-            )));
+            let code = match status {
+                404 | 410 => ExternalCalendarReadError::NotFound,
+                401 | 403 => ExternalCalendarReadError::AccessDenied,
+                _ => ExternalCalendarReadError::ServerError,
+            };
+            return Err(encode_calendar_read_error(code, Some(status)));
+        }
+
+        if let Some(len) = resp.content_length() {
+            if len as usize > MAX_HOLIDAY_CALENDAR_BYTES {
+                return Err(encode_calendar_read_error(
+                    ExternalCalendarReadError::TooLarge,
+                    Some(status),
+                ));
+            }
         }
 
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|err| {
-            DomainError::ServiceUnavailable(format!("Failed reading holiday calendar body: {err}"))
+            if err.is_timeout() {
+                encode_calendar_read_error(ExternalCalendarReadError::Timeout, Some(status))
+            } else {
+                encode_calendar_read_error(ExternalCalendarReadError::Unreachable, Some(status))
+            }
         })? {
             if buf.len().saturating_add(chunk.len()) > MAX_HOLIDAY_CALENDAR_BYTES {
-                return Err(DomainError::BadData(
-                    "Holiday calendar exceeds the 2 MiB size limit.".to_string(),
+                return Err(encode_calendar_read_error(
+                    ExternalCalendarReadError::TooLarge,
+                    Some(status),
                 ));
             }
             buf.extend_from_slice(&chunk);
         }
 
         let text = String::from_utf8_lossy(&buf);
-        let holidays = parse_ics_holidays(&text)?;
+        let holidays = parse_ics_holidays_in_window(&text, Utc::now())?;
         Ok((holidays, status))
     }
 }
@@ -2033,8 +3579,11 @@ pub(crate) struct DispatchTargetMethod {
     pub(crate) method_id: Uuid,
     pub(crate) destination: String,
     pub(crate) extra: Option<String>,
+    pub(crate) device_name: Option<String>,
     pub(crate) secret: Option<String>,
     pub(crate) is_critical: bool,
+    pub(crate) critical_sound: Option<String>,
+    pub(crate) critical_volume: Option<u8>,
     pub(crate) is_verified: bool,
     pub(crate) added_by_admin: bool,
 }
@@ -2054,6 +3603,93 @@ pub(crate) struct LoadedPageRow {
     pub(crate) alert_episode_id: Option<Uuid>,
     pub(crate) is_test_page: bool,
     pub(crate) test_page_severity_id: Option<Uuid>,
+}
+
+struct PageContent {
+    project_name: String,
+    user_language: String,
+    call_voice: Option<String>,
+    record_number: String,
+    record_title: String,
+    record_description: String,
+    root_cause: String,
+    severity_name: String,
+    severity_color: String,
+    state_name: String,
+    state_color: String,
+    resources_affected: String,
+    page_again_number: Option<i32>,
+    page_message: Option<String>,
+    is_observer_page: bool,
+    triggered_by_name: Option<String>,
+}
+
+fn strip_duplicate_page_prefix(text: &str) -> &str {
+    let trimmed = text.trim();
+    for prefix in [
+        "On-Call Page:",
+        "on-call page:",
+        "ON-CALL PAGE:",
+        "OneUptime On-Call Page:",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let r = rest.trim();
+            if !r.is_empty() {
+                return r;
+            }
+        }
+    }
+    trimmed
+}
+
+fn host_from_url(raw: &str) -> String {
+    Url::parse(raw)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or_else(|| "oneuptime.com".to_string())
+}
+
+fn decode_b64_flexible(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    URL_SAFE_NO_PAD
+        .decode(trimmed)
+        .or_else(|_| URL_SAFE.decode(trimmed))
+        .or_else(|_| B64_STANDARD.decode(trimmed))
+        .ok()
+}
+
+/// Assembles a standard RFC 5958 PKCS#8 v1 DER document for an EC P-256 keypair from
+/// base64url/base64 VAPID public (65-byte uncompressed `0x04 || X || Y`) and private
+/// (32-byte big-endian scalar) keys, as stored in `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`
+/// or `"InstanceVapidKey"`.
+pub(crate) fn assemble_p256_pkcs8_der(pub_b64: &str, priv_b64: &str) -> Option<Vec<u8>> {
+    let pub_bytes = decode_b64_flexible(pub_b64)?;
+    let priv_bytes = decode_b64_flexible(priv_b64)?;
+    if pub_bytes.len() != 65 || pub_bytes[0] != 0x04 || priv_bytes.len() != 32 {
+        return None;
+    }
+    let mut der = Vec::with_capacity(138);
+    // SEQUENCE (135 bytes)
+    der.extend_from_slice(&[0x30, 0x81, 0x87]);
+    // INTEGER 0 (version)
+    der.extend_from_slice(&[0x02, 0x01, 0x00]);
+    // AlgorithmIdentifier: id-ecPublicKey (1.2.840.10045.2.1), prime256v1 (1.2.840.10045.3.1.7)
+    der.extend_from_slice(&[
+        0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
+        0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+    ]);
+    // OCTET STRING (109 bytes) wrapping ECPrivateKey SEQUENCE (107 bytes)
+    der.extend_from_slice(&[0x04, 0x6d, 0x30, 0x6b]);
+    // ECPrivateKey version INTEGER 1
+    der.extend_from_slice(&[0x02, 0x01, 0x01]);
+    // privateKey OCTET STRING (32 bytes)
+    der.extend_from_slice(&[0x04, 0x20]);
+    der.extend_from_slice(&priv_bytes);
+    // [1] EXPLICIT BIT STRING (65-byte uncompressed public point, 0 unused bits)
+    der.extend_from_slice(&[0xa1, 0x44, 0x03, 0x42, 0x00]);
+    der.extend_from_slice(&pub_bytes);
+    Some(der)
 }
 
 fn db_unavailable(err: sqlx::Error) -> DomainError {
@@ -2107,19 +3743,32 @@ async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
 }
 
 // ============================================================================
-// RFC 5545 iCalendar (`.ics`) Parser for Holiday Calendars
+// RFC 5545 iCalendar (`.ics`) Parser & All-Day Recurrence Expander (#14417)
 // ============================================================================
 
-/// Parses an RFC 5545 iCalendar payload into deduplicated, sorted [`HolidayDates`].
-///
-/// Supports:
-/// - CRLF / LF line endings and RFC 5545 line unfolding (continuation lines starting with space/tab)
-/// - `BEGIN:VEVENT` .. `END:VEVENT` (ignoring nested `BEGIN:VALARM` .. `END:VALARM`)
-/// - `DTSTART`, `DTEND`, `DURATION`, and `SUMMARY` (unescaping `\,`, `\;`, `\\`, `\n`/`\N`)
-/// - All-day `VALUE=DATE` / `YYYYMMDD` events (where `DTEND` is exclusive per RFC 5545, so
-///   inclusive end day is `DTEND - 1 day` clamped to `>= DTSTART`)
-/// - Date-time `YYYYMMDDTHHMMSS[Z]` events with optional `TZID` parameter
+/// Parses an RFC 5545 iCalendar payload into deduplicated, sorted all-day [`HolidayDates`]
+/// within the default window around `Utc::now()` (`[today - 90d, today + 365d]`).
 pub fn parse_ics_holidays(ics: &str) -> Result<Vec<HolidayDates>, DomainError> {
+    parse_ics_holidays_in_window(ics, Utc::now())
+}
+
+/// Parses an RFC 5545 iCalendar payload into deduplicated, sorted all-day [`HolidayDates`]
+/// within `[now - EXTERNAL_CALENDAR_PAST_DAYS, now + EXTERNAL_CALENDAR_FUTURE_DAYS]`.
+///
+/// Parity with Node's `ExternalCalendarExpansion` + `HolidayCalendarUtil.fromCalendarEvents`:
+/// - Unfolds RFC 5545 continuation lines (leading space/tab) and ignores nested `VALARM`.
+/// - Keeps ONLY all-day events (`VALUE=DATE` / `YYYYMMDD`); timed meetings are ignored so a
+///   mixed team calendar never turns a 1-hour meeting into a full-day holiday.
+/// - Expands `RRULE` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`, `INTERVAL`, `COUNT`, `UNTIL`,
+///   `BYMONTH`, `BYMONTHDAY`, `BYDAY` including nth/negative ordinals like `4TH` / `-1MO`,
+///   `BYSETPOS`, `WKST`), `RDATE`, `EXDATE`, `RECURRENCE-ID` overrides, and `STATUS:CANCELLED`.
+/// - Enforces step limits (`50_000` per event / `200_000` total -> `TooComplex`), holiday span
+///   cap (`<= 366` days), default name (`"Holiday"`), and total cap (`<= 1000`, keeping
+///   upcoming holidays first and latest past holidays second).
+pub fn parse_ics_holidays_in_window(
+    ics: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<HolidayDates>, DomainError> {
     let normalized = ics.replace("\r\n", "\n").replace('\r', "\n");
     let mut unfolded: Vec<String> = Vec::new();
     for line in normalized.split('\n') {
@@ -2136,18 +3785,19 @@ pub fn parse_ics_holidays(ics: &str) -> Result<Vec<HolidayDates>, DomainError> {
         .iter()
         .any(|line| line.trim().eq_ignore_ascii_case("BEGIN:VCALENDAR"));
     if !has_vcalendar {
-        return Err(DomainError::BadData(
-            "Invalid iCalendar payload: missing BEGIN:VCALENDAR.".to_string(),
+        return Err(encode_calendar_read_error(
+            ExternalCalendarReadError::NotACalendar,
+            None,
         ));
     }
 
-    let mut holidays: Vec<HolidayDates> = Vec::new();
-    let mut in_vevent = false;
+    let today = now.date_naive();
+    let window_start = today - Duration::days(EXTERNAL_CALENDAR_PAST_DAYS);
+    let window_end = today + Duration::days(EXTERNAL_CALENDAR_FUTURE_DAYS);
+
+    let mut raw_events: Vec<RawIcsEvent> = Vec::new();
+    let mut current: Option<RawIcsEvent> = None;
     let mut nested_depth: usize = 0;
-    let mut dtstart: Option<IcsTemporal> = None;
-    let mut dtend: Option<IcsTemporal> = None;
-    let mut duration: Option<Duration> = None;
-    let mut summary: Option<String> = None;
 
     for raw_line in &unfolded {
         let line = raw_line.trim();
@@ -2155,26 +3805,17 @@ pub fn parse_ics_holidays(ics: &str) -> Result<Vec<HolidayDates>, DomainError> {
             continue;
         }
         if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
-            in_vevent = true;
+            current = Some(RawIcsEvent::default());
             nested_depth = 0;
-            dtstart = None;
-            dtend = None;
-            duration = None;
-            summary = None;
             continue;
         }
-        if !in_vevent {
+        let Some(ev) = current.as_mut() else {
             continue;
-        }
+        };
         if line.eq_ignore_ascii_case("END:VEVENT") {
-            if let Some(start) = dtstart.take() {
-                if let Some(holiday) =
-                    build_holiday_from_event(start, dtend.take(), duration.take(), summary.take())
-                {
-                    holidays.push(holiday);
-                }
+            if let Some(finished) = current.take() {
+                raw_events.push(finished);
             }
-            in_vevent = false;
             nested_depth = 0;
             continue;
         }
@@ -2200,34 +3841,185 @@ pub fn parse_ics_holidays(ics: &str) -> Result<Vec<HolidayDates>, DomainError> {
         let value = value_part.trim();
 
         match prop_name.as_str() {
+            "UID" => {
+                if !value.is_empty() {
+                    ev.uid = Some(value.to_string());
+                }
+            }
+            "STATUS" => {
+                if value.eq_ignore_ascii_case("CANCELLED") {
+                    ev.cancelled = true;
+                }
+            }
             "DTSTART" => {
-                dtstart = parse_ics_temporal(value, &params);
+                ev.dtstart = parse_ics_temporal(value, &params);
             }
             "DTEND" => {
-                dtend = parse_ics_temporal(value, &params);
+                ev.dtend = parse_ics_temporal(value, &params);
             }
             "DURATION" => {
-                duration = parse_ics_duration(value);
+                ev.duration = parse_ics_duration(value);
             }
             "SUMMARY" => {
                 let unescaped = unescape_ics_text(value);
                 let trimmed = unescaped.trim();
                 if !trimmed.is_empty() {
-                    summary = Some(fit(trimmed, 100));
+                    ev.summary = Some(fit(trimmed, 100));
                 }
+            }
+            "RRULE" => {
+                if !value.is_empty() {
+                    ev.rrule = Some(value.to_string());
+                }
+            }
+            "RDATE" => {
+                for item in value.split(',') {
+                    if let Some(IcsTemporal::AllDay(day)) = parse_ics_temporal(item.trim(), &params)
+                    {
+                        ev.rdates.push(day);
+                    }
+                }
+            }
+            "EXDATE" => {
+                for item in value.split(',') {
+                    if let Some(day) = parse_ics_date_any(item.trim(), &params) {
+                        ev.exdates.insert(day);
+                    }
+                }
+            }
+            "RECURRENCE-ID" => {
+                ev.recurrence_id = parse_ics_date_any(value, &params);
             }
             _ => {}
         }
     }
 
-    holidays.sort_by(|a, b| {
-        a.starts_on
-            .cmp(&b.starts_on)
-            .then_with(|| a.ends_on.cmp(&b.ends_on))
-            .then_with(|| a.name.cmp(&b.name))
+    // Track (uid, recurrence_day) overrides so master recurrence instances on those dates
+    // are replaced (or suppressed if the override has STATUS:CANCELLED).
+    let mut overridden_instances: HashSet<(String, NaiveDate)> = HashSet::new();
+    for ev in &raw_events {
+        if let (Some(uid), Some(rec_day)) = (&ev.uid, ev.recurrence_id) {
+            overridden_instances.insert((uid.clone(), rec_day));
+        }
+    }
+
+    let mut total_steps: usize = 0;
+    let mut expanded: Vec<(NaiveDate, NaiveDate, String)> = Vec::new();
+
+    for ev in &raw_events {
+        if ev.cancelled {
+            continue;
+        }
+        // Only all-day events represent holidays; timed meetings are skipped (#14417 Finding 2).
+        let Some(IcsTemporal::AllDay(start_day)) = ev.dtstart else {
+            continue;
+        };
+        let span_days = compute_all_day_span_days(start_day, ev.dtend, ev.duration);
+        let name = ev
+            .summary
+            .clone()
+            .unwrap_or_else(|| HOLIDAY_DEFAULT_NAME.to_string());
+
+        let mut start_dates: BTreeSet<NaiveDate> = BTreeSet::new();
+        if let Some(ref rrule_str) = ev.rrule {
+            if let Some(rule) = IcsRrule::parse(rrule_str) {
+                let occs = expand_rrule_all_day(
+                    start_day,
+                    &rule,
+                    window_start - Duration::days(span_days),
+                    window_end,
+                    &mut total_steps,
+                )?;
+                for d in occs {
+                    start_dates.insert(d);
+                }
+            } else {
+                start_dates.insert(start_day);
+            }
+        } else {
+            start_dates.insert(start_day);
+        }
+
+        for &rd in &ev.rdates {
+            start_dates.insert(rd);
+        }
+
+        for d in start_dates {
+            if ev.exdates.contains(&d) {
+                continue;
+            }
+            if ev.recurrence_id.is_none() {
+                if let Some(ref uid) = ev.uid {
+                    if overridden_instances.contains(&(uid.clone(), d)) {
+                        continue;
+                    }
+                }
+            }
+            let end_day = d + Duration::days(span_days);
+            // Keep occurrences intersecting [window_start, window_end].
+            if end_day < window_start || d > window_end {
+                continue;
+            }
+            expanded.push((d, end_day, name.clone()));
+        }
+    }
+
+    expanded.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
     });
-    holidays.dedup();
+    expanded.dedup();
+
+    // Enforce HOLIDAYS_PER_CALENDAR (1,000): keep upcoming (ends_on >= today) first,
+    // then the most recent past holidays if room remains.
+    if expanded.len() > HOLIDAYS_PER_CALENDAR {
+        let mut upcoming: Vec<(NaiveDate, NaiveDate, String)> = Vec::new();
+        let mut past: Vec<(NaiveDate, NaiveDate, String)> = Vec::new();
+        for item in expanded {
+            if item.1 >= today {
+                upcoming.push(item);
+            } else {
+                past.push(item);
+            }
+        }
+        upcoming.truncate(HOLIDAYS_PER_CALENDAR);
+        let remaining = HOLIDAYS_PER_CALENDAR.saturating_sub(upcoming.len());
+        if remaining > 0 && !past.is_empty() {
+            let skip = past.len().saturating_sub(remaining);
+            upcoming.extend(past.into_iter().skip(skip));
+        }
+        upcoming.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        expanded = upcoming;
+    }
+
+    let holidays = expanded
+        .into_iter()
+        .map(|(s, e, name)| HolidayDates {
+            name: Some(name),
+            starts_on: s.format("%Y-%m-%d").to_string(),
+            ends_on: e.format("%Y-%m-%d").to_string(),
+        })
+        .collect();
     Ok(holidays)
+}
+
+#[derive(Debug, Default)]
+struct RawIcsEvent {
+    uid: Option<String>,
+    cancelled: bool,
+    dtstart: Option<IcsTemporal>,
+    dtend: Option<IcsTemporal>,
+    duration: Option<Duration>,
+    summary: Option<String>,
+    rrule: Option<String>,
+    rdates: Vec<NaiveDate>,
+    exdates: HashSet<NaiveDate>,
+    recurrence_id: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2236,60 +4028,595 @@ enum IcsTemporal {
     DateTime(DateTime<Utc>),
 }
 
-fn build_holiday_from_event(
-    start: IcsTemporal,
+/// Returns inclusive day offset (`0` for a 1-day holiday), clamped to `[0, HOLIDAY_MAX_LENGTH_IN_DAYS - 1]`.
+fn compute_all_day_span_days(
+    start_day: NaiveDate,
     end: Option<IcsTemporal>,
     duration: Option<Duration>,
-    summary: Option<String>,
-) -> Option<HolidayDates> {
+) -> i64 {
     let midnight = |d: NaiveDate| NaiveDateTime::from(d).and_utc();
-    let fmt_day = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
-    match start {
-        IcsTemporal::AllDay(start_day) => {
-            // RFC 5545 all-day DTEND is exclusive (e.g., Dec 25..Dec 26 is Dec 25 only).
-            let inclusive_end = match (end, duration) {
-                (Some(IcsTemporal::AllDay(end_day)), _) => {
-                    let prev = end_day.pred_opt().unwrap_or(start_day);
-                    prev.max(start_day)
-                }
-                (Some(IcsTemporal::DateTime(end_dt)), _) => {
-                    let prev = (end_dt - Duration::nanoseconds(1)).date_naive();
-                    prev.max(start_day)
-                }
-                (None, Some(dur)) if dur > Duration::zero() => {
-                    let end_dt = midnight(start_day) + dur;
-                    (end_dt - Duration::nanoseconds(1))
-                        .date_naive()
-                        .max(start_day)
-                }
-                _ => start_day,
-            };
-            Some(HolidayDates {
-                name: summary,
-                starts_on: fmt_day(start_day),
-                ends_on: fmt_day(inclusive_end),
-            })
+    let inclusive_end = match (end, duration) {
+        (Some(IcsTemporal::AllDay(end_day)), _) => {
+            let prev = end_day.pred_opt().unwrap_or(start_day);
+            prev.max(start_day)
         }
-        IcsTemporal::DateTime(start_dt) => {
-            let end_dt = match (end, duration) {
-                (Some(IcsTemporal::DateTime(dt)), _) => dt,
-                (Some(IcsTemporal::AllDay(d)), _) => midnight(d),
-                (None, Some(dur)) if dur > Duration::zero() => start_dt + dur,
-                _ => start_dt + Duration::days(1),
-            };
-            if end_dt <= start_dt {
-                return None;
-            }
-            let start_day = start_dt.date_naive();
-            let end_day = (end_dt - Duration::nanoseconds(1))
+        (Some(IcsTemporal::DateTime(end_dt)), _) => {
+            let prev = (end_dt - Duration::nanoseconds(1)).date_naive();
+            prev.max(start_day)
+        }
+        (None, Some(dur)) if dur > Duration::zero() => {
+            let end_dt = midnight(start_day) + dur;
+            (end_dt - Duration::nanoseconds(1))
                 .date_naive()
-                .max(start_day);
-            Some(HolidayDates {
-                name: summary,
-                starts_on: fmt_day(start_day),
-                ends_on: fmt_day(end_day),
-            })
+                .max(start_day)
         }
+        _ => start_day,
+    };
+    let max_offset = HOLIDAY_MAX_LENGTH_IN_DAYS - 1;
+    (inclusive_end - start_day).num_days().clamp(0, max_offset)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RruleFreq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ByDaySpec {
+    ordinal: Option<i32>,
+    weekday: Weekday,
+}
+
+#[derive(Debug, Clone)]
+struct IcsRrule {
+    freq: RruleFreq,
+    interval: u32,
+    count: Option<usize>,
+    until: Option<NaiveDate>,
+    by_month: Vec<u32>,
+    by_month_day: Vec<i32>,
+    by_day: Vec<ByDaySpec>,
+    by_set_pos: Vec<i32>,
+    wkst: Weekday,
+}
+
+impl IcsRrule {
+    fn parse(raw: &str) -> Option<Self> {
+        let mut freq: Option<RruleFreq> = None;
+        let mut interval: u32 = 1;
+        let mut count: Option<usize> = None;
+        let mut until: Option<NaiveDate> = None;
+        let mut by_month: Vec<u32> = Vec::new();
+        let mut by_month_day: Vec<i32> = Vec::new();
+        let mut by_day: Vec<ByDaySpec> = Vec::new();
+        let mut by_set_pos: Vec<i32> = Vec::new();
+        let mut wkst = Weekday::Mon;
+
+        for part in raw.split(';') {
+            let Some((k, v)) = part.split_once('=') else {
+                continue;
+            };
+            let key = k.trim().to_ascii_uppercase();
+            let val = v.trim();
+            match key.as_str() {
+                "FREQ" => {
+                    freq = match val.to_ascii_uppercase().as_str() {
+                        "DAILY" => Some(RruleFreq::Daily),
+                        "WEEKLY" => Some(RruleFreq::Weekly),
+                        "MONTHLY" => Some(RruleFreq::Monthly),
+                        "YEARLY" => Some(RruleFreq::Yearly),
+                        _ => None,
+                    };
+                }
+                "INTERVAL" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        if n >= 1 {
+                            interval = n;
+                        }
+                    }
+                }
+                "COUNT" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        count = Some(n);
+                    }
+                }
+                "UNTIL" => {
+                    until = parse_ics_date_any(val, &[]);
+                }
+                "BYMONTH" => {
+                    for tok in val.split(',') {
+                        if let Ok(m) = tok.trim().parse::<u32>() {
+                            if (1..=12).contains(&m) {
+                                by_month.push(m);
+                            }
+                        }
+                    }
+                }
+                "BYMONTHDAY" => {
+                    for tok in val.split(',') {
+                        if let Ok(d) = tok.trim().parse::<i32>() {
+                            if d != 0 && (-31..=31).contains(&d) {
+                                by_month_day.push(d);
+                            }
+                        }
+                    }
+                }
+                "BYDAY" => {
+                    for tok in val.split(',') {
+                        if let Some(spec) = parse_byday(tok.trim()) {
+                            by_day.push(spec);
+                        }
+                    }
+                }
+                "BYSETPOS" => {
+                    for tok in val.split(',') {
+                        if let Ok(p) = tok.trim().parse::<i32>() {
+                            if p != 0 {
+                                by_set_pos.push(p);
+                            }
+                        }
+                    }
+                }
+                "WKST" => {
+                    if let Some(w) = parse_weekday_two(val) {
+                        wkst = w;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Some(Self {
+            freq: freq?,
+            interval,
+            count,
+            until,
+            by_month,
+            by_month_day,
+            by_day,
+            by_set_pos,
+            wkst,
+        })
+    }
+}
+
+fn parse_weekday_two(s: &str) -> Option<Weekday> {
+    match s.trim().to_ascii_uppercase().as_str() {
+        "MO" => Some(Weekday::Mon),
+        "TU" => Some(Weekday::Tue),
+        "WE" => Some(Weekday::Wed),
+        "TH" => Some(Weekday::Thu),
+        "FR" => Some(Weekday::Fri),
+        "SA" => Some(Weekday::Sat),
+        "SU" => Some(Weekday::Sun),
+        _ => None,
+    }
+}
+
+fn parse_byday(tok: &str) -> Option<ByDaySpec> {
+    let upper = tok.trim().to_ascii_uppercase();
+    if upper.len() < 2 {
+        return None;
+    }
+    let split_at = upper.len() - 2;
+    let (ord_str, day_str) = upper.split_at(split_at);
+    let weekday = parse_weekday_two(day_str)?;
+    let ordinal = if ord_str.is_empty() {
+        None
+    } else {
+        let n = ord_str.parse::<i32>().ok()?;
+        if n == 0 || !(-53..=53).contains(&n) {
+            return None;
+        }
+        Some(n)
+    };
+    Some(ByDaySpec { ordinal, weekday })
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_y, next_m) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+        return 30;
+    };
+    let Some(next_first) = NaiveDate::from_ymd_opt(next_y, next_m, 1) else {
+        return 30;
+    };
+    (next_first - first).num_days().max(28) as u32
+}
+
+fn resolve_month_days(year: i32, month: u32, by_month_day: &[i32]) -> Vec<NaiveDate> {
+    let dim = days_in_month(year, month) as i32;
+    let mut out = BTreeSet::new();
+    for &md in by_month_day {
+        let day = if md > 0 { md } else { dim + 1 + md };
+        if (1..=dim).contains(&day) {
+            if let Some(d) = NaiveDate::from_ymd_opt(year, month, day as u32) {
+                out.insert(d);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn resolve_byday_in_month(year: i32, month: u32, specs: &[ByDaySpec]) -> Vec<NaiveDate> {
+    let dim = days_in_month(year, month);
+    let mut by_wd: HashMap<Weekday, Vec<NaiveDate>> = HashMap::new();
+    for d in 1..=dim {
+        if let Some(date) = NaiveDate::from_ymd_opt(year, month, d) {
+            by_wd.entry(date.weekday()).or_default().push(date);
+        }
+    }
+    let mut out = BTreeSet::new();
+    for spec in specs {
+        let Some(list) = by_wd.get(&spec.weekday) else {
+            continue;
+        };
+        match spec.ordinal {
+            None => {
+                for &d in list {
+                    out.insert(d);
+                }
+            }
+            Some(ord) if ord > 0 => {
+                if let Some(&d) = list.get((ord - 1) as usize) {
+                    out.insert(d);
+                }
+            }
+            Some(ord) => {
+                let back = (-ord) as usize;
+                if back > 0 && back <= list.len() {
+                    out.insert(list[list.len() - back]);
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn resolve_byday_in_year(year: i32, specs: &[ByDaySpec]) -> Vec<NaiveDate> {
+    let mut by_wd: HashMap<Weekday, Vec<NaiveDate>> = HashMap::new();
+    let Some(mut cur) = NaiveDate::from_ymd_opt(year, 1, 1) else {
+        return Vec::new();
+    };
+    while cur.year() == year {
+        by_wd.entry(cur.weekday()).or_default().push(cur);
+        let Some(next) = cur.succ_opt() else {
+            break;
+        };
+        cur = next;
+    }
+    let mut out = BTreeSet::new();
+    for spec in specs {
+        let Some(list) = by_wd.get(&spec.weekday) else {
+            continue;
+        };
+        match spec.ordinal {
+            None => {
+                for &d in list {
+                    out.insert(d);
+                }
+            }
+            Some(ord) if ord > 0 => {
+                if let Some(&d) = list.get((ord - 1) as usize) {
+                    out.insert(d);
+                }
+            }
+            Some(ord) => {
+                let back = (-ord) as usize;
+                if back > 0 && back <= list.len() {
+                    out.insert(list[list.len() - back]);
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn apply_bysetpos(dates: Vec<NaiveDate>, by_set_pos: &[i32]) -> Vec<NaiveDate> {
+    if by_set_pos.is_empty() || dates.is_empty() {
+        return dates;
+    }
+    let mut out = BTreeSet::new();
+    let len = dates.len();
+    for &pos in by_set_pos {
+        if pos > 0 {
+            if let Some(&d) = dates.get((pos - 1) as usize) {
+                out.insert(d);
+            }
+        } else if pos < 0 {
+            let back = (-pos) as usize;
+            if back > 0 && back <= len {
+                out.insert(dates[len - back]);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn week_start_for(date: NaiveDate, wkst: Weekday) -> NaiveDate {
+    let cur = date.weekday().num_days_from_monday() as i64;
+    let start = wkst.num_days_from_monday() as i64;
+    let diff = (cur - start).rem_euclid(7);
+    date - Duration::days(diff)
+}
+
+fn expand_rrule_all_day(
+    dtstart: NaiveDate,
+    rule: &IcsRrule,
+    window_start: NaiveDate,
+    window_end: NaiveDate,
+    total_steps: &mut usize,
+) -> Result<Vec<NaiveDate>, DomainError> {
+    let hard_end = match rule.until {
+        Some(u) => u.min(window_end),
+        None => window_end,
+    };
+    if dtstart > hard_end {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<NaiveDate> = Vec::new();
+    let mut emitted_count: usize = 0;
+    let mut event_steps: usize = 0;
+
+    let tick_step = |ev: &mut usize, tot: &mut usize| -> Result<(), DomainError> {
+        *ev += 1;
+        *tot += 1;
+        if *ev > MAX_RECURRENCE_STEPS_PER_EVENT || *tot > MAX_RECURRENCE_STEPS_TOTAL {
+            return Err(encode_calendar_read_error(
+                ExternalCalendarReadError::TooComplex,
+                None,
+            ));
+        }
+        Ok(())
+    };
+
+    match rule.freq {
+        RruleFreq::Daily => {
+            let mut cur = dtstart;
+            // Fast-forward only when COUNT is not set so COUNT remains exact.
+            if rule.count.is_none() && cur < window_start {
+                let gap = (window_start - cur).num_days();
+                let step = i64::from(rule.interval);
+                let jumps = gap / step;
+                cur += Duration::days(jumps * step);
+            }
+            while cur <= hard_end {
+                tick_step(&mut event_steps, total_steps)?;
+                let matches_month =
+                    rule.by_month.is_empty() || rule.by_month.contains(&cur.month());
+                let matches_mday = rule.by_month_day.is_empty() || {
+                    let dim = days_in_month(cur.year(), cur.month()) as i32;
+                    let d = cur.day() as i32;
+                    rule.by_month_day
+                        .iter()
+                        .any(|&md| (md > 0 && md == d) || (md < 0 && dim + 1 + md == d))
+                };
+                let matches_day = rule.by_day.is_empty()
+                    || rule.by_day.iter().any(|b| b.weekday == cur.weekday());
+                if matches_month && matches_mday && matches_day {
+                    emitted_count += 1;
+                    if cur >= window_start {
+                        out.push(cur);
+                    }
+                    if rule.count.is_some_and(|c| emitted_count >= c) {
+                        break;
+                    }
+                }
+                cur += Duration::days(i64::from(rule.interval));
+            }
+        }
+        RruleFreq::Weekly => {
+            let mut wk = week_start_for(dtstart, rule.wkst);
+            let weekdays: Vec<Weekday> = if rule.by_day.is_empty() {
+                vec![dtstart.weekday()]
+            } else {
+                rule.by_day.iter().map(|b| b.weekday).collect()
+            };
+            if rule.count.is_none() && wk + Duration::days(6) < window_start {
+                let gap_weeks = (window_start - wk).num_days() / 7;
+                let step = i64::from(rule.interval);
+                let jumps = (gap_weeks / step).saturating_sub(1);
+                wk += Duration::days(jumps * step * 7);
+            }
+            while wk <= hard_end {
+                tick_step(&mut event_steps, total_steps)?;
+                let mut period_dates: Vec<NaiveDate> = Vec::new();
+                for offset in 0..7 {
+                    let cand = wk + Duration::days(offset);
+                    if !weekdays.contains(&cand.weekday()) {
+                        continue;
+                    }
+                    if !rule.by_month.is_empty() && !rule.by_month.contains(&cand.month()) {
+                        continue;
+                    }
+                    period_dates.push(cand);
+                }
+                period_dates.sort();
+                period_dates.dedup();
+                let period_dates = apply_bysetpos(period_dates, &rule.by_set_pos);
+                for cand in period_dates {
+                    if cand < dtstart {
+                        continue;
+                    }
+                    if cand > hard_end {
+                        return Ok(out);
+                    }
+                    emitted_count += 1;
+                    if cand >= window_start {
+                        out.push(cand);
+                    }
+                    if rule.count.is_some_and(|c| emitted_count >= c) {
+                        return Ok(out);
+                    }
+                }
+                wk += Duration::days(i64::from(rule.interval) * 7);
+            }
+        }
+        RruleFreq::Monthly => {
+            let mut year = dtstart.year();
+            let mut month = dtstart.month() as i32;
+            if rule.count.is_none() && year < window_start.year() {
+                let start_total = year * 12 + (month - 1);
+                let win_total = window_start.year() * 12 + (window_start.month() as i32 - 1);
+                let gap = (win_total - start_total).max(0);
+                let step = rule.interval as i32;
+                let jumps = (gap / step).saturating_sub(1);
+                let jumped = start_total + jumps * step;
+                year = jumped.div_euclid(12);
+                month = jumped.rem_euclid(12) + 1;
+            }
+            loop {
+                tick_step(&mut event_steps, total_steps)?;
+                let Some(month_first) = NaiveDate::from_ymd_opt(year, month as u32, 1) else {
+                    break;
+                };
+                if month_first > hard_end {
+                    break;
+                }
+                if rule.by_month.is_empty() || rule.by_month.contains(&(month as u32)) {
+                    let mut cands: Vec<NaiveDate> =
+                        if !rule.by_day.is_empty() && !rule.by_month_day.is_empty() {
+                            let md_set: HashSet<NaiveDate> =
+                                resolve_month_days(year, month as u32, &rule.by_month_day)
+                                    .into_iter()
+                                    .collect();
+                            resolve_byday_in_month(year, month as u32, &rule.by_day)
+                                .into_iter()
+                                .filter(|d| md_set.contains(d))
+                                .collect()
+                        } else if !rule.by_day.is_empty() {
+                            resolve_byday_in_month(year, month as u32, &rule.by_day)
+                        } else if !rule.by_month_day.is_empty() {
+                            resolve_month_days(year, month as u32, &rule.by_month_day)
+                        } else {
+                            NaiveDate::from_ymd_opt(year, month as u32, dtstart.day())
+                                .into_iter()
+                                .collect()
+                        };
+                    cands.sort();
+                    cands.dedup();
+                    let cands = apply_bysetpos(cands, &rule.by_set_pos);
+                    for cand in cands {
+                        if cand < dtstart {
+                            continue;
+                        }
+                        if cand > hard_end {
+                            return Ok(out);
+                        }
+                        emitted_count += 1;
+                        if cand >= window_start {
+                            out.push(cand);
+                        }
+                        if rule.count.is_some_and(|c| emitted_count >= c) {
+                            return Ok(out);
+                        }
+                    }
+                }
+                let next_total = year * 12 + (month - 1) + rule.interval as i32;
+                year = next_total.div_euclid(12);
+                month = next_total.rem_euclid(12) + 1;
+            }
+        }
+        RruleFreq::Yearly => {
+            let mut year = dtstart.year();
+            if rule.count.is_none() && year < window_start.year() {
+                let gap = window_start.year() - year;
+                let step = rule.interval as i32;
+                let jumps = (gap / step).saturating_sub(1);
+                year += jumps * step;
+            }
+            while year <= hard_end.year() {
+                tick_step(&mut event_steps, total_steps)?;
+                let mut cands: Vec<NaiveDate> = Vec::new();
+                if !rule.by_month.is_empty() {
+                    let mut months = rule.by_month.clone();
+                    months.sort();
+                    months.dedup();
+                    for m in months {
+                        let month_cands =
+                            if !rule.by_day.is_empty() && !rule.by_month_day.is_empty() {
+                                let md_set: HashSet<NaiveDate> =
+                                    resolve_month_days(year, m, &rule.by_month_day)
+                                        .into_iter()
+                                        .collect();
+                                resolve_byday_in_month(year, m, &rule.by_day)
+                                    .into_iter()
+                                    .filter(|d| md_set.contains(d))
+                                    .collect()
+                            } else if !rule.by_day.is_empty() {
+                                resolve_byday_in_month(year, m, &rule.by_day)
+                            } else if !rule.by_month_day.is_empty() {
+                                resolve_month_days(year, m, &rule.by_month_day)
+                            } else {
+                                NaiveDate::from_ymd_opt(year, m, dtstart.day())
+                                    .into_iter()
+                                    .collect()
+                            };
+                        cands.extend(month_cands);
+                    }
+                } else if !rule.by_day.is_empty() {
+                    if rule.by_month_day.is_empty() {
+                        cands.extend(resolve_byday_in_year(year, &rule.by_day));
+                    } else {
+                        let md_set: HashSet<NaiveDate> =
+                            resolve_month_days(year, dtstart.month(), &rule.by_month_day)
+                                .into_iter()
+                                .collect();
+                        cands.extend(
+                            resolve_byday_in_month(year, dtstart.month(), &rule.by_day)
+                                .into_iter()
+                                .filter(|d| md_set.contains(d)),
+                        );
+                    }
+                } else if !rule.by_month_day.is_empty() {
+                    cands.extend(resolve_month_days(
+                        year,
+                        dtstart.month(),
+                        &rule.by_month_day,
+                    ));
+                } else if let Some(d) =
+                    NaiveDate::from_ymd_opt(year, dtstart.month(), dtstart.day())
+                {
+                    cands.push(d);
+                }
+
+                cands.sort();
+                cands.dedup();
+                let cands = apply_bysetpos(cands, &rule.by_set_pos);
+                for cand in cands {
+                    if cand < dtstart {
+                        continue;
+                    }
+                    if cand > hard_end {
+                        return Ok(out);
+                    }
+                    emitted_count += 1;
+                    if cand >= window_start {
+                        out.push(cand);
+                    }
+                    if rule.count.is_some_and(|c| emitted_count >= c) {
+                        return Ok(out);
+                    }
+                }
+                year += rule.interval as i32;
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+fn parse_ics_date_any(value: &str, params: &[&str]) -> Option<NaiveDate> {
+    match parse_ics_temporal(value, params)? {
+        IcsTemporal::AllDay(d) => Some(d),
+        IcsTemporal::DateTime(dt) => Some(dt.date_naive()),
     }
 }
 
@@ -2297,14 +4624,6 @@ fn parse_ics_temporal(value: &str, params: &[&str]) -> Option<IcsTemporal> {
     let is_date_param = params
         .iter()
         .any(|p| p.trim().eq_ignore_ascii_case("VALUE=DATE"));
-    let tzid = params.iter().find_map(|p| {
-        let (k, v) = p.split_once('=')?;
-        if k.trim().eq_ignore_ascii_case("TZID") {
-            Some(v.trim().trim_matches('"'))
-        } else {
-            None
-        }
-    });
 
     if is_date_param || (value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit())) {
         let day = NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
@@ -2317,17 +4636,6 @@ fn parse_ics_temporal(value: &str, params: &[&str]) -> Option<IcsTemporal> {
     }
 
     if let Ok(naive) = NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S") {
-        if let Some(tz_name) = tzid {
-            if let Ok(tz) = tz_name.parse::<Tz>() {
-                if let Some(local) = tz
-                    .from_local_datetime(&naive)
-                    .earliest()
-                    .or_else(|| tz.from_local_datetime(&naive).latest())
-                {
-                    return Some(IcsTemporal::DateTime(local.with_timezone(&Utc)));
-                }
-            }
-        }
         return Some(IcsTemporal::DateTime(Utc.from_utc_datetime(&naive)));
     }
 
@@ -2404,16 +4712,24 @@ fn unescape_ics_text(input: &str) -> String {
 mod tests {
     use super::*;
 
+    fn utc_date(y: i32, m: u32, d: u32) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+        let nd = NaiveDate::from_ymd_opt(y, m, d).ok_or("invalid test date")?;
+        Ok(NaiveDateTime::from(nd).and_utc())
+    }
+
     #[test]
-    fn parses_rfc5545_folded_all_day_duration_and_valarm_events(
+    fn parses_all_day_events_ignores_timed_meetings_and_expands_rrule_rdate_exdate_overrides(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let ics = concat!(
             "BEGIN:VCALENDAR\r\n",
             "VERSION:2.0\r\n",
             "PRODID:-//OneUptime//Holidays//EN\r\n",
+            // Annual fixed holiday starting in 2020 -> must expand into 2026!
             "BEGIN:VEVENT\r\n",
-            "DTSTART;VALUE=DATE:20261225\r\n",
-            "DTEND;VALUE=DATE:20261226\r\n",
+            "UID:xmas@example.com\r\n",
+            "DTSTART;VALUE=DATE:20201225\r\n",
+            "DTEND;VALUE=DATE:20201226\r\n",
+            "RRULE:FREQ=YEARLY\r\n",
             "SUMMARY:Christmas\r\n",
             "  Day\\, Observed\r\n",
             "BEGIN:VALARM\r\n",
@@ -2422,37 +4738,178 @@ mod tests {
             "SUMMARY:Alarm text that must not overwrite VEVENT summary\r\n",
             "END:VALARM\r\n",
             "END:VEVENT\r\n",
+            // US Thanksgiving: 4th Thursday of November (2026-11-26)
             "BEGIN:VEVENT\r\n",
-            "DTSTART;VALUE=DATE:20261225\r\n",
-            "DTEND;VALUE=DATE:20261226\r\n",
-            "SUMMARY:Christmas Day\\, Observed\r\n",
+            "UID:thanksgiving@example.com\r\n",
+            "DTSTART;VALUE=DATE:20201126\r\n",
+            "DTEND;VALUE=DATE:20201127\r\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH\r\n",
+            "SUMMARY:Thanksgiving\r\n",
             "END:VEVENT\r\n",
+            // US Memorial Day: last Monday of May (2026-05-25)
             "BEGIN:VEVENT\r\n",
+            "UID:memorial@example.com\r\n",
+            "DTSTART;VALUE=DATE:20200525\r\n",
+            "DTEND;VALUE=DATE:20200526\r\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=5;BYDAY=-1MO\r\n",
+            "SUMMARY:Memorial Day\r\n",
+            "END:VEVENT\r\n",
+            // Recurring holiday with EXDATE & RDATE & RECURRENCE-ID override
+            "BEGIN:VEVENT\r\n",
+            "UID:newyear@example.com\r\n",
             "DTSTART;VALUE=DATE:20260101\r\n",
             "DURATION:P2D\r\n",
+            "RRULE:FREQ=YEARLY;COUNT=2\r\n",
+            "EXDATE;VALUE=DATE:20270101\r\n",
+            "RDATE;VALUE=DATE:20260619\r\n",
             "SUMMARY:New Year Holiday\r\n",
             "END:VEVENT\r\n",
+            // Timed meeting MUST be ignored (#14417 Finding 2)
             "BEGIN:VEVENT\r\n",
-            "DTSTART:20260704T000000Z\r\n",
-            "DTEND:20260705T000000Z\r\n",
-            "SUMMARY:Independence Day\r\n",
+            "UID:standup@example.com\r\n",
+            "DTSTART:20260704T090000Z\r\n",
+            "DTEND:20260704T100000Z\r\n",
+            "SUMMARY:Team Standup\r\n",
+            "END:VEVENT\r\n",
+            // Cancelled holiday MUST be ignored
+            "BEGIN:VEVENT\r\n",
+            "UID:cancelled@example.com\r\n",
+            "STATUS:CANCELLED\r\n",
+            "DTSTART;VALUE=DATE:20260801\r\n",
+            "DTEND;VALUE=DATE:20260802\r\n",
+            "SUMMARY:Cancelled Day\r\n",
             "END:VEVENT\r\n",
             "END:VCALENDAR\r\n",
         );
 
-        let holidays = parse_ics_holidays(ics)?;
-        assert_eq!(holidays.len(), 3);
-        assert_eq!(holidays[0].name.as_deref(), Some("New Year Holiday"));
-        assert_eq!(holidays[0].starts_on, "2026-01-01");
-        assert_eq!(holidays[0].ends_on, "2026-01-02");
-        assert_eq!(holidays[1].name.as_deref(), Some("Independence Day"));
-        assert_eq!(holidays[1].starts_on, "2026-07-04");
-        assert_eq!(holidays[1].ends_on, "2026-07-04");
-        assert_eq!(holidays[2].name.as_deref(), Some("Christmas Day, Observed"));
-        assert_eq!(holidays[2].starts_on, "2026-12-25");
-        assert_eq!(holidays[2].ends_on, "2026-12-25");
+        let now = utc_date(2026, 3, 1)?;
+        let holidays = parse_ics_holidays_in_window(ics, now)?;
+        assert!(
+            !holidays
+                .iter()
+                .any(|h| h.name.as_deref() == Some("Team Standup")),
+            "timed meetings must not be imported as holidays"
+        );
+        assert!(
+            !holidays
+                .iter()
+                .any(|h| h.name.as_deref() == Some("Cancelled Day")),
+            "cancelled events must not be imported"
+        );
+        assert!(holidays.iter().any(|h| {
+            h.name.as_deref() == Some("New Year Holiday")
+                && h.starts_on == "2026-01-01"
+                && h.ends_on == "2026-01-02"
+        }));
+        assert!(holidays.iter().any(|h| {
+            h.name.as_deref() == Some("New Year Holiday")
+                && h.starts_on == "2026-06-19"
+                && h.ends_on == "2026-06-20"
+        }));
+        assert!(
+            !holidays.iter().any(|h| h.starts_on == "2027-01-01"),
+            "EXDATE must exclude 2027-01-01"
+        );
+        assert!(holidays.iter().any(|h| {
+            h.name.as_deref() == Some("Memorial Day")
+                && h.starts_on == "2026-05-25"
+                && h.ends_on == "2026-05-25"
+        }));
+        assert!(holidays.iter().any(|h| {
+            h.name.as_deref() == Some("Thanksgiving")
+                && h.starts_on == "2026-11-26"
+                && h.ends_on == "2026-11-26"
+        }));
+        assert!(holidays.iter().any(|h| {
+            h.name.as_deref() == Some("Christmas Day, Observed")
+                && h.starts_on == "2026-12-25"
+                && h.ends_on == "2026-12-25"
+        }));
 
-        assert!(parse_ics_holidays("not an ics file").is_err());
+        let err = parse_ics_holidays_in_window("not an ics file", now)
+            .err()
+            .ok_or("expected invalid ics to fail")?;
+        assert_eq!(
+            parse_calendar_read_error(&err).0,
+            ExternalCalendarReadError::NotACalendar
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recurrence_id_override_replaces_master_occurrence() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ics = concat!(
+            "BEGIN:VCALENDAR\r\n",
+            "BEGIN:VEVENT\r\n",
+            "UID:company-day@example.com\r\n",
+            "DTSTART;VALUE=DATE:20260401\r\n",
+            "DTEND;VALUE=DATE:20260402\r\n",
+            "RRULE:FREQ=MONTHLY;COUNT=2\r\n",
+            "SUMMARY:Company Day\r\n",
+            "END:VEVENT\r\n",
+            "BEGIN:VEVENT\r\n",
+            "UID:company-day@example.com\r\n",
+            "RECURRENCE-ID;VALUE=DATE:20260501\r\n",
+            "DTSTART;VALUE=DATE:20260504\r\n",
+            "DTEND;VALUE=DATE:20260505\r\n",
+            "SUMMARY:Company Day Moved\r\n",
+            "END:VEVENT\r\n",
+            "END:VCALENDAR\r\n",
+        );
+        let holidays = parse_ics_holidays_in_window(ics, utc_date(2026, 4, 1)?)?;
+        assert_eq!(holidays.len(), 2);
+        assert_eq!(holidays[0].starts_on, "2026-04-01");
+        assert_eq!(holidays[0].name.as_deref(), Some("Company Day"));
+        assert_eq!(holidays[1].starts_on, "2026-05-04");
+        assert_eq!(holidays[1].name.as_deref(), Some("Company Day Moved"));
+        Ok(())
+    }
+
+    #[test]
+    fn normalizes_webcal_and_parses_structured_calendar_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (norm, host) = normalize_external_calendar_link("webcal://CAL.Example.COM/us.ics#frag")
+            .map_err(|e| format!("normalize failed: {e}"))?;
+        assert_eq!(norm, "https://cal.example.com/us.ics");
+        assert_eq!(host, "cal.example.com");
+        assert!(normalize_external_calendar_link("ftp://example.com/a.ics").is_err());
+
+        let err = encode_calendar_read_error(ExternalCalendarReadError::NotFound, Some(404));
+        assert_eq!(
+            parse_calendar_read_error(&err),
+            (ExternalCalendarReadError::NotFound, Some(404))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assembles_valid_p256_pkcs8_der_for_vapid() -> Result<(), Box<dyn std::error::Error>> {
+        // Test vector: private scalar = 1, public point = P-256 generator G.
+        let mut priv_bytes = [0u8; 32];
+        priv_bytes[31] = 1;
+        let pub_bytes: [u8; 65] = [
+            0x04, // uncompressed
+            0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4,
+            0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45,
+            0xd8, 0x98, 0xc2, 0x96, // Gx
+            0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f,
+            0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68,
+            0x37, 0xbf, 0x51, 0xf5, // Gy
+        ];
+        let der = assemble_p256_pkcs8_der(
+            &URL_SAFE_NO_PAD.encode(pub_bytes),
+            &URL_SAFE_NO_PAD.encode(priv_bytes),
+        )
+        .ok_or("failed to assemble PKCS#8 DER")?;
+        let auth = ou_notifications::messaging_push::build_vapid_authorization(
+            "https://fcm.googleapis.com/fcm/send/test",
+            "mailto:oncall@example.com",
+            &der,
+            1_700_000_000,
+        )?;
+        assert!(auth.starts_with("vapid t="));
+        assert!(auth.contains(", k="));
         Ok(())
     }
 }

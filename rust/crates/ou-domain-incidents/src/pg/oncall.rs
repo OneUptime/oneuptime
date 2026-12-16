@@ -14,15 +14,16 @@ use crate::escalation::{
 use crate::schedule_math::{
     DailyRestriction, DayOfWeek, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
     RotationInterval, RotationUnit, ScheduleLayersSaveUtil, ScheduleLayersState,
-    UserOverrideRecord, WallClockTime, WeeklyRestriction,
+    ScheduleRosterSnapshot, UserOverrideRecord, WallClockTime, WeeklyRestriction,
 };
 use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
-    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PagingLadderStep,
+    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
+    PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
     ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    UserProfileSummary, UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
@@ -428,8 +429,12 @@ impl PgOnCallStore {
                    'statusMessage', u."statusMessage",
                    'mergedIntoUserOnCallLogId', u."mergedIntoUserOnCallLogId",
                    'acknowledgedAt', u."acknowledgedAt", 'createdAt', u."createdAt",
-                   'updatedAt', u."updatedAt")
-               FROM "UserOnCallLog" u WHERE {filter} AND u."deletedAt" IS NULL
+                   'updatedAt', u."updatedAt",
+                   'isObserverPage', COALESCE(e."isObserverPage", FALSE))
+               FROM "UserOnCallLog" u
+               LEFT JOIN "OnCallDutyPolicyExecutionLog" e
+                 ON e."_id" = u."onCallDutyPolicyExecutionLogId"
+               WHERE {filter} AND u."deletedAt" IS NULL
                ORDER BY u."createdAt", u.xmin::text::bigint, u."_id""#,
             triggered = triggered_by_json("u"),
         );
@@ -1238,16 +1243,19 @@ struct UserLogRow {
     acknowledged_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    #[serde(default)]
+    is_observer_page: bool,
 }
 
 impl UserLogRow {
     /// A page as this crate reads it. Node keeps when a page was acknowledged, and when an
     /// observer said they saw it, in one column (`acknowledgedAt`,
-    /// `OnCallObserverPageSeen`): a page that ended acknowledged was acknowledged then; one
-    /// still open was seen.
+    /// `OnCallObserverPageSeen`): an observer run's page (or one still open) was seen; a
+    /// non-observer page that ended `Completed` was acknowledged.
     fn into_record(self) -> Result<UserOnCallLogRecord, DomainError> {
         let status = parse_status::<UserNotificationExecutionStatus>(&self.status)?;
-        let acknowledged = status == UserNotificationExecutionStatus::Completed;
+        let acknowledged =
+            !self.is_observer_page && status == UserNotificationExecutionStatus::Completed;
         Ok(UserOnCallLogRecord {
             id: self.id,
             project_id: self.project_id,
@@ -2299,21 +2307,63 @@ impl OnCallStore for PgOnCallStore {
         user_id: &str,
         steps: Vec<PagingLadderStep>,
     ) -> Result<(), DomainError> {
+        let rich: Vec<PagingLadderSaveStep> = steps
+            .into_iter()
+            .map(|step| PagingLadderSaveStep {
+                start_after_minutes: step.start_after_minutes,
+                method_type: step.method_type,
+                method_id: step.method_id,
+                push_notification_level: None,
+                repeat_every_minutes: None,
+            })
+            .collect();
+        self.apply_user_paging_ladder(project_id, user_id, &rich, &[])
+            .await?;
+        Ok(())
+    }
+
+    async fn apply_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        steps: &[PagingLadderSaveStep],
+        keep_cards: &[PagingLadderKeepCard],
+    ) -> Result<PagingLadderSaveResult, DomainError> {
         let project_id = id_to_write(project_id)?;
         let user_id = id_to_write(user_id)?;
-        let rule_types: Vec<&str> = LADDER_RULE_TYPES.iter().map(|(name, _)| *name).collect();
+        let kept_set: HashSet<(String, String)> = keep_cards
+            .iter()
+            .map(|c| (c.rule_type.clone(), c.severity_id.to_lowercase()))
+            .collect();
         let mut tx = self.begin().await?;
-        sqlx::query(
-            r#"DELETE FROM "UserNotificationRule" WHERE "projectId" = $1 AND "userId" = $2
-               AND "ruleType" = ANY($3)"#,
+        let mut deleted_count = 0usize;
+        let mut created_count = 0usize;
+        let mut unchanged_count = 0usize;
+
+        // Collect active (non-archived) severities per table once so archived severities stay untouched.
+        let active_incident_sevs: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "IncidentSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND COALESCE("isArchived", FALSE) = FALSE"#,
         )
         .bind(project_id)
-        .bind(user_id)
-        .bind(&rule_types)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(failed)?;
-        for step in &steps {
+        let active_alert_sevs: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "AlertSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND COALESCE("isArchived", FALSE) = FALSE"#,
+        )
+        .bind(project_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        // Resolve usable methods for every step before mutating so invalid methods fail cleanly.
+        let mut resolved_steps: Vec<(&MethodTable, Vec<Uuid>, &PagingLadderSaveStep)> =
+            Vec::with_capacity(steps.len());
+        for step in steps {
             let table = method_table(&step.method_type).ok_or_else(|| {
                 DomainError::BadData(format!(
                     "{} is not a way OneUptime pages.",
@@ -2331,33 +2381,91 @@ impl OnCallStore for PgOnCallStore {
             .fetch_all(&mut *tx)
             .await
             .map_err(failed)?;
-            for method in methods {
-                for (rule_type, is_incident) in LADDER_RULE_TYPES {
-                    let (severities, severity_column) = if is_incident {
-                        ("IncidentSeverity", "incidentSeverityId")
+            resolved_steps.push((table, methods, step));
+        }
+
+        for (rule_type, is_incident) in LADDER_RULE_TYPES {
+            let (sev_ids, severity_column) = if is_incident {
+                (&active_incident_sevs, "incidentSeverityId")
+            } else {
+                (&active_alert_sevs, "alertSeverityId")
+            };
+            for &sev_id in sev_ids {
+                if kept_set.contains(&(rule_type.to_string(), sev_id.to_string().to_lowercase())) {
+                    unchanged_count = unchanged_count.saturating_add(1);
+                    continue;
+                }
+                let del = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"DELETE FROM "UserNotificationRule"
+                       WHERE "projectId" = $1 AND "userId" = $2
+                         AND "ruleType" = $3 AND "{severity_column}" = $4"#
+                )))
+                .bind(project_id)
+                .bind(user_id)
+                .bind(rule_type)
+                .bind(sev_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+                deleted_count =
+                    deleted_count.saturating_add(usize::try_from(del.rows_affected()).unwrap_or(0));
+
+                for (table, methods, step) in &resolved_steps {
+                    let is_push = table.channel.eq_ignore_ascii_case("Push");
+                    let push_level: &str = if is_push {
+                        step.push_notification_level
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Critical")
                     } else {
-                        ("AlertSeverity", "alertSeverityId")
+                        "Critical"
                     };
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType",
-                               "notifyAfterMinutes", "{severity_column}", "{column}", "version",
-                               "createdByActorType", "createdAt", "updatedAt")
-                           SELECT gen_random_uuid(), $1, $2, $3, $4, s."_id", $5, 1, '{SYSTEM_ACTOR}', now(), now()
-                           FROM "{severities}" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL"#,
-                        column = table.column,
-                    )))
-                    .bind(project_id)
-                    .bind(user_id)
-                    .bind(rule_type)
-                    .bind(i32::try_from(step.start_after_minutes).unwrap_or(i32::MAX))
-                    .bind(method)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(failed)?;
+                    let repeat_every: i32 = if is_push {
+                        step.repeat_every_minutes
+                            .filter(|&m| m > 0)
+                            .and_then(|m| i32::try_from(m).ok())
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    for &method in methods {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            r#"INSERT INTO "UserNotificationRule" (
+                                   "_id", "projectId", "userId", "ruleType",
+                                   "notifyAfterMinutes", "{severity_column}", "{column}",
+                                   "pushNotificationLevel", "repeatEveryMinutes",
+                                   "version", "createdByActorType", "createdAt", "updatedAt"
+                               )
+                               VALUES (
+                                   gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8,
+                                   1, '{SYSTEM_ACTOR}', now(), now()
+                               )"#,
+                            column = table.column,
+                        )))
+                        .bind(project_id)
+                        .bind(user_id)
+                        .bind(rule_type)
+                        .bind(i32::try_from(step.start_after_minutes).unwrap_or(i32::MAX))
+                        .bind(sev_id)
+                        .bind(method)
+                        .bind(push_level)
+                        .bind(repeat_every)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(failed)?;
+                        created_count = created_count.saturating_add(1);
+                    }
                 }
             }
         }
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        Ok(PagingLadderSaveResult {
+            created_count,
+            updated_count: 0,
+            deleted_count,
+            unchanged_count,
+        })
     }
 
     async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError> {
@@ -2618,7 +2726,10 @@ impl OnCallStore for PgOnCallStore {
         let starts: Vec<String> = days.iter().map(|d| d.1.clone()).collect();
         let ends: Vec<String> = days.iter().map(|d| d.2.clone()).collect();
         sqlx::query(
-            r#"DELETE FROM "Holiday" h WHERE h."holidayCalendarId" = $1 AND NOT EXISTS (
+            r#"DELETE FROM "Holiday" h
+               WHERE h."holidayCalendarId" = $1
+                 AND h."isFromCalendarLink" = TRUE
+                 AND NOT EXISTS (
                    SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) AS x(name, starts, ends)
                    WHERE x.name = h."name" AND x.starts = h."startsOn" AND x.ends = h."endsOn")"#,
         )
@@ -3170,6 +3281,458 @@ impl OnCallStore for PgOnCallStore {
             .into_iter()
             .filter(|(_, name)| !name.is_empty())
             .map(|(id, name)| (id.to_string().to_lowercase(), name))
+            .collect())
+    }
+
+    async fn resolve_user_profiles(
+        &self,
+        _project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, UserProfileSummary>, DomainError> {
+        let uuids: Vec<Uuid> = user_ids.iter().filter_map(|s| uuid_of(s)).collect();
+        if uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, Option<String>, Option<String>, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "_id", "name", "email", "profilePictureId"
+               FROM "User"
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, email, pic)| {
+                let id_str = id.to_string().to_lowercase();
+                (
+                    id_str.clone(),
+                    UserProfileSummary {
+                        id: id_str,
+                        name: name.filter(|s| !s.trim().is_empty()),
+                        email: email.filter(|s| !s.trim().is_empty()),
+                        profile_picture_id: pic.map(|u| u.to_string().to_lowercase()),
+                    },
+                )
+            })
+            .collect())
+    }
+
+    async fn find_accepted_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<Option<HashSet<String>>, DomainError> {
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(Some(HashSet::new()));
+        };
+        let ids: Vec<Uuid> = user_ids.iter().filter_map(|id| uuid_of(id)).collect();
+        if ids.is_empty() {
+            return Ok(Some(HashSet::new()));
+        }
+        let found: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "userId" FROM "TeamMember"
+               WHERE "projectId" = $1
+                 AND "userId" = ANY($2)
+                 AND "hasAcceptedInvitation" = TRUE
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(Some(
+            found
+                .into_iter()
+                .map(|id| id.to_string().to_lowercase())
+                .collect(),
+        ))
+    }
+
+    async fn refresh_schedule_roster_snapshot(
+        &self,
+        schedule_id: &str,
+        snapshot: &ScheduleRosterSnapshot,
+        bump_version: bool,
+    ) -> Result<(), DomainError> {
+        let Some(id) = uuid_of(schedule_id) else {
+            return Ok(());
+        };
+        let sql = if bump_version {
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "currentUserIdOnRoster" = $2,
+                   "nextUserIdOnRoster" = $3,
+                   "rosterStartAt" = $4,
+                   "rosterHandoffAt" = $5,
+                   "rosterNextStartAt" = $6,
+                   "rosterNextHandoffAt" = $7,
+                   "rosterTurnKey" = $8,
+                   "rosterOffHoursUntil" = $9,
+                   "rosterRefreshDueAt" = NULL,
+                   "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        } else {
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "currentUserIdOnRoster" = $2,
+                   "nextUserIdOnRoster" = $3,
+                   "rosterStartAt" = $4,
+                   "rosterHandoffAt" = $5,
+                   "rosterNextStartAt" = $6,
+                   "rosterNextHandoffAt" = $7,
+                   "rosterTurnKey" = $8,
+                   "rosterOffHoursUntil" = $9,
+                   "rosterRefreshDueAt" = NULL,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        };
+        sqlx::query(sql)
+            .bind(id)
+            .bind(optional_id(snapshot.current_user_id.as_deref())?)
+            .bind(optional_id(snapshot.next_user_id.as_deref())?)
+            .bind(snapshot.roster_start_at)
+            .bind(snapshot.roster_handoff_at)
+            .bind(snapshot.roster_next_start_at)
+            .bind(snapshot.roster_next_handoff_at)
+            .bind(snapshot.roster_turn_key.as_deref().map(|k| fit(k, 500)))
+            .bind(snapshot.roster_off_hours_until)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn mark_schedules_for_holiday_calendar_refresh(
+        &self,
+        calendar_id: &str,
+    ) -> Result<u64, DomainError> {
+        let Some(cal_id) = uuid_of(calendar_id) else {
+            return Ok(0);
+        };
+        let res = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "rosterRefreshDueAt" = now(),
+                   "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "deletedAt" IS NULL
+                 AND "_id" IN (
+                     SELECT DISTINCT "onCallDutyPolicyScheduleId"
+                     FROM "OnCallDutyPolicyScheduleLayer"
+                     WHERE "holidayCalendarId" = $1 AND "deletedAt" IS NULL
+                 )"#,
+        )
+        .bind(cal_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(res.rows_affected())
+    }
+
+    async fn acknowledge_triggered_record(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        let (Some(proj_uuid), Some(rec_uuid), Some(user_uuid)) =
+            (uuid_of(project_id), uuid_of(record_id), uuid_of(user_id))
+        else {
+            return Ok(false);
+        };
+        let (
+            record_table,
+            state_table,
+            current_col,
+            timeline_table,
+            record_fk_col,
+            timeline_state_col,
+            triggered_col,
+        ) = match record_kind {
+            TriggeredRecordKind::Incident => (
+                "Incident",
+                "IncidentState",
+                "currentIncidentStateId",
+                "IncidentStateTimeline",
+                "incidentId",
+                "incidentStateId",
+                "triggeredByIncidentId",
+            ),
+            TriggeredRecordKind::Alert => (
+                "Alert",
+                "AlertState",
+                "currentAlertStateId",
+                "AlertStateTimeline",
+                "alertId",
+                "alertStateId",
+                "triggeredByAlertId",
+            ),
+            TriggeredRecordKind::IncidentEpisode => (
+                "IncidentEpisode",
+                "IncidentState",
+                "currentIncidentStateId",
+                "IncidentEpisodeStateTimeline",
+                "incidentEpisodeId",
+                "incidentStateId",
+                "triggeredByIncidentEpisodeId",
+            ),
+            TriggeredRecordKind::AlertEpisode => (
+                "AlertEpisode",
+                "AlertState",
+                "currentAlertStateId",
+                "AlertEpisodeStateTimeline",
+                "alertEpisodeId",
+                "alertStateId",
+                "triggeredByAlertEpisodeId",
+            ),
+            TriggeredRecordKind::TestPage => return Ok(false),
+        };
+
+        let mut tx = self.begin().await?;
+        let cur_state_sql = format!(
+            r#"SELECT "{current_col}" FROM "{record_table}"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               FOR UPDATE"#
+        );
+        let cur_state: Option<Option<Uuid>> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(cur_state_sql))
+                .bind(rec_uuid)
+                .bind(proj_uuid)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed)?;
+        let Some(cur_state_id) = cur_state else {
+            tx.rollback().await.map_err(failed)?;
+            return Ok(false);
+        };
+
+        // Load project states to find the acknowledged state and verify current state < ack order.
+        let states_sql = format!(
+            r#"SELECT "_id", COALESCE("order", 0), COALESCE("isAcknowledgedState", FALSE), COALESCE("isResolvedState", FALSE)
+               FROM "{state_table}"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY COALESCE("order", 0) ASC, "_id" ASC"#
+        );
+        let state_rows: Vec<(Uuid, i32, bool, bool)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(states_sql))
+                .bind(proj_uuid)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(failed)?;
+        let Some((ack_state_id, ack_order, _, _)) =
+            state_rows.iter().find(|(_, _, is_ack, _)| *is_ack).copied()
+        else {
+            tx.rollback().await.map_err(failed)?;
+            return Ok(false);
+        };
+        if let Some(cur_id) = cur_state_id {
+            if let Some((_, cur_order, cur_is_ack, cur_is_res)) =
+                state_rows.iter().find(|(sid, _, _, _)| *sid == cur_id)
+            {
+                if *cur_is_ack || *cur_is_res || *cur_order >= ack_order {
+                    tx.rollback().await.map_err(failed)?;
+                    return Ok(false);
+                }
+            }
+        }
+
+        // Close any open state timeline row for this record.
+        let close_tl_sql = format!(
+            r#"UPDATE "{timeline_table}"
+               SET "endsAt" = $2, "updatedAt" = now(), "version" = "version" + 1
+               WHERE "{record_fk_col}" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(close_tl_sql))
+            .bind(rec_uuid)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+
+        // Insert the acknowledged state timeline row as the acknowledging user.
+        let insert_tl_sql = format!(
+            r#"INSERT INTO "{timeline_table}" (
+                   "_id", "projectId", "{record_fk_col}", "{timeline_state_col}",
+                   "createdByUserId", "startsAt", "isOwnerNotified",
+                   "version", "createdByActorType", "createdByActorId", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, $2, $3, $4,
+                   $5, $6, FALSE,
+                   1, 'User', $5, now(), now()
+               )"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(insert_tl_sql))
+            .bind(Uuid::new_v4())
+            .bind(proj_uuid)
+            .bind(rec_uuid)
+            .bind(ack_state_id)
+            .bind(user_uuid)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+
+        // Advance the record's current state column.
+        let update_rec_sql = format!(
+            r#"UPDATE "{record_table}"
+               SET "{current_col}" = $2, "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(update_rec_sql))
+            .bind(rec_uuid)
+            .bind(ack_state_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+
+        // Start acknowledgement timeout clocks for policies on this record that configure one.
+        let start_clock_sql = format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog" AS log
+               SET "acknowledgementTimeoutStartedAt" = COALESCE(log."acknowledgementTimeoutStartedAt", $2),
+                   "version" = log."version" + 1,
+                   "updatedAt" = now()
+               FROM "OnCallDutyPolicy" AS pol
+               WHERE log."{triggered_col}" = $1
+                 AND log."onCallDutyPolicyId" = pol."_id"
+                 AND log."deletedAt" IS NULL
+                 AND pol."deletedAt" IS NULL
+                 AND COALESCE(pol."isArchived", FALSE) = FALSE
+                 AND COALESCE(log."isObserverPage", FALSE) = FALSE
+                 AND pol."acknowledgementTimeoutInMinutes" IS NOT NULL
+                 AND pol."acknowledgementTimeoutInMinutes" > 0
+                 AND log."acknowledgementTimeoutStartedAt" IS NULL"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(start_clock_sql))
+            .bind(rec_uuid)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+
+        // Answer open person pages (and hand-started pages) of this user on this record.
+        let answer_person_sql = format!(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = 'Completed',
+                   "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
+                   "acknowledgedByUserId" = COALESCE("acknowledgedByUserId", $2),
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "{triggered_col}" = $1
+                 AND "userId" = $2
+                 AND "deletedAt" IS NULL
+                 AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(answer_person_sql))
+            .bind(rec_uuid)
+            .bind(user_uuid)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn start_ack_timeout_on_page_acknowledged(
+        &self,
+        execution_log_id: &str,
+        acknowledged_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        let Some(exec_uuid) = uuid_of(execution_log_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog" AS log
+               SET "acknowledgementTimeoutStartedAt" = $2,
+                   "version" = log."version" + 1,
+                   "updatedAt" = now()
+               FROM "OnCallDutyPolicy" AS pol
+               WHERE log."_id" = $1
+                 AND log."onCallDutyPolicyId" = pol."_id"
+                 AND log."deletedAt" IS NULL
+                 AND pol."deletedAt" IS NULL
+                 AND COALESCE(pol."isArchived", FALSE) = FALSE
+                 AND COALESCE(log."isObserverPage", FALSE) = FALSE
+                 AND pol."acknowledgementTimeoutInMinutes" IS NOT NULL
+                 AND pol."acknowledgementTimeoutInMinutes" > 0
+                 AND (
+                     log."triggeredByIncidentId" IS NOT NULL
+                     OR log."triggeredByAlertId" IS NOT NULL
+                     OR log."triggeredByIncidentEpisodeId" IS NOT NULL
+                     OR log."triggeredByAlertEpisodeId" IS NOT NULL
+                 )"#,
+        )
+        .bind(exec_uuid)
+        .bind(acknowledged_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn record_first_paged_at(
+        &self,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        let Some(rec_uuid) = uuid_of(record_id) else {
+            return Ok(());
+        };
+        let table_name = match record_kind {
+            TriggeredRecordKind::Incident => "Incident",
+            TriggeredRecordKind::Alert => "Alert",
+            TriggeredRecordKind::IncidentEpisode => "IncidentEpisode",
+            TriggeredRecordKind::AlertEpisode => "AlertEpisode",
+            TriggeredRecordKind::TestPage => return Ok(()),
+        };
+        let sql = format!(
+            r#"UPDATE "{table_name}"
+               SET "firstPagedAt" = $2,
+                   "updatedAt" = now()
+               WHERE "_id" = $1
+                 AND "firstPagedAt" IS NULL
+                 AND "deletedAt" IS NULL"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(rec_uuid)
+            .bind(at)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_user_projects_with_on_call_policies(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let Some(uid) = uuid_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT tm."projectId"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."hasAcceptedInvitation" = TRUE
+                 AND tm."deletedAt" IS NULL
+               ORDER BY tm."projectId" ASC"#,
+        )
+        .bind(uid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|id| id.to_string().to_lowercase())
             .collect())
     }
 }

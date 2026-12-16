@@ -7,6 +7,7 @@ mod identity;
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -31,13 +32,59 @@ use ou_ee::license::{
     UpsertLicenseInstance, ACTIVITY_OFFLINE_TOKEN_ISSUED, LICENSE_TOKEN_AUDIENCE,
     LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
 };
-use serde_json::{json, Value};
+use ou_ee::pg_billing::BillingMailer;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug, Default)]
+struct TestLicenseMailer {
+    fail_for_substr: Option<String>,
+    sent: Mutex<Vec<(String, String)>>,
+}
+
+impl TestLicenseMailer {
+    fn ok() -> Self {
+        Self {
+            fail_for_substr: None,
+            sent: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn failing_for(substr: &str) -> Self {
+        Self {
+            fail_for_substr: Some(substr.to_string()),
+            sent: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl BillingMailer for TestLicenseMailer {
+    async fn send_template(
+        &self,
+        recipient: &str,
+        _subject: &str,
+        template: &str,
+        _vars: Map<String, Value>,
+        _project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        if let Some(ref needle) = self.fail_for_substr {
+            if recipient.contains(needle) {
+                return Err(format!("simulated mail error for {recipient}"));
+            }
+        }
+        self.sent
+            .lock()
+            .push((recipient.to_string(), template.to_string()));
+        Ok(())
+    }
+}
 
 fn make_keypair_and_ring(
 ) -> Result<(Ed25519KeyPair, String, TrustedLicenseKeyRing), Box<dyn std::error::Error>> {
@@ -103,9 +150,9 @@ async fn insert_license(
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "EnterpriseLicense"
-           (_id, version, "companyName", "licenseKey", "expiresAt", "userLimit",
+           (_id, version, "companyName", "licenseKey", email, "expiresAt", "userLimit",
             "isEvaluationLicense", "canBeWhiteLabelled", "isLicenseEmailPending")
-           VALUES ($1, 1, $2, $3, $4, $5, false, true, false)"#,
+           VALUES ($1, 1, $2, $3, 'buyer@cloud.test', $4, $5, false, true, false)"#,
     )
     .bind(id)
     .bind(company)
@@ -170,9 +217,11 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
             company_name: Some("Acme Corp".to_string()),
             expires_at: Some(now + ChronoDuration::days(30)),
             user_limit: Some(50),
+            update_user_limit: true,
             current_user_count: Some(3),
             is_evaluation: Some(false),
             user_count_updated_at: Some(now),
+            instances: None,
         })
         .await?;
 
@@ -263,9 +312,9 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].host.as_deref(), Some("app2.bigco.test"));
 
-    // Reconcile deduplicated usage across instances (including legacy fallback case).
+    // Reconcile deduplicated usage across instances (2 email hashes + 1 overflow user = 3, per Node getUniqueUserCount).
     let agg = store.reconcile_license_usage(lic_id, now).await?;
-    assert_eq!(agg, 2);
+    assert_eq!(agg, 3);
 
     // Fill up to MAX_INSTANCES_PER_LICENSE and verify cap refusal.
     for _ in 1..MAX_INSTANCES_PER_LICENSE {
@@ -299,20 +348,30 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
         .await?
         .is_err());
 
-    // Customer email processing & expiry reminders.
+    // Customer email processing & expiry reminders (with configured transactional mailer + notification copy).
+    let mailer = Arc::new(TestLicenseMailer::ok());
+    store.set_mailer(Some(mailer.clone()), "https://oneuptime.test");
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseNotificationEmail" = 'ops-copy@bigco.test',
+               "enterpriseLicenseExpiryReminderDays" = 15
+           WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
     assert!(store.mark_email_pending(lic_id).await?);
     assert_eq!(store.process_pending_customer_emails(now).await?, 1);
     assert_eq!(store.process_expiry_reminders(now).await?, 1);
     // Already reminded within window -> 0 on immediate repeat.
     assert_eq!(store.process_expiry_reminders(now).await?, 0);
 
-    // Access links & revocation.
+    // Access links & revocation (valid contact link succeeds; non-contact link is rejected).
     let portal_tok = "portal-token-abc";
     let tok_hash = LicenseServerRateLimiter::hash_key(portal_tok);
     sqlx::query(
         r#"INSERT INTO "EnterpriseLicenseAccessLink"
            (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt")
-           VALUES ($1, 1, $2, 'buyer@bigco.test', $3, $4)"#,
+           VALUES ($1, 1, $2, 'buyer@cloud.test', $3, $4)"#,
     )
     .bind(Uuid::new_v4())
     .bind(lic_id)
@@ -320,11 +379,27 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
     .bind(now + ChronoDuration::days(2))
     .execute(&pool)
     .await?;
+    let removed_tok_hash = LicenseServerRateLimiter::hash_key("removed-contact-tok");
+    sqlx::query(
+        r#"INSERT INTO "EnterpriseLicenseAccessLink"
+           (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt")
+           VALUES ($1, 1, $2, 'removed@bigco.test', $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(lic_id)
+    .bind(&removed_tok_hash)
+    .bind(now + ChronoDuration::days(2))
+    .execute(&pool)
+    .await?;
+    assert!(store
+        .find_license_by_access_link_hash(&removed_tok_hash, now)
+        .await?
+        .is_none());
     assert!(store
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
         .is_some());
-    assert_eq!(store.revoke_access_links(lic_id, now).await?, 1);
+    assert_eq!(store.revoke_access_links(lic_id, now).await?, 4);
     assert!(store
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
@@ -871,7 +946,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         )
         .bind(Uuid::new_v4())
         .bind(lid)
-        .bind(LicenseServerRateLimiter::hash_key(ptok))
+        .bind(ou_ee::license::sha256_hex(ptok))
         .bind(now + ChronoDuration::days(5))
         .execute(&pool)
         .await?;
@@ -1510,10 +1585,10 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         run_report_user_count(&billing_store, &client_provider, &EnvSource::new(), now).await?;
     assert!(!out.reported);
 
-    // Missing URL -> no-op (after setting key for online mode).
+    // Explicitly disabled user-count report -> no-op (default URL otherwise points at oneuptime.com).
     client_store.set_client_license_key("my-key").await?;
-    let out =
-        run_report_user_count(&client_store, &client_provider, &EnvSource::new(), now).await?;
+    let disabled_env = EnvSource::from_pairs([("ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL", "off")]);
+    let out = run_report_user_count(&client_store, &client_provider, &disabled_env, now).await?;
     assert!(!out.reported);
 
     // Spin up a local mock HTTP server answering report-user-count (200 and 500).
@@ -1827,6 +1902,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         expires_at: exp,
         grace_ends_at: None,
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms: 0,
     };
     let valid_ver = mk_snap(
@@ -1859,16 +1935,20 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     assert!(license_may_replace(&valid_unver, &valid_ver, false));
     assert!(!license_may_replace(&valid_ver, &valid_unver, false));
     assert!(license_may_replace(&valid_ver, &valid_later, false));
-    assert!(!license_may_replace(&valid_later, &valid_ver, false));
+    // Node LicenseRanking.ts: a DIFFERENT valid token may shorten expiry (corrected license);
+    // only the SAME token or a fall-back to trial compares effective end!
+    assert!(license_may_replace(&valid_later, &valid_ver, false));
+    assert!(!license_may_replace(&valid_later, &valid_ver, true));
     assert!(license_may_replace(
         &valid_none,
         &mk_snap(LicenseStatus::Valid, LicenseVerification::None, Some(now)),
-        false
+        true
     ));
-    assert!(!license_may_replace(
+    // Node LicenseRanking.ts: missing effective end on either side cannot prove a shortening, so candidate is accepted.
+    assert!(license_may_replace(
         &mk_snap(LicenseStatus::Valid, LicenseVerification::None, Some(now)),
         &valid_none,
-        false
+        true
     ));
     assert!(license_may_replace(
         &missing,
@@ -2070,9 +2150,11 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
             expires_at: None,
             company_name: Some("RotCo".to_string()),
             user_limit: Some(10),
+            update_user_limit: true,
             is_evaluation: Some(false),
             current_user_count: None,
             user_count_updated_at: None,
+            instances: None,
         })
         .await?;
     store.configure_from_env(&EnvSource::from_pairs([
@@ -2212,5 +2294,374 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         .await?;
     let lic_no_user_tbl = PgEnterpriseLicensing::new(store, valid_mem_prov);
     assert!(lic_no_user_tbl.seat_usage().await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _, ring) = make_keypair_and_ring()?;
+    let kp = Arc::new(kp);
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let now = Utc::now();
+
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    // Reconcile unknown license returns 0.
+    assert_eq!(store.reconcile_license_usage(Uuid::new_v4(), now).await?, 0);
+
+    // 1. No-recipients license: both send_license_email_now & process_expiry_reminders record NoRecipients.
+    let no_contact_lic = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "EnterpriseLicense"
+           (_id, version, "companyName", "licenseKey", email, "otherContactEmails", "expiresAt",
+            "isEvaluationLicense", "canBeWhiteLabelled", "isLicenseEmailPending")
+           VALUES ($1, 1, 'NoContactCo', 'no-contact-key', NULL, NULL, $2, false, false, true)"#,
+    )
+    .bind(no_contact_lic)
+    .bind(now + ChronoDuration::days(7) - ChronoDuration::hours(1))
+    .execute(&pool)
+    .await?;
+    let mailer_ok = Arc::new(TestLicenseMailer::ok());
+    store.set_mailer(Some(mailer_ok.clone()), "https://oneuptime.test");
+    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
+    assert_eq!(store.process_expiry_reminders(now).await?, 0);
+
+    // 2. Renewal email (customerNotifiedExpiresAt IS NOT NULL) + expiry reminders with no mailer (DELIVERY_FAILED)
+    //    and with partial-failure mailer.
+    let renew_lic = insert_license(
+        &pool,
+        "renew-key-1",
+        "RenewCo",
+        now + ChronoDuration::days(7) - ChronoDuration::hours(1),
+        Some(50),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "EnterpriseLicense"
+           SET "customerNotifiedExpiresAt" = $2,
+               "isLicenseEmailPending" = true,
+               "otherContactEmails" = 'fail@renew.test'
+           WHERE _id = $1"#,
+    )
+    .bind(renew_lic)
+    .bind(now + ChronoDuration::days(1))
+    .execute(&pool)
+    .await?;
+    let partial_mailer = Arc::new(TestLicenseMailer::failing_for("fail@"));
+    // Without a mailer, process_pending_customer_emails fails delivery and keeps pending=true (1604).
+    assert_eq!(
+        store
+            .process_pending_customer_emails_with_mailer(None, "https://oneuptime.test", now)
+            .await?,
+        0
+    );
+    store.set_mailer(Some(partial_mailer.clone()), "https://oneuptime.test");
+    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
+
+    // Seed an instance with duplicate + new masterAdminEmails and matching notificationCopy to cover dedup branches (1693, 1699).
+    let inst_admins = vec![
+        "buyer@cloud.test".to_string(),
+        "admin@renew.test".to_string(),
+    ];
+    let _ = store
+        .upsert_instance(&UpsertLicenseInstance {
+            license_id: renew_lic,
+            instance_id: &Uuid::new_v4().to_string(),
+            host: Some("dup-check.renew.test"),
+            version: Some("18.9.0"),
+            user_count: Some(2),
+            user_email_hashes: None,
+            master_admin_emails: Some(&inst_admins),
+            now,
+        })
+        .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseNotificationEmail" = 'buyer@cloud.test'
+           WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // No-mailer expiry reminder fails delivery and does not mark reminded.
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(None, "https://oneuptime.test", now)
+            .await?,
+        0
+    );
+    // Partial-failure mailer sends to valid contact and marks reminder sent.
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(
+                Some(partial_mailer.as_ref()),
+                "https://oneuptime.test",
+                now,
+            )
+            .await?,
+        1
+    );
+    // Clear temporary instance so legacy report-user-count test below sees 0 active instances.
+    sqlx::query(r#"DELETE FROM "EnterpriseLicenseInstance" WHERE "enterpriseLicenseId" = $1"#)
+        .bind(renew_lic)
+        .execute(&pool)
+        .await?;
+
+    // 3. License server HTTP routes:
+    //    - POST /enterprise-license/validate WITH and WITHOUT instanceId
+    //    - POST /enterprise-license/report-user-count WITHOUT instanceId (legacy Node release)
+    //    - POST /enterprise-license/{id}/offline-token WITH and WITHOUT environment
+    //    - POST /enterprise-license/{id}/send-license-email with mailer configured
+    //    - POST /enterprise-license-page/offline-token WITH environment
+    //    - POST /enterprise-license-page/request-link with mailer OK, mailer FAIL, and no mailer
+    let provider = Arc::new(LicenseProvider::new(store.clone(), ring.clone()));
+    let limiter = Arc::new(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(256)),
+        60,
+    ));
+    let server_state = Arc::new(PgLicenseApiState {
+        is_billing_enabled: true,
+        store: store.clone(),
+        provider: provider.clone(),
+        signing_key: Some(kp.clone()),
+        rate_limiter: limiter.clone(),
+    });
+    let server_app = build_pg_license_server_router(server_state, ids.auth());
+
+    // Legacy Node release report-user-count without instanceId -> record_legacy_user_count.
+    let (st, body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/report-user-count",
+        &[],
+        Some(json!({ "licenseKey": "renew-key-1", "userCount": 7 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["currentUserCount"], json!(7));
+
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/validate",
+        &[],
+        Some(json!({ "licenseKey": "renew-key-1" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/validate",
+        &[],
+        Some(json!({
+            "licenseKey": "renew-key-1",
+            "instanceId": Uuid::new_v4().to_string(),
+            "host": "inst.renew.test",
+            "version": "18.9.0",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Offline token (master admin) both WITH and WITHOUT environment.
+    let (st, off_no_env) = send(
+        &server_app,
+        "POST",
+        &format!("/enterprise-license/{renew_lic}/offline-token"),
+        &[admin],
+        Some(json!({ "instanceId": Uuid::new_v4().to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(off_no_env.get("environment").is_none());
+
+    let (st, off_with_env) = send(
+        &server_app,
+        "POST",
+        &format!("/enterprise-license/{renew_lic}/offline-token"),
+        &[admin],
+        Some(json!({
+            "instanceId": Uuid::new_v4().to_string(),
+            "environment": "production",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(off_with_env["environment"], json!("production"));
+
+    // Send license email route with mailer configured marks pending=false.
+    store.set_mailer(Some(mailer_ok.clone()), "https://oneuptime.test");
+    let (st, email_resp) = send(
+        &server_app,
+        "POST",
+        &format!("/enterprise-license/{renew_lic}/send-license-email"),
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(email_resp["sent"], json!(true));
+
+    // Self-service portal offline token WITH environment.
+    let (portal_tok, _) = store
+        .create_access_link(renew_lic, "buyer@cloud.test", now)
+        .await?;
+    let (st, portal_off) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/offline-token",
+        &[],
+        Some(json!({
+            "token": portal_tok,
+            "instanceId": Uuid::new_v4().to_string(),
+            "environment": "non-production",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(portal_off["environment"], json!("non-production"));
+
+    // Request-link with mailer OK, mailer FAIL, and no mailer.
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    store.set_mailer(
+        Some(Arc::new(TestLicenseMailer::failing_for("buyer@"))),
+        "https://oneuptime.test",
+    );
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    store.set_mailer(None, "");
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    // Invalid email silently returns 200 without querying DB (no enumeration).
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "not-an-email" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. ReportUserCount never-downgrade guard: installed +90d signed token is preserved when
+    //    license server returns a shorter +10d signed token, while usage figures still persist.
+    let inst_id = store.ensure_instance_id().await?;
+    let (_, long_tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: renew_lic.to_string(),
+            license_key: "renew-key-1".to_string(),
+            company_name: "RenewCo".to_string(),
+            user_limit: Some(100),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(90)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: Some(inst_id.to_string()),
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    let (_, short_tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: renew_lic.to_string(),
+            license_key: "renew-key-1".to_string(),
+            company_name: "RenewCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now - ChronoDuration::days(1)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: Some(inst_id.to_string()),
+            environment: None,
+            can_be_white_labelled: Some(false),
+        },
+    )?;
+    store.set_client_license_key("renew-key-1").await?;
+    store
+        .apply_client_sync(&LicenseSyncUpdate {
+            license_token: Some(long_tok.clone()),
+            company_name: Some("RenewCo".to_string()),
+            expires_at: Some(now + ChronoDuration::days(90)),
+            user_limit: Some(100),
+            update_user_limit: true,
+            is_evaluation: Some(false),
+            current_user_count: None,
+            user_count_updated_at: None,
+            instances: None,
+        })
+        .await?;
+    provider.invalidate();
+
+    let short_for_srv = short_tok.clone();
+    let mock_lic_srv = Router::new().route(
+        "/api/enterprise-license/report-user-count",
+        post(move || {
+            let tok = short_for_srv.clone();
+            async move {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "token": tok,
+                        "companyName": "RenewCo",
+                        "expiresAt": (Utc::now() + ChronoDuration::days(10)).to_rfc3339(),
+                        "userLimit": 10,
+                        "isEvaluationLicense": false,
+                        "currentUserCount": 12,
+                        "instances": [],
+                    })),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_lic_srv).await;
+    });
+    let report_env = EnvSource::from_pairs([(
+        "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+        format!("http://{addr}/api/enterprise-license/report-user-count"),
+    )]);
+    let reported = run_report_user_count(&store, &provider, &report_env, now).await?;
+    assert!(reported.reported);
+    srv_handle.abort();
+
+    // Installed +90d token was preserved (not downgraded to short_tok)!
+    let (_, _, stored_tok) = store.read_client_license().await?;
+    assert_eq!(stored_tok.as_deref(), Some(long_tok.as_str()));
     Ok(())
 }

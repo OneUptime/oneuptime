@@ -1815,7 +1815,10 @@ async fn data_source_query(
         .await
         .map_err(PlatformError::BadData)?;
 
-    Ok(Json(json!(result)))
+    Ok(Json(json!({
+        "resultKind": result.result_kind,
+        "result": result.result,
+    })))
 }
 
 // ============================================================================
