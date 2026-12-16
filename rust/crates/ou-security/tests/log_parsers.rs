@@ -1,0 +1,17 @@
+//! The security log parsers, held to Node's own suites (`packages/Common/Tests/Utils/
+//! SecurityEvent/LogParsers`) and to the events Node's parsers make of the same lines.
+
+#[path = "log_parsers/common.rs"]
+mod common;
+#[path = "log_parsers/database_server.rs"]
+mod database_server;
+#[path = "log_parsers/dispatcher.rs"]
+mod dispatcher;
+#[path = "log_parsers/log_line.rs"]
+mod log_line;
+#[path = "log_parsers/oracle.rs"]
+mod oracle;
+#[path = "log_parsers/ssh.rs"]
+mod ssh;
+#[path = "log_parsers/sudo.rs"]
+mod sudo;

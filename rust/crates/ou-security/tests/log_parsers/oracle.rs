@@ -1,0 +1,101 @@
+//! The Rust parsers make what Node's make, line for line.
+//!
+//! `fixtures/log_parsers/node_oracle.jsonl` holds lines of every shape the Node suites read -
+//! each fixture, its edges, scrubbed addresses and users, every attribute an event takes from
+//! its row - with the events Node's own parsers made of each: Node's dispatcher with the
+//! parsers ported here, in Node's order, after its database-server check. Each line must
+//! become exactly those events here, field for field.
+//!
+//! A bigger corpus made the same way (the generator's 20,000 texts, say) is read from
+//! `OU_SECURITY_LOG_PARSER_ORACLE` when it is set.
+
+use ou_security::log_parsers::{matches_security_log_prefilter, parse_security_log_line};
+use serde_json::Value;
+
+use super::common::{line_of_spec, node_json};
+
+fn check_corpus(text: &str) -> (usize, Vec<String>) {
+    let mut checked = 0;
+    let mut failures = Vec::new();
+
+    for (index, raw) in text.lines().enumerate() {
+        if raw.trim().is_empty() {
+            continue;
+        }
+
+        let case: Value = match serde_json::from_str(raw) {
+            Ok(case) => case,
+            Err(error) => {
+                failures.push(format!("line {index}: not JSON: {error}"));
+                continue;
+            }
+        };
+        let name = case.get("name").and_then(Value::as_str).unwrap_or("?");
+        let spec = case.get("line").cloned().unwrap_or(Value::Null);
+        let line = line_of_spec(&spec);
+        let expected = case.get("events").cloned().unwrap_or(Value::Null);
+        let events = parse_security_log_line(&line);
+        let actual = Value::Array(events.iter().map(node_json).collect());
+
+        checked += 1;
+
+        if actual != expected {
+            failures.push(format!(
+                "{name} ({:?}):\n  node: {expected}\n  rust: {actual}",
+                line.body.chars().take(200).collect::<String>()
+            ));
+            continue;
+        }
+
+        // Every line a parser reads passes the prefilter the scan asks the database with.
+        if !events.is_empty() && !matches_security_log_prefilter(&line.body) {
+            failures.push(format!(
+                "{name}: an event the prefilter keeps out: {:?}",
+                line.body
+            ));
+        }
+    }
+
+    (checked, failures)
+}
+
+#[test]
+fn every_line_of_the_node_corpus_becomes_the_events_node_made() {
+    let (checked, failures) =
+        check_corpus(include_str!("../fixtures/log_parsers/node_oracle.jsonl"));
+
+    assert!(checked > 100, "only {checked} cases read");
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} cases differ:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[test]
+fn a_bigger_corpus_when_one_is_given() {
+    let Ok(path) = std::env::var("OU_SECURITY_LOG_PARSER_ORACLE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let (checked, failures) = check_corpus(&text);
+
+    assert!(checked > 0, "nothing read from {path}");
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} cases differ:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
