@@ -272,20 +272,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
     ),
-    not_run(
+    partial(
         "Cloud:EvaluateCloudBudgets",
         14468,
-        "Summed each budget's month spend, set its alert state and raised alerts; nothing here reads cloud costs.",
-    ),
-    not_run(
-        "Cloud:EvaluateCloudCommitments",
-        14468,
-        "Checked active commitments for use and expiry and alerted; the job here matched none of Node's commitments.",
+        "Checks budgets of every account, one account and filter rules; a budget of a cost group, or a filter naming an app platform's environment or app, which Node counted, fails the run unchecked.",
     ),
     not_run(
         "Cloud:MakeCloudCostGroups",
         14468,
-        "Built cost groups from the costs read; the job here only stamped a time.",
+        "Built cost groups from the costs read; nothing here builds them.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
@@ -300,7 +295,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     not_run(
         "Cloud:WatchCloudTags",
         14468,
-        "Checked resources against tag watches and told people about changes; the job here only stamped a time.",
+        "Checked resources against tag watches and told people about changes; nothing here checks them.",
     ),
     partial(
         "CloudConnection:Read",

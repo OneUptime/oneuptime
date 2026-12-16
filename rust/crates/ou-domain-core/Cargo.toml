@@ -19,6 +19,7 @@ fred.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
+md-5.workspace = true
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
@@ -58,6 +59,7 @@ uuid.workspace = true
 http-body-util.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

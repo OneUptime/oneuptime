@@ -3,6 +3,7 @@
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
 pub mod billing_projects;
+pub mod cloud_budgets;
 pub mod cloud_cost_reports;
 pub mod cloud_parity;
 pub mod cloud_savings;
@@ -737,12 +738,14 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 }
 
 /// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
-/// cloud savings' (`cloud_savings`) and the cost reports' (`cloud_cost_reports`).
+/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`) and
+/// the cost reports' (`cloud_cost_reports`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
 ) {
     infra_jobs::register_executors(registry, deps);
+    cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
     cloud_cost_reports::register_executors(registry, deps);
 }
