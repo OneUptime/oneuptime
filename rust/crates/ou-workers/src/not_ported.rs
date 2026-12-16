@@ -262,11 +262,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
-    not_run(
-        "Certificates:NotifyCustomDomainOwners",
-        14509,
-        "Told project owners once per new certificate problem, including failed Let's Encrypt orders and whose fault they were; the job here emailed a generic line to team members every day.",
-    ),
     partial(
         "Cloud:CleanupStaleResources",
         14468,
@@ -326,31 +321,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "CredentialsAtRest:EncryptInPlace",
         14508,
         "Encrypts 7 of the 12 global settings, the keys, Twilio and 3 of 4 SNMP columns; Node also encrypted project credentials, webhook addresses and discovery SNMP, and masked webhook addresses in logs.",
-    ),
-    not_run(
-        "DashboardCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "DashboardCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "DashboardCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the dashboard CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "DashboardCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
     partial(
         "DashboardOwner:SendOwnerAddedNotification",
@@ -576,31 +546,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "EnterpriseMarketplace:ReportUsage",
         14512,
         "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",
-    ),
-    not_run(
-        "FormCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of form domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "FormCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "FormCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the form CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "FormCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "FormCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
     not_run(
         "HardDelete:HardDeleteItemsInDatabase",
@@ -1241,31 +1186,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Slo:EvaluateSlos",
         14514,
         "Evaluates SLOs and raises alerts, but writes history under names nothing reads, and sends no feed, workspace, owner or metric output.",
-    ),
-    not_run(
-        "StatusPageCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of status page domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "StatusPageCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "StatusPageCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it reissues Node-era requests.",
-    ),
-    partial(
-        "StatusPageCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified status page domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
     partial(
         "StatusPageOwner:SendAnnouncementCreatedEmail",

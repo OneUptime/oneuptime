@@ -521,9 +521,11 @@ impl DomainJobExecutor for NoRustExecutor {
 /// registering its own executor for each of them by name: `ou_domain_core`'s cloud budgets
 /// and commitments raise alerts from the costs read, its cloud cost reports read each
 /// reader's costs from ClickHouse, its cloud savings stop and start machines in customers'
-/// clouds, and `ou_domain_incidents`' reminders follow the reminder rules it matches. The
-/// domain's executor here refuses them, and a registry without the domain crate's executors
-/// neither schedules nor takes them.
+/// clouds, its custom domains' certificate jobs check CNAME records and order, re-order and
+/// renew certificates from the ACME server (`ou_domain_core::custom_domain_certificates`, with
+/// the server's ACME client), and `ou_domain_incidents`' reminders follow the reminder rules it
+/// matches. The domain's executor here refuses them, and a registry without the domain crate's
+/// executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AlertOwner:SendUnresolvedReminderNotification",
     "Cloud:EvaluateCloudBudgets",
@@ -531,8 +533,24 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:SendCloudCostReports",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "Certificates:NotifyCustomDomainOwners",
+    "DashboardCerts:CheckOrderStatus",
+    "DashboardCerts:CheckSslProvisioningStatus",
+    "DashboardCerts:OrderSSL",
+    "DashboardCerts:RenewCerts",
+    "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "FormCerts:CheckOrderStatus",
+    "FormCerts:CheckSslProvisioningStatus",
+    "FormCerts:OrderSSL",
+    "FormCerts:RenewCerts",
+    "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "StatusPageCerts:CheckOrderStatus",
+    "StatusPageCerts:CheckSslProvisioningStatus",
+    "StatusPageCerts:OrderSSL",
+    "StatusPageCerts:RenewCerts",
+    "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].
