@@ -27,11 +27,13 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{find_table, AuditEmitter, AuditEvent};
 use ou_ee::audit_export::SessionAuditDetails;
+use ou_ee::backup_scheduler::BackupScheduler;
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
     build_pg_custom_channel_router, build_pg_help_and_support_router,
@@ -146,6 +148,25 @@ async fn send(
     let bytes = resp.into_body().collect().await?.to_bytes();
     let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok((status, val))
+}
+
+/// Runs what `Backup:RunBackups` runs until nothing more starts: each tick, and the run it
+/// started, which goes on after the tick returned, to its end. How many things the ticks did.
+async fn run_backups(
+    store: &Arc<PgGovernanceStore>,
+    env: &EnvSource,
+    now: chrono::DateTime<Utc>,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let scheduler = BackupScheduler::new(Arc::clone(store), Arc::new(Semaphore::in_process()));
+    let mut done = 0u64;
+    loop {
+        let tick = scheduler.tick(env, true, now).await?;
+        done += tick.count();
+        if tick.started.is_none() {
+            return Ok(done);
+        }
+        scheduler.wait_for_current_run().await;
+    }
 }
 
 async fn closed_pool() -> PgPool {
@@ -1374,12 +1395,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     .bind(Utc::now() - ChronoDuration::minutes(5))
     .execute(&pool)
     .await?;
-    assert!(
-        store
-            .process_scheduled_backups(&bk_env_no_tools, Utc::now())
-            .await?
-            >= 2
-    );
+    assert!(run_backups(&store, &bk_env_no_tools, Utc::now()).await? >= 2);
 
     // Install realistic pg_dump & pg_restore executable scripts handling --version, --format=custom, --list, --clean.
     let bk_dir = tempfile::TempDir::new()?;
@@ -1444,7 +1460,7 @@ exit 0
     assert_eq!(test_res["ok"], true);
     assert_eq!(test_res["toolVersion"], "18.1");
 
-    // /backup/run-now + process_scheduled_backups executes pg_dump, writes real artifact file, sets location + size + manifest!
+    // /backup/run-now + Backup:RunBackups executes pg_dump, writes real artifact file, sets location + size + manifest!
     let (st_rn, rn_body) = send(&bk, "POST", "/backup/run-now", &[admin], Some(json!({}))).await?;
     assert_eq!(st_rn, StatusCode::OK);
     let completed_backup_id = rn_body["id"].as_str().ok_or("missing run id")?.to_string();
@@ -1461,7 +1477,7 @@ exit 0
         .0,
         StatusCode::BAD_REQUEST
     );
-    assert!(store.process_scheduled_backups(&bk_env, Utc::now()).await? >= 1);
+    assert!(run_backups(&store, &bk_env, Utc::now()).await? >= 1);
 
     // Verify real artifact exists on disk and /backup/restore-preview inspects its TOC via pg_restore --list!
     let (st_prev, prev_res) = send(
@@ -1560,7 +1576,7 @@ exit 0
         StatusCode::BAD_REQUEST
     );
 
-    // Exercise queued restore runs in process_scheduled_backups (missing restoredBackupRunId, missing source location, and valid restore) + empty pg_dump failure!
+    // Exercise queued restore runs in Backup:RunBackups (missing restoredBackupRunId, missing source location, and valid restore) + empty pg_dump failure!
     let bad_restore_missing_src = Uuid::new_v4();
     let empty_loc_backup = Uuid::new_v4();
     let bad_restore_no_loc = Uuid::new_v4();
@@ -1580,7 +1596,7 @@ exit 0
     .bind(completed_backup_uuid)
     .execute(&pool)
     .await?;
-    assert!(store.process_scheduled_backups(&bk_env, Utc::now()).await? >= 3);
+    assert!(run_backups(&store, &bk_env, Utc::now()).await? >= 3);
     // Empty pg_dump output fails cleanly.
     let empty_dump_env = EnvSource::from_pairs([
         (
@@ -1591,12 +1607,7 @@ exit 0
         ("DATABASE_NAME", "empty_dump_db"),
     ]);
     let _ = send(&bk, "POST", "/backup/run-now", &[admin], Some(json!({}))).await?;
-    assert!(
-        store
-            .process_scheduled_backups(&empty_dump_env, Utc::now())
-            .await?
-            >= 1
-    );
+    assert!(run_backups(&store, &empty_dump_env, Utc::now()).await? >= 1);
 
     // /backup/restore fails cleanly (and marks restore row failed) when source backup has no artifact.
     assert_eq!(
@@ -3044,7 +3055,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
     store
         .create_backup_run("drill", "manual", None, now)
         .await?;
-    let _ = store.process_scheduled_backups(&bk_env, now).await?;
+    let _ = run_backups(&store, &bk_env, now).await?;
     assert!(!mailer.sent.lock().is_empty());
 
     // 5. Execute S3 + ClickHouse backup -> uploads dump & manifest, runs ClickHouse BACKUP, prunes expired folder!
@@ -3052,7 +3063,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .create_backup_run("backup", "manual", None, now)
         .await?;
     let backup_run_id = Uuid::parse_str(backup_created["id"].as_str().ok_or("no run id")?)?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
     assert!(!objects
         .read()
         .contains_key("backups/20200101T000000Z-a1b2c3d4/postgres.dump"));
@@ -3062,7 +3073,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .create_backup_run("drill", "manual", None, now)
         .await?;
     let drill_id = Uuid::parse_str(drill_created["id"].as_str().ok_or("no drill id")?)?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
     let drill_status: String =
         sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
             .bind(drill_id)
@@ -3080,7 +3091,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .bind(backup_run_id)
         .execute(&pool)
         .await?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
     let restore_status: String =
         sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
             .bind(restore_id)
@@ -3089,18 +3100,16 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
     assert_eq!(restore_status, "succeeded");
 
     // 7b. ClickHouse backup & restore error paths (2307, 2466) + S3 restore with NULL manifest (2414).
-    let dead_ch_store = PgGovernanceStore::new(
+    let dead_ch_store = Arc::new(PgGovernanceStore::new(
         pool.clone(),
         ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?,
         Some(Arc::new(LocalCacheBackend::new(64))),
-    );
+    ));
     dead_ch_store.set_backup_env(bk_env.clone());
     dead_ch_store
         .create_backup_run("backup", "manual", None, now)
         .await?;
-    let _ = dead_ch_store
-        .process_scheduled_backups(&bk_env, now)
-        .await?;
+    let _ = run_backups(&dead_ch_store, &bk_env, now).await?;
     let ch_rest_fail = dead_ch_store
         .create_backup_run("restore", "manual", None, now)
         .await?;
@@ -3110,9 +3119,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .bind(backup_run_id)
         .execute(&pool)
         .await?;
-    let _ = dead_ch_store
-        .process_scheduled_backups(&bk_env, now)
-        .await?;
+    let _ = run_backups(&dead_ch_store, &bk_env, now).await?;
 
     // S3 restore when source backup has manifest = NULL (covers 2414: no sha256 to verify).
     let s3_loc: String = sqlx::query_scalar(r#"SELECT location FROM "BackupRun" WHERE _id = $1"#)
@@ -3137,7 +3144,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .bind(no_manifest_src)
         .execute(&pool)
         .await?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
 
     // 8. Corrupt 1 byte of the S3 dump -> drill fails with SHA-256 mismatch (2413-2414).
     let dump_key = objects
@@ -3158,7 +3165,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .create_backup_run("drill", "manual", None, now)
         .await?;
     let bad_drill_id = Uuid::parse_str(bad_drill["id"].as_str().ok_or("no bad drill id")?)?;
-    let _ = store.process_scheduled_backups(&bk_env, now).await?;
+    let _ = run_backups(&store, &bk_env, now).await?;
     let bad_err: Option<String> =
         sqlx::query_scalar(r#"SELECT error FROM "BackupRun" WHERE _id = $1"#)
             .bind(bad_drill_id)
@@ -3198,7 +3205,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
     store
         .create_backup_run("backup", "manual", None, now)
         .await?;
-    let _ = store.process_scheduled_backups(&bk_env, now).await?;
+    let _ = run_backups(&store, &bk_env, now).await?;
     // b) build_storage_for_setting fails when secrets are unreadable
     sqlx::query(r#"UPDATE "BackupSetting" SET secrets = 'not-json' WHERE _id = $1"#)
         .bind(setting_id)
@@ -3259,7 +3266,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
         .bind(local_run_id)
         .execute(&pool)
         .await?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
     let (st_ldel, ldel_body) = send(
         &bk,
         "POST",
@@ -3295,14 +3302,15 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
     .bind(now - ChronoDuration::minutes(10))
     .execute(&pool)
     .await?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 2);
+    assert!(run_backups(&store, &bk_env, now).await? >= 2);
     let s1_status: String = sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
         .bind(stale_1)
         .fetch_one(&pool)
         .await?;
     assert_eq!(s1_status, "failed");
 
-    // Due retryBackupAt with nextBackupAt = NULL queues scheduled retry & computes fallback nextBackupAt.
+    // Settings with no next backup get one first, as Node's scheduler set it; a retry due
+    // then runs on the next tick, as a retry.
     sqlx::query(
         r#"UPDATE "BackupSetting"
            SET "retryBackupAt" = $2, "nextBackupAt" = NULL, "isDrillEnabled" = false
@@ -3312,7 +3320,14 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
     .bind(now - ChronoDuration::seconds(10))
     .execute(&pool)
     .await?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    let _ = run_backups(&store, &bk_env, now).await?;
+    let next_backup_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "nextBackupAt" FROM "BackupSetting" WHERE _id = $1"#)
+            .bind(setting_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(next_backup_at.is_some_and(|at| at > now));
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
 
     // Due weekly drill ONLY (backup_due = false, retry_due = false -> covers 2696 & 2698-2710).
     sqlx::query(
@@ -3326,7 +3341,7 @@ async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention(
     .bind(now - ChronoDuration::seconds(10))
     .execute(&pool)
     .await?;
-    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(run_backups(&store, &bk_env, now).await? >= 1);
 
     srv_handle.abort();
     Ok(())

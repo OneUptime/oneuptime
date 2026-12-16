@@ -10,7 +10,6 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
-chrono-tz.workspace = true
 data-encoding.workspace = true
 fred.workspace = true
 hmac.workspace = true
@@ -26,6 +25,7 @@ ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
+ou-tz.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
