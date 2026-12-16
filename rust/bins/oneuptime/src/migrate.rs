@@ -933,6 +933,54 @@ pub async fn check_encryption_key_at_boot(env: &EnvSource) -> Result<String, Key
     }
 }
 
+/// The startup migrations at the start of a process that runs the workers
+/// but not the migrations (`RUN_DATABASE_MIGRATIONS_ON_BOOT=false`: the
+/// chart's app and worker pods, the scale overlay's workers), as Node's
+/// `WorkersFeatureSet.init` ran them at every start of every process with the
+/// workers, a migrate job or not: they apply the settings they read (the
+/// global LLM provider, the bundled global Runner, the first admin) and, on a
+/// server with no account yet, write the link that creates the first one.
+/// Under the advisory lock `oneuptime migrate` takes for them, waiting as
+/// long as it waits, so replicas run them one at a time and each finds the
+/// work done. A migration that fails is recorded for OneUptime Health, and the
+/// others still run; what it did, as JSON.
+pub async fn run_startup_migrations_at_boot(env: &EnvSource) -> Result<String, String> {
+    let config = DatastoreConfig::from_env(env);
+    let setup = SetupConfig::from_env(env);
+    let version = env.app_version();
+    let pool = PgPoolOptions::new()
+        // The lock's own connection, and one for the migrations.
+        .max_connections(2)
+        .acquire_timeout(Duration::from_millis(
+            config.postgres.connect_timeout_ms.max(1),
+        ))
+        .connect_with(postgres_options(&config.postgres))
+        .await
+        .map_err(|err| {
+            format!("could not connect to PostgreSQL to run the startup migrations: {err}")
+        })?;
+    let report = match connect_valkey(env).await {
+        Ok(valkey) => {
+            let setup_token = known_setup_token(&pool, env, &setup, true).await;
+            let report = run_startup_migrations(
+                &pool,
+                &StartupStep {
+                    config: &setup,
+                    version: &version,
+                    lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
+                    election: valkey.as_ref().map(|valkey| valkey as &dyn DistributedLock),
+                    setup_token: setup_token.as_deref(),
+                },
+            )
+            .await;
+            Ok(json!({ "startupMigrations": report }).to_string())
+        }
+        Err(err) => Err(err),
+    };
+    pool.close().await;
+    report
+}
+
 /// The server's setup token, when this process knows it (Node's
 /// `FirstAdminSetupToken.isKnown`), and only while the server has no
 /// account: the one time the link that holds it is written. From the
@@ -2310,6 +2358,64 @@ mod tests {
             ],
         )?;
         assert!(check_encryption_key_at_boot(&allowed).await.is_ok());
+        Ok(())
+    }
+
+    /// How many rows `table` holds.
+    async fn count(pool: &PgPool, table: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM public.\"{table}\""
+        )))
+        .fetch_one(pool)
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_process_that_does_not_migrate_runs_the_startup_migrations_at_its_start() -> TestResult
+    {
+        ou_testkit::trace_everything();
+        let fixture = node_fixture()?;
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        // The settings of the Node release's first run: a global LLM provider, the bundled
+        // global Runner and a first admin.
+        let env = node_env(&pg, &ch, &fixture, 0, "18.8.0", &[])?;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(pg.url())
+            .await?;
+        assert_eq!(count(&pool, "User").await?, 0);
+
+        // Two replicas start at once: the lock has them run one after the other, and the
+        // second finds the work done.
+        let (first, second) = tokio::join!(
+            run_startup_migrations_at_boot(&env),
+            run_startup_migrations_at_boot(&env)
+        );
+        for report in [first?, second?] {
+            let report: Value = serde_json::from_str(&report)?;
+            let names: Vec<&str> = report["startupMigrations"]["migrations"]
+                .as_array()
+                .ok_or("no migrations")?
+                .iter()
+                .filter_map(|migration| {
+                    assert!(migration.get("error").is_none(), "{migration}");
+                    migration["name"].as_str()
+                })
+                .collect();
+            assert_eq!(names, ou_setup::startup::STARTUP_MIGRATIONS);
+        }
+        let node = &fixture["runs"][0]["rows"];
+        for (table, rows_of) in [
+            ("LlmProvider", "llmProviders"),
+            ("Runner", "runners"),
+            ("User", "users"),
+        ] {
+            let left = node[rows_of].as_array().map_or(0, Vec::len);
+            assert_eq!(count(&pool, table).await?, i64::try_from(left)?, "{table}");
+        }
+        assert_eq!(count(&pool, "User").await?, 1);
+        assert_eq!(count(&pool, "MigrationFailure").await?, 0);
+        pool.close().await;
         Ok(())
     }
 
