@@ -125,7 +125,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14462: OneUptime AI's answers and drafts.
     ("GET", "/api/ai-chat/ratings", "#14462"),
     ("POST", "/api/ai-insight/triage-try-again", "#14462"),
-    ("POST", "/api/dashboard/import/convert-query-with-ai", "#14462"),
     ("POST", "/api/scheduled-maintenance/generate-note-from-ai/{}", "#14462"),
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
@@ -135,11 +134,11 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14468: cloud cost.
     ("POST", "/api/cloud-budget/forecast", "#14468"),
     ("POST", "/api/cloud-budget/{}/spend", "#14468"),
-    ("POST", "/api/cloud-cost-group/{}/spend", "#14468"),
-    ("POST", "/api/cloud-cost-report/{}/preview", "#14468"),
-    ("POST", "/api/cloud-cost-report/{}/send-copy", "#14468"),
-    ("POST", "/api/cloud-cost-view/{}/allocation", "#14468"),
-    ("POST", "/api/cloud-cost-view/{}/make-groups", "#14468"),
+    ("POST", "/api/cloud-cost-group/{}/spend", "#14597"),
+    ("POST", "/api/cloud-cost-report/{}/preview", "#14597"),
+    ("POST", "/api/cloud-cost-report/{}/send-copy", "#14597"),
+    ("POST", "/api/cloud-cost-view/{}/allocation", "#14597"),
+    ("POST", "/api/cloud-cost-view/{}/make-groups", "#14597"),
     ("POST", "/api/cloud-cost/breakdown", "#14597"),
     ("POST", "/api/cloud-required-tag/coverage", "#14468"),
     ("POST", "/api/cloud-savings/action/{}/approve", "#14468"),

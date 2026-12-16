@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
@@ -26,17 +27,19 @@ use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_security::CacheRateLimitStore;
 
 use crate::features::{Context, WiredParts};
+use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
 /// with their rate limits counted and their connect flows' OAuth states kept
 /// in `cache` (Valkey in HA mode, [`ou_cache::LocalCacheBackend`] in
-/// single-node mode), and what the state was built with
-/// ([`PlatformDomainState::wiring`]).
+/// single-node mode), imported queries converted through `project_llm`, and
+/// what the state was built with ([`PlatformDomainState::wiring`]).
 pub fn router<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
+    project_llm: Option<Arc<dyn ProjectLlm>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + 'static,
@@ -71,6 +74,13 @@ where
     )
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service());
+    // OneUptime AI converts an imported dashboard's query through the project's model.
+    let state = match project_llm {
+        Some(llm) => {
+            state.with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm)))
+        }
+        None => state,
+    };
     let wiring = state.wiring();
     (
         build_api_router(Arc::new(state), PlatformAuth::new(auth)),

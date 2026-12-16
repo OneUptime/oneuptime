@@ -18,10 +18,11 @@ use crate::signing_key::database_error;
 use async_trait::async_trait;
 use ou_cache::{CacheBackend, CacheError};
 use ou_db_pg::{
-    DbError, PermissionRefresher, PermissionScope, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    DbError, InteractionProps, PermissionRefresher, PermissionScope, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use serde_json::{Map, Value};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -298,6 +299,89 @@ fn global_from_json(cached: &Map<String, Value>) -> UserGlobalAccessPermission {
     }
 }
 
+/// A person's permissions in a project as their teams there grant them now
+/// (`refreshUserTenantAccessPermission`, nothing kept): the rows of every team they are on in
+/// the project, after the two every member holds, and `ProjectUser`; `None` for one who is on
+/// none.
+async fn read_tenant_permission(
+    pool: &PgPool,
+    user_id: &str,
+    project_id: &str,
+) -> Result<Option<UserTenantAccessPermission>, DbError> {
+    let team_ids: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "teamId"::text FROM "TeamMember"
+        WHERE "userId" = $1::uuid AND "projectId" = $2::uuid AND "hasAcceptedInvitation" = true
+            AND "deletedAt" IS NULL
+        ORDER BY "createdAt" DESC, "_id" ASC LIMIT $3"#,
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .bind(LIMIT_MAX)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    if team_ids.is_empty() {
+        return Ok(None);
+    }
+    let team_ids: Vec<String> = team_ids.into_iter().flatten().collect();
+    let rows: Vec<TeamPermissionRow> = sqlx::query_as(
+        r#"SELECT tp."permission", tp."isBlockPermission", tp."scope",
+            tp."teamId"::text AS "teamId", t."name" AS "teamName",
+            ARRAY(
+                SELECT tpl."labelId"::text FROM "TeamPermissionLabel" tpl
+                JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
+                WHERE tpl."teamPermissionId" = tp."_id" ORDER BY tpl."labelId"
+            ) AS "labelIds"
+        FROM "TeamPermission" tp
+        LEFT JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
+        WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = $2::uuid
+            AND tp."deletedAt" IS NULL
+        ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
+    )
+    .bind(&team_ids)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(Some(tenant_set(rows)))
+}
+
+/// What a person may do in a project, as a job reads it for them
+/// (`AccessTokenService.getDatabaseCommonInteractionPropsByUserAndProject`): their id, the
+/// projects they are in and what everyone signed in holds, and what their teams in the project
+/// grant them - none when they are on no team there, so they are no member of it. Read from
+/// their memberships now, as a set nothing kept is built.
+pub async fn props_of_person_in_project(
+    pool: &PgPool,
+    user_id: &str,
+    project_id: &str,
+) -> Result<InteractionProps, DbError> {
+    let project_ids: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "projectId"::text FROM "TeamMember"
+        WHERE "userId" = $1::uuid AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL
+        ORDER BY "createdAt" DESC, "_id" ASC"#,
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+    let mut seen = HashSet::new();
+    let mut props = InteractionProps::for_user(user_id, Some(project_id));
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: project_ids
+            .into_iter()
+            .filter(|id| seen.insert(id.to_lowercase()))
+            .collect(),
+        global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
+    });
+    if let Some(permission) = read_tenant_permission(pool, user_id, project_id).await? {
+        props
+            .user_tenant_access_permission
+            .insert(project_id.to_string(), permission);
+    }
+    Ok(props)
+}
+
 impl PgAuthResolver {
     /// `AccessTokenService.getUserGlobalAccessPermission`: the set kept, or one built now.
     pub(super) async fn global_permission(
@@ -449,19 +533,8 @@ impl PgAuthResolver {
     ) -> Result<Option<UserTenantAccessPermission>, DbError> {
         let key = format!("project-permissions-{user_id}:{project_id}");
         let l1_key = format!("{}:{}", user_id.to_lowercase(), project_id.to_lowercase());
-        let team_ids: Vec<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "teamId"::text FROM "TeamMember"
-            WHERE "userId" = $1::uuid AND "projectId" = $2::uuid AND "hasAcceptedInvitation" = true
-                AND "deletedAt" IS NULL
-            ORDER BY "createdAt" DESC, "_id" ASC LIMIT $3"#,
-        )
-        .bind(user_id)
-        .bind(project_id)
-        .bind(LIMIT_MAX)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(database_error)?;
-        if team_ids.is_empty() {
+        let Some(permission) = read_tenant_permission(&self.pool, user_id, project_id).await?
+        else {
             if clear_if_not_member {
                 self.tenant_permissions.lock().delete(&l1_key);
                 if let Some(cache) = &self.shared_cache {
@@ -469,28 +542,7 @@ impl PgAuthResolver {
                 }
             }
             return Ok(None);
-        }
-        let team_ids: Vec<String> = team_ids.into_iter().flatten().collect();
-        let rows: Vec<TeamPermissionRow> = sqlx::query_as(
-            r#"SELECT tp."permission", tp."isBlockPermission", tp."scope",
-                tp."teamId"::text AS "teamId", t."name" AS "teamName",
-                ARRAY(
-                    SELECT tpl."labelId"::text FROM "TeamPermissionLabel" tpl
-                    JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
-                    WHERE tpl."teamPermissionId" = tp."_id" ORDER BY tpl."labelId"
-                ) AS "labelIds"
-            FROM "TeamPermission" tp
-            LEFT JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
-            WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = $2::uuid
-                AND tp."deletedAt" IS NULL
-            ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
-        )
-        .bind(&team_ids)
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(database_error)?;
-        let permission = tenant_set(rows);
+        };
         if let Some(cache) = &self.shared_cache {
             cache
                 .set(

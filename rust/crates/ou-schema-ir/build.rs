@@ -81,6 +81,12 @@ struct PgColumn {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    hide_column_in_documentation: bool,
+    #[serde(default)]
+    default_on_create: bool,
+    #[serde(default)]
     volatile: bool,
     #[serde(default)]
     allowed_values: Vec<String>,
@@ -100,6 +106,12 @@ struct PgRelation {
     on_delete: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    many_to_one_relation_column: Option<String>,
     #[serde(default)]
     server_owned: Option<String>,
     #[serde(default)]
@@ -153,6 +165,8 @@ struct PgModel {
     list_order: Option<ListOrder>,
     #[serde(default)]
     records_in_sentence: Option<String>,
+    #[serde(default)]
+    field_order: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +182,10 @@ struct ChColumn {
     default_expression: Option<String>,
     #[serde(default)]
     access_control: Option<AccessControl>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -310,6 +328,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     ir.clickhouse_models
         .sort_by(|a, b| a.table_name.cmp(&b.table_name));
+    // The declared order of each ClickHouse table's columns, kept before they are sorted.
+    let ch_declared_orders: BTreeMap<String, Vec<String>> = ir
+        .clickhouse_models
+        .iter()
+        .map(|model| {
+            let keys = model.columns.iter().map(|col| col.key.clone()).collect();
+            (model.table_name.clone(), keys)
+        })
+        .collect();
     for model in &mut ir.clickhouse_models {
         model.columns.sort_by(|a, b| a.key.cmp(&b.key));
     }
@@ -342,7 +369,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let allowed_values_id = str_lists.intern(&col.allowed_values);
             writeln!(
                 pg_columns_out,
-                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, volatile: {}, changes_only_with: {}, has_declared_access_control: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, title: {}, hide_column_in_documentation: {}, default_on_create: {}, volatile: {}, changes_only_with: {}, has_declared_access_control: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.name,
                 col.sql_type,
                 opt_str_lit(&col.column_type),
@@ -362,6 +389,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&col.server_owned),
                 opt_str_lit(&col.many_to_one_relation_column),
                 opt_str_lit(&col.description),
+                opt_str_lit(&col.title),
+                col.hide_column_in_documentation,
+                col.default_on_create,
                 col.volatile,
                 opt_str_lit(&col.changes_only_with),
                 has_declared_ac,
@@ -387,7 +417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             writeln!(
                 pg_relations_out,
-                "    PgRelationDescriptor {{ property_name: {:?}, relation_type: {:?}, target_table: {:?}, join_column: {}, join_table: {}, nullable: {}, on_delete: {}, description: {}, server_owned: {}, read_only: {}, has_declared_access_control: {}, create_perms: STRING_LISTS[{}], read_perms: STRING_LISTS[{}], update_perms: STRING_LISTS[{}] }},",
+                "    PgRelationDescriptor {{ property_name: {:?}, relation_type: {:?}, target_table: {:?}, join_column: {}, join_table: {}, nullable: {}, on_delete: {}, description: {}, title: {}, required: {}, many_to_one_relation_column: {}, server_owned: {}, read_only: {}, has_declared_access_control: {}, create_perms: STRING_LISTS[{}], read_perms: STRING_LISTS[{}], update_perms: STRING_LISTS[{}] }},",
                 rel.property_name,
                 rel.relation_type,
                 rel.target_table,
@@ -396,6 +426,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rel.nullable,
                 opt_str_lit(&rel.on_delete),
                 opt_str_lit(&rel.description),
+                opt_str_lit(&rel.title),
+                rel.required,
+                opt_str_lit(&rel.many_to_one_relation_column),
                 opt_str_lit(&rel.server_owned),
                 rel.read_only,
                 has_declared_ac,
@@ -450,6 +483,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_deref()
             .unwrap_or(&model.plural_name);
 
+        // The declared order of the fields: the recorded one, kept to the model's own names,
+        // then any it leaves out (name order, columns then relations).
+        let names: Vec<String> = model
+            .columns
+            .iter()
+            .map(|col| col.name.clone())
+            .chain(model.relations.iter().map(|rel| rel.property_name.clone()))
+            .collect();
+        let mut field_order: Vec<String> = Vec::with_capacity(names.len());
+        for name in model.field_order.iter().chain(names.iter()) {
+            if names.contains(name) && !field_order.contains(name) {
+                field_order.push(name.clone());
+            }
+        }
+        let field_order_id = str_lists.intern(&field_order);
+
         let const_name = to_screaming_snake(&model.table_name);
         writeln!(
             table_perms_consts_out,
@@ -491,7 +540,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         writeln!(
             pg_tables_out,
-            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, records_in_sentence: {:?}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, create_titled_perms_id: {}, read_titled_perms_id: {}, update_titled_perms_id: {}, delete_titled_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
+            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, records_in_sentence: {:?}, field_order_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, create_titled_perms_id: {}, read_titled_perms_id: {}, update_titled_perms_id: {}, delete_titled_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -519,6 +568,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             opt_str_lit(&model.former_singular_name),
             list_order_lit,
             records_in_sentence,
+            field_order_id,
             ac_create,
             ac_read,
             ac_update,
@@ -557,7 +607,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             writeln!(
                 ch_columns_out,
-                "    ChColumnDescriptor {{ key: {:?}, column_type: {:?}, clickhouse_type: {:?}, required: {}, is_tenant_id: {}, is_low_cardinality: {}, codec: {}, default_expression: {}, has_declared_access_control: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    ChColumnDescriptor {{ key: {:?}, column_type: {:?}, clickhouse_type: {:?}, required: {}, is_tenant_id: {}, is_low_cardinality: {}, codec: {}, default_expression: {}, has_declared_access_control: {}, title: {}, description: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.key,
                 col.column_type,
                 col.clickhouse_type,
@@ -567,6 +617,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&col.codec),
                 opt_str_lit(&col.default_expression),
                 has_declared_ac,
+                opt_str_lit(&col.title),
+                opt_str_lit(&col.description),
                 create_id,
                 read_id,
                 update_id,
@@ -578,6 +630,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sk_id = str_lists.intern(&model.sort_keys);
         let proj_id = str_lists.intern(&model.projections);
         let mv_id = str_lists.intern(&model.materialized_views);
+        let column_order_id = str_lists.intern(
+            ch_declared_orders
+                .get(&model.table_name)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        );
         // A model that gives no `accessControl` lets nobody in: AnalyticsBaseModel reads a
         // missing list as empty.
         let no_access: Vec<String> = Vec::new();
@@ -596,7 +654,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         writeln!(
             ch_tables_out,
-            "    ChTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, table_engine: {:?}, crud_api_path: {}, partition_key: {:?}, primary_keys_id: {}, sort_keys_id: {}, sharding_key: {}, default_sort_column: {:?}, ttl_expression: {}, enable_documentation: {}, enable_mcp: {}, is_operational_resource: {}, is_exported: {}, columns_start: {}, columns_len: {}, projections_id: {}, materialized_views_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {} }},",
+            "    ChTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, table_engine: {:?}, crud_api_path: {}, partition_key: {:?}, primary_keys_id: {}, sort_keys_id: {}, sharding_key: {}, default_sort_column: {:?}, ttl_expression: {}, enable_documentation: {}, enable_mcp: {}, is_operational_resource: {}, is_exported: {}, columns_start: {}, columns_len: {}, column_order_id: {}, projections_id: {}, materialized_views_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -615,6 +673,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             model.is_exported,
             start,
             len,
+            column_order_id,
             proj_id,
             mv_id,
             ac_create,

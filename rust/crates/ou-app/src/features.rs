@@ -51,7 +51,12 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_cost_reports::routes::{
+    routes as cloud_cost_report_routes, ReportRoutesState,
+};
+use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -1614,10 +1619,15 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             "its token signing key, set once as the server starts",
         ),
     }
+    let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
     ai(context, builder, Arc::clone(&resolver), ai_core);
     let app_cache = context.datastores.app_cache();
-    let (platform, platform_wiring) =
-        crate::platform::router(context, Arc::clone(&resolver), Arc::clone(&app_cache));
+    let (platform, platform_wiring) = crate::platform::router(
+        context,
+        Arc::clone(&resolver),
+        Arc::clone(&app_cache),
+        Some(project_llm_for_platform),
+    );
     builder.mount(feature_set, PLATFORM_ROUTER, not_served_yet(platform));
     builder.wired(PLATFORM_ROUTER, platform_wiring);
     let (core, core_wiring) = crate::core_domain::router_with_providers(
@@ -1629,6 +1639,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     );
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
+    cloud_cost_reports(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
 }
 
@@ -1800,7 +1811,13 @@ fn ai(
     )
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
-    )));
+    )))
+    // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
+    // each repository's connection, its server reached through the egress guard.
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        block_private,
+    ));
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
@@ -1927,6 +1944,41 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
         feature_set,
         ANALYTICS_ROUTER,
         not_served_yet(Router::new().nest("/api", router)),
+    );
+}
+
+/// The cost report routes' name in the report.
+const CLOUD_COST_REPORT_ROUTER: &str = "ou_domain_core::cloud_cost_reports::routes (a cost report's preview and the copy a person sends themselves; under /api) on ClickHouse, the mail service and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostReportAPI`'s preview and copy: a report's figures read from ClickHouse as the
+/// person asking may read them, and emailed to them.
+fn cloud_cost_reports(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(ReportRoutesState {
+        auth: resolver,
+        reader: ReportReader::new(
+            context.datastores.postgres.clone(),
+            context.datastores.clickhouse.clone(),
+            format!("{}/dashboard", context.config.base_url()),
+        ),
+        mail: Arc::new(crate::mail::mail_service(
+            context.config,
+            context.env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_REPORT_ROUTER,
+        Router::new().nest("/api", cloud_cost_report_routes(state)),
     );
 }
 

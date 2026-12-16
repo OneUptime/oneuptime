@@ -1006,8 +1006,8 @@ async fn deleting_only_the_current_status_event_is_refused() -> TestResult {
 // MonitorAPI
 // ============================================================================
 
-/// The query is handed to the AI converter with its format, `promql` when
-/// none is given.
+/// The body the import's preview sends is handed to the AI converter as it
+/// was sent, for an alert rule, and its answer is the route's.
 #[tokio::test]
 async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     let fx = Fixture::new()?;
@@ -1015,43 +1015,21 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     let reply = fx
         .post(uri)
         .by_member()
-        .json(json!({ "query": "avg:system.cpu.user{*}", "sourceFormat": "datadog" }))
+        .json(json!({
+            "language": "Datadog",
+            "query": "avg:system.cpu.user{*}",
+            "variableNames": ["host"],
+        }))
         .send()
         .await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({
-            "projectId": PROJECT,
-            "sourceFormat": "datadog",
-            "convertedQuery": "oneuptime_metric(avg:system.cpu.user{*})",
-            "confidence": 0.95,
+            "promQL": "avg:system.cpu.user{*}",
+            "explanation": "The query as it was sent.",
         })
     );
-    let reply = fx
-        .post(uri)
-        .by_owner()
-        .json(json!({ "query": "up" }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "projectId": PROJECT,
-            "sourceFormat": "promql",
-            "convertedQuery": "oneuptime_metric(up)",
-            "confidence": 0.95,
-        })
-    );
-
-    for body in [json!({}), json!({ "query": "  " }), json!({ "query": 3 })] {
-        fx.post(uri)
-            .by_owner()
-            .json(body)
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, "query is required.");
-    }
     fx.post(uri)
         .by_owner()
         .raw(b"{not json")
@@ -1407,21 +1385,17 @@ async fn a_server_says_it_does_not_convert_queries_or_refresh_monitors_yet() -> 
     let fx = Fixture::on_server()?;
     seed_monitors(&fx);
     let convert = "/api/monitor/import/convert-query-with-ai";
-    fx.post(convert)
-        .by_owner()
-        .json(json!({}))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "query is required.");
-    fx.post(convert)
-        .by_owner()
-        .json(json!({ "query": "up" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE,
-        );
+    for body in [json!({}), json!({ "language": "PromQL", "query": "up" })] {
+        fx.post(convert)
+            .by_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE,
+            );
+    }
     for id in [FOREIGN_MONITOR, MISSING] {
         fx.get(&format!("/api/monitor/refresh-status/{id}"))
             .by_owner()

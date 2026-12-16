@@ -3,6 +3,7 @@
 //! by one on this machine.
 
 mod binding;
+mod connection_api;
 mod connections;
 mod connector;
 mod fake_git;
