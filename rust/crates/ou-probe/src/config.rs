@@ -472,6 +472,17 @@ impl ProbeConfig {
         }
         let host_ip_addresses = parsed_host_ips.addresses;
 
+        // Settings Node's probe read that this probe does not: said once at start, so an
+        // operator who set one knows it has no effect (#14472, finding 13).
+        for (key, message) in SETTINGS_THIS_PROBE_IGNORES {
+            if env.get_non_empty(key).is_some() {
+                warnings.push(ConfigWarning {
+                    key: (*key).to_string(),
+                    message: (*message).to_string(),
+                });
+            }
+        }
+
         let config_env_prefix = env
             .get_non_empty("PROBE_CONFIG_ENV_PREFIX")
             .filter(|prefix| is_valid_config_env_prefix(prefix));
@@ -994,6 +1005,31 @@ fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
     headers
 }
 
+/// Settings Node's probe read that this probe does not, and what to tell an operator who
+/// set one.
+const SETTINGS_THIS_PROBE_IGNORES: &[(&str, &str)] = &[
+    (
+        "PROBE_CRL_CACHE_MAX_MB",
+        "PROBE_CRL_CACHE_MAX_MB is set, but this probe keeps no certificate revocation list cache yet: it downloads a CRL each time a check needs one, and ignores this setting.",
+    ),
+    (
+        "SQL_SERVER_ODBC_DRIVER",
+        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it. Windows Integrated Authentication is not available in this probe build; give SQL Server monitors a SQL Server login.",
+    ),
+    (
+        "PROBE_FLOW_NAME_LOOKUP_ENABLED",
+        "PROBE_FLOW_NAME_LOOKUP_ENABLED is set, but this probe does not look flow addresses up in DNS yet, and ignores it.",
+    ),
+    (
+        "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE",
+        "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE is set, but this probe does not look flow addresses up in DNS yet, and ignores it.",
+    ),
+    (
+        "PROBE_FLOW_NAME_DNS_SERVERS",
+        "PROBE_FLOW_NAME_DNS_SERVERS is set, but this probe does not look flow addresses up in DNS yet, and ignores it.",
+    ),
+];
+
 fn parse_optional_ratio(
     env: &EnvSource,
     key: &str,
@@ -1085,6 +1121,40 @@ fn normalize_ingest_urls(raw: &str) -> Result<(String, String), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REGRESSION (#14472, finding 13): a setting Node's probe read and this one ignores
+    /// said nothing; it is warned about at start, and only when it is set.
+    #[test]
+    fn settings_this_probe_ignores_are_warned_about_when_set(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = [
+            ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+            ("PROBE_ID", "11111111-2222-3333-4444-555555555555"),
+            ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+        ];
+        let quiet = ProbeConfig::from_env(&EnvSource::from_pairs(base), None)?;
+        assert!(
+            !quiet
+                .warnings
+                .iter()
+                .any(|w| w.key.starts_with("PROBE_FLOW_NAME")),
+            "{:?}",
+            quiet.warnings
+        );
+        let env = EnvSource::from_pairs(base.into_iter().chain([
+            ("PROBE_CRL_CACHE_MAX_MB", "64"),
+            ("PROBE_FLOW_NAME_DNS_SERVERS", "10.0.0.2"),
+        ]));
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let warned: Vec<&str> = cfg.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert!(warned.contains(&"PROBE_CRL_CACHE_MAX_MB"), "{warned:?}");
+        assert!(
+            warned.contains(&"PROBE_FLOW_NAME_DNS_SERVERS"),
+            "{warned:?}"
+        );
+        assert!(!warned.contains(&"SQL_SERVER_ODBC_DRIVER"), "{warned:?}");
+        Ok(())
+    }
 
     #[test]
     fn defaults_match_probe_config_ts() -> Result<(), Box<dyn std::error::Error>> {
