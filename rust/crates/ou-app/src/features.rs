@@ -1677,6 +1677,15 @@ fn ai(
     ) {
         state_builder = state_builder.with_github_app(Arc::new(github_app));
     }
+    // Global Runners stay out of repositories reached with their connection's own token on
+    // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
+    state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
+        crate::billing_enabled(context.env)
+            || context
+                .env
+                .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
+    );
     let pipeline_state = Arc::new(state_builder);
     builder.mount(
         feature_set,

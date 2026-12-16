@@ -48,6 +48,8 @@ impl CoreDomainConfig {
     ///   status pages' record;
     /// - `APP_VERSION` (else `unknown`), `IP_WHITELIST` and
     ///   `GITHUB_APP_WEBHOOK_SECRET`;
+    /// - `DISABLE_UPDATE_CHECK` (`true` or `false`, any case) and
+    ///   `UPDATE_CHANNEL`, which the update status reports;
     /// - `BILLING_ENABLED`, exactly `true`, and
     ///   `ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN` (10, from 0);
     /// - the `NOTIFICATION_VERIFICATION_*` codes' expiry (15 minutes),
@@ -117,6 +119,10 @@ impl CoreDomainConfig {
                 "https" => HttpProtocol::Https,
                 _ => HttpProtocol::Http,
             },
+            update_check_disabled: env.parse_switch("DISABLE_UPDATE_CHECK", false, false, warnings),
+            update_channel: ou_workers::update_check::ReleaseChannel::from_setting(
+                env.get("UPDATE_CHANNEL"),
+            ),
         }
     }
 }

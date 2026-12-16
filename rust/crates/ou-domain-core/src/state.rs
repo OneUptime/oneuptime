@@ -77,6 +77,10 @@ pub struct CoreDomainConfig {
     pub host: String,
     /// The protocol it is reached with (`HTTP_PROTOCOL`).
     pub http_protocol: HttpProtocol,
+    /// `DISABLE_UPDATE_CHECK`: the daily update check does not run.
+    pub update_check_disabled: bool,
+    /// The release channel the installation follows (`UPDATE_CHANNEL`).
+    pub update_channel: ou_workers::update_check::ReleaseChannel,
 }
 
 impl std::fmt::Debug for CoreDomainConfig {
@@ -113,6 +117,8 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("server_version", &self.server_version)
             .field("host", &self.host)
             .field("http_protocol", &self.http_protocol)
+            .field("update_check_disabled", &self.update_check_disabled)
+            .field("update_channel", &self.update_channel)
             .finish()
     }
 }
@@ -135,6 +141,8 @@ impl Default for CoreDomainConfig {
             server_version: "18.7.0".to_string(),
             host: "localhost".to_string(),
             http_protocol: HttpProtocol::Http,
+            update_check_disabled: false,
+            update_channel: ou_workers::update_check::ReleaseChannel::Release,
         }
     }
 }
@@ -3198,6 +3206,14 @@ pub trait GlobalConfigStore: Send + Sync {
         skip: u32,
         limit: u32,
     ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError>;
+    /// Reads what the daily update check (`InstanceUpdate:CheckForNewVersion`)
+    /// stored on the row; `None` before the row exists. A store that keeps no
+    /// such columns has checked nothing.
+    async fn get_stored_update_check(
+        &self,
+    ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
+        Ok(None)
+    }
 }
 
 /// Files, custom fields, custom domains, ACME challenges and GitHub.
@@ -5827,6 +5843,7 @@ impl SettingsStore for InMemoryCoreStore {
         conversation_number: u64,
         instruction: &str,
     ) -> Result<String, DomainError> {
+        crate::github::github_task_type_for(command_type, surface)?;
         let run_id = uuid::Uuid::new_v4().to_string();
         self.inner.write().github_ai_runs.push((
             run_id.clone(),

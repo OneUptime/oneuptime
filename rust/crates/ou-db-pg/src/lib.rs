@@ -6,6 +6,8 @@
 pub mod access_changes;
 pub mod baseline;
 pub mod create_scope;
+pub mod data_check_health;
+pub mod data_store_kinds;
 pub mod hooks;
 pub mod list_order;
 pub mod metadata;

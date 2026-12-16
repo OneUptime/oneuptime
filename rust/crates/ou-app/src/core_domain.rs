@@ -49,6 +49,7 @@ pub fn config(app: &AppConfig, env: &EnvSource) -> CoreDomainConfig {
     let server_version = env
         .get_non_empty("APP_VERSION")
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let update_check = ou_workers::update_check::UpdateCheckSettings::from_env(env);
     let free_plan_active_monitor_limit = env
         .get_non_empty("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN")
         .and_then(|raw| raw.trim().parse::<u64>().ok())
@@ -73,6 +74,8 @@ pub fn config(app: &AppConfig, env: &EnvSource) -> CoreDomainConfig {
         server_version,
         host: app.host.clone(),
         http_protocol,
+        update_check_disabled: update_check.is_disabled,
+        update_channel: update_check.channel,
     }
 }
 

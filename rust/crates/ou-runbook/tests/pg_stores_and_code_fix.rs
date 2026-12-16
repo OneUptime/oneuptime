@@ -627,11 +627,9 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     let git_root = TempDir::new()?;
     let bare = git_root.path().join("app.git");
     let seed = git_root.path().join("seed");
-    std::fs::create_dir_all(seed.join("src"))?;
-    std::fs::write(
-        seed.join("src/handler.ts"),
-        "export function handle(x: string) { return x; }\n",
-    )?;
+    // The fix adds src/handler.ts; the repository has only its README.
+    std::fs::create_dir_all(&seed)?;
+    std::fs::write(seed.join("README.md"), "The app.\n")?;
     for (cwd, args) in [
         (git_root.path(), vec!["init", "--bare", "app.git"]),
         (
