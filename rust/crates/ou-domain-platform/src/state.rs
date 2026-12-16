@@ -29,6 +29,7 @@ use ou_db_pg::{
     PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
     WorkflowTriggerEmitter,
 };
+use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
@@ -4577,6 +4578,9 @@ pub struct PlatformDomainState {
     /// Cache backend holding single-use `WorkspaceOAuthState` entries
     /// (`workspace-oauth-state-{sha256}`).
     pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
+    /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
+    /// read from the store's PostgreSQL database; `None` without one.
+    pub receiving_coverage: Option<ReceivingCoverage>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4614,6 +4618,7 @@ impl PlatformDomainState {
     ) -> Self {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
+        let receiving_coverage = store.pg_pool().cloned().map(ReceivingCoverage::new);
         Self {
             config,
             store,
@@ -4642,6 +4647,7 @@ impl PlatformDomainState {
             workflow_emitter: None,
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
+            receiving_coverage,
         }
     }
 
@@ -4724,6 +4730,13 @@ impl PlatformDomainState {
     /// Overrides the OAuth state cache backend (e.g. with Valkey in HA or tests).
     pub fn with_oauth_state_cache(mut self, cache: Arc<dyn AtomicCacheBackend>) -> Self {
         self.oauth_state_cache = cache;
+        self
+    }
+
+    /// Reads when OneUptime was not receiving data through `coverage` (a
+    /// test's, without its cache).
+    pub fn with_receiving_coverage(mut self, coverage: ReceivingCoverage) -> Self {
+        self.receiving_coverage = Some(coverage);
         self
     }
 

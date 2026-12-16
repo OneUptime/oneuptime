@@ -2422,6 +2422,7 @@ dependencies = [
  "ou-jobs",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor",
  "ou-notifications",
  "ou-sandbox",
  "ou-schema-ir",

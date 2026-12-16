@@ -35,6 +35,7 @@ ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-monitor.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
