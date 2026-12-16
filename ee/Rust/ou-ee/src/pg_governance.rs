@@ -1725,8 +1725,8 @@ impl PgGovernanceStore {
         let env = self.backup_env();
         let has_db_smtp = smtp_host.as_deref().is_some_and(|s| !s.trim().is_empty())
             && smtp_from.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let has_env_smtp = env.get_non_empty("GLOBAL_SMTP_HOST").is_some()
-            && env.get_non_empty("GLOBAL_SMTP_EMAIL").is_some();
+        let has_env_smtp = env.get_non_empty("GLOBAL_EMAIL_SMTP_HOST").is_some()
+            && env.get_non_empty("GLOBAL_EMAIL_FROM_EMAIL").is_some();
         let can_send_email = has_db_smtp || has_env_smtp;
         Ok(build_help_and_support_answer(
             stored.as_ref(),

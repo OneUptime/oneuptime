@@ -417,11 +417,19 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
             return;
         };
         let email_server = match message.smtp_config_id.as_deref() {
-            Some(smtp_id) if !smtp_id.trim().is_empty() => mail
-                .project_smtp_config_server(smtp_id)
-                .await
-                .ok()
-                .flatten(),
+            Some(smtp_id) if !smtp_id.trim().is_empty() => {
+                match mail.project_smtp_config_server(smtp_id).await {
+                    Ok(server) => server,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            smtp_config_id = %smtp_id,
+                            "Status page custom SMTP configuration could not be loaded; falling back to server email"
+                        );
+                        None
+                    }
+                }
+            }
             _ => None,
         };
         let options = EmailSendOptions {
@@ -2272,6 +2280,8 @@ mod tests {
         smtp_row.insert("port".to_string(), json!(587));
         smtp_row.insert("fromEmail".to_string(), json!("status@acme.test"));
         smtp_row.insert("fromName".to_string(), json!("Acme Status"));
+        smtp_row.insert("username".to_string(), json!("status-mailer"));
+        smtp_row.insert("password".to_string(), json!("secret-smtp-pass"));
         smtp_row.insert("secure".to_string(), json!(false));
 
         let store = Arc::new(CapturingStore {
@@ -2363,7 +2373,10 @@ mod tests {
             );
         }
         assert!(sent[0].body.contains("https://status.acme.test/confirm/1"));
-        assert!(sent[1].body.contains("https://status.acme.test/manage/1"));
+        assert!(sent[1].body.contains("https://status.acme.test"));
+        assert!(sent[1]
+            .body
+            .contains("https://status.acme.test/unsubscribe/1"));
         assert!(sent[2].body.contains("https://status.acme.test/manage/2"));
     }
 }

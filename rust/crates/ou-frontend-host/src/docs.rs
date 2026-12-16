@@ -2197,18 +2197,12 @@ impl DocsEngine {
             && std::env::var("ANALYTICS_HOST")
                 .ok()
                 .is_some_and(|v| !v.trim().is_empty());
-        let env_feedback_mode = std::env::var("DOCS_FEEDBACK_MODE")
-            .ok()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .filter(|v| matches!(v.as_str(), "send" | "keep" | "local"));
-        let feedback_mode = env_feedback_mode.unwrap_or_else(|| {
-            if has_analytics {
-                "send".to_string()
-            } else {
-                "local".to_string()
-            }
-        });
-        let is_search_reported = has_analytics || feedback_mode == "keep";
+        let feedback_mode = if has_analytics {
+            "send".to_string()
+        } else {
+            "local".to_string()
+        };
+        let is_search_reported = has_analytics;
 
         let locales = Arc::new(locales);
         let statics = Arc::new(DocsStaticUrls::new(content.static_root.clone()));
