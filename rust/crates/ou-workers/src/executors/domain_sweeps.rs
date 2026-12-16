@@ -9,8 +9,8 @@
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
 //! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
-//! `Cloud:EvaluateCloudCommitments`) cleanly override their specific jobs when
-//! composed in `ou-app`.
+//! `Cloud:EvaluateCloudCommitments`, `Cloud:SendCloudCostReports`) cleanly
+//! override their specific jobs when composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -114,8 +114,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "Cloud:MoveOffRetiredCloudMetrics" => {
                 domain_jobs::move_off_retired_cloud_metrics(&self.deps, &ctx.deadline).await?
             }
+            // A cost report reads ClickHouse's costs as each reader may read them: it is
+            // `ou_domain_core::cloud_cost_reports`'s, which the server registers over this one.
             "Cloud:SendCloudCostReports" => {
-                domain_jobs::send_cloud_cost_reports(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud cost report executor (ou_domain_core::cloud_cost_reports), which this process did not register.",
+                    spec.name
+                )));
             }
             // The savings jobs stop and start machines in customers' clouds: they are
             // `ou_domain_core::cloud_savings`'s, which the server registers over this one.

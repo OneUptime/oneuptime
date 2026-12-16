@@ -185,6 +185,8 @@ async fn assert_may_start_runs_before_provider_setup_check() -> TestResult {
         PlatformConfig::default(),
         Arc::new(InMemoryPlatformStore::new()),
         Arc::new(ou_security::InMemoryRateLimitStore::new()),
+        Arc::new(ou_cache::LocalCacheBackend::new(1024)),
+        ou_db_pg::ModelEventEmitters::recording(),
         &unset,
     ));
     let router = common::router(state);

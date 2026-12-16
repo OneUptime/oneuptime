@@ -12,9 +12,9 @@ use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{
-    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    PermissionScope, PlanType, RecordingAuditEmitter, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::schedule_math::{
@@ -854,6 +854,8 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
     let w = world().await?;
     let cache = Arc::new(LocalCacheBackend::new(256));
     w.state.set_cache(cache.clone(), cache.clone());
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    w.state.set_audit_emitter(audit.clone());
     let feed_key = format!("on-call-calendar-feed-schedule-{SCHEDULE}");
     cache
         .set(
@@ -924,9 +926,12 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
 
     // 3. After-save steps ran: audit events recorded, roster refreshed, shiftConfigVersion bumped,
     // and calendar feed cache purged.
+    let audited = audit.events();
     assert!(
-        !w.state.audit_events.read().is_empty(),
-        "expected audit events after save"
+        audited.iter().any(|event| event
+            .table_name
+            .starts_with("OnCallDutyPolicyScheduleLayer")),
+        "expected the layers' audit events after save, got {audited:?}"
     );
     let refreshed = w
         .store
@@ -1047,6 +1052,68 @@ async fn a_save_is_refused_before_anything_is_written() -> TestResult {
     let (status, _) = w.get(READ, Who::Viewer).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(w.version().await?, version);
+    Ok(())
+}
+
+/// The calendar feeds of a schedule are cached where every replica reads them - Valkey, as
+/// a server builds its state - and a save of the schedule's layers purges them there, so
+/// no replica serves the old rota; and the save is written to the audit log the server
+/// was built with.
+#[tokio::test]
+async fn a_save_purges_the_feeds_every_replica_reads_and_writes_the_servers_audit_log() -> TestResult
+{
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let w = world().await?;
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    w.state.set_cache(valkey.clone(), valkey);
+    assert!(w.state.wiring().contains(&("cache_in_valkey", true)));
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    w.state.set_audit_emitter(audit.clone());
+    assert!(w.state.wiring().contains(&("has_audit_emitter", true)));
+
+    // Another replica cached the schedule's feed.
+    let other_replica = ValkeyCacheBackend::connect(&url).await?;
+    let feed_key = format!("on-call-calendar-feed-schedule-{SCHEDULE}");
+    let cached = format!("feed-cached-by-{}", uuid::Uuid::new_v4());
+    other_replica
+        .set(
+            &feed_key,
+            cached.clone(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    let version = w.version().await?;
+    let swap_users = save(
+        &version,
+        &[
+            (
+                LAYER_1,
+                vec![person(Some(ROW_2), BOB), person(Some(ROW_1), ALICE)],
+            ),
+            (LAYER_2, carol()),
+        ],
+        &[],
+    );
+    let (status, body) = w.post(SAVE, Who::Owner, swap_users).await?;
+    let left = other_replica.get(&feed_key).await?;
+    if left.as_deref() == Some(cached.as_str()) {
+        other_replica.delete(&feed_key).await?;
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(
+        left.as_deref(),
+        Some(cached.as_str()),
+        "the feed another replica cached is still served"
+    );
+    let audited = audit.events();
+    assert!(
+        audited.iter().any(|event| event
+            .table_name
+            .starts_with("OnCallDutyPolicyScheduleLayer")),
+        "expected the layers' audit events after save, got {audited:?}"
+    );
     Ok(())
 }
 
