@@ -30,9 +30,10 @@ pub use ssrf::{
     PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{
-    node_tls_config, node_tls_config_trusting, node_tls_config_with, node_tls_config_with_options,
-    process_extra_certificates_pem, trusting_only, trusting_process_roots, CertificateCheck,
-    CertificateProblem, NameMismatch, TlsOptions, TrustRoots,
+    node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
+    node_tls_config_with_options, process_extra_certificates_pem, trusting_only,
+    trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch,
+    PresentedCertificate, PresentedCertificates, TlsOptions, TrustRoots,
 };
 pub use webhook::{
     sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,
