@@ -46,6 +46,12 @@ const ROUTE: &str = "/api/status-page/test-email-report";
 const TARGET_EMAIL: &str = "someone@example.com";
 const SUBSCRIBER_EMAIL: &str = "subscriber@example.com";
 
+/// A request's headers: a session or an API key, and the project.
+type Headers = Vec<(&'static str, &'static str)>;
+
+/// What the route answered: its status and body.
+type Answer = (StatusCode, Value);
+
 /// The emails the server handed to its mail server.
 #[derive(Debug, Default)]
 struct Mailbox {
@@ -135,7 +141,7 @@ fn session_holding(
     user: &'static str,
     project: &'static str,
     rows: Vec<UserPermission>,
-) -> Vec<(&'static str, &'static str)> {
+) -> Headers {
     let headers = member_headers(user, project, "");
     resolver().set_user_tenant_permissions(
         user,
@@ -175,7 +181,7 @@ fn leak(text: String) -> &'static str {
 }
 
 /// What the route answered: its status and body.
-fn answer(response: &HttpResponse) -> TestResult<(StatusCode, Value)> {
+fn answer(response: &HttpResponse) -> TestResult<Answer> {
     Ok((response.status, response.json()?))
 }
 
@@ -351,7 +357,7 @@ async fn only_someone_who_may_switch_the_pages_reports_on_sends_it() -> TestResu
 
     let refused = |status: StatusCode, message: &str| (status, json!({ "error": message }));
     let not_permitted = refused(StatusCode::UNPROCESSABLE_ENTITY, NOT_PERMITTED_MESSAGE);
-    let cases: Vec<(&str, Vec<(&'static str, &'static str)>, (StatusCode, Value))> = vec![
+    let cases: Vec<(&str, Headers, Answer)> = vec![
         (
             "a viewer of status pages",
             session_holding(
@@ -445,7 +451,7 @@ async fn only_someone_who_may_switch_the_pages_reports_on_sends_it() -> TestResu
         "no refused caller sends anything"
     );
 
-    let permitted: Vec<(&str, Vec<(&'static str, &'static str)>)> = vec![
+    let permitted: Vec<(&str, Headers)> = vec![
         (
             "a grant of the page's label",
             session_holding(
