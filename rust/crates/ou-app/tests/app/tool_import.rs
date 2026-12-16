@@ -354,7 +354,7 @@ impl Project {
         Ok(answer)
     }
 
-    async fn count(&self, sql: &str, binds: &[&str]) -> TestResult<i64> {
+    async fn count(&self, sql: &'static str, binds: &[&str]) -> TestResult<i64> {
         let mut query = sqlx::query_scalar::<_, i64>(sql);
         for bind in binds {
             query = query.bind(*bind);
@@ -366,7 +366,7 @@ impl Project {
         let sql = format!(
             r#"SELECT "_id"::text FROM "{table}" WHERE "projectId" = $1::uuid AND "name" = $2 AND "deletedAt" IS NULL"#
         );
-        Ok(sqlx::query_scalar(&sql)
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&self.project_id)
             .bind(name)
             .fetch_one(&self.pool)
