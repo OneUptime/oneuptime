@@ -60,14 +60,27 @@ async fn add_log(
     Ok(written)
 }
 
-/// REGRESSION (#14472, finding 12): a log line named its service by ID and was never
-/// painted, a service name no service has exited 3 with "API error (404)", and
-/// `--interval 0.5` was refused. A page is printed oldest first.
+/// The commands over what ClickHouse holds, against one server: a ClickHouse database of the
+/// test's own is most of what such a test costs, so they share one, each forgetting what the
+/// server was sent before it.
 #[tokio::test(flavor = "multi_thread")]
-async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first() -> TestResult {
+async fn commands_over_what_clickhouse_holds() -> TestResult {
     let Some(server) = RealServer::start_with_clickhouse().await? else {
         return Ok(());
     };
+    logs_name_the_service_paint_the_line_and_print_the_page_oldest_first(&server).await?;
+    deploy_summaries_leave_out_what_was_not_given(&server).await?;
+    dbt_upload_sends_run_results_alone_when_there_is_no_manifest(&server).await?;
+    cloud_cost_breakdown_and_export_say_what_clickhouse_holds(&server).await
+}
+
+/// REGRESSION (#14472, finding 12): a log line named its service by ID and was never
+/// painted, a service name no service has exited 3 with "API error (404)", and
+/// `--interval 0.5` was refused. A page is printed oldest first.
+async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first(
+    server: &RealServer,
+) -> TestResult {
+    server.forget_sent();
     server
         .run_sql(&format!(
             r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
@@ -76,7 +89,7 @@ async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first() 
         .await?;
     let now = Utc::now().trunc_subsecs(3);
     let declined = add_log(
-        &server,
+        server,
         "l1",
         CHECKOUT,
         now - Duration::minutes(5),
@@ -85,7 +98,7 @@ async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first() 
     )
     .await?;
     let started = add_log(
-        &server,
+        server,
         "l2",
         UNNAMED_SERVICE,
         now - Duration::minutes(6),
@@ -94,7 +107,7 @@ async fn logs_name_the_service_paint_the_line_and_print_the_page_oldest_first() 
     )
     .await?;
     add_log(
-        &server,
+        server,
         "l3",
         CHECKOUT,
         now - Duration::minutes(4),
@@ -254,11 +267,8 @@ async fn change_events(server: &RealServer) -> TestResult<Vec<String>> {
         .collect())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn deploy_summaries_leave_out_what_was_not_given() -> TestResult {
-    let Some(server) = RealServer::start_with_clickhouse().await? else {
-        return Ok(());
-    };
+async fn deploy_summaries_leave_out_what_was_not_given(server: &RealServer) -> TestResult {
+    server.forget_sent();
     let rt = server.pipeline();
     // Each summary leaves out what was not given.
     let cases: [(&[&str], &str); 4] = [
@@ -357,7 +367,7 @@ async fn deploy_summaries_leave_out_what_was_not_given() -> TestResult {
     ];
     let mut held = Vec::new();
     for _ in 0..50 {
-        held = change_events(&server).await?;
+        held = change_events(server).await?;
         if held.len() >= expected.len() {
             break;
         }
@@ -369,11 +379,10 @@ async fn deploy_summaries_leave_out_what_was_not_given() -> TestResult {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dbt_upload_sends_run_results_alone_when_there_is_no_manifest() -> TestResult {
-    let Some(server) = RealServer::start_with_clickhouse().await? else {
-        return Ok(());
-    };
+async fn dbt_upload_sends_run_results_alone_when_there_is_no_manifest(
+    server: &RealServer,
+) -> TestResult {
+    server.forget_sent();
     let rt = server.pipeline();
     let dir = tempfile::tempdir()?;
     let target = dir.path().join("target");
@@ -762,12 +771,11 @@ fn rows_and_total(out: &CliOutput) -> TestResult<(Value, String)> {
 /// REGRESSION (#14472, finding 6): the breakdown sent `startDate` and `endDate` as null,
 /// `accountIds`, `viewId` and `compare` the server does not read, and no `format`; and it
 /// printed only `shares`, never the rest or the total. An export is the file OneUptime made.
-#[tokio::test(flavor = "multi_thread")]
-async fn cloud_cost_breakdown_and_export_say_what_clickhouse_holds() -> TestResult {
-    let Some(server) = RealServer::start_with_clickhouse().await? else {
-        return Ok(());
-    };
-    add_costs(&server).await?;
+async fn cloud_cost_breakdown_and_export_say_what_clickhouse_holds(
+    server: &RealServer,
+) -> TestResult {
+    server.forget_sent();
+    add_costs(server).await?;
 
     let shares = server.cli(&["cloud-cost", "breakdown"]).await;
     assert_eq!(shares.exit_code, CliExitCode::Success, "{shares:?}");

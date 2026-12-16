@@ -366,6 +366,9 @@ impl RealServer {
                 ("APP_VERSION", SERVER_VERSION),
                 ("ENABLED_FEATURES", "base-api,telemetry"),
                 ("BLOB_STORE_BACKEND", "memory"),
+                // A test's requests come one at a time: a few connections serve them, and
+                // the tests running at once stay within the database's connections.
+                ("DATABASE_MAX_OPEN_CONNECTIONS", "5"),
                 // The update check asks GitHub; no test does.
                 ("DISABLE_UPDATE_CHECK", "true"),
             ]
@@ -394,6 +397,8 @@ impl RealServer {
             datastore_wait: Duration::from_secs(5),
             health_interval: Duration::from_secs(5),
             enterprise: None,
+            // Nothing to migrate, as above.
+            migrations: None,
         })
         .await?;
         app.routes
