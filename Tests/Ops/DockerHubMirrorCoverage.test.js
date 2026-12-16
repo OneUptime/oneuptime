@@ -102,6 +102,10 @@ const MIRRORED_JOBS = {
   // cluster pulls OneUptime's images from ghcr.io and the datastores' from
   // mirror.gcr.io itself (HelmChart/Tests/ci-values.yaml, held below).
   "test-release.yaml: test-helm-chart": "index.sh",
+  // Pulls kind's node image, by its digest, and every image of the agent
+  // chart's render (the OpenTelemetry collector, OBI and the profiler) and of
+  // the test's apps, all third parties', then loads them into the cluster.
+  "test.kubernetes-agent-ebpf-e2e.yaml: e2e": "agent-ebpf-e2e/run.sh",
 };
 
 /*
