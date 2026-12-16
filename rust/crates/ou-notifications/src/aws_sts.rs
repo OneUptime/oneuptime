@@ -131,7 +131,7 @@ impl Default for AwsStsClient {
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();
-        let imds_http = Client::builder()
+        let imds_http = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .connect_timeout(Duration::from_millis(400))
             .timeout(Duration::from_millis(800))

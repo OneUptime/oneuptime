@@ -17,6 +17,7 @@ hex.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
+ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
