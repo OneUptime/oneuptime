@@ -16,7 +16,6 @@ use crate::compliance::scoring::{
 };
 use crate::compliance::summary::KUBERNETES_COMPLIANCE_SUMMARY_VERSION;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 fn now() -> DateTime<Utc> {
     "2026-11-19T12:00:00.000Z"
@@ -67,7 +66,7 @@ fn answer(
                 workloads_from_templates: None,
                 accepted_count: None,
                 pods_not_read: 0,
-                failing_by_namespace: BTreeMap::new(),
+                failing_by_namespace: crate::js_builtins::JsRecord::new(),
                 requirements: vec![KubernetesComplianceRequirementResult {
                     requirement: "Privileged Containers".to_string(),
                     title: "Privileged Containers".to_string(),

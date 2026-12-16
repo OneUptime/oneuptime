@@ -9,7 +9,6 @@ use crate::compliance::finding::KubernetesComplianceObject;
 use crate::compliance::framework::KubernetesComplianceFramework;
 use crate::compliance::scoring::KubernetesComplianceFrameworkResult;
 use serde_json::json;
-use std::collections::BTreeMap;
 
 fn requirement(
     id: &str,
@@ -48,7 +47,7 @@ fn framework(
             workloads_from_templates: Some(2),
             accepted_count: Some(1),
             pods_not_read: 0,
-            failing_by_namespace: BTreeMap::new(),
+            failing_by_namespace: crate::js_builtins::JsRecord::new(),
             requirements: vec![
                 requirement(
                     "Privileged Containers",
