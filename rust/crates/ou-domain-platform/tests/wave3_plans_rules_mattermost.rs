@@ -155,7 +155,6 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let no_billing_router = common::router(no_billing_state);
     let free_ok = send(
@@ -520,7 +519,6 @@ async fn mattermost_auth_user_redirects_browser_and_persists_token_on_live_postg
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(Arc::clone(&state));
 

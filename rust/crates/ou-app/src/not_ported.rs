@@ -334,6 +334,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/kubernetes-resource/part/:clusterId",
+        ],
+        issue: 14503,
+    },
+    NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/read-now",
@@ -411,6 +418,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Reading what needs attention in a Kubernetes cluster is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/kubernetes-resource/needs-attention/:clusterId",
+        ],
+        issue: 14503,
+    },
+    NotPortedRoute {
         answer: "Reading what your rules could not count is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/detection-rule/uncounted",
@@ -478,6 +492,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/kubernetes-resource/compliance/:clusterId",
+        ],
+        issue: 14503,
+    },
+    NotPortedRoute {
         answer: "Sending a status page's report is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/status-page/test-email-report",
@@ -511,6 +532,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-triage/start",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Triaging an AI insight again is not served by this OneUptime server yet.",
+        routes: &["POST /api/ai-insight/triage-try-again"],
+        issue: 14462,
     },
     NotPortedRoute {
         answer: "Turning blocking on and off is not served by this OneUptime server yet.",

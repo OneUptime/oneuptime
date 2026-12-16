@@ -338,19 +338,25 @@ pub fn resolve_change_event_service_name(
         .to_string()
 }
 
+/// `entry[key]`, unless it is missing or null (what `??` passes over).
+fn non_nullish<'a>(entry: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    entry.get(key).filter(|value| !value.is_null())
+}
+
 /// Validates and normalizes one raw change-event JSON object (matching `parseChangeEventEntry`).
 pub fn parse_change_event_entry(entry: &Map<String, Value>) -> Option<ParsedChangeEventEntry> {
-    let raw_type = entry
-        .get("eventType")
-        .or_else(|| entry.get("kind"))
+    // `entry["eventType"] ?? entry["type"]`, trimmed and lower-cased.
+    let raw_type = non_nullish(entry, "eventType")
+        .or_else(|| non_nullish(entry, "type"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let event_type = raw_type
-        .map(|s| truncate_chars(s, MAX_CHANGE_EVENT_TYPE_LENGTH))
+        .map(|s| truncate_chars(&s.to_lowercase(), MAX_CHANGE_EVENT_TYPE_LENGTH))
         .unwrap_or_else(|| DEFAULT_CHANGE_EVENT_TYPE.to_string());
 
-    let raw_title = entry.get("title");
+    // `entry["title"] ?? entry["name"]`.
+    let raw_title = non_nullish(entry, "title").or_else(|| non_nullish(entry, "name"));
     let mut title = raw_title
         .and_then(Value::as_str)
         .map(|s| truncate_chars(s.trim(), MAX_CHANGE_EVENT_TITLE_LENGTH))

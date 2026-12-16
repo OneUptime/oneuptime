@@ -257,7 +257,13 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "/llm-provider/test",
             json!({}),
             bad,
-            "projectId is required",
+            "llmProviderId is required",
+        ),
+        (
+            "/llm-provider/test",
+            json!({"llmProviderId": "not-an-id"}),
+            bad,
+            "LLM Provider not found, or you do not have access to it.",
         ),
         (
             "/external-mcp-server/test",
@@ -295,16 +301,6 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
 
     let (status, reply) = post(
         &app,
-        "/llm-provider/test",
-        json!({"projectId": "p1", "llmType": "Nope"}),
-    )
-    .await?;
-    assert_eq!(status, bad);
-    assert!(reply["message"]
-        .as_str()
-        .is_some_and(|m| m.starts_with("invalid llmType: ")));
-    let (status, reply) = post(
-        &app,
         "/external-mcp-server/discover",
         json!({"projectId": "p1", "url": "http://169.254.169.254/latest"}),
     )
@@ -313,9 +309,62 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     assert!(reply["message"]
         .as_str()
         .is_some_and(|m| m.starts_with("External MCP server URL blocked: ")));
-    // With no llmType the provider test takes OpenAI's.
-    let (status, reply) = post(&app, "/llm-provider/test", json!({"projectId": "p1"})).await?;
+    // The Dashboard's Test names a saved provider; the server tests the one it holds.
+    let (status, reply) = post(
+        &app,
+        "/llm-provider/test",
+        json!({"llmProviderId": uuid::Uuid::new_v4().to_string()}),
+    )
+    .await?;
+    assert_eq!(
+        (status, reply["message"].as_str()),
+        (
+            bad,
+            Some("LLM Provider not found, or you do not have access to it.")
+        )
+    );
+    Ok(())
+}
+
+/// The Dashboard's Test button (`LlmProviderTestButton`): `{ llmProviderId }` in, the verdict
+/// it shows out - the saved provider is asked, never one described in the body.
+#[tokio::test]
+async fn the_provider_test_asks_the_saved_provider() -> TestResult {
+    let provider_id = uuid::Uuid::new_v4();
+    let store = Arc::new(ou_ai::store::memory::InMemoryAiStore::new());
+    store.put_provider(ou_ai::store::LlmProviderRecord {
+        id: provider_id,
+        project_id: Some(uuid::Uuid::new_v4()),
+        name: Some("Saved".to_string()),
+        llm_type: Some("OpenAI".to_string()),
+        api_key: Some("sk-saved".to_string()),
+        model_name: Some("gpt-4o".to_string()),
+        ..ou_ai::store::LlmProviderRecord::default()
+    });
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = Arc::new(
+        AiState::with_backends(provider(), billing, Arc::new(Nameless))
+            .with_llm_provider_store(store as Arc<dyn ou_ai::store::LlmProviderStore>),
+    );
+    let app = pipelines::build_pipelines_router(state);
+
+    let (status, reply) = post(
+        &app,
+        "/llm-provider/test",
+        json!({"llmProviderId": provider_id.to_string()}),
+    )
+    .await?;
     assert_eq!(status, StatusCode::OK, "{reply}");
+    // The keys the dialog reads.
+    assert_eq!(reply["success"], json!(true));
+    assert_eq!(reply["supportsToolCalling"], json!(false));
+    assert!(reply["exchanges"].is_array());
+    let message = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("Connection successful, but tool calling could not be verified"),
+        "{message}"
+    );
     Ok(())
 }
 
@@ -396,26 +445,28 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
         "command blocked by CommandPolicy: contains 'kubectl drain'"
     );
 
-    // Five open pull requests per repository at most.
-    for _ in 0..5 {
-        let (status, _) = post(
+    // A pull request is opened only for a run, on its repository's host: an ask that names
+    // neither is refused, and no pull request is made up or recorded for it.
+    for _ in 0..6 {
+        let (status, reply) = post(
             &app,
             "/api/ai-agent-data/open-pull-request",
             json!({"repository": "o/r"}),
         )
         .await?;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reply["message"],
+            "The request names no task. Send the taskId of the run this pull request is for."
+        );
+        assert!(reply.get("pullRequestUrl").is_none(), "{reply}");
     }
-    let (status, reply) = post(
-        &app,
-        "/api/ai-agent-data/open-pull-request",
-        json!({"repository": "o/r"}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        reply["message"],
-        "open pull request cap reached for repository 'o/r'"
+        state
+            .pipeline_store
+            .count_open_pull_requests_for_repo(None, "o", "r")
+            .await?,
+        0
     );
     Ok(())
 }

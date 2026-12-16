@@ -32,7 +32,7 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
-use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -55,9 +55,9 @@ use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{
-    CimdResolver, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter, McpState,
-    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
-    PgProjectDirectory, WritePolicy,
+    CimdResolver, McpApiClient, McpApiResponse, McpCatalog, McpOAuthConfig, McpOAuthServer,
+    McpRateLimiter, McpState, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend,
+    PgMcpOAuthStore, PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
 };
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
@@ -801,6 +801,63 @@ pub struct Builder {
     routes: Router,
     frontend: Option<Arc<FrontendHost>>,
     report: FeatureMounts,
+    /// The app's router once every router is mounted, for what calls the app's own routes.
+    app: AppRouterApiClient,
+}
+
+/// The biggest answer an in-process call to the app's own routes reads.
+const APP_ROUTER_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The app's own routes, called in process (Node's MCP server called the API over HTTP,
+/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page -
+/// read it through the app's router, with the route's own checks (#14465). The router is set by
+/// `mount` once every router is mounted; a call before that is refused.
+#[derive(Debug, Clone, Default)]
+pub struct AppRouterApiClient {
+    router: Arc<std::sync::OnceLock<Router>>,
+}
+
+#[async_trait::async_trait]
+impl McpApiClient for AppRouterApiClient {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let router = self
+            .router
+            .get()
+            .cloned()
+            .ok_or_else(|| "the server is still starting".to_owned())?;
+        let mut request = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(path)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::ACCEPT, "application/json");
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let request = request
+            .body(axum::body::Body::from(body.to_string()))
+            .map_err(|error| error.to_string())?;
+        let response = match router.oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), APP_ROUTER_ANSWER_LIMIT)
+            .await
+            .map_err(|error| error.to_string())?;
+        let body = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+            })
+        };
+        Ok(McpApiResponse { status, body })
+    }
 }
 
 impl Builder {
@@ -915,12 +972,16 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
         }
     }
     crate::enterprise::mount(context, &mut builder);
+    let app = builder.app.clone();
     let (router, report) = builder.finish();
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let router = router.layer(axum::middleware::from_fn_with_state(
         resolver,
         attach_permission_hash_headers,
     ));
+    // What calls the app's own routes calls this router. It holds the router that holds it,
+    // which lives as long as the process does.
+    let _ = app.router.set(router.clone());
     (router, report)
 }
 
@@ -1048,6 +1109,10 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
     .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
+    .with_health_settings(HealthSettings::from_env(
+        env,
+        context.edition.is_enterprise(),
+    ))
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
@@ -1477,6 +1542,9 @@ fn ai(
         pipeline_store,
     )
     .with_auth_resolver(resolver)
+    // Every model call of the pipelines through the project's AI service (#14462, #14466).
+    .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
+    .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
@@ -1491,6 +1559,24 @@ fn ai(
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
+    }
+    // The closed-loop events OneUptime AI emits reach the coding agents subscribed to
+    // `/mcp/events` and `/mcp/webhooks` (#14408).
+    if let Some(broadcaster) = context.mcp_broadcaster {
+        state_builder = state_builder.with_closed_loop_publisher(Arc::new(
+            crate::ai_events::McpClosedLoopEventPublisher::new(Arc::clone(broadcaster)),
+        ));
+    }
+    // Code fixes' pull requests are opened, and AI reviews posted, as the OneUptime GitHub
+    // App; with none configured, both are refused, saying so.
+    if let Some(github_app) = ou_ai::GitHubApp::from_settings(
+        context.env.get_non_empty("GITHUB_APP_ID").as_deref(),
+        context
+            .env
+            .get_non_empty("GITHUB_APP_PRIVATE_KEY")
+            .as_deref(),
+    ) {
+        state_builder = state_builder.with_github_app(Arc::new(github_app));
     }
     let pipeline_state = Arc::new(state_builder);
     builder.mount(
@@ -1640,15 +1726,19 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         Arc::new(McpCatalog::build_from_schema_ir()),
         oauth,
         write_policy,
-        Arc::new(PgMcpBackend::with_auth_resolver(
-            context.database.service(),
-            Arc::clone(&resolver),
-        )),
+        Arc::new(
+            PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
+                .with_api_client(Arc::new(builder.app.clone())),
+        ),
         Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
     )
     .with_app_version(env.get("APP_VERSION"))
     .with_request_body_limit(RequestBodyLimit::ordinary_from_env(env))
     .with_trusted_proxy_hops(ClientIpResolver::from_env(env).trusted_proxy_hops)
+    // A blocked project may neither subscribe to events nor manage agent webhooks (#14408).
+    .with_project_event_guard(Arc::new(PgProjectEventAccessGuard::new(Arc::clone(
+        &resolver,
+    ))))
     .with_consent_auth(resolver)
     .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
     .with_audit_store(Arc::new(PgMcpAuditStore::new(pool)));
@@ -2306,11 +2396,19 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     }
 }
 
-/// Builds the production `WorkerStepExecutor` for `workers.rs` backed by `ou_ai::AiService`.
-pub(crate) fn build_runbook_step_executor_for_composition(
+/// The production `WorkerStepExecutor` for `workers.rs`: runbook AI steps through `ai_service`.
+pub(crate) fn runbook_step_executor_on(
+    ai_service: Arc<ou_ai::AiService>,
+) -> Arc<dyn WorkerStepExecutor> {
+    Arc::new(AiBackedRunbookStepExecutor::new(ai_service))
+}
+
+/// The project's AI service (`ou_ai::AiService`) for the background jobs: the runbook AI steps
+/// and the queued AI investigations call the provider through it, as the API's do.
+pub(crate) fn build_ai_service_for_composition(
     composition: &Composition,
     signing_key: &TokenSigningKey,
-) -> Arc<dyn WorkerStepExecutor> {
+) -> Arc<ou_ai::AiService> {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -2357,12 +2455,11 @@ pub(crate) fn build_runbook_step_executor_for_composition(
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(composition.datastores.atomic_cache());
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    let ai_service = Arc::new(
+    Arc::new(
         ou_ai::AiService::new(store.clone(), store.clone(), store, usage, billing, llm)
             .with_notifier(notifier)
             .with_dashboard_url(Some(dashboard_url)),
-    );
-    Arc::new(AiBackedRunbookStepExecutor::new(ai_service))
+    )
 }
 
 fn runbook(context: &Context<'_>, builder: &mut Builder) {

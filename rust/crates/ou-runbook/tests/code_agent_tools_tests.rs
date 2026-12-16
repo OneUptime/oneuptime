@@ -43,7 +43,7 @@ async fn a_file_operation_the_file_system_refuses_is_an_error_the_model_reads() 
         (
             "edit_file",
             json!({ "path": "missing.txt", "old_text": "a", "new_text": "b" }),
-            "No such file or directory",
+            "missing.txt does not exist; create it with write_file.",
         ),
         (
             "delete_file",
@@ -63,13 +63,15 @@ async fn a_file_operation_the_file_system_refuses_is_an_error_the_model_reads() 
         (
             "list_directory",
             json!({ "path": "notes.txt" }),
-            "Not a directory",
+            "notes.txt is not a folder of the repository.",
         ),
     ] {
         let (answer, failed) = call(&mut runtime, tool, args).await;
         assert!(failed, "{tool}: {answer}");
+        // The file system's own refusal, or what the tool says to do instead.
         assert!(
-            answer.starts_with(&format!("I/O error: {error}")),
+            answer.starts_with(&format!("I/O error: {error}"))
+                || answer.ends_with(&format!("refused: {error}")),
             "{tool}: {answer}"
         );
     }
@@ -93,7 +95,7 @@ async fn finding_and_searching_read_only_the_workspaces_own_files() -> TestResul
         ("src/app.ts".to_string(), false)
     );
     assert_eq!(
-        call(&mut runtime, "search_files", json!({ "query": "needle" })).await,
+        call(&mut runtime, "search_files", json!({ "pattern": "needle" })).await,
         ("src/app.ts:1:const needle = 1;".to_string(), false)
     );
     Ok(())
@@ -123,14 +125,12 @@ async fn the_git_tool_passes_its_arguments_on() -> TestResult {
         "first change",
     ])?;
     let mut runtime = runtime(dir.path())?;
-    assert_eq!(
-        call(
-            &mut runtime,
-            "git",
-            json!({ "subcommand": "log", "args": ["--format=%s", "-1"] })
-        )
-        .await,
-        ("first change\n".to_string(), false)
-    );
+    let (log, is_error) = call(
+        &mut runtime,
+        "git",
+        json!({ "action": "log", "max_count": 1 }),
+    )
+    .await;
+    assert!(!is_error && log.contains("first change"), "{log}");
     Ok(())
 }

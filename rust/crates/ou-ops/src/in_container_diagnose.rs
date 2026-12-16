@@ -361,11 +361,40 @@ pub struct OtlpGrpcArgs {
     pub http2_off: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-struct OtlpGrpcAnswer {
-    http_status: Option<u16>,
-    grpc_status: Option<String>,
-    error: Option<String>,
+/// What one call to an OTLP over gRPC port got (`askOtlpGrpc`'s answer).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtlpGrpcAnswer {
+    /// The HTTP status of the answer, when there was one.
+    pub http_status: Option<u16>,
+    /// Its `grpc-status`, when it had one.
+    pub grpc_status: Option<String>,
+    /// Why there was no answer: a code such as `ECONNREFUSED` or `ETIMEDOUT`.
+    pub error: Option<String>,
+}
+
+impl OtlpGrpcAnswer {
+    /// No answer, for the reason `code`.
+    pub fn failed(code: &str) -> Self {
+        Self {
+            error: Some(code.to_string()),
+            ..Self::default()
+        }
+    }
+}
+
+/// A finding of the OTLP over gRPC check, as `OtlpGrpcCheck.js`'s
+/// `kubernetesOtlpGrpcFindings` (`cluster`) and
+/// `kubernetesOtlpGrpcFromHereFindings` (`from-here`) say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtlpGrpcFinding {
+    /// `ok` or `warn`.
+    pub level: &'static str,
+    /// Its stable id, such as `otlp-grpc-unreachable`.
+    pub id: &'static str,
+    /// What it says.
+    pub message: String,
+    /// What to do: empty for `ok`.
+    pub fix: String,
 }
 
 fn grpc_status_name(code: &str) -> String {
@@ -403,7 +432,12 @@ fn describe_host_port(address: &str, port: u16) -> String {
     }
 }
 
-async fn ask_otlp_grpc(address: &str, port: u16, send_proxy_protocol: bool) -> OtlpGrpcAnswer {
+/// One unary call to the trace service at `address:port`, as an
+/// OpenTelemetry exporter with `insecure: true` makes it (`askOtlpGrpc`):
+/// HTTP/2 with prior knowledge, one empty message, no key, opened with
+/// `PROXY UNKNOWN` when `send_proxy_protocol`. Never fails: no answer is an
+/// [`OtlpGrpcAnswer::error`].
+pub async fn ask_otlp_grpc(address: &str, port: u16, send_proxy_protocol: bool) -> OtlpGrpcAnswer {
     let fut = async {
         let mut stream = match TcpStream::connect((address, port)).await {
             Ok(s) => s,
@@ -508,10 +542,48 @@ async fn ask_otlp_grpc(address: &str, port: u16, send_proxy_protocol: bool) -> O
         })
 }
 
+/// The address `args` asks: the gateway Service's name when none is given.
+fn otlp_grpc_address_of(args: &OtlpGrpcArgs) -> String {
+    let release = if args.release.is_empty() {
+        "oneuptime"
+    } else {
+        args.release.as_str()
+    };
+    match args.address.trim() {
+        "" => format!("{release}-nginx"),
+        address => address.to_string(),
+    }
+}
+
 /// Runs the in-pod OTLP over gRPC check (`OTLP_GRPC_CHECK_SCRIPT` in `diagnose.sh`).
 pub async fn run_otlp_grpc(args: &OtlpGrpcArgs, out: &mut dyn Write) -> i32 {
     if args.port == 0 {
         return 0;
+    }
+    let send_proxy = args.mode == "cluster" && args.proxy_protocol;
+    let answer = ask_otlp_grpc(&otlp_grpc_address_of(args), args.port, send_proxy).await;
+    if let Some(finding) = otlp_grpc_finding_of(args, &answer) {
+        let _ = writeln!(
+            out,
+            "{}|{}|nginx|{}|{}",
+            finding.level,
+            clean(finding.id),
+            clean(&finding.message),
+            clean(&finding.fix)
+        );
+    }
+    0
+}
+
+/// What the OTLP over gRPC check says of `answer` (`kubernetesOtlpGrpcFindings`
+/// for `cluster`, `kubernetesOtlpGrpcFromHereFindings` for `from-here`);
+/// `None` without a port.
+pub fn otlp_grpc_finding_of(
+    args: &OtlpGrpcArgs,
+    answer: &OtlpGrpcAnswer,
+) -> Option<OtlpGrpcFinding> {
+    if args.port == 0 {
+        return None;
     }
     let release = if args.release.is_empty() {
         "oneuptime"
@@ -529,16 +601,10 @@ pub async fn run_otlp_grpc(args: &OtlpGrpcArgs, out: &mut dyn Write) -> i32 {
         args.kubectl.as_str()
     };
     let service = format!("{release}-nginx");
-    let address = if args.address.trim().is_empty() {
-        service.as_str()
-    } else {
-        args.address.trim()
-    };
-    let where_str = describe_host_port(address, args.port);
-    let send_proxy = args.mode == "cluster" && args.proxy_protocol;
-    let answer = ask_otlp_grpc(address, args.port, send_proxy).await;
+    let address = otlp_grpc_address_of(args);
+    let where_str = describe_host_port(&address, args.port);
 
-    let (level, id, msg, fix) = if args.mode == "from-here" {
+    let (level, id, message, fix) = if args.mode == "from-here" {
         if let Some(grpc) = answer.grpc_status.as_deref() {
             (
                 "ok",
@@ -634,14 +700,12 @@ pub async fn run_otlp_grpc(args: &OtlpGrpcArgs, out: &mut dyn Write) -> i32 {
         }
     };
 
-    let _ = writeln!(
-        out,
-        "{level}|{}|nginx|{}|{}",
-        clean(id),
-        clean(&msg),
-        clean(&fix)
-    );
-    0
+    Some(OtlpGrpcFinding {
+        level,
+        id,
+        message,
+        fix,
+    })
 }
 
 // ============================================================================

@@ -1,0 +1,555 @@
+//! What an incident's owners are told when its SLA is breached: Node's
+//! `IncidentSlaBreachNotice` (`Common/Server/Utils/Incident/IncidentSlaBreachNotice.ts`), and
+//! the part of `IncidentSla:CheckSlaBreaches` that tells them (`sendBreachNotification`).
+//!
+//! An SLA rule gives an incident a response deadline (it is acknowledged by then) and a
+//! resolution deadline (it is resolved by then). When one passes, the incident's owners - the
+//! project's owners when it has none - are told, on every channel each of them has on for
+//! "Incident SLA breached", in words of its own:
+//!
+//! - email: `IncidentOwnerSlaBreached.hbs`, with the missed deadline in the reader's own time
+//!   zone and clock;
+//! - SMS: `OneUptime: Incident INC-42 (Checkout is down) missed its SLA resolution deadline.`
+//!   and how to turn such messages off;
+//! - call: the same sentence, read out, and how to stop these calls;
+//! - push: "SLA breached: Incident INC-42" over "Checkout is down - missed its SLA resolution
+//!   deadline.";
+//! - WhatsApp: Meta's approved "still open" reminder template.
+//!
+//! Somebody who has no setting for the event yet gets one first, on the channels they had on
+//! for "Incident created", which breaches were sent through before.
+
+use chrono::{DateTime, Utc};
+use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::telephony_config::{build_notification_sms, format_time_in_user_preference};
+use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
+use ou_workers::executors::owner_notifications::{format_open_duration, resolve_resource_owners};
+use ou_workers::user_notifications::{
+    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
+    UserNotificationService, UserWhatsAppPayload, EVENT_INCIDENT_SLA_BREACHED,
+};
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+/// Which deadline an incident missed (`IncidentSlaBreachType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlaBreachType {
+    /// Nobody acknowledged it in time.
+    Response,
+    /// It was not resolved in time.
+    Resolution,
+}
+
+impl SlaBreachType {
+    /// `"response"` or `"resolution"`, as the notice words it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Response => "response",
+            Self::Resolution => "resolution",
+        }
+    }
+}
+
+/// What the notice says of the breach and its incident (`IncidentSlaBreachFacts`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlaBreachFacts {
+    /// Which deadline was missed.
+    pub breach_type: SlaBreachType,
+    /// When the missed deadline was, when the SLA said.
+    pub deadline: Option<DateTime<Utc>>,
+    /// The SLA rule's name.
+    pub sla_rule_name: Option<String>,
+    /// The incident's title.
+    pub incident_title: String,
+    /// The incident's number.
+    pub incident_number: Option<i32>,
+    /// The incident's number with its prefix ("INC-42").
+    pub incident_number_with_prefix: Option<String>,
+    /// The project's name.
+    pub project_name: String,
+    /// The incident's current state, and its colour.
+    pub current_state_name: Option<String>,
+    /// The state's colour.
+    pub current_state_color: Option<String>,
+    /// The incident's severity, and its colour.
+    pub severity_name: Option<String>,
+    /// The severity's colour.
+    pub severity_color: Option<String>,
+    /// When the incident was declared, or created.
+    pub opened_at: Option<DateTime<Utc>>,
+    /// The incident's page in the Dashboard.
+    pub incident_view_link: String,
+    /// When the breach was found: one moment for every owner told of it.
+    pub now: DateTime<Utc>,
+}
+
+/// Whom the notice is for (`IncidentSlaBreachRecipient`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlaBreachRecipient {
+    /// Their time zone.
+    pub timezone: Option<String>,
+    /// Their 12- or 24-hour clock.
+    pub clock_format: Option<String>,
+    /// Whether they are told as one of the incident's owners, not as one of the project's.
+    pub is_owner: bool,
+}
+
+/// `getIncidentNumberText`: "INC-42", "#42", or "" for an incident without a number.
+pub fn incident_number_text(facts: &SlaBreachFacts) -> String {
+    match facts.incident_number_with_prefix.as_deref() {
+        Some(prefixed) if !prefixed.is_empty() => prefixed.to_string(),
+        _ => facts
+            .incident_number
+            .map(|number| format!("#{number}"))
+            .unwrap_or_default(),
+    }
+}
+
+/// `getIncidentIdentifier`: "INC-42 (Checkout is down)", or the title alone.
+pub fn incident_identifier(facts: &SlaBreachFacts) -> String {
+    let number = incident_number_text(facts);
+    if number.is_empty() {
+        facts.incident_title.clone()
+    } else {
+        format!("{number} ({})", facts.incident_title)
+    }
+}
+
+/// `getDeadlineLabel`: the email's row for the missed deadline.
+pub fn deadline_label(breach_type: SlaBreachType) -> &'static str {
+    match breach_type {
+        SlaBreachType::Response => "Response Deadline:",
+        SlaBreachType::Resolution => "Resolution Deadline:",
+    }
+}
+
+/// `getBreachSentence`: what missing the deadline means, in a sentence of the email.
+pub fn breach_sentence(breach_type: SlaBreachType) -> &'static str {
+    match breach_type {
+        SlaBreachType::Response => {
+            "Nobody acknowledged this incident before its SLA response deadline."
+        }
+        SlaBreachType::Resolution => {
+            "This incident was not resolved before its SLA resolution deadline."
+        }
+    }
+}
+
+/// `getOpenDuration`: how long the incident has been open when the breach was found.
+pub fn open_duration(facts: &SlaBreachFacts) -> String {
+    facts
+        .opened_at
+        .map(|opened_at| format_open_duration((facts.now - opened_at).num_seconds()))
+        .unwrap_or_default()
+}
+
+/// `getMessages`: everything one recipient is told, on each channel.
+pub fn breach_request(
+    facts: &SlaBreachFacts,
+    recipient: &SlaBreachRecipient,
+    project_id: Uuid,
+    user_id: Uuid,
+    incident_id: Uuid,
+) -> SendUserNotificationRequest {
+    let breach_word = facts.breach_type.as_str();
+    let number_text = incident_number_text(facts);
+    let identifier = incident_identifier(facts);
+    let state_name = facts
+        .current_state_name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Open".to_string());
+    let open_for = open_duration(facts);
+    let missed = format!("Incident {identifier} missed its SLA {breach_word} deadline.");
+
+    let mut vars = Map::new();
+    let mut set = |name: &str, value: String| {
+        vars.insert(name.to_string(), Value::String(value));
+    };
+    set("incidentTitle", facts.incident_title.clone());
+    set("incidentNumber", number_text.clone());
+    set("projectName", facts.project_name.clone());
+    set(
+        "deadlineLabel",
+        deadline_label(facts.breach_type).to_string(),
+    );
+    set(
+        "breachSentence",
+        breach_sentence(facts.breach_type).to_string(),
+    );
+    set(
+        "deadline",
+        facts
+            .deadline
+            .map(|deadline| {
+                format_time_in_user_preference(
+                    deadline,
+                    recipient.timezone.as_deref(),
+                    recipient.clock_format.as_deref(),
+                )
+            })
+            .unwrap_or_default(),
+    );
+    set(
+        "slaRuleName",
+        facts.sla_rule_name.clone().unwrap_or_default(),
+    );
+    set("currentState", state_name.clone());
+    for (name, value) in ou_notifications::email_color::template_variables(
+        "currentState",
+        facts.current_state_color.as_deref(),
+    ) {
+        set(&name, value);
+    }
+    set("openDuration", open_for.clone());
+    set(
+        "incidentSeverity",
+        facts.severity_name.clone().unwrap_or_default(),
+    );
+    for (name, value) in ou_notifications::email_color::template_variables(
+        "incidentSeverity",
+        facts.severity_color.as_deref(),
+    ) {
+        set(&name, value);
+    }
+    set("incidentViewLink", facts.incident_view_link.clone());
+    if recipient.is_owner {
+        set("isOwner", "true".to_string());
+    }
+
+    let number_part = if number_text.is_empty() {
+        String::new()
+    } else {
+        format!("{number_text} ")
+    };
+    let subject = format!(
+        "[SLA breached] Incident {number_part}missed its {breach_word} deadline - {}",
+        facts.incident_title
+    );
+    let whatsapp = build_whatsapp_template_message(
+        WhatsAppTemplateId::IncidentReminderOwnerNotification,
+        [
+            ("incident_title", facts.incident_title.clone()),
+            ("incident_state", state_name),
+            (
+                "incident_number",
+                facts
+                    .incident_number
+                    .map(|number| number.to_string())
+                    .unwrap_or_default(),
+            ),
+            (
+                "elapsed_time",
+                if open_for.is_empty() {
+                    "less than a minute".to_string()
+                } else {
+                    open_for
+                },
+            ),
+            ("incident_link", facts.incident_view_link.clone()),
+        ],
+    );
+
+    SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_INCIDENT_SLA_BREACHED.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject,
+            // A title is a person's text: never read as template syntax.
+            is_subject_literal: true,
+            template_type: Some("IncidentOwnerSlaBreached.hbs".to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        sms_message: build_notification_sms(&missed),
+        call_message: format!(
+            "This is a message from OneUptime. {missed} Please check the incident in the OneUptime Dashboard. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+        ),
+        push_title: format!("SLA breached: Incident {number_text}")
+            .trim()
+            .to_string(),
+        push_body: format!(
+            "{} - missed its SLA {breach_word} deadline.",
+            facts.incident_title
+        ),
+        push_url: Some(facts.incident_view_link.clone()),
+        whatsapp: Some(UserWhatsAppPayload {
+            template_key: whatsapp.template_key,
+            body_template: whatsapp.body_template,
+            var_order: whatsapp.ordered_param_names,
+            vars: whatsapp.variables,
+            preview_text: whatsapp.preview_text,
+        }),
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            incident_id: Some(incident_id),
+            ..NotificationAbout::default()
+        },
+    }
+}
+
+/// The facts of `incident_id`'s breach, read as Node's job reads them; none when the
+/// incident is gone.
+#[allow(clippy::too_many_arguments)]
+async fn read_facts(
+    pool: &PgPool,
+    base_url: &str,
+    project_id: Uuid,
+    incident_id: Uuid,
+    breach_type: SlaBreachType,
+    deadline: Option<DateTime<Utc>>,
+    sla_rule_name: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<Option<SlaBreachFacts>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT i."title", i."incidentNumber", i."incidentNumberWithPrefix",
+                  COALESCE(i."declaredAt", i."createdAt") AS "openedAt",
+                  p."name" AS "projectName",
+                  st."name" AS "stateName", st."color" AS "stateColor",
+                  sev."name" AS "severityName", sev."color" AS "severityColor"
+           FROM "Incident" i
+           LEFT JOIN "Project" p ON p."_id" = i."projectId"
+           LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
+           LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
+           WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
+    Ok(Some(SlaBreachFacts {
+        breach_type,
+        deadline,
+        sla_rule_name,
+        incident_title: text("title").unwrap_or_default(),
+        incident_number: row.try_get("incidentNumber").ok().flatten(),
+        incident_number_with_prefix: text("incidentNumberWithPrefix"),
+        project_name: text("projectName").unwrap_or_default(),
+        current_state_name: text("stateName"),
+        current_state_color: text("stateColor"),
+        severity_name: text("severityName"),
+        severity_color: text("severityColor"),
+        opened_at: row.try_get("openedAt").ok().flatten(),
+        incident_view_link: format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}"),
+        now,
+    }))
+}
+
+/// `sendBreachNotification`: tells the incident's owners - the project's owners when it has
+/// none - that its SLA was breached, each on every channel they have on for the event. Never
+/// fails the job: a breach is recorded whether or not anyone could be told. How many were
+/// sent the notice.
+#[allow(clippy::too_many_arguments)]
+pub async fn tell_owners_of_breach(
+    pool: &PgPool,
+    notifications: &UserNotificationService,
+    base_url: &str,
+    project_id: Uuid,
+    incident_id: Uuid,
+    breach_type: SlaBreachType,
+    deadline: Option<DateTime<Utc>>,
+    sla_rule_name: Option<String>,
+    now: DateTime<Utc>,
+) -> usize {
+    let facts = match read_facts(
+        pool,
+        base_url,
+        project_id,
+        incident_id,
+        breach_type,
+        deadline,
+        sla_rule_name,
+        now,
+    )
+    .await
+    {
+        Ok(Some(facts)) => facts,
+        Ok(None) => return 0,
+        Err(error) => {
+            tracing::error!(%incident_id, %project_id, %error, "Could not read an incident to tell its owners of an SLA breach");
+            return 0;
+        }
+    };
+    let (owners, is_project_owners) = match resolve_resource_owners(
+        pool,
+        project_id,
+        "IncidentOwnerUser",
+        "IncidentOwnerTeam",
+        "incidentId",
+        incident_id,
+        true,
+    )
+    .await
+    {
+        Ok(owners) => owners,
+        Err(error) => {
+            tracing::error!(%incident_id, %project_id, %error, "Could not read whom to tell of an SLA breach");
+            return 0;
+        }
+    };
+
+    let mut told = 0;
+    for user_id in owners {
+        let recipient = sqlx::query(
+            r#"SELECT "timezone", "clockFormat" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|row| SlaBreachRecipient {
+            timezone: row.try_get("timezone").ok().flatten(),
+            clock_format: row.try_get("clockFormat").ok().flatten(),
+            is_owner: !is_project_owners,
+        })
+        .unwrap_or(SlaBreachRecipient {
+            is_owner: !is_project_owners,
+            ..SlaBreachRecipient::default()
+        });
+        if let Err(error) =
+            UserNotificationService::ensure_incident_sla_breached_setting(pool, project_id, user_id)
+                .await
+        {
+            tracing::debug!(%user_id, %project_id, %error, "Could not make sure of a user's SLA breach notification setting");
+        }
+        let request = breach_request(&facts, &recipient, project_id, user_id, incident_id);
+        match notifications.send_user_notification(&request).await {
+            Ok(_) => told += 1,
+            Err(error) => tracing::warn!(
+                %incident_id,
+                %user_id,
+                %error,
+                "Telling an owner of an SLA breach failed"
+            ),
+        }
+    }
+    told
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn facts(breach_type: SlaBreachType) -> SlaBreachFacts {
+        let now = Utc
+            .with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
+            .single()
+            .unwrap_or_default();
+        SlaBreachFacts {
+            breach_type,
+            deadline: Some(now),
+            sla_rule_name: Some("Sev 1 SLA".to_string()),
+            incident_title: "Checkout is down".to_string(),
+            incident_number: Some(42),
+            incident_number_with_prefix: Some("INC-42".to_string()),
+            project_name: "Acme".to_string(),
+            current_state_name: Some("Investigating".to_string()),
+            current_state_color: Some("#facc15".to_string()),
+            severity_name: Some("Critical".to_string()),
+            severity_color: Some("#dc2626".to_string()),
+            opened_at: Some(now - chrono::Duration::minutes(125)),
+            incident_view_link: "https://oneuptime.test/dashboard/p/incidents/i".to_string(),
+            now,
+        }
+    }
+
+    #[test]
+    fn a_breach_is_worded_as_nodes_notice_words_it() {
+        let request = breach_request(
+            &facts(SlaBreachType::Resolution),
+            &SlaBreachRecipient {
+                timezone: None,
+                clock_format: None,
+                is_owner: true,
+            },
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::nil(),
+        );
+        assert_eq!(
+            request.email_envelope.subject,
+            "[SLA breached] Incident INC-42 missed its resolution deadline - Checkout is down"
+        );
+        assert_eq!(
+            request.sms_message,
+            "OneUptime: Incident INC-42 (Checkout is down) missed its SLA resolution deadline. Turn off in User Settings > Notification Settings."
+        );
+        assert_eq!(
+            request.call_message,
+            "This is a message from OneUptime. Incident INC-42 (Checkout is down) missed its SLA resolution deadline. Please check the incident in the OneUptime Dashboard. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+        );
+        assert_eq!(request.push_title, "SLA breached: Incident INC-42");
+        assert_eq!(
+            request.push_body,
+            "Checkout is down - missed its SLA resolution deadline."
+        );
+        let vars = &request.email_envelope.vars;
+        assert_eq!(vars["deadlineLabel"], "Resolution Deadline:");
+        assert_eq!(
+            vars["breachSentence"],
+            "This incident was not resolved before its SLA resolution deadline."
+        );
+        assert_eq!(vars["slaRuleName"], "Sev 1 SLA");
+        assert_eq!(vars["openDuration"], "2\u{a0}hours, 5\u{a0}minutes");
+        assert_eq!(vars["currentStateColor"], "#facc15");
+        assert_ne!(vars["currentStateTextColor"], "#facc15");
+        assert_eq!(vars["isOwner"], "true");
+        let whatsapp = request.whatsapp;
+        assert_eq!(
+            whatsapp.as_ref().map(|w| w.template_key.as_str()),
+            Some("oneuptime_incident_reminder_owner_notification")
+        );
+        assert_eq!(
+            whatsapp
+                .as_ref()
+                .and_then(|w| w.vars.get("incident_number"))
+                .map(String::as_str),
+            Some("42")
+        );
+        assert_eq!(
+            whatsapp
+                .as_ref()
+                .and_then(|w| w.vars.get("incident_state"))
+                .map(String::as_str),
+            Some("Investigating")
+        );
+    }
+
+    #[test]
+    fn a_response_breach_of_an_incident_without_a_number_or_owners() {
+        let mut facts = facts(SlaBreachType::Response);
+        facts.incident_number = None;
+        facts.incident_number_with_prefix = None;
+        facts.current_state_name = None;
+        let request = breach_request(
+            &facts,
+            &SlaBreachRecipient::default(),
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::nil(),
+        );
+        assert_eq!(
+            request.email_envelope.subject,
+            "[SLA breached] Incident missed its response deadline - Checkout is down"
+        );
+        assert_eq!(request.push_title, "SLA breached: Incident");
+        assert_eq!(
+            request.email_envelope.vars["breachSentence"],
+            "Nobody acknowledged this incident before its SLA response deadline."
+        );
+        assert_eq!(request.email_envelope.vars["currentState"], "Open");
+        assert!(!request.email_envelope.vars.contains_key("isOwner"));
+    }
+}

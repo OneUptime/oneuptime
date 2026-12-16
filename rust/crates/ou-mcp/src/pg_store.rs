@@ -15,6 +15,8 @@
 //!   and grant-family revocation.
 //! - [`PgMcpAuditStore`]: implements [`McpAuditStore`] persisting [`McpAuditEntry`] records to
 //!   `ou_mcp_audit_log`.
+//! - [`PgProjectEventAccessGuard`]: implements [`ProjectEventAccessGuard`] for `/mcp/events` and
+//!   `/mcp/webhooks` over the live `"Project"` row (`ProjectService.isProjectBlocked`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -31,6 +33,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::api_client::McpApiClient;
 use crate::catalog::{
     check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
     extract_owners_on_create, extract_update_data, not_run_message, BackendReadError, McpCatalog,
@@ -43,7 +46,10 @@ use crate::oauth::{
     McpOAuthTokenType, OAuthGrantRecord, RegisteredOAuthClient, StoredOAuthToken,
     REFRESH_TOKEN_TTL_SECS,
 };
-use crate::server::{ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore};
+use crate::public_status_page_tools::run_public_status_page_tool;
+use crate::server::{
+    ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore, ProjectEventAccessGuard,
+};
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -97,12 +103,14 @@ fn truncate_chars(text: &str, max: usize) -> String {
 pub struct PgMcpBackend {
     service: Arc<PgService>,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
+    api_client: Option<Arc<dyn McpApiClient>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgMcpBackend")
             .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .field("has_api_client", &self.api_client.is_some())
             .finish()
     }
 }
@@ -113,6 +121,7 @@ impl PgMcpBackend {
         Self {
             service,
             auth_resolver: None,
+            api_client: None,
         }
     }
 
@@ -126,7 +135,16 @@ impl PgMcpBackend {
         Self {
             service,
             auth_resolver: Some(auth_resolver),
+            api_client: None,
         }
+    }
+
+    /// The OneUptime API the tools that read the server's own routes call (the public status
+    /// page tools): the app's router, in the same process.
+    #[must_use]
+    pub fn with_api_client(mut self, api_client: Arc<dyn McpApiClient>) -> Self {
+        self.api_client = Some(api_client);
+        self
     }
 
     async fn build_interaction_props(
@@ -397,6 +415,18 @@ impl McpToolBackend for PgMcpBackend {
                 return Ok(res);
             }
             _ => {}
+        }
+
+        // What a public status page shows, from its own routes, without credentials.
+        if let Some(result) = run_public_status_page_tool(
+            &self.service,
+            self.api_client.as_deref(),
+            &tool.name,
+            arguments,
+        )
+        .await
+        {
+            return result;
         }
 
         // Acknowledge, resolve and notes of incidents and alerts, and moves in a list, as the
@@ -704,6 +734,51 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
                 })
             }
         }
+    }
+}
+
+/// [`ProjectEventAccessGuard`] over the live `"Project"` row, read through the shared
+/// [`AuthResolver`] on every subscription and webhook change (`ProjectService.isProjectBlocked`):
+/// a blocked project, a project that is gone, or a project whose row cannot be read is refused,
+/// as Node refused it.
+///
+/// An API key of a project whose plan has no API keys never reaches the guard: the
+/// [`AuthResolver`] that [`PgApiKeyVerifier`] asks refuses such a key itself
+/// (`PlanCutoffCredentialAccess.getRefusal`), so the guard has no plan refusal of its own.
+#[derive(Clone)]
+pub struct PgProjectEventAccessGuard {
+    resolver: Arc<dyn AuthResolver>,
+}
+
+impl fmt::Debug for PgProjectEventAccessGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgProjectEventAccessGuard")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgProjectEventAccessGuard {
+    /// A guard reading projects through `resolver`.
+    pub fn new(resolver: Arc<dyn AuthResolver>) -> Self {
+        Self { resolver }
+    }
+}
+
+#[async_trait]
+impl ProjectEventAccessGuard for PgProjectEventAccessGuard {
+    async fn is_project_blocked(&self, project_id: &str) -> bool {
+        match self.resolver.get_project(project_id.trim()).await {
+            Ok(Some(project)) => project.is_blocked,
+            Ok(None) => true,
+            Err(error) => {
+                tracing::warn!(%error, project_id, "MCP events: the project could not be read, so it is treated as blocked.");
+                true
+            }
+        }
+    }
+
+    async fn api_key_plan_cutoff_refusal(&self, _project_id: &str) -> Option<String> {
+        None
     }
 }
 
