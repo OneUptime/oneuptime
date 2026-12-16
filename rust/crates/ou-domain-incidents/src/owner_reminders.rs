@@ -17,9 +17,11 @@
 //! the owners only, or the channels only, which get a status check-in instead and no owner is
 //! told. The incident's card carries the rule's own words (`reminderMessage`).
 //!
-//! Not yet as in Node: the buttons under an incident's card in its channels (Join call, Add
-//! Note, View Incident), and starting the workflows that watch a record's reminders when one
-//! is moved on.
+//! Not yet as in Node (`ou_workers::not_ported`, #14513): the buttons under an incident's card
+//! in its channels (Join call, Add Note, View Incident); the resources affected, of which the
+//! email and the card name only the monitors (Node's `LinkedAffectedResources` named every kind
+//! the record links); and starting the workflows that watch a record's reminders when one is
+//! moved on.
 
 use crate::rules::{
     find_matching_reminder_rule, has_reached_reminder_stop_state, MatchedReminderRule,
