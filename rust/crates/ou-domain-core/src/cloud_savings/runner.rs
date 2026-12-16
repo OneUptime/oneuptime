@@ -132,6 +132,10 @@ pub struct ActionRow {
     pub currency: String,
     /// Where it is made.
     pub target: Option<Value>,
+    /// What it becomes: a size, a database class, a volume type.
+    pub to_configuration: Option<String>,
+    /// A disk: whether a final snapshot is taken before it is deleted.
+    pub final_snapshot: bool,
     /// Where the change got to.
     pub progress: Option<Value>,
     /// Where its undo got to.
@@ -157,7 +161,8 @@ pub struct ActionRow {
 const ACTION_COLUMNS: &str = r#""_id", "projectId", "cloudAccountId", "cloudConnectionId",
     "cloudResourceId", "cloudOffHoursScheduleId", "provider", "kind", "status", "origin",
     "resourceId", "resourceName", "undo", "monthlySavings"::float8 AS "monthlySavings",
-    "currency", "target", "progress", "undoProgress", "summary", "requestedByUserId",
+    "currency", "target", "toConfiguration", "finalSnapshot", "progress", "undoProgress",
+    "summary", "requestedByUserId",
     "firstApprovedByUserId", "approvedByUserId", "undoneByUserId", "dismissReason",
     "autoRemediationRuleName", "appliedAt""#;
 
@@ -182,6 +187,10 @@ impl ActionRow {
                 .unwrap_or(0.0),
             currency: row.try_get("currency")?,
             target: row.try_get("target")?,
+            to_configuration: row.try_get("toConfiguration")?,
+            final_snapshot: row
+                .try_get::<Option<bool>, _>("finalSnapshot")?
+                .unwrap_or(false),
             progress: row.try_get("progress")?,
             undo_progress: row.try_get("undoProgress")?,
             summary: row.try_get("summary")?,
@@ -441,10 +450,19 @@ impl Engine {
             .ok_or_else(|| {
                 CloudError::settings("The change does not say which resource it changes.")
             })?;
+        let action_id = action.id.to_string();
+        let applied = object_of(action.progress.as_ref());
         let run = Run {
+            action_id: &action_id,
             kind: &action.kind,
             target: &target,
+            to: action
+                .to_configuration
+                .as_deref()
+                .filter(|to| !to.is_empty()),
+            final_snapshot: action.final_snapshot,
             progress,
+            applied: &applied,
         };
         if is_undo {
             self.clouds.undo(&settings, &action.provider, &run).await

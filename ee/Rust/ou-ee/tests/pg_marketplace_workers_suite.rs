@@ -1388,7 +1388,8 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         assert!(!res.summary.is_empty(), "empty summary for {}", spec.name);
     }
 
-    // Also test TeamMember:SyncSubscriptionSeats with explicit projectId payload.
+    // TeamMember:SyncSubscriptionSeats for a project, as the membership hooks queue it: with
+    // billing off (no payment provider) there are no seats to sync.
     let sync_spec = enterprise_job_catalog()
         .iter()
         .find(|s| s.name == "TeamMember:SyncSubscriptionSeats")
@@ -1396,16 +1397,14 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     let wctx = mk_ctx(
         sync_spec.name,
         sync_spec.queue,
-        json!({ "projectId": project_id.to_string() }),
+        json!({ "jobName": sync_spec.name, "data": { "projectId": project_id.to_string() } }),
     );
-    assert_eq!(
-        registry
-            .resolve(sync_spec)
-            .execute(sync_spec, &wctx)
-            .await?
-            .records_processed,
-        1
-    );
+    let sync = registry
+        .resolve(sync_spec)
+        .execute(sync_spec, &wctx)
+        .await?;
+    assert_eq!(sync.records_processed, 0);
+    assert!(sync.summary.contains("billing is not enabled"));
 
     // 2. Test EnterpriseMarketplace:ReportUsage with configured AWS EKS env + Accepting transport AND default transport!
     let mp_spec = enterprise_job_catalog()
