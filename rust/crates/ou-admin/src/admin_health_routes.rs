@@ -2803,7 +2803,7 @@ const COMMUNITY_EDITION_REFUSAL: &str =
 /// The fixes this release does not run from OneUptime Health, and what to do instead.
 const SEND_TEST_EMAIL_REFUSAL: &str = "This OneUptime release does not send the test email from OneUptime Health yet. Send one from Settings > Emails in the Admin Dashboard.";
 const RERUN_MIGRATIONS_REFUSAL: &str = "This OneUptime release does not run the migrations from OneUptime Health: they run as the server starts. Restart OneUptime (on Kubernetes, run its migrate Job again), and read its log for the migration that stops.";
-const ADOPT_ENCRYPTION_SECRET_REFUSAL: &str = "This OneUptime release does not adopt the encryption secret from OneUptime Health yet. Run oneuptime adopt-encryption-secret on the server, as the guide says.";
+const ADOPT_ENCRYPTION_SECRET_REFUSAL: &str = "This OneUptime release does not adopt the encryption secret from OneUptime Health yet. Run it in the app's container instead: on Docker Compose, docker compose run --rm app adopt-encryption-secret --database-only --apply from the folder OneUptime was installed in (with -f compose.quickstart.yml on the standalone quickstart); on Kubernetes, kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only --apply.";
 
 /// Why a fix did not run.
 #[derive(Debug)]
