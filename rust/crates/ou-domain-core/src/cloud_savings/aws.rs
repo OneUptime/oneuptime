@@ -441,6 +441,13 @@ pub struct AwsCall {
     subject: &'static str,
 }
 
+impl AwsCall {
+    /// The keys the connection's calls are signed with.
+    pub(crate) fn keys(&self) -> &AwsKeys {
+        &self.keys
+    }
+}
+
 fn is_role(settings: &ConnectionSettings) -> bool {
     settings.config_text("authMethod") != "aws-access-key"
 }
