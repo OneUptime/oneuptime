@@ -25,10 +25,10 @@ use crate::auth::{
 use crate::ttl_cache::{CacheClock, SystemClock, TtlCache};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
-use chrono_tz::Tz;
 use fred::clients::Client;
 use fred::interfaces::{ClientLike, LuaInterface};
 use fred::types::Value as ValkeyValue;
+use ou_tz::Tz;
 use parking_lot::Mutex;
 use sha1::{Digest, Sha1};
 use sqlx::postgres::PgRow;
@@ -329,7 +329,7 @@ pub fn compute_budget_day(
 ) -> BudgetDay {
     let tz: Tz = timezone
         .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+        .unwrap_or(ou_tz::UTC);
     let (hour, minute) = parse_reset_time(reset_time).unwrap_or((0, 0));
     let target_time = NaiveTime::from_hms_opt(hour, minute, 0).unwrap_or(NaiveTime::MIN);
 

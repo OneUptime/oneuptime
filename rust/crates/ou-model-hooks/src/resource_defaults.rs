@@ -23,7 +23,6 @@ use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat,
     TimeZone, Utc,
 };
-use chrono_tz::Tz;
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
@@ -32,6 +31,7 @@ use ou_db_pg::{
     OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_tz::Tz;
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -3037,7 +3037,7 @@ pub fn compute_status_page_send_next_report_by(
 ) -> DateTime<Utc> {
     let tz: Tz = tz_name
         .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+        .unwrap_or(ou_tz::UTC);
     let (interval_type, count) = parse_report_recurring_spec(interval_json);
 
     let anchor = report_start_date_time.unwrap_or(now).with_timezone(&tz);
