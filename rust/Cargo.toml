@@ -60,7 +60,7 @@ members = [
 ]
 
 [workspace.package]
-version = "18.7.0"
+version = "18.8.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -148,39 +148,40 @@ webpki-roots = "0.26"
 yaml-rust2 = { version = "0.13", default-features = false }
 yrs = "0.28"
 
-ou-admin = { version = "18.7.0", path = "crates/ou-admin" }
-ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
-ou-auth = { version = "18.7.0", path = "crates/ou-auth" }
-ou-base-api = { version = "18.7.0", path = "crates/ou-base-api" }
-ou-billing = { version = "18.7.0", path = "crates/ou-billing" }
-ou-blob = { version = "18.7.0", path = "crates/ou-blob" }
-ou-cache = { version = "18.7.0", path = "crates/ou-cache" }
-ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
-ou-codegen = { version = "18.7.0", path = "crates/ou-codegen" }
-ou-config = { version = "18.7.0", path = "crates/ou-config" }
-ou-crypto = { version = "18.7.0", path = "crates/ou-crypto" }
-ou-db-ch = { version = "18.7.0", path = "crates/ou-db-ch" }
-ou-db-pg = { version = "18.7.0", path = "crates/ou-db-pg" }
-ou-home = { version = "18.7.0", path = "crates/ou-home" }
-ou-http-kit = { version = "18.7.0", path = "crates/ou-http-kit" }
-ou-i18n = { version = "18.7.0", path = "crates/ou-i18n" }
-ou-ingress = { version = "18.7.0", path = "crates/ou-ingress" }
-ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
-ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
-ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }
-ou-monitor = { version = "18.7.0", path = "crates/ou-monitor" }
-ou-ops = { version = "18.7.0", path = "crates/ou-ops" }
-ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
-ou-realtime = { version = "18.7.0", path = "crates/ou-realtime" }
-ou-runbook = { version = "18.7.0", path = "crates/ou-runbook" }
-ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
-ou-sandbox = { version = "18.7.0", path = "crates/ou-sandbox" }
-ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
-ou-security = { version = "18.7.0", path = "crates/ou-security" }
-ou-setup = { version = "18.7.0", path = "crates/ou-setup" }
-ou-telemetry = { version = "18.7.0", path = "crates/ou-telemetry" }
-ou-testkit = { version = "18.7.0", path = "crates/ou-testkit" }
-ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
+ou-admin = { version = "18.8.0", path = "crates/ou-admin" }
+ou-agent = { version = "18.8.0", path = "crates/ou-agent" }
+ou-auth = { version = "18.8.0", path = "crates/ou-auth" }
+ou-base-api = { version = "18.8.0", path = "crates/ou-base-api" }
+ou-billing = { version = "18.8.0", path = "crates/ou-billing" }
+ou-blob = { version = "18.8.0", path = "crates/ou-blob" }
+ou-cache = { version = "18.8.0", path = "crates/ou-cache" }
+ou-cli = { version = "18.8.0", path = "crates/ou-cli" }
+ou-code-host = { version = "18.8.0", path = "crates/ou-code-host" }
+ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
+ou-config = { version = "18.8.0", path = "crates/ou-config" }
+ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
+ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
+ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
+ou-home = { version = "18.8.0", path = "crates/ou-home" }
+ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
+ou-i18n = { version = "18.8.0", path = "crates/ou-i18n" }
+ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
+ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
+ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
+ou-mcp = { version = "18.8.0", path = "crates/ou-mcp" }
+ou-monitor = { version = "18.8.0", path = "crates/ou-monitor" }
+ou-ops = { version = "18.8.0", path = "crates/ou-ops" }
+ou-probe = { version = "18.8.0", path = "crates/ou-probe" }
+ou-realtime = { version = "18.8.0", path = "crates/ou-realtime" }
+ou-runbook = { version = "18.8.0", path = "crates/ou-runbook" }
+ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
+ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
+ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
+ou-security = { version = "18.8.0", path = "crates/ou-security" }
+ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
+ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
+ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
+ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
 
 [profile.dev]
 # Keep file and line tables for panics and backtraces without full DWARF

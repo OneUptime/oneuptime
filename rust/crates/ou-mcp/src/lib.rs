@@ -14,6 +14,7 @@
 //!   lazy `RequestGate`, audit log emission, live closed-loop SSE events (`/mcp/events`), and
 //!   SSRF-guarded signed outbound webhooks (`/mcp/webhooks`).
 
+pub mod api_client;
 pub mod authorization;
 pub mod catalog;
 pub mod closed_loop_events;
@@ -21,13 +22,16 @@ mod consent;
 pub mod event_broadcaster;
 pub mod oauth;
 pub mod pg_store;
+pub mod public_status_page_tools;
 mod qs;
 mod sdk_schema;
 pub mod server;
+pub mod workflow_tools;
 
 use axum::Router;
 use std::sync::Arc;
 
+pub use api_client::{McpApiClient, McpApiResponse};
 pub use authorization::{
     authorization_location, error_redirect, redirect_display_target, success_redirect,
     with_parameters, AuthorizationDisplayErrorCode, AuthorizationRefusal,
@@ -35,13 +39,17 @@ pub use authorization::{
     AUTHORIZATION_REQUEST_KEY_LABEL, AUTHORIZATION_REQUEST_TICKET, MCP_OAUTH_TICKET_MAX_LENGTH,
 };
 pub use catalog::{
-    check_always_ask_writes, execute_read_with_column_retry, find_closest_tool_names,
-    normalize_toolset_name, parse_toolsets_param, sanitize_tool_suffix, unknown_toolsets_message,
-    BackendReadError, InMemoryMcpBackend, McpCatalog, McpOperation, McpToolAccess, McpToolBackend,
-    McpToolDescriptor, ToolAnnotations, ToolCallRefusal, ToolExecutionContext, WritePolicy,
-    ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
-    CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT,
-    LIST_MAX_LIMIT, MAX_SELECT_COLUMN_RETRIES,
+    check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
+    extract_owners_on_create, extract_update_data, find_closest_tool_names, normalize_toolset_name,
+    not_run_message, parse_toolsets_param, sanitize_tool_suffix, takes_owners_on_create,
+    unknown_toolsets_message, BackendReadError, InMemoryMcpBackend, McpCatalog, McpOperation,
+    McpToolAccess, McpToolBackend, McpToolDescriptor, ToolAnnotations, ToolCallRefusal,
+    ToolExecutionContext, WritePolicy, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
+    ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES,
+    CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    MAX_SELECT_COLUMN_RETRIES, NOT_OFFERED_YET_SUGGESTION, OWNER_TEAMS_ON_CREATE_KEY,
+    OWNER_USERS_ON_CREATE_KEY, TABLES_TAKING_OWNERS_ON_CREATE, TOOLS_NOT_OFFERED_YET,
+    TOOLS_NOT_OFFERED_YET_ISSUE,
 };
 pub use closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, matches_mcp_event_filter,

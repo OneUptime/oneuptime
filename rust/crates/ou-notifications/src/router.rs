@@ -954,7 +954,7 @@ async fn fetch_or_cached_sns_cert(
     if !is_valid_aws_sns_cert_url(cert_url) {
         return Err("certificate url is not a valid amazon sns pem url".to_owned());
     }
-    let client = reqwest::Client::builder()
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()

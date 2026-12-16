@@ -29,11 +29,12 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
-ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
+ou-markdown.workspace = true
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-wire.workspace = true
-ou-workers = { version = "18.7.0", path = "../ou-workers" }
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true

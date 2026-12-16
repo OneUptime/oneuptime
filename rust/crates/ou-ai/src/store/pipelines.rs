@@ -676,33 +676,6 @@ impl PullRequestRecord {
     }
 }
 
-/// Input to atomically check the per-repo open PR cap and record a new open PR.
-#[derive(Debug, Clone)]
-pub struct OpenPullRequestInput {
-    /// Optional project UUID (required on PostgreSQL).
-    pub project_id: Option<String>,
-    /// Optional `AIRun` UUID.
-    pub ai_run_id: Option<String>,
-    /// Optional AI agent UUID.
-    pub ai_agent_id: Option<String>,
-    /// Optional code repository UUID.
-    pub code_repository_id: Option<String>,
-    /// Repository organization name.
-    pub repo_organization_name: String,
-    /// Repository name.
-    pub repo_name: String,
-    /// Pull request title (`varchar(100)`).
-    pub title: String,
-    /// Optional PR description.
-    pub description: Option<String>,
-    /// Optional head branch ref.
-    pub head_ref_name: Option<String>,
-    /// Optional base branch ref.
-    pub base_ref_name: Option<String>,
-    /// Optional external provider PR ID (`bigint` -> `i64`).
-    pub pull_request_id: Option<i64>,
-}
-
 // ============================================================================
 // AI Insights (`AIInsight`)
 // ============================================================================
@@ -755,25 +728,53 @@ pub struct AiInsightRecord {
     pub classification: Option<String>,
 }
 
+/// One open `"AIInsight"` as the AI Insights highlights read it (`InsightHighlights.read`'s
+/// select).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiInsightHighlightRow {
+    /// Insight UUID.
+    pub id: String,
+    /// Title.
+    pub title: String,
+    /// Insight type.
+    pub insight_type: String,
+    /// Severity.
+    pub severity: String,
+    /// Service name, when the insight names one.
+    pub service_name: Option<String>,
+    /// Telemetry service UUID, when the insight is attributed to one.
+    pub telemetry_service_id: Option<String>,
+    /// How many scans saw it.
+    pub occurrence_count: Option<i64>,
+    /// First seen timestamp.
+    pub first_seen_at: Option<DateTime<Utc>>,
+    /// Last seen timestamp.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// The triage report, as written.
+    pub triage_summary_markdown: Option<String>,
+}
+
 /// State transition action applied to an `"AIInsight"` row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AiInsightAction {
-    /// Record an operator verdict (`humanVerdict`, `humanVerdictAt`, optional `humanVerdictByUserId`).
+    /// Record an operator verdict (`humanVerdict`, `humanVerdictAt`, optional
+    /// `humanVerdictByUserId`): `"Dismissed"` closes the insight, `"Confirmed"` reopens one
+    /// closed as `"Dismissed"` and otherwise leaves its status alone.
     Verdict {
         /// Verdict string (e.g. `"Confirmed"`, `"Dismissed"`).
         verdict: String,
         /// Optional deciding user UUID.
         user_id: Option<String>,
     },
-    /// Mark the insight as `"Resolved"`.
-    Resolve,
-    /// Reopen a terminal insight back to `"ActionRequired"`.
-    Reopen,
-    /// Record a deploy-regression revert action on the insight.
-    DeployRegressionRevert {
-        /// Action metadata payload.
-        payload: Value,
+    /// Mark an open insight `"Resolved"`, stamping `"Confirmed"` (at, by) when it has no
+    /// verdict yet; a closed (`"Resolved"`, `"Dismissed"`) insight is left as it is.
+    Resolve {
+        /// Optional resolving user UUID, stamped with the `"Confirmed"` verdict.
+        user_id: Option<String>,
     },
+    /// Reopen a closed insight to `"FixOpened"` (when it has a fix run) or
+    /// `"ActionRequired"`, clearing its verdict; an open insight is left as it is.
+    Reopen,
     /// Record AI triage output on the insight.
     RecordTriage {
         /// Optional triage `AIRun` UUID.
@@ -1382,13 +1383,39 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         pr: PullRequestRecord,
     ) -> Result<PullRequestRecord, DbError>;
 
-    /// Atomically verifies `open_count < max_open_prs` for the repository and records a new open PR.
-    /// Returns `Ok(None)` when the repository is already at or above `max_open_prs`.
-    async fn open_pull_request_if_under_cap(
+    /// Records a pull request a code host opened for a run, once
+    /// (`CodeFixPullRequestRecord.record`): when the run recorded this pull request (its
+    /// repository and number) already, that row is answered with `false` and nothing is
+    /// written; else the row is written, the run's `taskOutcome` names it and the run is
+    /// linked to the repository if it names none, and it is answered with `true`.
+    ///
+    /// Only what the host answered is recorded here: no pull request is ever made up.
+    async fn record_opened_pull_request(
         &self,
-        input: OpenPullRequestInput,
-        max_open_prs: usize,
-    ) -> Result<Option<PullRequestRecord>, DbError>;
+        pr: PullRequestRecord,
+    ) -> Result<(PullRequestRecord, bool), DbError>;
+
+    /// The pull request a run recorded in a repository, if it recorded one
+    /// (`CodeFixPullRequestOpener.findRecordedPullRequest`): a run opens one per repository.
+    async fn find_recorded_pull_request(
+        &self,
+        ai_run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<Option<PullRequestRecord>, DbError> {
+        let _ = (ai_run_id, code_repository_id);
+        Ok(None)
+    }
+
+    /// The GitHub App installation the project is bound to (`Project.gitHubAppInstallationId`,
+    /// `GitHubInstallationBinding.getBoundInstallationId`), if any: the one installation
+    /// OneUptime acts through for the project's repositories.
+    async fn project_github_installation_id(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, DbError> {
+        let _ = project_id;
+        Ok(None)
+    }
 
     /// Updates `pullRequestState` on `"AIAgentTaskPullRequest"` (e.g. `"closed"`, `"merged"`).
     async fn update_pull_request_state(
@@ -1439,12 +1466,24 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     /// Fetches an `"AIInsight"` by ID.
     async fn get_insight(&self, insight_id: &str) -> Result<Option<AiInsightRecord>, DbError>;
 
-    /// Applies a verdict, resolve, reopen, revert, or triage update to an `"AIInsight"`.
+    /// Applies a verdict, resolve, reopen, or triage update to an `"AIInsight"`.
     async fn apply_insight_action(
         &self,
         insight_id: &str,
         action: AiInsightAction,
     ) -> Result<Option<AiInsightRecord>, DbError>;
+
+    /// The project's open (`Detected`, `ActionRequired`, `FixOpened`) insights, newest seen
+    /// first (`lastSeenAt` descending, then `_id`), at most `limit` of them
+    /// (`InsightHighlights.read`). With `caller`, they are read under the caller's own
+    /// permissions where the store can apply them, so a caller whose grants reach only the
+    /// services they own hears only about those (`AIInsight` is owned through its service).
+    async fn list_open_insights(
+        &self,
+        project_id: &str,
+        caller: Option<&ou_db_pg::InteractionProps>,
+        limit: u32,
+    ) -> Result<Vec<AiInsightHighlightRow>, DbError>;
 
     // --- Security Cases ---
 

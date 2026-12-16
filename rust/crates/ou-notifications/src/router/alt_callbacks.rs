@@ -941,7 +941,7 @@ pub fn map_azure_dtmf_tone(tone: &str) -> Option<&'static str> {
 /// Confirms an AWS SNS `SubscriptionConfirmation` by issuing a non-redirecting HTTPS GET
 /// to the validated `SubscribeURL` (`#14455` Finding 5).
 pub async fn confirm_aws_sns_subscription(subscribe_url: &str) -> bool {
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()

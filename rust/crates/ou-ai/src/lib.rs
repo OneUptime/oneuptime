@@ -32,11 +32,13 @@ pub mod agentic;
 pub mod api;
 pub mod billing;
 pub mod code_fix;
+pub mod code_task;
 pub mod daily_limits;
 pub mod daily_usage;
 pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
+pub mod insights_api;
 pub mod investigation;
 pub mod llm;
 pub mod notifications;
@@ -153,6 +155,9 @@ pub use notifications::{
     PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE, PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE,
     PROJECT_AI_DAILY_LIMITS_SETTINGS_PATH, PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
 };
+/// The OneUptime GitHub App, as this server opens code fixes' pull requests and posts AI
+/// reviews as it ([`AiState::with_github_app`]).
+pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
@@ -175,15 +180,14 @@ pub use remediation::{
 };
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
-    AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
-    AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
-    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
+    AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
+    ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    InMemoryAiPipelinesStore, OpenPullRequestInput, PgAiPipelinesStore, PullRequestRecord,
-    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    InMemoryAiPipelinesStore, PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 pub use telemetry::{
     build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,

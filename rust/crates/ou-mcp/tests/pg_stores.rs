@@ -11,6 +11,7 @@
 //!   verification)
 //! - `PgMcpAuditStore`: audit persistence over `ou_mcp_audit_log` + full HTTP router end-to-end
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
@@ -19,15 +20,19 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
-    McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter,
-    McpState, McpToolBackend, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore,
-    PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory, RevocationParams,
-    TokenEndpointParams, ToolExecutionContext, WritePolicy, HEADER_X_API_KEY,
-    REFRESH_REUSE_GRACE_SECS,
+    McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig,
+    McpOAuthServer, McpRateLimiter, McpState, McpToolBackend, ParamValue, PgApiKeyVerifier,
+    PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce,
+    ProjectDirectory, RevocationParams, TokenEndpointParams, ToolExecutionContext, WritePolicy,
+    HEADER_X_API_KEY, REFRESH_REUSE_GRACE_SECS,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -645,7 +650,7 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         .header(header::ACCEPT, "application/json")
         .header(HEADER_X_API_KEY, api_key_val.to_string())
         .body(Body::from(rpc.to_string()))?;
-    let resp = app.oneshot(req).await?;
+    let resp = app.clone().oneshot(req).await?;
     assert_eq!(resp.status(), StatusCode::OK);
     let body_bytes = resp.into_body().collect().await?.to_bytes();
     let parsed: Value = serde_json::from_slice(&body_bytes)?;
@@ -656,6 +661,50 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
     assert_eq!(persisted.len(), 1);
     assert_eq!(persisted[0].tool_name, "count_labels");
     assert!(persisted[0].success);
+
+    // A tool this server does not offer yet answers an error the agent reads: nothing is
+    // written, and nothing is recorded as done (#14465).
+    let members_before: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "TeamMember""#)
+        .fetch_one(&pool)
+        .await?;
+    let ack = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "invite_people",
+            "arguments": { "emails": ["dana@example.test"] }
+        }
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(HEADER_X_API_KEY, api_key_val.to_string())
+                .body(Body::from(ack.to_string()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let parsed: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(parsed["result"]["isError"], true, "{parsed}");
+    assert!(parsed["result"]["structuredContent"]["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("not available on this OneUptime server yet")));
+    let members_after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "TeamMember""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(members_before, members_after);
+    let persisted: Vec<McpAuditEntry> = audit_store.list(Some(&project_id.to_string()), 10).await?;
+    assert!(
+        persisted
+            .iter()
+            .all(|e| e.tool_name != "invite_people" || !e.success),
+        "a refused call is never recorded as done"
+    );
 
     // Revocation endpoint on a freshly issued token revokes cleanly
     let code2 = oauth
@@ -694,5 +743,770 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         .await
         .is_err());
 
+    Ok(())
+}
+
+/// What an incident's create was handed beside its record, as its hooks see it: the stand-in
+/// for `ou-domain-incidents`' hooks, which add the owners it names, filling in the state those
+/// hooks fill in.
+#[derive(Debug, Default)]
+struct RecordsOwnersPicked {
+    initial_state: Mutex<Option<Uuid>>,
+    misc: Mutex<Vec<Map<String, Value>>>,
+}
+
+#[async_trait]
+impl ModelHooks for RecordsOwnersPicked {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.misc.lock().push(create_by.misc_data_props.clone());
+        if let Some(state) = *self.initial_state.lock() {
+            create_by.data.insert(
+                "currentIncidentStateId".to_owned(),
+                Value::String(state.to_string()),
+            );
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+#[tokio::test]
+async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_create() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, team_id) =
+        seed_project_and_user(&pool, "Gamma", "gamma", "carol@gamma.test").await?;
+    let state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version")
+           VALUES ($1, $2, 'Identified', $3, '#dc2626', 1, true, 1)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .bind(format!("identified-{}", state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+           VALUES ($1, $2, 'Critical', $3, '#dc2626', 1, 1)"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .bind(format!("critical-{}", severity_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let picked = Arc::new(RecordsOwnersPicked::default());
+    *picked.initial_state.lock() = Some(state_id);
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::clone(&picked) as Arc<dyn ModelHooks>)?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "mcp-test-encryption-secret".to_owned(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(service, resolver);
+    let catalog = McpCatalog::build_from_schema_ir();
+    let ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        can_write: true,
+        ..ToolExecutionContext::default()
+    };
+    let args = |value: Value| -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
+        Ok(value.as_object().cloned().ok_or("object")?)
+    };
+
+    // An update with its fields at the top level, as Node's update tools took them, changes the
+    // row: no "data object is required".
+    let create_label = catalog.find_tool("create_label").ok_or("create_label")?;
+    let update_label = catalog.find_tool("update_label").ok_or("update_label")?;
+    let created = backend
+        .execute_tool(
+            &catalog,
+            create_label,
+            &args(json!({ "name": "Staging", "color": "#2563eb" }))?,
+            &ctx,
+        )
+        .await?;
+    let label_id = Uuid::parse_str(created["_id"].as_str().ok_or("_id")?)?;
+    backend
+        .execute_tool(
+            &catalog,
+            update_label,
+            &args(json!({ "id": label_id.to_string(), "name": "Staging-EU" }))?,
+            &ctx,
+        )
+        .await?;
+    let name: String = sqlx::query_scalar(r#"SELECT "name" FROM "Label" WHERE "_id" = $1"#)
+        .bind(label_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(name, "Staging-EU");
+
+    // An incident's create takes its owners beside its fields and hands them to the create as
+    // its misc data, where the incident's hooks add them; they are not written as columns.
+    let create_incident = catalog
+        .find_tool("create_incident")
+        .ok_or("create_incident")?;
+    let incident = backend
+        .execute_tool(
+            &catalog,
+            create_incident,
+            &args(json!({
+                "title": "Checkout is down",
+                "incidentSeverityId": severity_id.to_string(),
+                "ownerUsers": [user_id.to_string()],
+                "ownerTeams": [team_id.to_string()],
+            }))?,
+            &ctx,
+        )
+        .await?;
+    let incident_id = Uuid::parse_str(incident["_id"].as_str().ok_or("_id")?)?;
+    let title: String = sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "_id" = $1"#)
+        .bind(incident_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(title, "Checkout is down");
+    assert_eq!(
+        picked.misc.lock().last().cloned().map(Value::Object),
+        Some(json!({
+            "ownerUsers": [user_id.to_string()],
+            "ownerTeams": [team_id.to_string()],
+        }))
+    );
+
+    // An owner that is not an ID is refused before anything is written.
+    let before: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident""#)
+        .fetch_one(&pool)
+        .await?;
+    let refused = backend
+        .execute_tool(
+            &catalog,
+            create_incident,
+            &args(json!({
+                "data": { "title": "Second", "incidentSeverityId": severity_id.to_string() },
+                "ownerUsers": ["alice@gamma.test"],
+            }))?,
+            &ctx,
+        )
+        .await
+        .err()
+        .ok_or("an owner that is no ID was taken")?;
+    assert!(refused.contains("Invalid ownerUsers entry 'alice@gamma.test'"));
+    let after: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(before, after);
+    Ok(())
+}
+
+/// A state, severity or other row of an ordered list, seeded for the workflow tools.
+async fn seed_list_row(
+    pool: &PgPool,
+    table: &str,
+    project_id: Uuid,
+    name: &str,
+    order: i16,
+    flag: Option<&str>,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    let flag_column = flag.map(|f| format!(r#", "{f}""#)).unwrap_or_default();
+    let flag_value = flag.map(|_| ", true").unwrap_or_default();
+    let has_slug = table.ends_with("Severity") || table == "IncidentState";
+    let (slug_column, slug_value) = if has_slug {
+        (r#", "slug""#, ", $5")
+    } else {
+        ("", "")
+    };
+    let sql = format!(
+        r#"INSERT INTO "{table}" ("_id", "projectId", "name", "color", "order", "version"{slug_column}{flag_column})
+           VALUES ($1, $2, $3, '#dc2626', $4, 1{slug_value}{flag_value})"#
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(order);
+    if has_slug {
+        query = query.bind(format!("{}-{}", name.to_lowercase(), id.simple()));
+    }
+    query.execute(pool).await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn pg_mcp_workflow_tools_write_what_the_dashboard_writes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, _) =
+        seed_project_and_user(&pool, "Delta", "delta", "erin@delta.test").await?;
+    let (other_project, _, _) =
+        seed_project_and_user(&pool, "Omega", "omega", "olaf@omega.test").await?;
+
+    let created = seed_list_row(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Identified",
+        1,
+        Some("isCreatedState"),
+    )
+    .await?;
+    let acknowledged = seed_list_row(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Acknowledged",
+        2,
+        Some("isAcknowledgedState"),
+    )
+    .await?;
+    let investigating =
+        seed_list_row(&pool, "IncidentState", project_id, "Investigating", 3, None).await?;
+    let resolved = seed_list_row(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Resolved",
+        4,
+        Some("isResolvedState"),
+    )
+    .await?;
+    let critical =
+        seed_list_row(&pool, "IncidentSeverity", project_id, "Critical", 1, None).await?;
+    let major = seed_list_row(&pool, "IncidentSeverity", project_id, "Major", 2, None).await?;
+    let minor = seed_list_row(&pool, "IncidentSeverity", project_id, "Minor", 3, None).await?;
+    let incident = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "version")
+           VALUES ($1, $2, 'Checkout is down', $3, $4, $5, 1)"#,
+    )
+    .bind(incident)
+    .bind(project_id)
+    .bind(format!("checkout-{}", incident.simple()))
+    .bind(created)
+    .bind(critical)
+    .execute(&pool)
+    .await?;
+    // Another project's incident, in its own state.
+    let other_state = seed_list_row(
+        &pool,
+        "IncidentState",
+        other_project,
+        "Identified",
+        1,
+        Some("isCreatedState"),
+    )
+    .await?;
+    let other_severity = seed_list_row(
+        &pool,
+        "IncidentSeverity",
+        other_project,
+        "Critical",
+        1,
+        None,
+    )
+    .await?;
+    let other_incident = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "version")
+           VALUES ($1, $2, 'Not yours', $3, $4, $5, 1)"#,
+    )
+    .bind(other_incident)
+    .bind(other_project)
+    .bind(format!("not-yours-{}", other_incident.simple()))
+    .bind(other_state)
+    .bind(other_severity)
+    .execute(&pool)
+    .await?;
+
+    let alert_created = seed_list_row(
+        &pool,
+        "AlertState",
+        project_id,
+        "Created",
+        1,
+        Some("isCreatedState"),
+    )
+    .await?;
+    let alert_acknowledged = seed_list_row(
+        &pool,
+        "AlertState",
+        project_id,
+        "Acknowledged",
+        2,
+        Some("isAcknowledgedState"),
+    )
+    .await?;
+    let alert_resolved = seed_list_row(
+        &pool,
+        "AlertState",
+        project_id,
+        "Resolved",
+        3,
+        Some("isResolvedState"),
+    )
+    .await?;
+    let alert_severity = seed_list_row(&pool, "AlertSeverity", project_id, "High", 1, None).await?;
+    let alert = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "version")
+           VALUES ($1, $2, 'Disk is full', $3, $4, 1)"#,
+    )
+    .bind(alert)
+    .bind(project_id)
+    .bind(alert_created)
+    .bind(alert_severity)
+    .execute(&pool)
+    .await?;
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(test_pg_service(&pool), resolver);
+    let catalog = McpCatalog::build_from_schema_ir();
+    let ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        can_write: true,
+        ..ToolExecutionContext::default()
+    };
+    let run = |name: &'static str, arguments: Value| {
+        let backend = backend.clone();
+        let catalog = &catalog;
+        let ctx = ctx.clone();
+        async move {
+            let tool = catalog.find_tool(name).ok_or(name)?;
+            let arguments = arguments.as_object().cloned().ok_or("object")?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                backend.execute_tool(catalog, tool, &arguments, &ctx).await,
+            )
+        }
+    };
+    let timeline_states =
+        |table: &'static str, column: &'static str, state: &'static str, id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                let sql = format!(
+                    r#"SELECT "{state}" FROM "{table}" WHERE "{column}" = $1 ORDER BY "createdAt""#
+                );
+                sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_all(&pool)
+                    .await
+            }
+        };
+
+    // Acknowledge writes the incident's state timeline row for the project's Acknowledged state,
+    // as the dashboard's button does; its hooks move the incident.
+    let answer = run(
+        "acknowledge_incident",
+        json!({ "incidentId": incident.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["newState"], "Acknowledged");
+    assert_eq!(answer["message"], "Incident moved to state 'Acknowledged'.");
+    assert_eq!(
+        timeline_states(
+            "IncidentStateTimeline",
+            "incidentId",
+            "incidentStateId",
+            incident
+        )
+        .await?,
+        vec![acknowledged]
+    );
+    let row_project: Uuid = sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row_project, project_id);
+
+    // An incident in a state after Acknowledged is left as it is, and told so.
+    sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
+        .bind(investigating)
+        .bind(incident)
+        .execute(&pool)
+        .await?;
+    let refused = run(
+        "acknowledge_incident",
+        json!({ "incidentId": incident.to_string() }),
+    )
+    .await?
+    .err()
+    .ok_or("acknowledged twice")?;
+    assert_eq!(
+        refused,
+        format!("Incident {incident} is already acknowledged: it is in 'Investigating', which is 'Acknowledged' or a state after it. It was left as it is.")
+    );
+    assert_eq!(
+        timeline_states(
+            "IncidentStateTimeline",
+            "incidentId",
+            "incidentStateId",
+            incident
+        )
+        .await?,
+        vec![acknowledged]
+    );
+
+    // Resolve moves it to the Resolved state.
+    let answer = run(
+        "resolve_incident",
+        json!({ "incidentId": incident.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["newState"], "Resolved");
+    assert_eq!(
+        timeline_states(
+            "IncidentStateTimeline",
+            "incidentId",
+            "incidentStateId",
+            incident
+        )
+        .await?,
+        vec![acknowledged, resolved]
+    );
+
+    // Another project's incident is not written to.
+    assert!(run(
+        "resolve_incident",
+        json!({ "incidentId": other_incident.to_string() })
+    )
+    .await?
+    .is_err());
+    assert!(timeline_states(
+        "IncidentStateTimeline",
+        "incidentId",
+        "incidentStateId",
+        other_incident
+    )
+    .await?
+    .is_empty());
+
+    // Notes: public on the status page, internal otherwise.
+    let public = run(
+        "add_incident_note",
+        json!({ "incidentId": incident.to_string(), "note": "We are on it.", "visibility": "public" }),
+    )
+    .await??;
+    assert_eq!(public["visibility"], "public");
+    let internal = run(
+        "add_incident_note",
+        json!({ "incidentId": incident.to_string(), "note": "Rolled back 4.2." }),
+    )
+    .await??;
+    assert_eq!(internal["visibility"], "internal");
+    let public_note: String = sqlx::query_scalar(
+        r#"SELECT "note" FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "_id" = $2"#,
+    )
+    .bind(incident)
+    .bind(Uuid::parse_str(public["noteId"].as_str().ok_or("noteId")?)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(public_note, "We are on it.");
+    let internal_note: String =
+        sqlx::query_scalar(r#"SELECT "note" FROM "IncidentInternalNote" WHERE "incidentId" = $1"#)
+            .bind(incident)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(internal_note, "Rolled back 4.2.");
+
+    // Alerts, the same way.
+    let answer = run("acknowledge_alert", json!({ "alertId": alert.to_string() })).await??;
+    assert_eq!(answer["message"], "Alert moved to state 'Acknowledged'.");
+    run("resolve_alert", json!({ "alertId": alert.to_string() })).await??;
+    assert_eq!(
+        timeline_states("AlertStateTimeline", "alertId", "alertStateId", alert).await?,
+        vec![alert_acknowledged, alert_resolved]
+    );
+    run(
+        "add_alert_note",
+        json!({ "alertId": alert.to_string(), "note": "Freed 20 GB." }),
+    )
+    .await??;
+    let alert_note: String =
+        sqlx::query_scalar(r#"SELECT "note" FROM "AlertInternalNote" WHERE "alertId" = $1"#)
+            .bind(alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(alert_note, "Freed 20 GB.");
+
+    // A move takes the other row's place, and the list is numbered from the top again.
+    let moved = run(
+        "oneuptime_move_in_list",
+        json!({ "resource": "Incident Severity", "id": minor.to_string(), "placeOfId": critical.to_string() }),
+    )
+    .await??;
+    assert_eq!(moved["changedRows"].as_array().map(Vec::len), Some(3));
+    let orders: Vec<(Uuid, i16)> = sqlx::query_as(
+        r#"SELECT "_id", "order" FROM "IncidentSeverity" WHERE "projectId" = $1 ORDER BY "order""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(orders, vec![(minor, 1), (critical, 2), (major, 3)]);
+
+    // A read-only connection writes nothing; an ID that is no UUID is refused in Node's words.
+    let read_only = ToolExecutionContext {
+        can_write: false,
+        ..ctx.clone()
+    };
+    let tool = catalog
+        .find_tool("add_alert_note")
+        .ok_or("add_alert_note")?;
+    let args = json!({ "alertId": alert.to_string(), "note": "x" })
+        .as_object()
+        .cloned()
+        .ok_or("object")?;
+    assert!(backend
+        .execute_tool(&catalog, tool, &args, &read_only)
+        .await
+        .is_err());
+    let notes: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1"#)
+            .bind(alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(notes, 1);
+    let refused = run("acknowledge_alert", json!({ "alertId": "ALERT-7" }))
+        .await?
+        .err()
+        .ok_or("no UUID taken")?;
+    assert!(refused.starts_with("'alertId' must be a UUID like"));
+    Ok(())
+}
+
+/// The OneUptime API as a test stands it in: what each call asked for, and one answer for all.
+#[derive(Debug)]
+struct RecordingApi {
+    status: u16,
+    body: Value,
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl McpApiClient for RecordingApi {
+    async fn post_json(
+        &self,
+        path: &str,
+        _body: Value,
+        _headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.calls.lock().push(path.to_owned());
+        Ok(McpApiResponse {
+            status: self.status,
+            body: self.body.clone(),
+        })
+    }
+}
+
+async fn seed_status_page(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    enable_mcp_server: bool,
+    archived: bool,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "enableMcpServer", "isArchived", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("{}-{}", name.to_lowercase(), id.simple()))
+    .bind(enable_mcp_server)
+    .bind(archived)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn seed_status_page_domain(
+    pool: &PgPool,
+    project_id: Uuid,
+    status_page_id: Uuid,
+    full_domain: &str,
+    verified: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let domain_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug", "domainVerificationText", "isVerified", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+    )
+    .bind(domain_id)
+    .bind(project_id)
+    .bind(full_domain)
+    .bind(format!("domain-{}", domain_id.simple()))
+    .bind(format!("oneuptime-verification-{}", domain_id.simple()))
+    .bind(verified)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId", "subdomain", "fullDomain", "cnameVerificationToken", "version")
+           VALUES ($1, $2, $3, $4, '', $5, 'token', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(domain_id)
+    .bind(status_page_id)
+    .bind(full_domain)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_mcp_public_status_page_tools_read_the_pages_own_routes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, _, _) =
+        seed_project_and_user(&pool, "Sigma", "sigma", "sam@sigma.test").await?;
+    let open = seed_status_page(&pool, project_id, "Acme", true, false).await?;
+    let closed = seed_status_page(&pool, project_id, "Closed", false, false).await?;
+    let archived = seed_status_page(&pool, project_id, "Archived", true, true).await?;
+    seed_status_page_domain(&pool, project_id, open, "status.acme.test", true).await?;
+    seed_status_page_domain(&pool, project_id, open, "status.unverified.test", false).await?;
+
+    let overview =
+        json!({ "statusPage": { "name": "Acme" }, "incidents": [{ "title": "Checkout is down" }] });
+    let api = Arc::new(RecordingApi {
+        status: 200,
+        body: overview.clone(),
+        calls: Mutex::new(Vec::new()),
+    });
+    let backend = PgMcpBackend::new(test_pg_service(&pool)).with_api_client(api.clone());
+    let catalog = McpCatalog::build_from_schema_ir();
+    // Public: no credentials at all.
+    let anonymous = ToolExecutionContext::default();
+    let run = |backend: &PgMcpBackend, name: &'static str, arguments: Value| {
+        let backend = backend.clone();
+        let catalog = &catalog;
+        let ctx = anonymous.clone();
+        async move {
+            let tool = catalog.find_tool(name).ok_or(name)?;
+            let arguments = arguments.as_object().cloned().ok_or("object")?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                backend.execute_tool(catalog, tool, &arguments, &ctx).await,
+            )
+        }
+    };
+
+    // The overview is what the page's own route answers, not "Operational" for any address.
+    let answer = run(
+        &backend,
+        "get_public_status_page_overview",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["operation"], "get_overview");
+    assert_eq!(answer["data"], overview);
+    let incident = Uuid::new_v4();
+    let answer = run(
+        &backend,
+        "get_public_status_page_incidents",
+        json!({ "statusPageIdOrDomain": "status.acme.test", "incidentId": incident.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["incidentId"], incident.to_string());
+    run(
+        &backend,
+        "get_public_status_page_scheduled_maintenance",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await??;
+    run(
+        &backend,
+        "get_public_status_page_announcements",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await??;
+    assert_eq!(
+        api.calls.lock().clone(),
+        vec![
+            format!("/api/status-page/overview/{open}"),
+            format!("/api/status-page/incidents/status.acme.test/{incident}"),
+            format!("/api/status-page/scheduled-maintenance-events/{open}"),
+            format!("/api/status-page/announcements/{open}"),
+        ]
+    );
+
+    // A page whose owner turned MCP access off, an archived page, an unverified domain and an
+    // address that is no ID nor host name are refused, and their routes are never asked.
+    api.calls.lock().clear();
+    for (id_or_domain, error) in [
+        (closed.to_string(), format!("Status page '{closed}' is not available over MCP.")),
+        (archived.to_string(), format!("Status page '{archived}' is not available over MCP.")),
+        (
+            "status.unverified.test".to_owned(),
+            "Status page 'status.unverified.test' is not available over MCP.".to_owned(),
+        ),
+        (
+            "../admin".to_owned(),
+            "Invalid statusPageIdOrDomain '../admin': expected a UUID or a domain name like \"status.company.com\".".to_owned(),
+        ),
+    ] {
+        let refused = run(
+            &backend,
+            "get_public_status_page_overview",
+            json!({ "statusPageIdOrDomain": id_or_domain }),
+        )
+        .await?;
+        assert_eq!(refused, Err(error));
+    }
+    assert!(api.calls.lock().is_empty());
+
+    // What the route refuses is said, never made up.
+    let failing =
+        PgMcpBackend::new(test_pg_service(&pool)).with_api_client(Arc::new(RecordingApi {
+            status: 404,
+            body: json!({ "message": "Status Page not found" }),
+            calls: Mutex::new(Vec::new()),
+        }));
+    let refused = run(
+        &failing,
+        "get_public_status_page_overview",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await?;
+    assert_eq!(
+        refused,
+        Err("Failed to execute get_public_status_page_overview: Error: API request failed: 404 - Status Page not found".to_owned())
+    );
+    let without_api = PgMcpBackend::new(test_pg_service(&pool));
+    assert!(run(
+        &without_api,
+        "get_public_status_page_overview",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await?
+    .is_err());
     Ok(())
 }

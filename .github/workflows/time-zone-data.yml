@@ -3,20 +3,23 @@ name: Time Zone Data
 # Is OneUptime's time zone data as new as IANA's latest tz database release?
 #
 # OneUptime computes and shows times with three copies of the tz database:
-# moment-timezone's (every rotation, handoff, restriction, maintenance
-# window, report and summary, and a status page's uptime days), the ICU in
-# each image's Node.js (dates in the reader's language) and ClickHouse's
-# (charts' days in the reader's zone). Each is updated on its own schedule,
-# and nothing said when one fell behind: British Columbia moved to permanent
-# UTC-7 in tzdata 2026b (April 2026), and OneUptime still carried 2024b in
-# November, an hour off for everyone there (#9999). Postgres's zoneinfo cuts
-# nothing: a status page's days reach it as instants (#10039).
+# chrono-tz's, the server's (every rotation, handoff, restriction,
+# maintenance window, report, summary and status page day, and dates in the
+# reader's zone), moment-timezone's, the browser bundles' (times shown and
+# taken in the reader's zone), and ClickHouse's (charts' days in the reader's
+# zone). Each is updated on its own schedule, and nothing said when one fell
+# behind: British Columbia moved to permanent UTC-7 in tzdata 2026b (April
+# 2026), and OneUptime still carried 2024b in November, an hour off for
+# everyone there (#9999). Postgres's zoneinfo cuts nothing: a status page's
+# days reach it as instants (#10039). Node.js's ICU no longer counts: the
+# server is Rust, and no image that still runs Node.js shows a time.
 #
 #   check    Scripts/TimeZoneData/CheckTimeZoneData.js reads IANA's latest
-#            release and the one each copy carries (moment's from the npm
-#            package the lockfile pins, the others by running the images the
-#            repository names). It fails when a copy has been behind for more
-#            than 30 days after IANA's release, or could not be read.
+#            release and the one each copy carries (chrono-tz's from the
+#            crate the Cargo lockfiles pin, moment's from the npm package the
+#            lockfile pins, ClickHouse's by running the image Compose pins).
+#            It fails when a copy has been behind for more than 30 days after
+#            IANA's release, or could not be read.
 #   report   Scripts/TimeZoneData/ReportTimeZoneData.js opens the issue "Time
 #            zone data is behind IANA's latest release" on the first day a
 #            copy is behind, rewrites it while one is, and closes it once
@@ -57,9 +60,11 @@ jobs:
         with:
           node-version: 26
 
-      # Not through mirror.gcr.io: a mirror answers for a tag
-      # (node:26-alpine3.24) with whatever image it holds, which can be older
-      # than the one people pull, and this reads the one they pull.
+      # ClickHouse is read from mirror.gcr.io, named in the script, not
+      # through the daemon's mirror (.github/actions/docker-hub-mirror): its
+      # tag is a patch, never pushed again, so the mirror's copy is the one
+      # people pull, and nothing here pulls from Docker Hub without an
+      # account (#14398).
       - name: Read each copy's release
         id: check
         run: |

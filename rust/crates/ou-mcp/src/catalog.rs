@@ -326,19 +326,129 @@ pub const CORE_TOOL_NAMES: &[&str] = &[
     "list_metrics",
     "list_exception_instances",
     "list_change_events",
-    // Flagship SRE Intelligence tools (6)
-    "sre_trace_waterfall",
-    "sre_metric_anomaly",
-    "sre_top_exceptions",
-    "sre_log_histogram",
-    "sre_profile_hotspots",
-    "sre_recent_changes",
+    // Flagship SRE Intelligence tools (6), by Node's names (`CORE_SRE_INTELLIGENCE_TOOL_NAMES`)
+    "get_trace",
+    "baseline_anomaly",
+    "top_exceptions",
+    "log_histogram",
+    "get_profile_hotspots",
+    "recent_changes",
     // SLOs, Services, Hosts, Workflows, Runbooks (5)
     "list_service_level_objectives",
     "list_services",
     "list_hosts",
     "list_workflows",
     "list_runbooks",
+];
+
+/// The issue the MCP tools this server does not offer yet are tracked in (#14465).
+pub const TOOLS_NOT_OFFERED_YET_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14465";
+
+/// Why a hand-written tool of Node's MCP server is not offered.
+const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
+
+/// Why the ClickHouse models' `list_*`/`count_*` tools are not offered.
+const READS_CLICKHOUSE: &str =
+    "this server's MCP tools cannot read telemetry stored in ClickHouse yet.";
+
+/// The hand-written tools Node's MCP server offered (`packages/App/FeatureSet/MCP/Tools`:
+/// `WorkflowTools`, `SetupTools`, `ClosedLoopTools`, `SreIntelligenceTools`,
+/// `DataSecurityTools`, `DocsTools`, `PublicStatusPageTools`, `CallReadTool`, `MoveInList`)
+/// that this server does not offer yet, and the names this server offered in their place
+/// before it could run them. None is listed; a call of one is answered with an error the agent
+/// can read - never a success, as nothing is done (#14465).
+pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
+    // Setup health (WorkflowTools)
+    "get_setup_health",
+    // Data Observability (WorkflowTools)
+    "get_data_table_freshness",
+    "get_data_table_lineage",
+    // Docs (DocsTools)
+    "search_docs",
+    "read_docs",
+    // Setup (SetupTools)
+    "set_up_website_monitoring",
+    "set_up_monitor",
+    "set_up_service_monitor",
+    "set_up_slo",
+    "apply_setup_health_fix",
+    "set_up_paging",
+    "add_to_on_call_policy",
+    "invite_people",
+    "publish_status_page",
+    "set_how_to_reach_me",
+    "add_monitors_to_status_page",
+    "who_is_told",
+    // Closed loop (ClosedLoopTools)
+    "list_ai_insights",
+    "list_code_tasks",
+    "list_auto_remediation_suggestions",
+    "get_ai_outcomes",
+    "get_pull_request_production_verdict",
+    "record_deployment",
+    "trigger_runbook",
+    "trigger_workflow",
+    "confirm_or_dismiss_insight",
+    "start_code_task",
+    "watch_pull_request_in_production",
+    // Read and investigate (SreIntelligenceTools)
+    "lookup_context",
+    "get_trace",
+    "query_traces",
+    "query_feature_flag_impact",
+    "baseline_anomaly",
+    "query_metrics",
+    "top_exceptions",
+    "find_code_for_exception",
+    "search_code",
+    "read_code_file",
+    "log_histogram",
+    "search_logs",
+    "get_profile_hotspots",
+    "compare_profiles",
+    "get_profile_function",
+    "recent_changes",
+    "get_change_details",
+    "query_slos",
+    "query_monitors",
+    "get_on_call_status",
+    "query_on_call_pages",
+    "query_on_call_policies",
+    "query_incidents",
+    "search_incidents",
+    "get_incident_timeline",
+    "query_alerts",
+    "search_alerts",
+    "get_alert_timeline",
+    "get_ai_investigation",
+    "query_ai_insights",
+    "query_telemetry_resources",
+    "query_resource_telemetry",
+    "query_containers",
+    "query_rum_applications",
+    "query_rum_web_vitals",
+    "query_runbooks",
+    "search_security_events",
+    "security_event_summary",
+    // Data Security (DataSecurityTools)
+    "query_data_security_proposals",
+    "draft_data_security_rule",
+    "scrub_data_security_finding",
+    "judge_data_security_finding",
+    "change_data_security_issue",
+    "set_data_store_owners",
+    "save_data_security_rule",
+    "respond_on_data_store",
+    "fix_data_security_issue_with_ai",
+    "decide_data_security_proposal",
+    // Names this server offered in place of Node's before it could run them
+    "sre_trace_waterfall",
+    "sre_metric_anomaly",
+    "sre_top_exceptions",
+    "sre_log_histogram",
+    "sre_profile_hotspots",
+    "sre_recent_changes",
+    "list_auto_remediations",
 ];
 
 const ALWAYS_INCLUDED_HELPER_TOOLS: &[&str] = &[
@@ -507,7 +617,19 @@ pub enum ToolCallRefusal {
         /// The closest names the request may call (`findClosestToolNames`).
         suggestions: Vec<String>,
     },
+    /// A tool OneUptime's MCP server offers that this server does not offer yet
+    /// ([`TOOLS_NOT_OFFERED_YET`], and the ClickHouse models' tools): answered in-band, as an
+    /// error result, so the agent reads that nothing was done and why.
+    NotOfferedYet {
+        /// The tool asked for.
+        name: String,
+        /// Why this server does not offer it.
+        why: &'static str,
+    },
 }
+
+/// What an agent is told to do after calling a tool this server does not offer yet.
+pub const NOT_OFFERED_YET_SUGGESTION: &str = "Do not retry this tool, and do not tell the person it worked: nothing was done. Tell them this OneUptime server does not offer it yet, and do it another way - in the OneUptime dashboard, or with the tools tools/list offers.";
 
 impl ToolCallRefusal {
     /// What the caller is told.
@@ -531,6 +653,9 @@ impl ToolCallRefusal {
                 };
                 format!("Unknown tool: {name}.{did_you_mean} Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools.")
             }
+            Self::NotOfferedYet { name, why } => format!(
+                "The '{name}' tool is not available on this OneUptime server yet: {why} Nothing was done. It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."
+            ),
         }
     }
 }
@@ -829,6 +954,9 @@ fn is_column_updatable(col: &PgColumnDescriptor) -> bool {
 pub struct McpCatalog {
     tools: Vec<McpToolDescriptor>,
     by_name: HashMap<String, usize>,
+    /// The tools OneUptime's MCP server offers that this one does not offer yet, each with why:
+    /// never listed, and refused when called.
+    not_offered: BTreeMap<String, &'static str>,
     pg_mcp_table_count: usize,
     ch_mcp_table_count: usize,
 }
@@ -870,7 +998,13 @@ impl McpCatalog {
             }
         }
 
-        // 3. Dynamic ClickHouse AnalyticsModels (`enable_mcp == true`)
+        // 3. Dynamic ClickHouse AnalyticsModels (`enable_mcp == true`): not offered until this
+        // server's MCP tools can read ClickHouse, so a call is told so instead of failing on a
+        // table no Postgres model has (#14465).
+        let mut not_offered: BTreeMap<String, &'static str> = TOOLS_NOT_OFFERED_YET
+            .iter()
+            .map(|name| ((*name).to_string(), NOT_PORTED_YET))
+            .collect();
         let mut ch_mcp_table_count = 0usize;
         for table in ch_tables() {
             if !table.enable_mcp || table.crud_api_path.is_none() {
@@ -878,16 +1012,32 @@ impl McpCatalog {
             }
             ch_mcp_table_count += 1;
             for tool in generate_ch_model_tools(table) {
-                push_unique(tool);
+                if !by_name.contains_key(&tool.name) {
+                    not_offered.entry(tool.name).or_insert(READS_CLICKHOUSE);
+                }
             }
         }
+        // A tool this server offers is never also said to be missing.
+        not_offered.retain(|name, _| !by_name.contains_key(name));
 
         Self {
             tools,
             by_name,
+            not_offered,
             pg_mcp_table_count,
             ch_mcp_table_count,
         }
+    }
+
+    /// Why this server does not offer `name` yet, when it is one of OneUptime's MCP tools that
+    /// this server does not offer yet (#14465).
+    pub fn not_offered_yet(&self, name: &str) -> Option<&'static str> {
+        self.not_offered.get(name).copied()
+    }
+
+    /// The names of OneUptime's MCP tools that this server does not offer yet, sorted.
+    pub fn tools_not_offered_yet(&self) -> Vec<&str> {
+        self.not_offered.keys().map(String::as_str).collect()
     }
 
     /// Total number of tools registered in the full catalog.
@@ -936,7 +1086,8 @@ impl McpCatalog {
     ///
     /// Refused as Node's `resolveUnavailableTool` refuses one: a tool the policy took off is
     /// said to be off, one in toolsets the request did not name says which, and a name that
-    /// is no tool suggests the closest of those it may call.
+    /// is no tool suggests the closest of those it may call. One of OneUptime's tools that this
+    /// server does not offer yet is said to be so (#14465).
     pub fn resolve_callable_tool(
         &self,
         name: &str,
@@ -954,6 +1105,12 @@ impl McpCatalog {
                 toolsets: toolsets_of(tool),
             }),
             None => {
+                if let Some(why) = self.not_offered_yet(name) {
+                    return Err(ToolCallRefusal::NotOfferedYet {
+                        name: name.to_string(),
+                        why,
+                    });
+                }
                 let callable: Vec<&str> = self
                     .tools
                     .iter()
@@ -1020,10 +1177,105 @@ impl McpCatalog {
                 "crudApiPath": ch.crud_api_path,
                 "defaultSortColumn": ch.default_sort_column,
                 "enableMcp": ch.enable_mcp,
+                "toolsNotOfferedYet": format!("Its list_ and count_ tools are not offered: {READS_CLICKHOUSE} It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."),
                 "columns": cols
             }));
         }
         None
+    }
+
+    /// The table a resource's name names, in any form (`IncidentSeverity`, `Incident Severity`,
+    /// `incident_severities`), or the name of one of its tools (`list_incidents`)
+    /// (`findResource`).
+    pub fn resolve_resource(&self, name: &str) -> Option<&'static str> {
+        let wanted = crate::workflow_tools::tool_name_form(name);
+        if wanted.is_empty() {
+            return None;
+        }
+        let named = |names: &[&str]| {
+            names
+                .iter()
+                .any(|n| crate::workflow_tools::tool_name_form(n) == wanted)
+        };
+        if let Some(table) = self
+            .find_tool(&wanted)
+            .and_then(|t| t.table_name.as_deref())
+        {
+            if let Some(pg) = pg_tables().iter().find(|t| t.table_name == table) {
+                return Some(pg.table_name);
+            }
+        }
+        if let Some(pg) = pg_tables().iter().filter(|t| t.enable_mcp).find(|t| {
+            named(&[
+                t.table_name,
+                t.singular_name,
+                t.plural_name,
+                api_singular_name(t.singular_name),
+            ])
+        }) {
+            return Some(pg.table_name);
+        }
+        ch_tables()
+            .iter()
+            .filter(|t| t.enable_mcp)
+            .find(|t| {
+                let plural = sanitize_tool_suffix(t.plural_name);
+                named(&[t.table_name, t.singular_name, t.plural_name])
+                    || wanted == format!("list_{plural}")
+                    || wanted == format!("count_{plural}")
+            })
+            .map(|t| t.table_name)
+    }
+
+    /// `oneuptime_describe_resource`'s answer: the fields of the resource `resource` names (or,
+    /// as this server took it before, `tableName`).
+    pub fn describe_resource_answer(
+        &self,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, String> {
+        let name = arguments
+            .get("resource")
+            .or_else(|| arguments.get("tableName"));
+        name.and_then(Value::as_str)
+            .and_then(|wanted| self.resolve_resource(wanted))
+            .and_then(|table| self.describe_resource(table))
+            .ok_or_else(|| {
+                format!(
+                    "Unknown resource {}. Use oneuptime_list_resources to see the resources.",
+                    name.map_or_else(|| "undefined".to_owned(), Value::to_string)
+                )
+            })
+    }
+
+    /// `oneuptime_list_resources`' answer: the resources whose tools this server offers, and the
+    /// telemetry whose tools it does not offer yet, with why.
+    pub fn list_resources_answer(&self) -> Value {
+        let pg: Vec<&str> = pg_tables()
+            .iter()
+            .filter(|t| t.enable_mcp)
+            .map(|t| t.table_name)
+            .collect();
+        let ch: Vec<&str> = ch_tables()
+            .iter()
+            .filter(|t| t.enable_mcp)
+            .map(|t| t.table_name)
+            .collect();
+        json!({
+            "postgresTables": pg,
+            "telemetryNotOfferedYet": {
+                "tables": ch,
+                "why": format!("Their list_ and count_ tools are not offered: {READS_CLICKHOUSE} It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."),
+            },
+        })
+    }
+
+    /// The toolsets other than `core` and `all` that list `tool` (`getToolsetsForTool`).
+    pub fn domain_toolsets_of(&self, tool: &McpToolDescriptor) -> Vec<&'static str> {
+        AVAILABLE_TOOLSETS
+            .iter()
+            .copied()
+            .filter(|t| *t != "core" && *t != "all" && in_domain_toolset(tool, t))
+            .collect()
     }
 }
 
@@ -1065,12 +1317,26 @@ fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> 
         let required = (!create_required.is_empty())
             .then(|| ("required".to_string(), Value::Array(create_required)));
         data_schema.extend(required);
+        let mut properties = Map::new();
+        properties.insert("data".to_string(), Value::Object(data_schema));
+        // An incident's or an alert's owners go beside its fields (`buildOwnersOnCreateProperties`).
+        if takes_owners_on_create(table.table_name) {
+            for key in [OWNER_USERS_ON_CREATE_KEY, OWNER_TEAMS_ON_CREATE_KEY] {
+                properties.insert(
+                    key.to_string(),
+                    json!({ "type": "array", "items": { "type": "string" } }),
+                );
+            }
+        }
         tools.push(McpToolDescriptor {
             name: format!("create_{singular_slug}"),
-            description: format!("Create a {}.", table.singular_name),
+            description: format!(
+                "Create a {}. projectId comes from your credentials.",
+                table.singular_name
+            ),
             input_schema: json!({
                 "type": "object",
-                "properties": { "data": Value::Object(data_schema) },
+                "properties": Value::Object(properties),
                 "required": ["data"]
             }),
             annotations: ToolAnnotations {
@@ -1350,14 +1616,14 @@ fn static_tool(
     }
 }
 
+/// The hand-written tools this server offers: the helpers, `oneuptime_call_read_tool` (run by the
+/// server) and the incident, alert and list tools of `workflow_tools` (run by the backend).
+/// Node's other hand-written tools are not offered until they are ported
+/// ([`TOOLS_NOT_OFFERED_YET`]), so that none answers that it did what it did not do (#14465).
 fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     let empty_obj = json!({ "type": "object", "properties": {} });
-    let id_obj = json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] });
-    let query_obj = json!({ "type": "object", "properties": { "query": { "type": "string" } } });
-    let sp_obj = json!({ "type": "object", "properties": { "statusPageUrl": { "type": "string" } }, "required": ["statusPageUrl"] });
 
     vec![
-        // Public helper, docs & public status page tools
         static_tool(
             "oneuptime_help",
             "OneUptime Help",
@@ -1375,287 +1641,58 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
         static_tool(
             "oneuptime_describe_resource",
             "Describe Resource",
-            "Inspect columns and permissions of a OneUptime table.",
+            "Get the fields of one OneUptime resource: what each means, and how to filter, sort and select on it. Use it before filtering or sorting a list_ or count_ tool, or to understand a field of a create_ or update_ tool.",
             McpToolAccess::Public,
-            json!({ "type": "object", "properties": { "tableName": { "type": "string" } }, "required": ["tableName"] }),
+            json!({
+                "type": "object",
+                "properties": {
+                    "resource": {
+                        "type": "string",
+                        "description": "The resource, or any of its tools. Examples: \"Incident\", \"list_incidents\".",
+                    },
+                },
+                "required": ["resource"],
+            }),
         ),
-        static_tool(
-            "search_docs",
-            "Search Docs",
-            "Search OneUptime documentation.",
-            McpToolAccess::Public,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "read_docs",
-            "Read Docs",
-            "Read a OneUptime documentation page by slug.",
-            McpToolAccess::Public,
-            json!({ "type": "object", "properties": { "slug": { "type": "string" } }, "required": ["slug"] }),
-        ),
-        static_tool(
-            "get_public_status_page_overview",
-            "Public Status Page Overview",
-            "Read public status page overview.",
-            McpToolAccess::Public,
-            sp_obj.clone(),
-        ),
-        static_tool(
-            "get_public_status_page_incidents",
-            "Public Status Page Incidents",
-            "Read public status page incidents.",
-            McpToolAccess::Public,
-            sp_obj.clone(),
-        ),
-        static_tool(
-            "get_public_status_page_scheduled_maintenance",
-            "Public Status Page Maintenance",
-            "Read public scheduled maintenance.",
-            McpToolAccess::Public,
-            sp_obj.clone(),
-        ),
-        static_tool(
-            "get_public_status_page_announcements",
-            "Public Status Page Announcements",
-            "Read public status page announcements.",
-            McpToolAccess::Public,
-            sp_obj,
-        ),
-        // Authenticated read-only helper, setup health & SRE intelligence tools
         static_tool(
             "oneuptime_whoami",
             "Who Am I",
             "Identify the authenticated principal, project, and scopes.",
             McpToolAccess::Read,
-            empty_obj.clone(),
-        ),
-        static_tool(
-            "oneuptime_call_read_tool",
-            "Call Read Tool",
-            "Invoke any read-only OneUptime tool by name.",
-            McpToolAccess::Read,
-            json!({ "type": "object", "properties": { "toolName": { "type": "string" }, "arguments": { "type": "object" } }, "required": ["toolName"] }),
-        ),
-        static_tool(
-            "get_setup_health",
-            "Setup Health",
-            "Inspect project monitoring, paging, and status page readiness.",
-            McpToolAccess::Read,
-            empty_obj.clone(),
-        ),
-        static_tool(
-            "who_is_told",
-            "Who Is Told",
-            "Preview who will be paged for an alert or incident.",
-            McpToolAccess::Read,
-            empty_obj.clone(),
-        ),
-        static_tool(
-            "sre_trace_waterfall",
-            "Trace Waterfall",
-            "Inspect distributed trace waterfall spans.",
-            McpToolAccess::Read,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "sre_metric_anomaly",
-            "Metric Anomaly",
-            "Detect metric deviations against historical baseline.",
-            McpToolAccess::Read,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "sre_top_exceptions",
-            "Top Exceptions",
-            "Rank highest-volume telemetry exceptions.",
-            McpToolAccess::Read,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "sre_log_histogram",
-            "Log Histogram",
-            "Bucket logs by severity over time.",
-            McpToolAccess::Read,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "sre_profile_hotspots",
-            "Profile Hotspots",
-            "Find CPU and allocation hotspots from continuous profiling.",
-            McpToolAccess::Read,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "sre_recent_changes",
-            "Recent Changes",
-            "List recent deployments and infrastructure changes.",
-            McpToolAccess::Read,
-            query_obj.clone(),
-        ),
-        static_tool(
-            "get_ai_investigation",
-            "Get AI Investigation",
-            "Read an AI SRE investigation summary and evidence.",
-            McpToolAccess::Read,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "list_ai_insights",
-            "List AI Insights",
-            "List proactive AI insights for the project.",
-            McpToolAccess::Read,
-            empty_obj.clone(),
-        ),
-        static_tool(
-            "list_code_tasks",
-            "List Code Tasks",
-            "List AI code-fix tasks and pull request verdicts.",
-            McpToolAccess::Read,
-            empty_obj.clone(),
-        ),
-        static_tool(
-            "list_auto_remediations",
-            "List Auto Remediations",
-            "List proposed and executed auto-remediations.",
-            McpToolAccess::Read,
             empty_obj,
         ),
-        // Authenticated mutating workflow, setup & closed-loop tools
         static_tool(
-            "acknowledge_incident",
-            "Acknowledge Incident",
-            "Transition an incident to Acknowledged.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "resolve_incident",
-            "Resolve Incident",
-            "Transition an incident to Resolved.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "add_incident_note",
-            "Add Incident Note",
-            "Post an internal or public note on an incident.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "incidentId": { "type": "string" }, "note": { "type": "string" } }, "required": ["incidentId", "note"] }),
-        ),
-        static_tool(
-            "acknowledge_alert",
-            "Acknowledge Alert",
-            "Transition an alert to Acknowledged.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "resolve_alert",
-            "Resolve Alert",
-            "Transition an alert to Resolved.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "add_alert_note",
-            "Add Alert Note",
-            "Post an internal note on an alert.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "alertId": { "type": "string" }, "note": { "type": "string" } }, "required": ["alertId", "note"] }),
-        ),
-        static_tool(
-            "oneuptime_move_in_list",
-            "Move In List",
-            "Reorder a record within a numbered list.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "tableName": { "type": "string" }, "id": { "type": "string" }, "order": { "type": "integer" } }, "required": ["tableName", "id", "order"] }),
-        ),
-        static_tool(
-            "set_up_website_monitoring",
-            "Set Up Website Monitoring",
-            "Create a website uptime monitor.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "url": { "type": "string" }, "name": { "type": "string" } }, "required": ["url"] }),
-        ),
-        static_tool(
-            "set_up_service_monitor",
-            "Set Up Service Monitor",
-            "Create a service API/port monitor.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }),
-        ),
-        static_tool(
-            "set_up_paging",
-            "Set Up Paging",
-            "Configure an on-call duty policy.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }),
-        ),
-        static_tool(
-            "add_to_on_call_policy",
-            "Add To On-Call Policy",
-            "Add users or schedules to an on-call policy.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "set_how_to_reach_me",
-            "Set How To Reach Me",
-            "Configure user notification channels.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "email": { "type": "string" } } }),
-        ),
-        static_tool(
-            "invite_people",
-            "Invite People",
-            "Invite team members to the project.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "emails": { "type": "array", "items": { "type": "string" } } }, "required": ["emails"] }),
-        ),
-        static_tool(
-            "publish_status_page",
-            "Publish Status Page",
-            "Create and publish a status page.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }),
-        ),
-        static_tool(
-            "add_monitors_to_status_page",
-            "Add Monitors To Status Page",
-            "Attach monitors to a status page.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "record_deployment",
-            "Record Deployment",
-            "Record a deployment change event.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "service": { "type": "string" }, "version": { "type": "string" } }, "required": ["service"] }),
-        ),
-        static_tool(
-            "start_code_task",
-            "Start Code Task",
-            "Queue an AI code-fix task.",
-            McpToolAccess::Write,
-            json!({ "type": "object", "properties": { "taskType": { "type": "string" } }, "required": ["taskType"] }),
-        ),
-        static_tool(
-            "trigger_runbook",
-            "Trigger Runbook",
-            "Start a runbook execution.",
-            McpToolAccess::Write,
-            id_obj.clone(),
-        ),
-        static_tool(
-            "trigger_workflow",
-            "Trigger Workflow",
-            "Start a manual workflow run.",
-            McpToolAccess::Write,
-            id_obj,
+            CALL_READ_TOOL_NAME,
+            "Call Read-Only Tool",
+            "Call any project read-only tool outside core (get_*, list_*, count_*). Discover names with oneuptime_list_resources and fields with oneuptime_describe_resource. Refuses writes.",
+            McpToolAccess::Read,
+            json!({
+                "type": "object",
+                "properties": {
+                    "tool": {
+                        "type": "string",
+                        "description": "Read-only tool name, such as list_security_events or get_runbook.",
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "Arguments for the target tool.",
+                        "additionalProperties": true,
+                    },
+                },
+                "required": ["tool"],
+                "additionalProperties": false,
+            }),
         ),
     ]
+    .into_iter()
+    .chain(crate::workflow_tools::workflow_tool_descriptors())
+    .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
+    .collect()
 }
+
+/// `oneuptime_call_read_tool` (`CALL_READ_TOOL_NAME`): runs a read-only tool outside the
+/// toolsets a client listed.
+pub const CALL_READ_TOOL_NAME: &str = "oneuptime_call_read_tool";
 
 // ============================================================================
 // 4. Restricted-Column Retry Loop (Up to 10 Retries) & Tool Execution Backend
@@ -1729,16 +1766,37 @@ pub struct ToolExecutionContext {
     pub is_master_admin: bool,
 }
 
-/// Extracts create payload from either `{ "data": { ... } }` or flat top-level tool arguments
-/// (matching Node's `OneUptimeApiService.buildCreateData`).
-pub fn extract_create_data(arguments: &Map<String, Value>) -> Option<Map<String, Value>> {
+/// The arguments of a generated tool that are never a record's field (Node's `reservedFields`).
+const RESERVED_TOOL_ARGUMENTS: &[&str] = &["id", "query", "select", "skip", "limit", "sort"];
+
+/// The owners a create starts with, beside its fields (`OWNER_USERS_ON_CREATE_KEY`, #8198).
+pub const OWNER_USERS_ON_CREATE_KEY: &str = "ownerUsers";
+/// The teams a create starts with as owners (`OWNER_TEAMS_ON_CREATE_KEY`, #8198).
+pub const OWNER_TEAMS_ON_CREATE_KEY: &str = "ownerTeams";
+/// The tables whose create takes the owners it starts with (`TABLES_TAKING_OWNERS_ON_CREATE`).
+pub const TABLES_TAKING_OWNERS_ON_CREATE: &[&str] = &["Alert", "Incident"];
+
+/// Whether a create of `table_name` takes the owners it starts with (`takesOwnersOnCreate`).
+pub fn takes_owners_on_create(table_name: &str) -> bool {
+    TABLES_TAKING_OWNERS_ON_CREATE.contains(&table_name)
+}
+
+/// The fields a tool writes: `{ "data": { ... } }`, or - as Node's create and update tools took
+/// them (`OneUptimeApiService.buildCreateData` / `buildUpdateData`) - every argument but `id`
+/// and the read arguments. A create of an incident or an alert leaves out its owners, which go
+/// beside its fields ([`extract_owners_on_create`]).
+fn extract_record_data(
+    table_name: Option<&str>,
+    arguments: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
     if let Some(obj) = arguments.get("data").and_then(Value::as_object) {
         return Some(obj.clone());
     }
-    const RESERVED: &[&str] = &["id", "query", "select", "skip", "limit", "sort"];
+    let owners = table_name.is_some_and(takes_owners_on_create);
     let mut flat = Map::new();
     for (k, v) in arguments {
-        if !RESERVED.contains(&k.as_str()) {
+        let is_owner = owners && (k == OWNER_USERS_ON_CREATE_KEY || k == OWNER_TEAMS_ON_CREATE_KEY);
+        if !RESERVED_TOOL_ARGUMENTS.contains(&k.as_str()) && !is_owner {
             flat.insert(k.clone(), v.clone());
         }
     }
@@ -1747,6 +1805,74 @@ pub fn extract_create_data(arguments: &Map<String, Value>) -> Option<Map<String,
     } else {
         Some(flat)
     }
+}
+
+/// The record a create tool makes, from either `{ "data": { ... } }` or its fields at the top
+/// level (Node's `OneUptimeApiService.buildCreateData`).
+pub fn extract_create_data(
+    table_name: &str,
+    arguments: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    extract_record_data(Some(table_name), arguments)
+}
+
+/// The fields an update tool changes, from either `{ "id", "data": { ... } }` or the fields at the
+/// top level beside `id` (Node's `OneUptimeApiService.buildUpdateData`, #14465).
+pub fn extract_update_data(arguments: &Map<String, Value>) -> Option<Map<String, Value>> {
+    extract_record_data(None, arguments)
+}
+
+/// The owners a create of an incident or an alert starts with, as the create's misc data
+/// (`buildCreateData`, `readOwnerIds`): each list of user or team IDs, each ID once, refused
+/// before anything is saved when one is not an ID. Empty for any other table.
+pub fn extract_owners_on_create(
+    table_name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    let mut misc = Map::new();
+    if !takes_owners_on_create(table_name) {
+        return Ok(misc);
+    }
+    for key in [OWNER_USERS_ON_CREATE_KEY, OWNER_TEAMS_ON_CREATE_KEY] {
+        let values: Vec<&Value> = match arguments.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(one) => vec![one],
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for each in values {
+            let id = each.as_str().map(str::trim).unwrap_or_default();
+            if uuid::Uuid::try_parse(id).is_err() || id.len() != 36 {
+                let shown = match each {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                return Err(if key == OWNER_TEAMS_ON_CREATE_KEY {
+                    format!("Invalid {key} entry '{shown}': expected the ID of a team of this project, a UUID like \"550e8400-e29b-41d4-a716-446655440000\". Use the list_teams tool to find one.")
+                } else {
+                    format!("Invalid {key} entry '{shown}': expected the ID of a user of this project, a UUID like \"550e8400-e29b-41d4-a716-446655440000\".")
+                });
+            }
+            if !ids.iter().any(|known| known.eq_ignore_ascii_case(id)) {
+                ids.push(id.to_string());
+            }
+        }
+        if !ids.is_empty() {
+            misc.insert(
+                key.to_string(),
+                Value::Array(ids.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+    Ok(misc)
+}
+
+/// What a backend answers for a tool it has no way to run: an error, never a success, as
+/// nothing was done (#14465).
+pub fn not_run_message(tool_name: &str) -> String {
+    format!(
+        "The '{tool_name}' tool is not available on this OneUptime server yet. Nothing was done. It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."
+    )
 }
 
 /// Pluggable backend that executes cataloged MCP tools against OneUptime APIs/storage.
@@ -1841,12 +1967,11 @@ impl McpToolBackend for InMemoryMcpBackend {
 
         // Always-Ask Data Security writes guard
         if let Some(ref table_name) = tool.table_name {
-            let create_data = if tool.operation == McpOperation::Create {
-                extract_create_data(arguments)
-            } else {
-                arguments.get("data").and_then(Value::as_object).cloned()
+            let written = match tool.operation {
+                McpOperation::Create => extract_create_data(table_name, arguments),
+                _ => extract_update_data(arguments),
             };
-            check_always_ask_writes(table_name, tool.operation, create_data.as_ref())?;
+            check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
         }
 
         // Built-in discovery & meta tools
@@ -1859,26 +1984,10 @@ impl McpToolBackend for InMemoryMcpBackend {
                 }));
             }
             "oneuptime_list_resources" => {
-                let pg: Vec<&str> = pg_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                let ch: Vec<&str> = ch_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                return Ok(json!({ "postgresTables": pg, "clickhouseTables": ch }));
+                return Ok(catalog.list_resources_answer());
             }
             "oneuptime_describe_resource" => {
-                let tbl = arguments
-                    .get("tableName")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "tableName is required".to_string())?;
-                return catalog
-                    .describe_resource(tbl)
-                    .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
+                return catalog.describe_resource_answer(arguments);
             }
             "oneuptime_whoami" => {
                 let projects: Vec<Value> = ctx
@@ -1924,39 +2033,13 @@ impl McpToolBackend for InMemoryMcpBackend {
                 }
                 return Ok(res);
             }
-            "search_docs" => {
-                let q = arguments.get("query").and_then(Value::as_str).unwrap_or("");
-                return Ok(
-                    json!({ "query": q, "results": [{ "slug": "mcp/overview", "title": "MCP Server Overview" }] }),
-                );
-            }
-            "read_docs" => {
-                let slug = arguments
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .unwrap_or("mcp/overview");
-                return Ok(
-                    json!({ "slug": slug, "content": "# OneUptime Documentation\nMCP server reference." }),
-                );
-            }
-            name if name.starts_with("get_public_status_page_") => {
-                return Ok(json!({
-                    "tool": name,
-                    "statusPageUrl": arguments.get("statusPageUrl").and_then(Value::as_str).unwrap_or(""),
-                    "status": "Operational"
-                }));
-            }
             _ => {}
         }
 
-        // Dynamic Schema-IR CRUD execution
+        // Dynamic Schema-IR CRUD execution. A tool with neither a table nor a handler above did
+        // nothing, and says so (#14465).
         let Some(ref table_name) = tool.table_name else {
-            return Ok(json!({
-                "tool": tool.name,
-                "projectId": ctx.project_id,
-                "ok": true,
-                "arguments": arguments
-            }));
+            return Err(not_run_message(&tool.name));
         };
 
         let project_id = ctx
@@ -1967,7 +2050,7 @@ impl McpToolBackend for InMemoryMcpBackend {
 
         match tool.operation {
             McpOperation::Create => {
-                let mut obj = extract_create_data(arguments)
+                let mut obj = extract_create_data(table_name, arguments)
                     .ok_or_else(|| "data object is required".to_string())?;
                 let id = uuid::Uuid::new_v4().to_string();
                 obj.insert("_id".to_string(), Value::String(id.clone()));
@@ -2071,9 +2154,7 @@ impl McpToolBackend for InMemoryMcpBackend {
                     .get("id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "id is required".to_string())?;
-                let patch = arguments
-                    .get("data")
-                    .and_then(Value::as_object)
+                let patch = extract_update_data(arguments)
                     .ok_or_else(|| "data object is required".to_string())?;
                 let mut guard = self.records.write();
                 let rec = guard
@@ -2082,7 +2163,7 @@ impl McpToolBackend for InMemoryMcpBackend {
                     .ok_or_else(|| format!("{table_name} '{id}' not found"))?;
                 if let Value::Object(map) = rec {
                     for (k, v) in patch {
-                        map.insert(k.clone(), v.clone());
+                        map.insert(k, v);
                     }
                 }
                 Ok(rec.clone())
@@ -2103,7 +2184,7 @@ impl McpToolBackend for InMemoryMcpBackend {
                 }
                 Ok(json!({ "deleted": true, "id": id }))
             }
-            McpOperation::Custom => Ok(json!({ "ok": true })),
+            McpOperation::Custom => Err(not_run_message(&tool.name)),
         }
     }
 }
@@ -2159,8 +2240,15 @@ mod column_type_tests {
 
     #[test]
     fn generated_tools_carry_the_column_types() {
-        let catalog = McpCatalog::build_from_schema_ir();
-        let logs = catalog.find_tool("list_logs").map(|t| &t.input_schema);
+        // The ClickHouse models' tools, as they are generated for the day they are offered.
+        let generated: Vec<McpToolDescriptor> = ch_tables()
+            .iter()
+            .flat_map(generate_ch_model_tools)
+            .collect();
+        let logs = generated
+            .iter()
+            .find(|t| t.name == "list_logs")
+            .map(|t| &t.input_schema);
         let filters = logs.map(|s| &s["properties"]["query"]["properties"]);
         assert_eq!(
             filters.map(|f| &f["attributes"]["type"]),

@@ -14,8 +14,8 @@ use ou_ai::store::{
     AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunRecord, AiRunUpdate,
     AppendRunEventInput, ApprovalDecisionInput, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CompleteInvestigationInput, CreateConversationMessageInput, OpenPullRequestInput,
-    PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    CompleteInvestigationInput, CreateConversationMessageInput, PgAiPipelinesStore,
+    PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
     UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use ou_ai::*;
@@ -912,53 +912,75 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         .ok_or("missing task1")?;
     assert_eq!(done.status, "Completed");
 
-    // Open PR cap enforcement (cap = 2 for acme/api; 1 already open from above).
-    let open2 = store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id: Some(project_id.to_string()),
-                ai_run_id: Some(task2.id.clone()),
-                ai_agent_id: Some(agent_id.to_string()),
-                code_repository_id: None,
-                repo_organization_name: "acme".to_string(),
-                repo_name: "api".to_string(),
-                title: "Second PR".to_string(),
-                description: None,
-                head_ref_name: Some("fix/2".to_string()),
-                base_ref_name: Some("main".to_string()),
-                pull_request_id: Some(5_000_000_002_i64),
-            },
-            2,
-        )
-        .await?;
-    assert!(open2.is_some());
+    // A pull request a code host opened is recorded once per run, repository and number:
+    // asked to record it again, the row recorded is answered and nothing is written.
+    let repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
+           VALUES ($1, 1, $2, 'api', $3, 'GitHub', 'acme', 'api', 'main')"#,
+    )
+    .bind(repo_id)
+    .bind(project_id)
+    .bind(format!("repo-{repo_id}"))
+    .execute(&pool)
+    .await?;
+    let opened = |number: i32| {
+        let mut pr = PullRequestRecord::new_open(
+            Uuid::new_v4().to_string(),
+            project_id.to_string(),
+            "Second PR",
+        );
+        pr.ai_run_id = Some(task2.id.clone());
+        pr.code_repository_id = Some(repo_id.to_string());
+        pr.pull_request_url = Some(format!("https://github.com/acme/api/pull/{number}"));
+        pr.pull_request_number = Some(number);
+        pr.pull_request_id = Some(5_000_000_002_i64);
+        pr.head_ref_name = Some("fix/2".to_string());
+        pr.base_ref_name = Some("main".to_string());
+        pr.repo_organization_name = Some("acme".to_string());
+        pr.repo_name = Some("api".to_string());
+        pr
+    };
+    let (first, created) = store.record_opened_pull_request(opened(42)).await?;
+    assert!(created);
+    assert_eq!(
+        first.pull_request_url.as_deref(),
+        Some("https://github.com/acme/api/pull/42")
+    );
+    let (again, created_again) = store.record_opened_pull_request(opened(42)).await?;
+    assert!(!created_again);
+    assert_eq!(again.id, first.id);
+    assert_eq!(
+        store
+            .find_recorded_pull_request(&task2.id, &repo_id.to_string())
+            .await?
+            .map(|pr| pr.id),
+        Some(first.id.clone())
+    );
+    let rows: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "aiRunId" = $1"#)
+            .bind(Uuid::parse_str(&task2.id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(rows, 1);
+    // The run names the pull request, and the repository it is in.
+    let (run_repository, outcome_url): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        r#"SELECT "codeRepositoryId", "taskOutcome"->>'pullRequestUrl' FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&task2.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(run_repository, Some(repo_id));
+    assert_eq!(
+        outcome_url.as_deref(),
+        Some("https://github.com/acme/api/pull/42")
+    );
     assert_eq!(
         store
             .count_open_pull_requests_for_repo(Some(&project_id.to_string()), "acme", "api")
             .await?,
         2
     );
-
-    // 3rd PR rejected under cap = 2.
-    let blocked = store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id: Some(project_id.to_string()),
-                ai_run_id: None,
-                ai_agent_id: None,
-                code_repository_id: None,
-                repo_organization_name: "acme".to_string(),
-                repo_name: "api".to_string(),
-                title: "Blocked PR".to_string(),
-                description: None,
-                head_ref_name: None,
-                base_ref_name: None,
-                pull_request_id: None,
-            },
-            2,
-        )
-        .await?;
-    assert!(blocked.is_none());
 
     // Merging one PR frees a slot.
     assert!(
@@ -972,25 +994,6 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
             .await?,
         1
     );
-    let reopened_slot = store
-        .open_pull_request_if_under_cap(
-            OpenPullRequestInput {
-                project_id: Some(project_id.to_string()),
-                ai_run_id: None,
-                ai_agent_id: None,
-                code_repository_id: None,
-                repo_organization_name: "acme".to_string(),
-                repo_name: "api".to_string(),
-                title: "Third PR after merge".to_string(),
-                description: None,
-                head_ref_name: None,
-                base_ref_name: None,
-                pull_request_id: None,
-            },
-            2,
-        )
-        .await?;
-    assert!(reopened_slot.is_some());
 
     // AIAgent heartbeat updates lastAlive and connectionStatus.
     let beat_at = Utc::now();
@@ -1038,7 +1041,9 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
     let store = PgAiPipelinesStore::with_service(pool.clone(), service);
     assert!(store.service().is_some());
 
-    // AIInsight lifecycle: create -> verdict -> triage -> resolve -> reopen -> deploy regression revert.
+    // AIInsight lifecycle (`AIInsightService`): create -> confirm -> triage -> dismiss (closes)
+    // -> confirm (reopens) -> resolve (closes) -> resolve again (unchanged) -> reopen (clears the
+    // verdict), each read back from the row.
     let now = Utc::now();
     let insight_id = Uuid::new_v4().to_string();
     let created_insight = store
@@ -1067,6 +1072,16 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         })
         .await?;
     assert_eq!(created_insight.status, "ActionRequired");
+    let stored_status = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
+                .bind(Uuid::parse_str(&id)?)
+                .fetch_one(&pool)
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+        }
+    };
 
     let after_verdict = store
         .apply_insight_action(
@@ -1079,6 +1094,7 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         .await?
         .ok_or("missing insight")?;
     assert_eq!(after_verdict.human_verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(after_verdict.status, "ActionRequired");
 
     let after_triage = store
         .apply_insight_action(
@@ -1092,36 +1108,98 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         .ok_or("missing insight")?;
     assert!(after_triage.triage_completed_at.is_some());
 
+    let dismissed = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Verdict {
+                verdict: "Dismissed".to_string(),
+                user_id: Some(user_id.to_string()),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(dismissed.status, "Dismissed");
+    assert_eq!(stored_status(insight_id.clone()).await?, "Dismissed");
+
+    let confirmed_again = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Verdict {
+                verdict: "Confirmed".to_string(),
+                user_id: Some(user_id.to_string()),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(confirmed_again.status, "ActionRequired");
+    assert_eq!(stored_status(insight_id.clone()).await?, "ActionRequired");
+
     let resolved = store
-        .apply_insight_action(&insight_id, AiInsightAction::Resolve)
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Resolve {
+                user_id: Some(user_id.to_string()),
+            },
+        )
         .await?
         .ok_or("missing insight")?;
     assert_eq!(resolved.status, "Resolved");
+    assert_eq!(resolved.human_verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(stored_status(insight_id.clone()).await?, "Resolved");
 
     let reopened = store
         .apply_insight_action(&insight_id, AiInsightAction::Reopen)
         .await?
         .ok_or("missing insight")?;
     assert_eq!(reopened.status, "ActionRequired");
+    assert_eq!(reopened.human_verdict, None);
+    assert_eq!(reopened.human_verdict_at, None);
+    assert_eq!(reopened.human_verdict_by_user_id, None);
 
-    let reverted = store
+    // Reopening an open insight changes nothing.
+    let still_open = store
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(still_open.status, "ActionRequired");
+
+    // Resolving an insight with no verdict stamps Confirmed (at, by); resolving a closed one
+    // leaves it as it is.
+    let resolved = store
         .apply_insight_action(
             &insight_id,
-            AiInsightAction::DeployRegressionRevert {
-                payload: json!({"targetCommit": "abc123"}),
+            AiInsightAction::Resolve {
+                user_id: Some(user_id.to_string()),
             },
         )
         .await?
         .ok_or("missing insight")?;
-    assert_eq!(reverted.status, "Resolved");
-    assert_eq!(
-        reverted
-            .evidence
-            .as_ref()
-            .and_then(|e| e.get("deployRegressionRevert"))
-            .and_then(|v| v.get("targetCommit")),
-        Some(&json!("abc123"))
-    );
+    assert_eq!(resolved.status, "Resolved");
+    assert_eq!(resolved.human_verdict.as_deref(), Some("Confirmed"));
+    assert!(resolved.human_verdict_at.is_some());
+    assert_eq!(resolved.human_verdict_by_user_id, Some(user_id.to_string()));
+    sqlx::query(r#"UPDATE "AIInsight" SET "status" = 'Dismissed' WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&insight_id)?)
+        .execute(&pool)
+        .await?;
+    let unchanged = store
+        .apply_insight_action(&insight_id, AiInsightAction::Resolve { user_id: None })
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(unchanged.status, "Dismissed");
+
+    // An insight whose AI fix was opened reopens to FixOpened.
+    sqlx::query(r#"UPDATE "AIInsight" SET "fixAiRunId" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&insight_id)?)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+    let fix_reopened = store
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(fix_reopened.status, "FixOpened");
+    assert_eq!(stored_status(insight_id.clone()).await?, "FixOpened");
 
     // SecurityCase triage, evidence, action approval/denial, take-over, and page-now.
     assert!(
@@ -1692,31 +1770,176 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             classification: None,
         })
         .await?;
-    for (uri, payload) in [
-        (
-            "/ai-insight/verdict",
-            json!({"insightId": insight_id, "verdict": "Confirmed"}),
-        ),
-        (
-            "/ai-insight/triage-run",
-            json!({"projectId": project_id.to_string(), "insightId": insight_id}),
-        ),
-        ("/ai-insight/resolve", json!({"insightId": insight_id})),
-        ("/ai-insight/reopen", json!({"insightId": insight_id})),
-        (
-            "/ai-insight/deploy-regression-revert",
-            json!({"insightId": insight_id, "sha": "deadbeef"}),
-        ),
-    ] {
-        let (st, resp) = send_json(&app, Method::POST, uri, Some(payload)).await?;
-        assert_eq!(st, StatusCode::OK, "{uri}: {resp}");
-    }
+    let insight_row = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>, Option<Value>)>(
+                r#"SELECT "status", "humanVerdict", "evidence" FROM "AIInsight" WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::parse_str(&id)?)
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+        }
+    };
+
+    // Dismiss closes the insight, and the row says so after a reload.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": insight_id, "verdict": "Dismissed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp,
+        json!({"insightId": insight_id, "verdict": "Dismissed", "status": "Dismissed"})
+    );
+    assert_eq!(insight_row(insight_id.clone()).await?.0, "Dismissed");
+
+    // Confirm on a dismissed insight reopens it.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": insight_id, "verdict": "Confirmed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["status"], json!("ActionRequired"));
+    let (status, verdict, _) = insight_row(insight_id.clone()).await?;
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(verdict.as_deref(), Some("Confirmed"));
+
+    // A verdict the inbox does not know is refused and changes nothing.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": insight_id, "verdict": "confirmed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("verdict must be \"Confirmed\" or \"Dismissed\".")
+    );
+
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/triage-run",
+        Some(json!({"projectId": project_id.to_string(), "insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+
+    // The inbox leads with the open insight.
+    let (st, highlights) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/highlights",
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{highlights}");
+    assert_eq!(highlights["openCount"], json!(1));
+    assert_eq!(highlights["topFinding"]["id"], json!(insight_id));
+    assert_eq!(highlights["topFinding"]["severity"], json!("High"));
+    assert_eq!(highlights["isPartial"], json!(false));
+
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/resolve",
+        Some(json!({"insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp, json!({"insightId": insight_id, "status": "Resolved"}));
+    assert_eq!(insight_row(insight_id.clone()).await?.0, "Resolved");
+
+    // A resolved insight is not resolved again.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/resolve",
+        Some(json!({"insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("This AI insight is already resolved and cannot be resolved again.")
+    );
+
+    // Nothing is open any more.
+    let (st, highlights) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/highlights",
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{highlights}");
+    assert_eq!(highlights["openCount"], json!(0));
+    assert!(highlights.get("topFinding").is_none());
+
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/reopen",
+        Some(json!({"insightId": insight_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(
+        resp,
+        json!({"insightId": insight_id, "status": "ActionRequired"})
+    );
+    let (status, verdict, _) = insight_row(insight_id.clone()).await?;
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(verdict, None);
+
+    // Opening a revert pull request is refused, and the insight is left as it was.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/deploy-regression-revert",
+        Some(json!({"insightId": insight_id, "sha": "deadbeef"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!(ou_ai::insights_api::DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE)
+    );
+    let (status, _, evidence) = insight_row(insight_id.clone()).await?;
+    assert_eq!(status, "ActionRequired");
+    assert!(evidence
+        .as_ref()
+        .and_then(|e| e.get("deployRegressionRevert"))
+        .is_none());
+
+    // An insight that does not exist is refused in Node's words.
+    let (st, resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/reopen",
+        Some(json!({"insightId": Uuid::new_v4().to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        resp["message"],
+        json!("AI insight not found (or you do not have access to it).")
+    );
     let final_insight = pg_store
         .get_insight(&insight_id)
         .await?
         .ok_or("missing insight")?;
-    assert_eq!(final_insight.status, "Resolved");
-    assert_eq!(final_insight.human_verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(final_insight.status, "ActionRequired");
     assert!(final_insight.triage_summary_markdown.is_some());
 
     // 5. Code-Fix Tasks, Heartbeat, and PR Cap persisted to PostgreSQL.
@@ -1799,33 +2022,50 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 4 more PRs hit the default cap of 5 (1 already open from record-pull-request), 6th returns 429.
-    for idx in 0..4 {
-        let (st, pr_resp) = send_json(
-            &app,
-            Method::POST,
-            "/api/ai-agent-data/open-pull-request",
-            Some(json!({
-                "projectId": project_id.to_string(),
-                "repository": "org/svc",
-                "title": format!("Fix #{idx}")
-            })),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK, "{pr_resp}");
-    }
-    let (st_cap, _) = send_json(
+    // No pull request is made up: an ask that names no run's branch, repository and title
+    // opens none on any host and records none.
+    let (st, refused) = send_json(
         &app,
         Method::POST,
         "/api/ai-agent-data/open-pull-request",
         Some(json!({
             "projectId": project_id.to_string(),
             "repository": "org/svc",
-            "title": "Over cap"
+            "title": "Fix #0"
         })),
     )
     .await?;
-    assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        json!("The request names no task. Send the taskId of the run this pull request is for.")
+    );
+    let (st, refused) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/open-pull-request",
+        Some(json!({
+            "taskId": task_id,
+            "repository": "org/svc",
+            "title": "Fix #1"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        json!("The request names no code repository. Send the codeRepositoryId of the repository to open the pull request in.")
+    );
+    let recorded: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        recorded, 1,
+        "only the pull request the worker reported is recorded"
+    );
 
     // 6. Security Case AI routes persisted to SecurityCase / SecurityCaseAiAction / SecurityCaseEvidence.
     let action_id = Uuid::new_v4().to_string();

@@ -1,0 +1,550 @@
+//! [`GitHubApp`] against a GitHub of the test's own, on a local port: what it asks (method,
+//! path, query, headers, body) and what it makes of the answers.
+
+use super::*;
+use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+use aws_lc_rs::signature::KeyPair as _;
+use aws_lc_rs::signature::{UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use std::sync::{Arc, Mutex};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// One request the mock GitHub was sent.
+#[derive(Debug, Clone)]
+struct Seen {
+    method: String,
+    path: String,
+    query: String,
+    authorization: String,
+    api_version: String,
+    body: Value,
+}
+
+/// How the mock GitHub answers.
+#[derive(Debug, Clone)]
+struct Behavior {
+    /// The repository of `acme` the installation knows, by its name now.
+    repository: &'static str,
+    /// The name it had before it was renamed: GitHub answers it with the repository.
+    renamed_from: Option<&'static str>,
+    /// What `POST /repos/acme/{repository}/pulls` answers.
+    open: (u16, Value),
+    /// The pull requests open for the branch.
+    already_open: Vec<Value>,
+    /// Whether the reviews' inline comments are refused (HTTP 422).
+    refuses_review_comments: bool,
+    /// Whether the App is no longer installed (tokens answered HTTP 404).
+    uninstalled: bool,
+}
+
+impl Default for Behavior {
+    fn default() -> Self {
+        Self {
+            repository: "web",
+            renamed_from: None,
+            open: (
+                201,
+                json!({
+                    "id": 9_000_000_001_i64,
+                    "number": 41,
+                    "html_url": "https://github.com/acme/web/pull/41",
+                    "title": "Fix the checkout",
+                }),
+            ),
+            already_open: Vec::new(),
+            refuses_review_comments: false,
+            uninstalled: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MockGitHub {
+    seen: Arc<Mutex<Vec<Seen>>>,
+    behavior: Arc<Behavior>,
+}
+
+fn header(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn answer(status: u16, body: Value) -> Response {
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(body),
+    )
+        .into_response()
+}
+
+impl MockGitHub {
+    fn new(behavior: Behavior) -> Self {
+        Self {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            behavior: Arc::new(behavior),
+        }
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn answer(&self, method: &Method, path: &str, body: &Value) -> Response {
+        let behavior = &self.behavior;
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        match (method.as_str(), segments.as_slice()) {
+            ("POST", ["app", "installations", _, "access_tokens"]) => {
+                if behavior.uninstalled {
+                    return answer(404, json!({ "message": "Not Found" }));
+                }
+                if body.get("repository_ids").is_some() {
+                    return answer(201, json!({ "token": "token-by-id" }));
+                }
+                match body
+                    .get("repositories")
+                    .and_then(Value::as_array)
+                    .and_then(|names| names.first())
+                    .and_then(Value::as_str)
+                {
+                    Some(name) if name == behavior.repository => {
+                        answer(201, json!({ "token": format!("token-for-{name}") }))
+                    }
+                    Some(_) => answer(
+                        422,
+                        json!({ "message": "There is at least one repository that does not exist or is not accessible to the parent installation." }),
+                    ),
+                    None => answer(201, json!({ "token": "token-metadata" })),
+                }
+            }
+            ("GET", ["repos", "acme", name]) => {
+                if Some(*name) == behavior.renamed_from || *name == behavior.repository {
+                    answer(200, json!({ "id": 777, "name": behavior.repository }))
+                } else {
+                    answer(404, json!({ "message": "Not Found" }))
+                }
+            }
+            ("POST", ["repos", "acme", _, "pulls"]) => {
+                answer(behavior.open.0, behavior.open.1.clone())
+            }
+            ("GET", ["repos", "acme", _, "pulls"]) => {
+                answer(200, Value::Array(behavior.already_open.clone()))
+            }
+            ("POST", ["repos", "acme", _, "pulls", number, "reviews"]) => {
+                if behavior.refuses_review_comments && body.get("comments").is_some() {
+                    return answer(
+                        422,
+                        json!({ "message": "Unprocessable Entity", "errors": ["Line could not be resolved"] }),
+                    );
+                }
+                answer(
+                    200,
+                    json!({ "html_url": format!("https://github.com/acme/web/pull/{number}#pullrequestreview-5") }),
+                )
+            }
+            _ => answer(404, json!({ "message": "Not Found" })),
+        }
+    }
+
+    async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+        async fn github(
+            State(mock): State<MockGitHub>,
+            method: Method,
+            uri: Uri,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> Response {
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            mock.seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Seen {
+                    method: method.to_string(),
+                    path: uri.path().to_string(),
+                    query: uri.query().unwrap_or_default().to_string(),
+                    authorization: header(&headers, "authorization"),
+                    api_version: header(&headers, "x-github-api-version"),
+                    body: body.clone(),
+                });
+            mock.answer(&method, uri.path(), &body)
+        }
+
+        let router = Router::new().fallback(github).with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Ok(format!("http://{address}"))
+    }
+}
+
+/// An App with a freshly made RSA key, and its public key, asking the mock at `base`.
+fn app_of(base: &str) -> Result<(GitHubApp, Vec<u8>), Box<dyn std::error::Error>> {
+    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        .map_err(|_| "could not make an RSA key")?;
+    let der: Pkcs8V1Der<'static> = key.as_der().map_err(|_| "could not encode the key")?;
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    );
+    let public_key = key.public_key().as_ref().to_vec();
+    Ok((GitHubApp::new("10001", pem).with_api_base(base), public_key))
+}
+
+fn fix_pull_request() -> FixPullRequest<'static> {
+    FixPullRequest {
+        installation_id: "4242",
+        organization_name: "acme",
+        repository_name: "web",
+        base_branch_name: "main",
+        head_branch_name: "oneuptime/fix-0f8fad5b",
+        title: "Fix the checkout",
+        body: "Guards a null cart.",
+    }
+}
+
+#[test]
+fn an_app_is_configured_only_with_its_id_and_its_key() {
+    assert!(GitHubApp::from_settings(Some("1"), Some("key")).is_some());
+    assert!(GitHubApp::from_settings(None, Some("key")).is_none());
+    assert!(GitHubApp::from_settings(Some(" "), Some("key")).is_none());
+    assert!(GitHubApp::from_settings(Some("1"), None).is_none());
+    let app = GitHubApp::new("1", "secret-key");
+    assert!(!format!("{app:?}").contains("secret-key"));
+}
+
+#[test]
+fn a_key_that_is_not_one_cannot_sign() {
+    let app = GitHubApp::new("1", "not a key");
+    assert!(matches!(app.app_jwt(), Err(GitHubAppError::Key(_))));
+}
+
+#[tokio::test]
+async fn the_apps_jwt_is_signed_with_its_key_and_names_the_app() -> TestResult {
+    let (app, public_key) = app_of("http://127.0.0.1:9")?;
+    let jwt = app.app_jwt()?;
+    let parts: Vec<&str> = jwt.split('.').collect();
+    let [header, payload, signature] = parts.as_slice() else {
+        return Err("a JWT has three parts".into());
+    };
+    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header)?)?;
+    let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+    assert_eq!(header, json!({ "alg": "RS256", "typ": "JWT" }));
+    assert_eq!(payload["iss"], json!("10001"));
+    let issued = payload["iat"].as_i64().ok_or("iat")?;
+    let expires = payload["exp"].as_i64().ok_or("exp")?;
+    assert_eq!(expires - issued, 600);
+    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, public_key)
+        .verify(
+            format!("{}.{}", parts[0], parts[1]).as_bytes(),
+            &URL_SAFE_NO_PAD.decode(signature)?,
+        )
+        .map_err(|_| "the signature does not verify")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_pull_request_is_opened_with_a_token_for_its_repository_alone() -> TestResult {
+    let mock = MockGitHub::new(Behavior::default());
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+
+    let opened = app.open_fix_pull_request(&fix_pull_request()).await?;
+    assert_eq!(
+        opened,
+        OpenedPullRequest {
+            id: 9_000_000_001,
+            number: 41,
+            html_url: "https://github.com/acme/web/pull/41".to_string(),
+            title: "Fix the checkout".to_string(),
+            is_new: true,
+        }
+    );
+
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].path, "/app/installations/4242/access_tokens");
+    assert!(seen[0].authorization.starts_with("Bearer "));
+    assert_eq!(seen[0].authorization.matches('.').count(), 2);
+    assert_eq!(seen[0].api_version, "2022-11-28");
+    assert_eq!(
+        seen[0].body,
+        json!({
+            "permissions": { "pull_requests": "write", "metadata": "read" },
+            "repositories": ["web"],
+        })
+    );
+    assert_eq!(seen[1].method, "POST");
+    assert_eq!(seen[1].path, "/repos/acme/web/pulls");
+    assert_eq!(seen[1].authorization, "Bearer token-for-web");
+    assert_eq!(seen[1].api_version, "2022-11-28");
+    assert_eq!(
+        seen[1].body,
+        json!({
+            "base": "main",
+            "head": "oneuptime/fix-0f8fad5b",
+            "title": "Fix the checkout",
+            "body": "Guards a null cart.",
+            "draft": false,
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pull_request_open_for_the_branch_already_is_answered_not_opened_again() -> TestResult {
+    let mock = MockGitHub::new(Behavior {
+        open: (
+            422,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{ "resource": "PullRequest", "code": "custom", "message": "A pull request already exists for acme:oneuptime/fix-0f8fad5b." }],
+            }),
+        ),
+        already_open: vec![json!({
+            "id": 8_000_000_002_i64,
+            "number": 12,
+            "html_url": "https://github.com/acme/web/pull/12",
+            "title": "Fix the checkout (first ask)",
+        })],
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+
+    let opened = app.open_fix_pull_request(&fix_pull_request()).await?;
+    assert_eq!(opened.number, 12);
+    assert_eq!(opened.id, 8_000_000_002);
+    assert_eq!(opened.html_url, "https://github.com/acme/web/pull/12");
+    assert_eq!(opened.title, "Fix the checkout (first ask)");
+    assert!(!opened.is_new);
+
+    let seen = mock.seen();
+    let listed = seen.last().ok_or("nothing asked")?;
+    assert_eq!(listed.method, "GET");
+    assert_eq!(listed.path, "/repos/acme/web/pulls");
+    assert_eq!(
+        listed.query,
+        "head=acme%3Aoneuptime%2Ffix-0f8fad5b&base=main&state=open"
+    );
+    assert_eq!(listed.authorization, "Bearer token-for-web");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_fails_the_call_with_what_github_said_and_nothing_is_made_up() -> TestResult {
+    let mock = MockGitHub::new(Behavior {
+        open: (
+            422,
+            json!({
+                "message": "Validation Failed",
+                "errors": [{ "resource": "PullRequest", "code": "custom", "message": "No commits between main and oneuptime/fix-0f8fad5b" }],
+            }),
+        ),
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    assert_eq!(
+        app.open_fix_pull_request(&fix_pull_request()).await,
+        Err(GitHubAppError::Failed(
+            "GitHub did not open the pull request. Validation Failed (No commits between main and oneuptime/fix-0f8fad5b)".to_string()
+        ))
+    );
+
+    // A 422 that is no pull request open already is not looked for as one.
+    assert!(mock.seen().iter().all(|seen| seen.method != "GET"));
+
+    let mock = MockGitHub::new(Behavior {
+        open: (
+            403,
+            json!({ "message": "Resource not accessible by integration" }),
+        ),
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    assert_eq!(
+        app.open_fix_pull_request(&fix_pull_request()).await,
+        Err(GitHubAppError::Failed(
+            "GitHub did not open the pull request. Resource not accessible by integration"
+                .to_string()
+        ))
+    );
+
+    // An answer that is no pull request is not read as one.
+    let mock = MockGitHub::new(Behavior {
+        open: (201, json!({ "id": 3 })),
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    assert_eq!(
+        app.open_fix_pull_request(&fix_pull_request()).await,
+        Err(GitHubAppError::Failed(
+            NOT_A_PULL_REQUEST_MESSAGE.to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renamed_repository_gets_its_token_by_the_id_github_answers_for_its_old_name(
+) -> TestResult {
+    let mock = MockGitHub::new(Behavior {
+        repository: "storefront",
+        renamed_from: Some("web"),
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+
+    let token = app
+        .repository_token("4242", "acme", "web", PULL_REQUEST_PERMISSIONS)
+        .await?;
+    assert_eq!(token, "token-by-id");
+
+    let seen = mock.seen();
+    let asked: Vec<(String, String, Value)> = seen
+        .iter()
+        .map(|seen| (seen.method.clone(), seen.path.clone(), seen.body.clone()))
+        .collect();
+    assert_eq!(
+        asked,
+        vec![
+            (
+                "POST".to_string(),
+                "/app/installations/4242/access_tokens".to_string(),
+                json!({ "permissions": { "pull_requests": "write", "metadata": "read" }, "repositories": ["web"] }),
+            ),
+            (
+                "POST".to_string(),
+                "/app/installations/4242/access_tokens".to_string(),
+                json!({ "permissions": { "metadata": "read" } }),
+            ),
+            (
+                "GET".to_string(),
+                "/repos/acme/web".to_string(),
+                Value::Null
+            ),
+            (
+                "POST".to_string(),
+                "/app/installations/4242/access_tokens".to_string(),
+                json!({ "permissions": { "pull_requests": "write", "metadata": "read" }, "repository_ids": [777] }),
+            ),
+        ]
+    );
+    assert_eq!(seen[2].authorization, "Bearer token-metadata");
+
+    // A name GitHub answers no repository for gets no token at all.
+    let refused = app
+        .repository_token("4242", "acme", "gone", PULL_REQUEST_PERMISSIONS)
+        .await;
+    assert_eq!(
+        refused,
+        Err(GitHubAppError::Failed(
+            "GitHub refused a token for acme/gone. There is at least one repository that does not exist or is not accessible to the parent installation.".to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_uninstalled_app_is_told_apart_and_nothing_else_is_asked() -> TestResult {
+    let mock = MockGitHub::new(Behavior {
+        uninstalled: true,
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    let refused = app.open_fix_pull_request(&fix_pull_request()).await;
+    assert_eq!(refused, Err(GitHubAppError::InstallationNotFound));
+    assert_eq!(
+        refused.err().map(|error| error.to_string()).as_deref(),
+        Some(INSTALLATION_NOT_FOUND_MESSAGE)
+    );
+    assert_eq!(mock.seen().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_is_posted_as_a_comment_and_without_the_inline_comments_github_refuses(
+) -> TestResult {
+    let comments = vec![ReviewComment {
+        path: "src/cart.ts".to_string(),
+        line: 12,
+        body: "This can be null.".to_string(),
+    }];
+    let review = PullRequestReview {
+        installation_id: "4242",
+        organization_name: "acme",
+        repository_name: "web",
+        pull_request_number: 7,
+        body: "One thing to look at.",
+        comments: &comments,
+    };
+
+    let mock = MockGitHub::new(Behavior::default());
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    let url = app.create_pull_request_review(&review).await?;
+    assert_eq!(
+        url,
+        "https://github.com/acme/web/pull/7#pullrequestreview-5"
+    );
+    let seen = mock.seen();
+    let posted = seen.last().ok_or("nothing posted")?;
+    assert_eq!(posted.path, "/repos/acme/web/pulls/7/reviews");
+    assert_eq!(posted.authorization, "Bearer token-for-web");
+    assert_eq!(
+        posted.body,
+        json!({
+            "body": "One thing to look at.",
+            "event": "COMMENT",
+            "comments": [{ "path": "src/cart.ts", "line": 12, "side": "RIGHT", "body": "This can be null." }],
+        })
+    );
+
+    let mock = MockGitHub::new(Behavior {
+        refuses_review_comments: true,
+        ..Behavior::default()
+    });
+    let base = mock.serve().await?;
+    let (app, _) = app_of(&base)?;
+    let url = app.create_pull_request_review(&review).await?;
+    assert_eq!(
+        url,
+        "https://github.com/acme/web/pull/7#pullrequestreview-5"
+    );
+    let reviews: Vec<Value> = mock
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.path.ends_with("/reviews"))
+        .map(|seen| seen.body)
+        .collect();
+    assert_eq!(reviews.len(), 2);
+    assert_eq!(
+        reviews[1],
+        json!({ "body": "One thing to look at.", "event": "COMMENT" })
+    );
+    Ok(())
+}
+
+#[test]
+fn a_name_is_encoded_as_one_segment_of_a_path() {
+    assert_eq!(encode("acme"), "acme");
+    assert_eq!(encode("a b/c"), "a%20b%2Fc");
+    assert_eq!(encode("x.y-z_(1)!~*'"), "x.y-z_(1)!~*'");
+}
