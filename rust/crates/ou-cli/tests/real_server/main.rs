@@ -5,6 +5,7 @@
 mod actions;
 mod data_checks;
 mod deploy;
+mod explore;
 mod prompts;
 mod reads;
 mod support;

@@ -1,60 +1,48 @@
-//! A real OneUptime API for the CLI's tests.
+//! A real OneUptime server for the CLI's tests.
 //!
-//! The server's own CRUD router (`ou-base-api`'s `BaseApiRouter`, with the `PgAuthResolver` that
-//! checks API keys) runs over a fresh database holding the baseline schema (`ou-db-pg`'s
-//! `testing::fresh_pool`, on `OU_TEST_PG_URL`), served on a local port. Nothing here answers in
-//! the server's place: a select the server refuses is refused, and what the CLI writes is in the
-//! database for the test to read back.
+//! The app the `oneuptime` binary serves (`ou_app::compose`), with the base API and the
+//! telemetry ingest enabled (`ENABLED_FEATURES=base-api,telemetry`): every route those serve,
+//! behind the app's own middleware, saving through the models' hooks, refusing what this server
+//! does not serve yet, over a fresh database holding the baseline schema (`ou-db-pg`'s
+//! `testing::fresh_pool`, on `OU_TEST_PG_URL`). The tests that read what was ingested give it a
+//! ClickHouse database of their own ([`RealServer::start_with_clickhouse`], on
+//! `OU_TEST_CLICKHOUSE_URL`); the others give it none, and what needs one fails as it would. The
+//! cache and its pub/sub are the app's in-process ones, as a single-node server runs (no Valkey).
 //!
-//! [`RealServer::start_with_data_observability`] serves the platform's Data Observability routes
-//! (`ou-domain-platform`) beside the CRUD, as the app composes them: callers told apart by the
-//! same resolver, records saved through the tables' own hooks.
+//! Nothing here answers in the server's place: a select the server refuses is refused, a route
+//! it does not serve says so, and what the CLI writes is in the database for the test to read
+//! back. Each request is recorded as it arrives ([`RealServer::sent`]), so a test can check what
+//! the CLI asked as well as what the server answered and kept.
 //!
-//! Without `OU_TEST_PG_URL` [`RealServer::start`] returns `None` and the test skips, unless
+//! Without the datastores a server needs, it is not started and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
-use async_trait::async_trait;
-use axum::extract::Request;
-use ou_base_api::router::{BaseApiConfig, BaseApiRouter};
-use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
-use ou_cache::LocalCacheBackend;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::middleware::Next;
+use axum::response::Response;
+use ou_app::{AppFiles, ServerInputs};
 use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
-use ou_config::EnvSource;
-use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalConfig, WalRecord};
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_platform::pg_store::PgPlatformStore;
-use ou_domain_platform::security_data_hooks::{self, SecurityDataHookDeps};
-use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
-use ou_domain_platform::{build_api_router, PlatformAuth};
-use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
-use ou_ingest::secondary_stores::PgSecondaryFeedStore;
-use ou_model_hooks::ModelHookDeps;
-use ou_security::InMemoryRateLimitStore;
-use ou_telemetry::auth::{
-    InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
-    TelemetryIngestionSwitch,
-};
-use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, OtlpIngestService};
-use ou_telemetry::pipelines::InMemoryScrubRuleStore;
-use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
-use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
-use ou_testkit::TestClickHouseDatabase;
-use ou_testkit::TestPgDatabase;
+use ou_config::{AppConfig, EnvSource};
+use ou_db_ch::ClickHouseClient;
+use ou_runtime::RuntimeState;
+use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::error::Error;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
-use tower::ServiceExt as _;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
 /// `ENCRYPTION_SECRET` of the server: API keys are stored as their hash under it.
 const SECRET: &str = concat!("cli-", "real-", "server-", "secret");
-/// The key sessions would be signed with; the CLI signs in with an API key only.
-const SIGNING_KEY: &str = concat!("cli-", "real-", "server-", "signing");
+
+/// The release the server says it runs (`APP_VERSION`, what `/api/version` answers).
+pub const SERVER_VERSION: &str = "18.9.3";
 
 /// The project the API key belongs to.
 pub const PROJECT_ID: &str = "b0000000-0000-4000-8000-0000000000c1";
@@ -64,12 +52,25 @@ pub const API_KEY: &str = "5e000000-0000-4000-8000-0000000000c1";
 pub const INGESTION_KEY: &str = "6e000000-0000-4000-8000-0000000000c1";
 const INGESTION_KEY_ID: &str = "6f000000-0000-4000-8000-0000000000c1";
 const API_KEY_ID: &str = "90000000-0000-4000-8000-0000000000c1";
+/// The installation's master API key (Admin Dashboard > Settings > API Key), switched on.
+pub const MASTER_API_KEY: &str = "4d000000-0000-4000-8000-0000000000c1";
+/// The master admin the master API key acts as.
+const MASTER_ADMIN_ID: &str = "4e000000-0000-4000-8000-0000000000c1";
+
+/// The project's team, and the people in it.
+pub const TEAM_ID: &str = "c0000000-0000-4000-8000-000000000001";
+/// Ada, ada@example.com, a member of the team.
+pub const ADA_ID: &str = "c1000000-0000-4000-8000-000000000001";
+/// Bob, bob@example.com, a member of the team.
+pub const BOB_ID: &str = "c1000000-0000-4000-8000-000000000002";
 
 /// The project's incident states, top of the list first.
 pub const INCIDENT_IDENTIFIED: &str = "a1000000-0000-4000-8000-000000000001";
 pub const INCIDENT_ACKNOWLEDGED: &str = "a1000000-0000-4000-8000-000000000002";
 pub const INCIDENT_MITIGATED: &str = "a1000000-0000-4000-8000-000000000003";
 pub const INCIDENT_RESOLVED: &str = "a1000000-0000-4000-8000-000000000004";
+/// The project's incident severity.
+pub const INCIDENT_HIGH: &str = "a0000000-0000-4000-8000-000000000001";
 /// INC-1, Identified.
 pub const INCIDENT_1: &str = "a2000000-0000-4000-8000-000000000001";
 /// INC-2, Mitigated: after Acknowledged in the list, so acknowledged already.
@@ -96,9 +97,10 @@ pub const MAINTENANCE_COMPLETED: &str = "a5000000-0000-4000-8000-000000000004";
 /// SM-5, Scheduled.
 pub const MAINTENANCE_5: &str = "a6000000-0000-4000-8000-000000000005";
 
-/// A project with an API key that owns it, its incident, alert and scheduled maintenance
-/// states as a new project has them (with a state of its own, Mitigated, after Acknowledged),
-/// and records in them.
+/// A project with an API key that owns it and a telemetry ingestion key, a team of two people,
+/// its incident, alert and scheduled maintenance states as a new project has them (with a state
+/// of its own, Mitigated, after Acknowledged), and records in them; and the installation's
+/// master API key, switched on, with the master admin it acts as.
 fn seed_sql() -> String {
     format!(
         r#"
@@ -111,8 +113,27 @@ INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt"
 INSERT INTO "ApiKeyPermission" ("version", "apiKeyId", "projectId", "permission", "isBlockPermission") VALUES
   (1, '{API_KEY_ID}', '{PROJECT_ID}', 'ProjectOwner', false);
 
+INSERT INTO "TelemetryIngestionKey" ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash") VALUES
+  ('{INGESTION_KEY_ID}', 1, '{PROJECT_ID}', 'CI', '{INGESTION_KEY}',
+   encode(sha256(convert_to('{SECRET}' || '{INGESTION_KEY}', 'UTF8')), 'hex'));
+
+INSERT INTO "User" ("_id", "version", "email", "slug", "name", "isEmailVerified", "isMasterAdmin") VALUES
+  ('{ADA_ID}', 1, 'ada@example.com', 'ada', 'Ada', true, false),
+  ('{BOB_ID}', 1, 'bob@example.com', 'bob', 'Bob', true, false),
+  ('{MASTER_ADMIN_ID}', 1, 'admin@example.com', 'admin', 'Admin', true, true);
+
+INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES
+  ('{TEAM_ID}', 1, '{PROJECT_ID}', 'Operations', 'operations');
+
+INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt") VALUES
+  (1, '{PROJECT_ID}', '{TEAM_ID}', '{ADA_ID}', true, now() - interval '2 days'),
+  (1, '{PROJECT_ID}', '{TEAM_ID}', '{BOB_ID}', true, now() - interval '1 day');
+
+UPDATE "GlobalConfig" SET "isMasterApiKeyEnabled" = true, "masterApiKey" = '{MASTER_API_KEY}'
+  WHERE "_id" = '00000000-0000-0000-0000-000000000000';
+
 INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES
-  ('a0000000-0000-4000-8000-000000000001', 1, '{PROJECT_ID}', 'High', 'high', '#ff0000', 1);
+  ('{INCIDENT_HIGH}', 1, '{PROJECT_ID}', 'High', 'high', '#ff0000', 1);
 
 INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES
   ('{INCIDENT_IDENTIFIED}', 1, '{PROJECT_ID}', 'Identified', 'identified', '#ff0000', 1, true, false, false),
@@ -121,9 +142,9 @@ INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "col
   ('{INCIDENT_RESOLVED}', 1, '{PROJECT_ID}', 'Resolved', 'resolved', '#00ff00', 4, false, false, true);
 
 INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix") VALUES
-  ('{INCIDENT_1}', 1, '{PROJECT_ID}', 'Checkout is down', 'checkout-is-down', '{INCIDENT_IDENTIFIED}', 'a0000000-0000-4000-8000-000000000001', 1, 'INC-1'),
-  ('{INCIDENT_2}', 1, '{PROJECT_ID}', 'Search is slow', 'search-is-slow', '{INCIDENT_MITIGATED}', 'a0000000-0000-4000-8000-000000000001', 2, 'INC-2'),
-  ('{INCIDENT_3}', 1, '{PROJECT_ID}', 'Login failed', 'login-failed', '{INCIDENT_RESOLVED}', 'a0000000-0000-4000-8000-000000000001', 3, 'INC-3');
+  ('{INCIDENT_1}', 1, '{PROJECT_ID}', 'Checkout is down', 'checkout-is-down', '{INCIDENT_IDENTIFIED}', '{INCIDENT_HIGH}', 1, 'INC-1'),
+  ('{INCIDENT_2}', 1, '{PROJECT_ID}', 'Search is slow', 'search-is-slow', '{INCIDENT_MITIGATED}', '{INCIDENT_HIGH}', 2, 'INC-2'),
+  ('{INCIDENT_3}', 1, '{PROJECT_ID}', 'Login failed', 'login-failed', '{INCIDENT_RESOLVED}', '{INCIDENT_HIGH}', 3, 'INC-3');
 
 INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES
   ('a0000000-0000-4000-8000-000000000002', 1, '{PROJECT_ID}', 'High', 'high', '#ff0000', 1);
@@ -154,58 +175,132 @@ INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slu
     )
 }
 
-/// `request` with the slashes at the end of its path taken off, as the app takes them off.
-fn without_trailing_slash(mut request: Request) -> Request {
-    let path = request.uri().path();
-    if path.len() > 1 && path.ends_with('/') {
-        let trimmed = path.trim_end_matches('/');
-        let path_and_query = match request.uri().query() {
-            Some(query) => format!("{trimmed}?{query}"),
-            None => trimmed.to_string(),
-        };
-        if let Ok(uri) = path_and_query.parse::<axum::http::Uri>() {
-            *request.uri_mut() = uri;
+/// `text` with each `%XX` read as the byte it stands for, as a URL's user and password are.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                at += 1;
+            }
         }
     }
-    request
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Inserts each batch into ClickHouse as it comes, as the app's `ClickHouseInserts` does.
-#[derive(Debug)]
-struct ClickHouseInserts(ClickHouseClient);
-
-#[async_trait]
-impl IngestBuffer for ClickHouseInserts {
-    async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
-        self.0
-            .insert_json_each_row_bytes(&record.table, &record.payload)
-            .await
-    }
-
-    async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
-        Ok(Vec::new())
-    }
-
-    fn buffered_bytes(&self) -> u64 {
-        0
-    }
+/// `DATABASE_*` for the database at `url`, as the app reads them.
+fn postgres_env(url: &str) -> TestResult<Vec<(String, String)>> {
+    let url = url::Url::parse(url)?;
+    Ok(vec![
+        (
+            "DATABASE_HOST".into(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        (
+            "DATABASE_PORT".into(),
+            url.port().unwrap_or(5432).to_string(),
+        ),
+        ("DATABASE_USERNAME".into(), percent_decoded(url.username())),
+        (
+            "DATABASE_PASSWORD".into(),
+            percent_decoded(url.password().unwrap_or_default()),
+        ),
+        (
+            "DATABASE_NAME".into(),
+            url.path().trim_start_matches('/').to_string(),
+        ),
+    ])
 }
 
-/// The telemetry ingest (`/telemetry/...`) over the server's database and a ClickHouse
-/// database of the test's own, as the app serves it: the services an upload names are found
-/// or created in Postgres, what a data feed (dbt's artifacts, OpenLineage) says is kept there,
-/// and its rows are inserted into ClickHouse.
-pub struct RealIngest {
-    /// Where the ingest answers: `http://127.0.0.1:<port>`, `/telemetry` under it.
-    pub url: String,
-    /// The ClickHouse database the rows are written to, for the test to read back.
-    pub clickhouse: ClickHouseClient,
-    _clickhouse_db: TestClickHouseDatabase,
-    _wal: TempDir,
-    _server: JoinHandle<()>,
+/// `CLICKHOUSE_*` for `db`, or, without one, for a port nothing listens on: a server whose
+/// ClickHouse does not answer.
+fn clickhouse_env(db: Option<&TestClickHouseDatabase>) -> TestResult<Vec<(String, String)>> {
+    let Some(db) = db else {
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        return Ok(vec![
+            ("CLICKHOUSE_HOST".into(), "127.0.0.1".into()),
+            ("CLICKHOUSE_PORT".into(), closed.to_string()),
+            ("CLICKHOUSE_DATABASE".into(), "none".into()),
+        ]);
+    };
+    let server = db.server();
+    let url = url::Url::parse(&server.base_url)?;
+    Ok(vec![
+        (
+            "CLICKHOUSE_HOST".into(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        (
+            "CLICKHOUSE_PORT".into(),
+            url.port_or_known_default().unwrap_or(8123).to_string(),
+        ),
+        ("CLICKHOUSE_DATABASE".into(), db.database().to_string()),
+        (
+            "CLICKHOUSE_IS_HOST_HTTPS".into(),
+            (url.scheme() == "https").to_string(),
+        ),
+        ("CLICKHOUSE_USER".into(), server.username.clone()),
+        ("CLICKHOUSE_PASSWORD".into(), server.password.clone()),
+    ])
 }
 
-/// The server's CRUD API over a database of the test's own, on a local port.
+/// A request the server was sent, as it arrived.
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub method: String,
+    /// Its path, without the query.
+    pub path: String,
+    /// Its `APIKey` header, if it had one.
+    pub api_key: Option<String>,
+    /// Its body: the JSON it holds, else its text, or null when it had none.
+    pub body: Value,
+}
+
+type Recorded = Arc<Mutex<Vec<Sent>>>;
+
+/// Records `request`, then hands it to the app as it came.
+async fn record(State(recorded): State<Recorded>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .unwrap_or_else(|_| Bytes::new());
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    let sent = Sent {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_string(),
+        api_key: parts
+            .headers
+            .get("apikey")
+            .and_then(|key| key.to_str().ok())
+            .map(ToOwned::to_owned),
+        body,
+    };
+    recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(sent);
+    next.run(Request::from_parts(parts, Body::from(bytes))).await
+}
+
+/// The app the `oneuptime` binary serves, over a database of the test's own, on a local port.
 pub struct RealServer {
     /// The database the server reads and writes, for the test to look into.
     pub pool: PgPool,
@@ -213,201 +308,170 @@ pub struct RealServer {
     pub url: String,
     /// The home folder the CLI keeps its config in.
     pub home: TempDir,
+    clickhouse: Option<ClickHouseClient>,
+    recorded: Recorded,
+    _clickhouse_db: Option<TestClickHouseDatabase>,
+    _files: TempDir,
+    _wal: TempDir,
     _db: TestPgDatabase,
     _server: JoinHandle<()>,
 }
 
-/// The platform's routes over `pool` (`ou_app::platform::router`), callers told apart by
-/// `resolver`, and records saved through the hooks of the tables the routes write: the models'
-/// own (`ou-model-hooks`) and Data Observability's (`ou-domain-platform`).
-fn platform_router(pool: &PgPool, resolver: Arc<dyn AuthResolver>) -> TestResult<axum::Router> {
-    let mut hooks = PgHookRegistry::new();
-    ou_model_hooks::register_model_hooks(
-        &mut hooks,
-        &ModelHookDeps::new().with_postgres(pool.clone()),
-    )?;
-    security_data_hooks::register_model_hooks(
-        &mut hooks,
-        &SecurityDataHookDeps::new(Some(pool.clone()), None),
-    )?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: SECRET.to_string(),
-            hooks,
-            ..PgServiceConfig::default()
-        },
-    ));
-    let env = EnvSource::from_pairs(Vec::<(String, String)>::new());
-    let mut warnings = Vec::new();
-    let config = PlatformConfig::for_server(
-        ServerSettings {
-            host: "localhost".to_string(),
-            http_protocol: "http".to_string(),
-            encryption_secret: SECRET.to_string(),
-            token_signing_key: SIGNING_KEY.to_string(),
-            issues_free_custom_domain_certificates: false,
-        },
-        &env,
-        &mut warnings,
-    );
-    let store = PgPlatformStore::new(pool.clone(), &config);
-    let state = PlatformDomainState::for_server(
-        config,
-        Arc::new(store),
-        Arc::new(InMemoryRateLimitStore::new()),
-        &env,
-    )
-    .with_hooked_service(service);
-    Ok(build_api_router(
-        Arc::new(state),
-        PlatformAuth::new(resolver),
-    ))
-}
-
 impl RealServer {
-    /// A fresh database with the seed rows, and the server over it; `None` to skip.
+    /// A fresh database with the seed rows, and the server over it, without ClickHouse;
+    /// `None` to skip.
     pub async fn start() -> TestResult<Option<Self>> {
-        Self::serve(false).await
+        Self::serve(None).await
     }
 
-    /// The same, with the Data Observability routes served beside the CRUD.
-    pub async fn start_with_data_observability() -> TestResult<Option<Self>> {
-        Self::serve(true).await
+    /// The same, with a ClickHouse database of the test's own; `None` to skip.
+    pub async fn start_with_clickhouse() -> TestResult<Option<Self>> {
+        let Some(clickhouse) = ou_db_ch::testing::fresh_clickhouse().await? else {
+            return Ok(None);
+        };
+        Self::serve(Some(clickhouse)).await
     }
 
-    async fn serve(with_data_observability: bool) -> TestResult<Option<Self>> {
+    async fn serve(
+        clickhouse: Option<(TestClickHouseDatabase, ClickHouseClient)>,
+    ) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
         sqlx::raw_sql(sqlx::AssertSqlSafe(seed_sql()))
             .execute(&pool)
             .await?;
-        let settings = PgAuthSettings {
-            encryption_secret: Some(SECRET.to_string()),
-            previous_encryption_secret: None,
-            billing_enabled: false,
-            subscription_plans: Vec::new(),
-            mcp_oauth_enabled: false,
-            enterprise_edition: false,
-        };
-        let service_config = PgServiceConfig {
-            encryption_secret: SECRET.to_string(),
-            ..PgServiceConfig::default()
-        };
-        let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
-            pool.clone(),
-            settings,
-            SIGNING_KEY.to_string(),
+        let (clickhouse_db, clickhouse) = clickhouse.unzip();
+        let files = tempfile::tempdir()?;
+        let wal = tempfile::tempdir()?;
+        let mut pairs = postgres_env(db.url())?;
+        pairs.extend(clickhouse_env(clickhouse_db.as_ref())?);
+        pairs.extend(
+            [
+                ("ENCRYPTION_SECRET", SECRET),
+                ("APP_VERSION", SERVER_VERSION),
+                ("ENABLED_FEATURES", "base-api,telemetry"),
+                ("BLOB_STORE_BACKEND", "memory"),
+                // The update check asks GitHub; no test does.
+                ("DISABLE_UPDATE_CHECK", "true"),
+            ]
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+        );
+        pairs.push((
+            "TELEMETRY_WAL_DIR".into(),
+            wal.path().display().to_string(),
         ));
-        let platform = if with_data_observability {
-            Some(platform_router(&pool, resolver.clone())?)
-        } else {
-            None
-        };
-        let router = BaseApiRouter::build(BaseApiConfig {
-            executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            auth_resolver: resolver,
-            service_config,
-            hooks: HashMap::new(),
-            markdown_files_resolver: None,
-            mount_prefix: "/api".to_string(),
-        });
-        // The app trims a trailing slash before it routes (`ou_app::features::
-        // normalize_trailing_slash`), so `DELETE /api/incident/<id>/` reaches the delete route.
-        let app = axum::Router::new().fallback(move |request: Request| {
-            let request = without_trailing_slash(request);
-            let router = match &platform {
-                Some(platform) if request.uri().path().starts_with("/api/data-observability/") => {
-                    platform.clone()
-                }
-                _ => router.clone(),
-            };
-            async move {
-                match router.oneshot(request).await {
-                    Ok(response) => response,
-                    Err(never) => match never {},
-                }
-            }
-        });
+        let env = EnvSource::from_pairs(pairs);
+        let config = AppConfig::from_env(&env, None, None)?;
+        // The binary opens the runtime's gate once it listens.
+        let runtime = RuntimeState::new("api", "OneUptime", SERVER_VERSION, "test");
+        runtime.gate().open();
+        let app = ou_app::compose(ServerInputs {
+            config: &config,
+            env: &env,
+            env_names: Vec::new(),
+            runtime,
+            files: AppFiles {
+                root: files.path().to_path_buf(),
+            },
+            // The database holds the baseline already: there is nothing to migrate.
+            boot_steps: Vec::new(),
+            boot_policy: ou_app::BootPolicy {
+                first_retry: Duration::from_millis(10),
+                longest_retry: Duration::from_millis(100),
+            },
+            datastore_wait: Duration::from_secs(5),
+            health_interval: Duration::from_secs(5),
+            enterprise: None,
+        })
+        .await?;
+        app.routes
+            .mounted_within(Duration::from_secs(120))
+            .await
+            .ok_or("the server did not mount its routes in time")?;
+        let recorded = Recorded::default();
+        let router = app
+            .router
+            .layer(axum::middleware::from_fn_with_state(recorded.clone(), record));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(listener, router).await;
         });
         Ok(Some(Self {
             pool,
             url,
             home: tempfile::tempdir()?,
+            clickhouse,
+            recorded,
+            _clickhouse_db: clickhouse_db,
+            _files: files,
+            _wal: wal,
             _db: db,
             _server: server,
         }))
     }
 
-    /// The telemetry ingest over this server's database, the project's ingestion key
-    /// [`INGESTION_KEY`] accepted; `None` to skip without `OU_TEST_CLICKHOUSE_URL`.
-    pub async fn start_ingest(&self) -> TestResult<Option<RealIngest>> {
-        let Some((clickhouse_db, clickhouse)) = ou_db_ch::testing::fresh_clickhouse().await? else {
-            return Ok(None);
-        };
-        let wal = tempfile::tempdir()?;
-        let resolver = Arc::new(TelemetryServiceResolver::new(
-            Arc::new(PgTelemetryServiceStore::new(self.pool.clone())),
-            Arc::new(LocalCacheBackend::new(1_000)),
-        ));
-        let otlp = Arc::new(OtlpIngestService {
-            switch: Arc::new(TelemetryIngestionSwitch::new(false)),
-            key_lookup: Arc::new(InMemoryKeyStore::new()),
-            rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
-            shedder: Arc::new(InMemoryQueueShedder::new()),
-            budget_gate: Arc::new(InMemoryBudgetGate::new()),
-            scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
-            pipeline_config: Arc::new(InMemoryPipelineConfigProvider::new()),
-            wal_writer: Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
-                WalConfig::new(wal.path().join("wal")),
-            ))?),
-            encryption_secret: SECRET.to_string(),
-            max_wire_bytes: 1024 * 1024,
-            max_decompressed_bytes: 2 * 1024 * 1024,
-            service_resolver: resolver,
-        });
-        let (state, keys, _, _, _) = TelemetryState::in_memory();
-        let mut state = state.with_otlp_service(otlp);
-        state.ingest_buffer = Arc::new(ClickHouseInserts(clickhouse.clone()));
-        // The feeds Data Observability keeps (OpenLineage, dbt, ...) in the server's database.
-        state.feed_store = Some(Arc::new(PgSecondaryFeedStore::new(self.pool.clone())));
-        keys.upsert_key(TelemetryKeyPolicy::server(
-            INGESTION_KEY_ID,
-            PROJECT_ID,
-            INGESTION_KEY,
-        ));
-        let app = axum::Router::new().nest("/telemetry", ou_ingest::secondary::router(state));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}", listener.local_addr()?);
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Ok(Some(RealIngest {
-            url,
-            clickhouse,
-            _clickhouse_db: clickhouse_db,
-            _wal: wal,
-            _server: server,
-        }))
+    /// The ClickHouse database the server writes what it ingests to, for the test to read.
+    pub fn clickhouse(&self) -> TestResult<&ClickHouseClient> {
+        self.clickhouse
+            .as_ref()
+            .ok_or_else(|| "this server has no ClickHouse: start it with one".into())
+    }
+
+    /// The requests the server was sent so far, in the order they arrived.
+    pub fn sent(&self) -> Vec<Sent> {
+        self.recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The bodies of the `method` requests to `path` the server was sent, in order.
+    pub fn bodies(&self, method: &str, path: &str) -> Vec<Value> {
+        self.sent()
+            .into_iter()
+            .filter(|sent| sent.method == method && sent.path == path)
+            .map(|sent| sent.body)
+            .collect()
+    }
+
+    /// Forgets the requests recorded so far.
+    pub fn forget_sent(&self) {
+        self.recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Asks the server itself: `method path` with `body`, as `api_key`, and what it answered,
+    /// its status and its body (JSON, else its text).
+    pub async fn ask(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        api_key: &str,
+        body: Option<Value>,
+    ) -> TestResult<(u16, Value)> {
+        let mut request = reqwest::Client::new()
+            .request(method, format!("{}{path}", self.url))
+            .header("APIKey", api_key);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let text = response.text().await?;
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok((status, body))
     }
 
     /// Runs `oneuptime <args>` against the server with the project's API key, as a script
     /// does: standard output is not a terminal.
     pub async fn cli(&self, args: &[&str]) -> CliOutput {
-        let mut line: Vec<String> = vec!["oneuptime".to_string()];
-        line.extend(args.iter().map(|arg| (*arg).to_string()));
-        line.extend([
-            "--url".to_string(),
-            self.url.clone(),
-            "--api-key".to_string(),
-            API_KEY.to_string(),
-        ]);
-        run_cli(&line, &self.runtime()).await
+        let mut line: Vec<&str> = args.to_vec();
+        line.extend(["--url", &self.url, "--api-key", API_KEY]);
+        self.cli_with(&line, &self.runtime()).await
     }
 
     /// Runs `oneuptime <args>` as given, with `runtime`: no URL or key added.
@@ -430,9 +494,17 @@ impl RealServer {
 
     /// The CLI's runtime: its config under the test's home folder, nothing else set.
     pub fn runtime(&self) -> CliRuntime {
-        let env =
-            EnvSource::from_pairs([("HOME".to_string(), self.home.path().display().to_string())]);
-        CliRuntime::from_process(env, false)
+        self.runtime_with(&[])
+    }
+
+    /// The CLI's runtime with `vars` in its environment too.
+    pub fn runtime_with(&self, vars: &[(&str, &str)]) -> CliRuntime {
+        let mut pairs = vec![("HOME".to_string(), self.home.path().display().to_string())];
+        pairs.extend(
+            vars.iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string())),
+        );
+        CliRuntime::from_process(EnvSource::from_pairs(pairs), false)
     }
 
     /// The text in the first column of each row `sql` reads, in order.
