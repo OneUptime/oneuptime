@@ -79,6 +79,10 @@ pub struct CoreDomainConfig {
     pub host: String,
     /// The protocol it is reached with (`HTTP_PROTOCOL`).
     pub http_protocol: HttpProtocol,
+    /// `DISABLE_UPDATE_CHECK`: the daily update check does not run.
+    pub update_check_disabled: bool,
+    /// The release channel the installation follows (`UPDATE_CHANNEL`).
+    pub update_channel: ou_workers::update_check::ReleaseChannel,
 }
 
 impl std::fmt::Debug for CoreDomainConfig {
@@ -115,6 +119,8 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("server_version", &self.server_version)
             .field("host", &self.host)
             .field("http_protocol", &self.http_protocol)
+            .field("update_check_disabled", &self.update_check_disabled)
+            .field("update_channel", &self.update_channel)
             .finish()
     }
 }
@@ -137,6 +143,8 @@ impl Default for CoreDomainConfig {
             server_version: "18.7.0".to_string(),
             host: "localhost".to_string(),
             http_protocol: HttpProtocol::Http,
+            update_check_disabled: false,
+            update_channel: ou_workers::update_check::ReleaseChannel::Release,
         }
     }
 }
@@ -3200,6 +3208,14 @@ pub trait GlobalConfigStore: Send + Sync {
         skip: u32,
         limit: u32,
     ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError>;
+    /// Reads what the daily update check (`InstanceUpdate:CheckForNewVersion`)
+    /// stored on the row; `None` before the row exists. A store that keeps no
+    /// such columns has checked nothing.
+    async fn get_stored_update_check(
+        &self,
+    ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
+        Ok(None)
+    }
 }
 
 /// Files, custom fields, custom domains, ACME challenges and GitHub.
@@ -6968,6 +6984,9 @@ pub struct CoreDomainState {
     pub identity_rate_limit: Arc<IdentityRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
+    /// The clouds a savings change is made in, and this OneUptime's own AWS identity
+    /// (the IAM role way of connecting AWS). `None` on a server that reaches none.
+    pub clouds: Option<crate::cloud_savings::clouds::Clouds>,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7089,6 +7108,7 @@ impl CoreDomainState {
                 IdentityRateLimitConfig::default(),
             )),
             client_ip: ClientIpResolver::default(),
+            clouds: None,
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7175,6 +7195,15 @@ impl CoreDomainState {
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let clouds = match crate::cloud_savings::clouds::Clouds::new(Arc::new(env.clone())) {
+            Ok(clouds) => Some(clouds),
+            Err(error) => {
+                tracing::error!(
+                    "Cloud savings: no client for the clouds could be built, so no change is made in one and the IAM role way of connecting AWS is not offered: {error}"
+                );
+                None
+            }
+        };
         let (controller_prober, cloud_client): (
             Arc<dyn ControllerProber>,
             Arc<dyn CloudConnectionClient>,
@@ -7228,6 +7257,7 @@ impl CoreDomainState {
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
+            clouds,
         }
     }
 

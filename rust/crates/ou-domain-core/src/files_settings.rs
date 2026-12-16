@@ -1657,6 +1657,12 @@ async fn global_config_email_environment(
 /// Whether this server should be upgraded is for master admins only, as
 /// Node's; this server does not check for updates yet, and says so rather
 /// than that it is up to date.
+/// `GET /global-config/update-status` (Node's `GlobalConfigAPI`): whether,
+/// and why, this installation should be upgraded, from what the daily update
+/// check (`InstanceUpdate:CheckForNewVersion`) stored - master admins only.
+/// The Admin Dashboard's footer, its "Check for updates" button and its
+/// security advisories page read it. On OneUptime Cloud (billing on), which
+/// is not told to upgrade itself, it reports no update.
 async fn global_config_update_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1664,15 +1670,26 @@ async fn global_config_update_status(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    Err(DomainError::BadData(
-        UPDATE_STATUS_NOT_SERVED_MESSAGE.to_string(),
-    ))
+    let is_self_hosted = !state.config.billing_enabled;
+    let stored = if is_self_hosted {
+        state.store.get_stored_update_check().await?
+    } else {
+        None
+    };
+    let status = ou_workers::update_check::build_update_status(
+        &ou_workers::update_check::UpdateStatusInput {
+            current_version: &state.config.server_version,
+            is_update_check_disabled: state.config.update_check_disabled,
+            is_self_hosted,
+            channel: ou_workers::update_check::ReleaseChannel::followed(
+                state.config.update_channel,
+                is_self_hosted,
+            ),
+            stored: stored.as_ref(),
+        },
+    );
+    Ok(Json(status.to_json()))
 }
-
-/// What asking whether this server should be upgraded answers: this server
-/// does not check for updates yet.
-pub const UPDATE_STATUS_NOT_SERVED_MESSAGE: &str =
-    "Checking for updates is not served by this OneUptime server yet.";
 
 fn decrypt_server_telephony_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
     let trimmed = raw.trim();

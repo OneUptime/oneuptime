@@ -676,7 +676,7 @@ async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
     let run = run.with_external_mcp(Arc::new(Externals));
     assert_eq!(
         format!("{run:?}"),
-        "AgenticStepRunner { has_external_mcp: true }"
+        "AgenticStepRunner { has_external_mcp: true, reads_run_limits: false }"
     );
     let result = run.run(&request).await?;
     assert!(result.success);
