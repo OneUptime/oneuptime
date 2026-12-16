@@ -20,6 +20,7 @@
 
 use crate::rule_run_permission::assert_can_run_rule;
 use crate::state::PlatformDomainState;
+use crate::workspace_routes::ChannelRecordType;
 use crate::{check_feature_is_on_plan, PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
@@ -280,6 +281,10 @@ pub enum Check {
     /// `ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.dataSecurityAction)`:
     /// refuses while Data Security (or Code, for AI code-fix actions) is off.
     DataSecurityActionProducts,
+    /// `ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.workspaceChannelRecord)`:
+    /// refuses while the product of the path's `recordType` is off - none
+    /// for a record type it does not know.
+    WorkspaceChannelRecordProductOn,
     /// `BillingPermissions.checkFeatureIsOnPlan` / `TestSendAccess`: refuses with
     /// HTTP 402 (`PaymentRequiredException`) when billing is enabled and the
     /// project's plan is unpaid or below the required tier, or HTTP 422 when
@@ -612,6 +617,7 @@ impl Check {
             Self::ProductOn(_)
             | Self::RuleTableProductOn
             | Self::DataSecurityActionProducts
+            | Self::WorkspaceChannelRecordProductOn
             | Self::OnPlan(_)
             | Self::RuleRunPermission => Ok(()),
         }
@@ -650,6 +656,16 @@ impl Check {
                         .map_err(Refusal::Middleware)?;
                 }
                 Ok(())
+            }
+            Self::WorkspaceChannelRecordProductOn => {
+                let record_type = params.get("recordType").map_or("", |s| s.trim());
+                match ChannelRecordType::parse(record_type) {
+                    Some(record_type) => state
+                        .assert_product_is_on(record_type.product())
+                        .await
+                        .map_err(Refusal::Middleware),
+                    None => Ok(()),
+                }
             }
             Self::OnPlan(required) => {
                 check_feature_is_on_plan(&state.config, asked.props, required)
@@ -787,6 +803,26 @@ impl Unserved {
         }
         None
     }
+}
+
+/// The first of Node's refusals of `checks` that the caller, or a server
+/// product switch, meets, answered in `envelope`: what a route this server
+/// serves asks before its work, as [`Unserved`] asks it before its refusal.
+pub(crate) async fn first_refusal(
+    checks: &'static [Check],
+    envelope: Envelope,
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    params: &HashMap<String, String>,
+    body: &Value,
+) -> Option<Response> {
+    Unserved {
+        checks,
+        refusal: "",
+        envelope,
+    }
+    .refuse_caller_with_state(state, headers, params, body)
+    .await
 }
 
 /// The request's body as Node's JSON parser reads it; what is not JSON is

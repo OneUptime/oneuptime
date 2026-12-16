@@ -3,8 +3,8 @@
 //! Node's words and in the field Node answers in, then - for a caller Node
 //! would let through - saying the server does not serve it, as Node's error
 //! handler answers a thrown `BadDataException`. One test per source file:
-//! `dashboards_integrations.rs`, `security_data.rs` and
-//! `status_pages_forms.rs`.
+//! `dashboards_integrations.rs`, `security_data.rs`,
+//! `status_pages_forms.rs` and `workspace_routes.rs`.
 
 mod common;
 
@@ -24,6 +24,10 @@ use ou_domain_platform::dashboards_integrations::{
 };
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
+};
+use ou_domain_platform::workspace_routes::{
+    ASK_TO_CONNECT_NOT_SERVED, ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
+    USER_GROUPS_NOT_SERVED, USER_GROUP_PERMISSION_MESSAGE,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -1333,6 +1337,173 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
         )
         .await?,
         not_served("Sending a status page's report is not served by this OneUptime server yet.")
+    );
+    Ok(())
+}
+
+/// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
+/// test sends, `WorkspaceAskToConnectAPI`'s ask and `WorkspaceUserGroupAPI`.
+#[tokio::test]
+async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult {
+    let (state, _) = common::platform();
+    let router = common::router(state);
+    let who = callers();
+
+    let not_a_member = || not_authorized(NOT_AUTHORIZED_FOR_PROJECT);
+    let test_refused =
+        || not_authorized("You do not have permission to send test notifications in this project.");
+    let user_groups = || not_served(USER_GROUPS_NOT_SERVED);
+    let unknown_workspace = || thrown(StatusCode::BAD_REQUEST, UNKNOWN_WORKSPACE);
+
+    let mut routes =
+        vec![
+        Route::post(format!(
+            "/api/workspace-notification-rule/test/{}",
+            Uuid::new_v4()
+        ))
+        .answers(
+            not_served(
+                "Testing a workspace notification rule is not served by this OneUptime server yet.",
+            ),
+            credentials_required(),
+            test_refused(),
+            not_a_member(),
+        ),
+        Route::post(format!(
+            "/api/workspace-notification-summary/test/{}",
+            Uuid::new_v4()
+        ))
+        .answers(
+            not_served("Testing a workspace summary is not served by this OneUptime server yet."),
+            credentials_required(),
+            test_refused(),
+            not_a_member(),
+        ),
+        Route::post("/api/workspace-ask-to-connect/Slack").answers(
+            not_served(ASK_TO_CONNECT_NOT_SERVED),
+            sign_in_required(),
+            not_authorized(ASK_TO_CONNECT_PERMISSION_MESSAGE),
+            not_a_member(),
+        ),
+        Route::post("/api/workspace-ask-to-connect/MicrosoftTeams").answers(
+            not_served(ASK_TO_CONNECT_NOT_SERVED),
+            sign_in_required(),
+            not_authorized(ASK_TO_CONNECT_PERMISSION_MESSAGE),
+            not_a_member(),
+        ),
+        // The workspace is read before the caller.
+        Route::post("/api/workspace-ask-to-connect/Mattermost").answers(
+            unknown_workspace(),
+            sign_in_required(),
+            unknown_workspace(),
+            unknown_workspace(),
+        ),
+        // The groups of a schedule are read by a member or an API key.
+        Route::get(format!(
+            "/api/workspace-user-group/schedule/{}",
+            Uuid::new_v4()
+        ))
+        .answers(user_groups(), sign_in_required(), user_groups(), user_groups()),
+        Route::get("/api/workspace-user-group/available?workspaceType=Slack").answers(
+            user_groups(),
+            sign_in_required(),
+            not_authorized(USER_GROUP_PERMISSION_MESSAGE),
+            user_groups(),
+        ),
+    ];
+    for change in [
+        "/api/workspace-user-group/connect".to_string(),
+        "/api/workspace-user-group/disconnect".to_string(),
+        format!("/api/workspace-user-group/sync/{}", Uuid::new_v4()),
+    ] {
+        routes.push(Route::post(change).answers(
+            user_groups(),
+            sign_in_required(),
+            not_authorized(USER_GROUP_PERMISSION_MESSAGE),
+            user_groups(),
+        ));
+    }
+    assert_routes(&router, &who, &routes).await?;
+
+    // A read-only API key may read a schedule's groups, but not change them
+    // or send a test.
+    let read_only = project_api_key_headers(leak(who.project.clone()), true);
+    let read_only_refused = || not_authorized(READ_ONLY_CREDENTIAL);
+    for (method, uri, expected) in [
+        (
+            Method::GET,
+            format!("/api/workspace-user-group/schedule/{}", Uuid::new_v4()),
+            user_groups(),
+        ),
+        (
+            Method::GET,
+            "/api/workspace-user-group/available".to_string(),
+            read_only_refused(),
+        ),
+        (
+            Method::POST,
+            "/api/workspace-user-group/connect".to_string(),
+            read_only_refused(),
+        ),
+    ] {
+        assert_eq!(
+            ask(&router, method.clone(), &uri, &read_only, None).await?,
+            expected,
+            "{method} {uri} asked by a read-only API key"
+        );
+    }
+
+    // A member who may create a rule, but not a summary, may test only the
+    // rule; neither on a credential that may not make changes.
+    let rule_editor = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(who.project.clone()),
+        "CreateWorkspaceNotificationRule",
+    );
+    assert_eq!(
+        ask(
+            &router,
+            Method::POST,
+            &format!("/api/workspace-notification-rule/test/{}", Uuid::new_v4()),
+            &rule_editor,
+            None
+        )
+        .await?,
+        not_served(
+            "Testing a workspace notification rule is not served by this OneUptime server yet."
+        )
+    );
+    assert_eq!(
+        ask(
+            &router,
+            Method::POST,
+            &format!(
+                "/api/workspace-notification-summary/test/{}",
+                Uuid::new_v4()
+            ),
+            &rule_editor,
+            None
+        )
+        .await?,
+        test_refused()
+    );
+
+    // A Project Admin may ask everybody too.
+    let admin = member_headers(
+        leak(Uuid::new_v4().to_string()),
+        leak(who.project.clone()),
+        "ProjectAdmin",
+    );
+    assert_eq!(
+        ask(
+            &router,
+            Method::POST,
+            "/api/workspace-ask-to-connect/Slack",
+            &admin,
+            None
+        )
+        .await?,
+        not_served(ASK_TO_CONNECT_NOT_SERVED)
     );
     Ok(())
 }
