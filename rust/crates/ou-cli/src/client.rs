@@ -539,9 +539,16 @@ impl ApiClient {
     pub async fn get_server_version(&self) -> Result<Option<String>, CliError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        let resp = self
+        let resp = match self
             .send_json(reqwest::Method::GET, "/api/version", None, headers, false)
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            // A server that answered, if with an error, did not say its version: only a request
+            // that got no answer fails, as `getServerVersion` reads `HTTPErrorResponse`.
+            Err(err) if err.status_code.is_some() => return Ok(None),
+            Err(err) => return Err(err),
+        };
         let ver = resp
             .body
             .get("version")
@@ -602,10 +609,12 @@ impl ApiClient {
         if matches!(status, 401 | 403 | 404 | 422) {
             return Ok(AdminDoctorHealthResponse::Skipped(status));
         }
-        Ok(AdminDoctorHealthResponse::Error {
-            status,
-            message: extract_error_message(&raw),
-        })
+        // `response.message || \`HTTP ${statusCode}\``.
+        let message = match stated_message(&raw) {
+            message if message.is_empty() => format!("HTTP {status}"),
+            message => message,
+        };
+        Ok(AdminDoctorHealthResponse::Error { status, message })
     }
 
     /// Posts to an `APIKey`-authenticated custom JSON or CSV endpoint under `/api/...`.
