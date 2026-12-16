@@ -111,3 +111,6 @@ pub fn get_pod_security_standard_version(
         _ => NEWEST_POD_SECURITY_STANDARD,
     }
 }
+
+#[cfg(test)]
+mod tests;

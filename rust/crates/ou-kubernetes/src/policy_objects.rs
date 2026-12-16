@@ -355,3 +355,6 @@ pub fn to_network_policy_spec(value: &Value) -> Option<KubernetesNetworkPolicySp
         egress_rule_count: count("egressRuleCount"),
     })
 }
+
+#[cfg(test)]
+mod tests;

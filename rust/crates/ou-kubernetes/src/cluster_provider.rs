@@ -106,3 +106,6 @@ pub fn get_kubernetes_cluster_provider_label(provider: Option<&str>) -> Option<S
     }
     Some(trimmed.to_string())
 }
+
+#[cfg(test)]
+mod tests;
