@@ -2196,10 +2196,15 @@ dependencies = [
 name = "ou-code-host"
 version = "18.8.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "chrono",
  "ou-db-pg",
+ "ou-http-kit",
  "ou-schema-ir",
  "ou-wire",
+ "percent-encoding",
+ "reqwest",
  "serde_json",
  "tracing",
  "uuid",
