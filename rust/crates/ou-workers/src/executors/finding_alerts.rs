@@ -1114,16 +1114,15 @@ async fn are_findings_told_by_email(
         else {
             return false;
         };
-        let log: Result<Option<EmailLogRow>, sqlx::Error> =
-            sqlx::query_as(
-                r#"SELECT "status", "metadata", "createdAt" FROM "InstanceHealthLog"
+        let log: Result<Option<EmailLogRow>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT "status", "metadata", "createdAt" FROM "InstanceHealthLog"
                    WHERE "eventType" = $1 AND "deletedAt" IS NULL
                    ORDER BY "createdAt" DESC
                    LIMIT 1"#,
-            )
-            .bind(event_type)
-            .fetch_optional(pool)
-            .await;
+        )
+        .bind(event_type)
+        .fetch_optional(pool)
+        .await;
         match log {
             Ok(log) => {
                 if !is_finding_told_by(log.as_ref(), condition, now) {
