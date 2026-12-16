@@ -373,13 +373,13 @@ curl https://oneuptime.com/mcp/tools
 
 This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14465](https://github.com/OneUptime/oneuptime/issues/14465).
 
-- **Setup health and Data Observability**: `get_setup_health`, `get_data_table_freshness`, `get_data_table_lineage`
+- **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `record_deployment`, `trigger_runbook`, `trigger_workflow`
 - **Investigating**: `lookup_context`, `get_trace`, `query_traces`, `query_feature_flag_impact`, `baseline_anomaly`, `query_metrics`, `top_exceptions`, `find_code_for_exception`, `search_code`, `read_code_file`, `log_histogram`, `search_logs`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
 
-The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, the public status page tools and the tools for incident response below work.
+The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, `get_setup_health`, the public status page tools and the tools for incident response below work.
 
 ## 인시던트 대응을 위한 도구
 
@@ -394,7 +394,7 @@ The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delet
 
 **`oneuptime_whoami`** 도구는 자격 증명이 속한 프로젝트(ID와 이름)를 반환합니다. 로그인한 클라이언트라면 누구로 로그인했는지, 변경할 수 있는지도 알려 줍니다. 에이전트가 상황을 파악하기에 좋은 첫 호출이며, 생성 도구는 자격 증명에서 `projectId` 를 가져오므로 에이전트가 프로젝트 ID를 넘길 필요가 없습니다.
 
-**`get_setup_health`** 도구는 프로젝트에서 잘못 구성되었거나 누락된 항목(온콜 정책이 없는 모니터, 미인증 알림 수단, 연결 끊긴 프로브, 모니터가 없는 상태 페이지 등)을 점검하고 각 항목의 권장 해결 방법을 반환합니다. 아무것도 변경하지 않습니다.
+**`get_setup_health`** 도구는 프로젝트에서 잘못 구성되었거나 누락된 항목(온콜 정책이 없는 모니터, 미인증 알림 수단, 연결 끊긴 프로브, 모니터가 없는 상태 페이지 등)을 점검하고 각 항목의 권장 해결 방법을 반환합니다. 아무것도 변경하지 않습니다. It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
 
 **`oneuptime_call_read_tool`** 도구는 `oneuptime_list_resources`로 찾은 프로젝트의 모든 읽기 전용 도구(`list_security_events`, `get_runbook`, `get_data_table_lineage` 등)를 기본 `core` 도구 집합에 직접 나열되지 않았더라도 실행합니다. `tool`과 선택적 `arguments` 객체를 전달하세요. 아무것도 변경하지 않으며 쓰기 도구는 거부합니다. `core` 밖의 쓰기 도구를 호출하려면 `?toolsets=all` 또는 해당 도메인 도구 집합으로 연결하세요.
 

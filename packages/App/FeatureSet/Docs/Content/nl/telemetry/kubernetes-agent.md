@@ -645,7 +645,7 @@ Je metrics worden niet beïnvloed: de nodecollector blijft ervoor draaien en sto
 
 De modus bepaalt alleen waar podlogs vandaan komen: nodemetrics worden hoe dan ook verzameld, dus `api` en `disabled` behouden je kubelet-, cAdvisor- en hostmetrics. De uitzondering is het platform: EKS Fargate kan helemaal geen DaemonSets inplannen, dus het heeft geen nodecollector en geen node-, pod- of containermetrics. GKE Autopilot draait de nodecollector maar blokkeert `hostPath`, dus het verzamelt kubelet-metrics zonder die van `hostmetrics` (schijf-I/O, inodes, NIC-fouten), die `/proc` en `/sys` van de host lezen.
 
-Op clusters met Windows-nodepools dekt de modus `daemonset` alleen de Linux-nodes, omdat elke agentimage alleen voor Linux is. Voeg `--set logs.windowsPods.enabled=true` toe om de API-logtailer ernaast te draaien, alleen voor de pods op Windows-nodes: Linux-pods houden het lokale volgen van bestanden op de node, en de twee sturen nooit twee keer dezelfde regel. Daarvoor is een `kubernetes-log-tailer`-image nodig die minstens zo nieuw is als de chart: een oudere image negeert de beperking en stuurt Linux-logs twee keer.
+Op clusters met Windows-nodepools dekt de modus `daemonset` alleen de Linux-nodes, omdat elke agentimage alleen voor Linux is. Voeg `--set logs.windowsPods.enabled=true` toe om de API-logtailer ernaast te draaien, alleen voor de pods op Windows-nodes: Linux-pods houden het lokale volgen van bestanden op de node, en de twee sturen nooit twee keer dezelfde regel. De tailer draait vanuit de image `oneuptime/agent`, die zich aan de beperking houdt, en de chart weigert waarden die nog de image `kubernetes-log-tailer` noemen, die hij heeft vervangen.
 
 ### Controlevlakmonitoring inschakelen
 
