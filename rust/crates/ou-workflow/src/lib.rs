@@ -10,23 +10,32 @@ mod base_model;
 mod child_workflow;
 pub mod components;
 mod condition;
+pub mod domain_steps;
 pub mod engine;
 mod for_each;
+mod from_another_tool;
 pub mod hooks;
 mod huntress;
 mod integration_step;
+pub mod irc;
 mod javascript;
 mod js;
 mod json_steps;
+pub mod json_tolerant;
 pub mod live_integration;
 pub mod model_store;
+mod openstack_fix;
 pub mod principal;
 pub mod private_records;
+pub mod production_verify;
 pub mod record_events;
+mod record_files;
 pub mod redaction;
 pub mod run_as;
 pub mod run_queue;
+pub mod scheduler;
 mod sleep;
+pub mod step_trace;
 pub mod template;
 #[cfg(test)]
 mod test_step_context;
@@ -34,32 +43,49 @@ mod transform;
 pub mod types;
 pub mod worker_executor;
 pub mod workflow_store;
+mod zabbix;
 
 pub use api::{
     build_router, recognize_webhook_handshake, strip_cluster_key_headers, AuthenticatedMember,
     HuntressDeliveryStore, WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES,
     PUBLIC_WEBHOOK_MAX_BODY_BYTES, SIGNED_WEBHOOK_TRIGGER_IDS,
 };
-pub use approval_storage::{ApprovalStorage, InMemoryApprovalStorage, ValkeyApprovalStorage};
+pub use approval_storage::{
+    ApprovalStorage, InMemoryApprovalStorage, PgApprovalStorage, ValkeyApprovalStorage,
+};
 pub use components::{
     base_model_descriptors_for_table, default_dns_lookup, pascal_case_to_dashes,
     static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,
     ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory,
     ComponentDescriptor, ComponentRegistry, ComponentRunContext, ComponentRunOutcome,
-    InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
+    InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend, StoredWorkflowFile,
     API_COMPONENT_MAX_RESPONSE_BYTES, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS,
     PRIVATE_RECORD_TABLES, WORKFLOW_PRIVATE_RECORDS_SENTENCE,
 };
 pub use condition::evaluate_condition;
-pub use engine::{
-    running_workflow_stale_threshold_ms, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    NoopOAuth2Refresher, PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper,
-    TimeoutSweepReport, WorkflowEngine, WorkflowEngineConfig, WorkflowQueue, WorkflowStore,
-    MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
-    WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
+pub use domain_steps::{
+    AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, OnCallPageAbout, OnCallPageAs,
+    OnCallPageBackend, OnCallPageRequest, OnCallPageResult, PageTargetKind, PagedPerson,
+    RunbookStartBackend, RunbookStartRequest, RunbookStartResult,
 };
-pub use live_integration::{LiveIntegrationBackend, PgWorkspaceAuthLoader, WorkspaceAuthLoader};
+pub use engine::{
+    enqueue_workflow_run, running_workflow_stale_threshold_ms, EnqueuedWorkflowRun,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, NoopOAuth2Refresher, PgWorkflowQueue,
+    QueuedWorkflowJob, TimeoutJobsSweeper, TimeoutSweepReport, WorkflowEngine,
+    WorkflowEngineConfig, WorkflowQueue, WorkflowStore, MIN_RUNNING_STALE_TIMEOUT_MS,
+    SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE, WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
+};
+pub use irc::{IrcAsyncStream, IrcTlsConnector};
+pub use live_integration::{
+    build_teams_workflow_adaptive_card, fit_text_to_length, LiveIntegrationBackend,
+    PgWorkspaceAuthLoader, WorkspaceAuthLoader, WorkspaceAuthRecord, DISCORD_MAX_MESSAGE_CHARS,
+    MATTERMOST_MAX_MESSAGE_CHARS,
+};
 pub use model_store::PgBaseModelStore;
+pub use production_verify::{
+    CohortMetrics, MonitorObservation, ProductionHealthQuery, ProductionHealthReader,
+    ProductionHealthSnapshot, SloObservation,
+};
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
@@ -68,6 +94,10 @@ pub use redaction::{
     WORKFLOW_LOG_REDACTED_VALUE,
 };
 pub use run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest, WORKFLOW_RUN_JOB_NAME};
+pub use scheduler::{
+    ScheduleTickReport, WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
+};
+pub use step_trace::{deserialize_step_trace, serialize_step_trace};
 pub use template::{
     extract_referenced_variables, refresh_referenced_oauth_variables,
     serialize_value_for_json_string, EmptyValueOptions, OAuth2TokenRefresher, OAuth2TokenUpdate,

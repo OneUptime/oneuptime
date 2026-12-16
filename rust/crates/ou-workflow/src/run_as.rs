@@ -8,14 +8,17 @@
 //! scope. Changing such a workflow, or one of its variables, takes the same, and whoever does
 //! becomes its giver.
 
-use chrono::{SubsecRound, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use ou_db_pg::{
-    find_table, DbError, InteractionProps, PermissionScope, PgService, UserPermission, UserType,
+    find_table, DbError, InteractionProps, PermissionScope, PgService, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
-use crate::principal::RunAsKind;
+use crate::principal::{RunAsGrant, RunAsKind};
+use crate::types::WorkflowError;
 
 /// `WORKFLOW_RUN_AS_GIVER_ONLY_MESSAGE`.
 pub const GIVER_ONLY_MESSAGE: &str = "Only a person, or one of this project's API keys, can choose what a workflow runs as, or change a workflow that runs with more than the default permissions, because the workflow runs with their permissions. A workflow's steps and the master API key can't.";
@@ -453,4 +456,534 @@ fn given(value: Option<&str>) -> Option<&str> {
 
 fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
+}
+
+/// Converts a `TeamPermission` or `ApiKeyPermission` row (with optional `labels` array) into a
+/// [`UserPermission`] including block and scope fields.
+fn permission_row_to_user_permission(row: &Map<String, Value>) -> Option<UserPermission> {
+    let permission = row
+        .get("permission")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())?;
+    let is_block = row.get("isBlockPermission") == Some(&Value::Bool(true));
+    let scope = match row.get("scope").and_then(Value::as_str) {
+        Some("Owned") => Some(PermissionScope::Owned),
+        Some("Labels") => Some(PermissionScope::Labels),
+        Some("All") => Some(PermissionScope::All),
+        _ => None,
+    };
+    let mut label_ids: Vec<String> = row
+        .get("labels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|label| {
+            label
+                .as_str()
+                .or_else(|| label.get("_id").and_then(Value::as_str))
+        })
+        .filter(|id| !id.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    label_ids.sort();
+    label_ids.dedup();
+    let effective_scope = if scope.is_none() && !label_ids.is_empty() {
+        Some(PermissionScope::Labels)
+    } else {
+        scope
+    };
+    Some(UserPermission {
+        permission: permission.to_string(),
+        label_ids,
+        is_block_permission: is_block,
+        scope: effective_scope,
+        team_id: row
+            .get("teamId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        team_name: None,
+    })
+}
+
+/// Builds an [`InteractionProps`] holding `permissions` for `project_id` so
+/// [`find_missing_permission`] evaluates them identically to a live request.
+fn props_for_holder(
+    project_id: &str,
+    user_type: UserType,
+    user_id: Option<String>,
+    api_key_id: Option<String>,
+    permissions: Vec<UserPermission>,
+) -> InteractionProps {
+    let project_key = project_id.to_lowercase();
+    let mut props = InteractionProps {
+        tenant_id: Some(project_key.clone()),
+        user_type,
+        user_id,
+        api_key_id,
+        user_global_access_permission: Some(UserGlobalAccessPermission {
+            project_ids: vec![project_key.clone()],
+            global_permissions: vec!["Public".to_string(), "User".to_string()],
+        }),
+        ..InteractionProps::default()
+    };
+    props.user_tenant_access_permission.insert(
+        project_key,
+        UserTenantAccessPermission {
+            permissions,
+            ..UserTenantAccessPermission::default()
+        },
+    );
+    props
+}
+
+/// Resolves what a workflow run acts as when it starts or resumes
+/// (`WorkflowRunAsAuthority.resolveForRun`), checking that the person or project API key who
+/// granted a raised `runAs` (`ProjectOwner` or `CustomRole`) still exists, is active/unexpired,
+/// and still holds every permission required to grant it.
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_for_run(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: &str,
+    run_as_raw: Option<&Value>,
+    custom_role_id: Option<&str>,
+    given_by_user_id: Option<&str>,
+    given_by_api_key_id: Option<&str>,
+) -> Result<RunAsGrant, WorkflowError> {
+    let Some(run_as) = read_run_as(run_as_raw) else {
+        return Err(WorkflowError::NotAuthorized(
+            "This workflow's Run As setting could not be read, so this run was stopped."
+                .to_string(),
+        ));
+    };
+    if run_as == RunAsKind::Default {
+        return Ok(RunAsGrant::default());
+    }
+
+    let role = if run_as == RunAsKind::CustomRole {
+        let role_id = custom_role_id.filter(|id| Uuid::parse_str(id).is_ok());
+        let loaded = match role_id {
+            Some(id) => read_role(service, id, project_id)
+                .await
+                .map_err(|e| WorkflowError::Internal(e.to_string()))?,
+            None => None,
+        };
+        let Some(role) = loaded else {
+            return Err(WorkflowError::NotAuthorized(
+                "This workflow runs as a custom role that no longer exists, so this run was stopped. Choose a new role in the workflow's Settings."
+                    .to_string(),
+            ));
+        };
+        Some(role)
+    } else {
+        None
+    };
+
+    let role_name = role.as_ref().map(|r| r.name.as_str());
+    let runs_as_desc = describe(run_as, role_name);
+    let holders_desc = describe_holders(run_as, role_name);
+
+    let mut grant = if let Some(api_key_id) = given_by_api_key_id.filter(|s| !s.is_empty()) {
+        resolve_api_key_giver(
+            pool,
+            service,
+            project_id,
+            api_key_id,
+            run_as,
+            role.as_ref(),
+            &runs_as_desc,
+            &holders_desc,
+        )
+        .await?
+    } else {
+        resolve_person_giver(
+            pool,
+            service,
+            project_id,
+            given_by_user_id.filter(|s| !s.is_empty()),
+            run_as,
+            role.as_ref(),
+            &runs_as_desc,
+            &holders_desc,
+        )
+        .await?
+    };
+
+    if let Some(role) = role {
+        grant.custom_role_id = Some(role.id);
+        grant.custom_role_name = Some(role.name);
+        grant.role_permissions = role.rows;
+    }
+    Ok(grant)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_person_giver(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: &str,
+    user_id: Option<&str>,
+    run_as: RunAsKind,
+    role: Option<&RunAsRole>,
+    runs_as_desc: &str,
+    holders_desc: &str,
+) -> Result<RunAsGrant, WorkflowError> {
+    let Some(uid) = user_id.filter(|id| Uuid::parse_str(id).is_ok()) else {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, but who gave it those permissions is no longer recorded. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    };
+    let Ok(user_uuid) = Uuid::parse_str(uid) else {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, but the person who gave it those permissions could not be found."
+        )));
+    };
+    let Ok(project_uuid) = Uuid::parse_str(project_id) else {
+        return Err(WorkflowError::NotAuthorized(
+            "Invalid project ID.".to_string(),
+        ));
+    };
+
+    type UserRow = (Option<String>, Option<String>, Option<bool>, Option<bool>);
+    let user_row: Option<UserRow> = sqlx::query_as(
+        "SELECT \"name\", \"email\", \"isBlocked\", \"isDisabled\" FROM \"User\" \
+             WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+    )
+    .bind(user_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+
+    let Some((name, email, is_blocked, is_disabled)) = user_row else {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, but the person who gave it those permissions is gone. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    };
+    let giver_name = name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| email.as_deref().filter(|s| !s.trim().is_empty()))
+        .unwrap_or("the person")
+        .to_string();
+
+    let team_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT \"teamId\"::text FROM \"TeamMember\" \
+         WHERE \"userId\" = $1 AND \"projectId\" = $2 \
+         AND \"hasAcceptedInvitation\" = true AND \"deletedAt\" IS NULL",
+    )
+    .bind(user_uuid)
+    .bind(project_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+
+    if team_ids.is_empty() {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, given by {giver_name}, who is no longer a member of this project. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    }
+
+    if is_blocked == Some(true) || is_disabled == Some(true) {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, given by {giver_name}, whose account can no longer sign in. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    }
+
+    let mut permissions: Vec<UserPermission> = Vec::new();
+    let team_perm_query = object(json!({
+        "projectId": project_id,
+        "teamId": { "_type": "Includes", "value": team_ids },
+    }));
+    let team_perm_select = object(json!({
+        "_id": true,
+        "permission": true,
+        "isBlockPermission": true,
+        "scope": true,
+        "teamId": true,
+        "labels": { "_id": true },
+    }));
+    let team_perm_rows = find_all(
+        service,
+        "TeamPermission",
+        &team_perm_query,
+        &team_perm_select,
+    )
+    .await
+    .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+    permissions.extend(
+        team_perm_rows
+            .iter()
+            .filter_map(permission_row_to_user_permission),
+    );
+
+    if find_table("TeamCustomRole").is_some() {
+        let tcr_query = object(json!({
+            "projectId": project_id,
+            "teamId": { "_type": "Includes", "value": team_ids },
+        }));
+        let tcr_select = object(json!({ "_id": true, "customRoleId": true }));
+        let tcr_rows = find_all(service, "TeamCustomRole", &tcr_query, &tcr_select)
+            .await
+            .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        let mut seen_roles = std::collections::BTreeSet::new();
+        for tcr in tcr_rows {
+            if let Some(cr_id) = tcr
+                .get("customRoleId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                if seen_roles.insert(cr_id.to_string()) {
+                    if let Ok(Some(cr)) = read_role(service, cr_id, project_id).await {
+                        permissions.extend(cr.rows);
+                    }
+                }
+            }
+        }
+    }
+
+    let holder_props = props_for_holder(
+        project_id,
+        UserType::User,
+        Some(uid.to_string()),
+        None,
+        permissions,
+    );
+    if let Some(missing) =
+        find_missing_permission(run_as, role, &own_props(&holder_props, project_id))
+    {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, given by {giver_name}, who no longer holds {missing}. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    }
+
+    Ok(RunAsGrant {
+        run_as,
+        custom_role_id: None,
+        custom_role_name: None,
+        role_permissions: Vec::new(),
+        given_by_user_id: Some(uid.to_string()),
+        given_by_api_key_id: None,
+        given_by_name: Some(giver_name),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_api_key_giver(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: &str,
+    api_key_id: &str,
+    run_as: RunAsKind,
+    role: Option<&RunAsRole>,
+    runs_as_desc: &str,
+    holders_desc: &str,
+) -> Result<RunAsGrant, WorkflowError> {
+    let Ok(key_uuid) = Uuid::parse_str(api_key_id) else {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, but the API key that gave it those permissions is invalid."
+        )));
+    };
+    let Ok(project_uuid) = Uuid::parse_str(project_id) else {
+        return Err(WorkflowError::NotAuthorized(
+            "Invalid project ID.".to_string(),
+        ));
+    };
+
+    let key_row: Option<(Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT \"name\", \"expiresAt\" FROM \"ApiKey\" \
+         WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL",
+    )
+    .bind(key_uuid)
+    .bind(project_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+
+    let Some((name, expires_at)) = key_row else {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, but the API key that gave it those permissions was deleted. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    };
+    let key_name = name.unwrap_or_default();
+    if expires_at.is_none_or(|exp| exp <= Utc::now()) {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, given by the API key \"{key_name}\", which has expired. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    }
+
+    let mut permissions: Vec<UserPermission> = Vec::new();
+    let perm_query = object(json!({
+        "projectId": project_id,
+        "apiKeyId": api_key_id,
+    }));
+    let perm_select = object(json!({
+        "_id": true,
+        "permission": true,
+        "isBlockPermission": true,
+        "scope": true,
+        "labels": { "_id": true },
+    }));
+    let perm_rows = find_all(service, "ApiKeyPermission", &perm_query, &perm_select)
+        .await
+        .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+    permissions.extend(
+        perm_rows
+            .iter()
+            .filter_map(permission_row_to_user_permission),
+    );
+
+    if find_table("ApiKeyCustomRole").is_some() {
+        let acr_query = object(json!({
+            "projectId": project_id,
+            "apiKeyId": api_key_id,
+        }));
+        let acr_select = object(json!({ "_id": true, "customRoleId": true }));
+        let acr_rows = find_all(service, "ApiKeyCustomRole", &acr_query, &acr_select)
+            .await
+            .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        for acr in acr_rows {
+            if let Some(cr_id) = acr
+                .get("customRoleId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                if let Ok(Some(cr)) = read_role(service, cr_id, project_id).await {
+                    permissions.extend(cr.rows);
+                }
+            }
+        }
+    }
+
+    let holder_props = props_for_holder(
+        project_id,
+        UserType::Api,
+        None,
+        Some(api_key_id.to_string()),
+        permissions,
+    );
+    if let Some(missing) =
+        find_missing_permission(run_as, role, &own_props(&holder_props, project_id))
+    {
+        return Err(WorkflowError::NotAuthorized(format!(
+            "This workflow runs as {runs_as_desc}, given by the API key \"{key_name}\", which no longer holds {missing}. Have one of {holders_desc} save the workflow's Settings again."
+        )));
+    }
+
+    Ok(RunAsGrant {
+        run_as,
+        custom_role_id: None,
+        custom_role_name: None,
+        role_permissions: Vec::new(),
+        given_by_user_id: None,
+        given_by_api_key_id: Some(api_key_id.to_string()),
+        given_by_name: Some(key_name),
+    })
+}
+
+/// Builds a direct [`RunAsGrant`] from an in-memory [`crate::types::WorkflowRunAs`] (for unit
+/// tests and `InMemoryWorkflowStore` where there is no PostgreSQL user/role table).
+pub fn grant_from_workflow_run_as(run_as: &crate::types::WorkflowRunAs) -> RunAsGrant {
+    match run_as {
+        crate::types::WorkflowRunAs::Default => RunAsGrant::default(),
+        crate::types::WorkflowRunAs::ProjectOwner => RunAsGrant {
+            run_as: RunAsKind::ProjectOwner,
+            ..RunAsGrant::default()
+        },
+        crate::types::WorkflowRunAs::CustomRole {
+            role_id,
+            role_name,
+            permissions,
+        } => RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some(role_id.clone()),
+            custom_role_name: role_name.clone(),
+            role_permissions: permissions
+                .iter()
+                .map(|p| UserPermission {
+                    scope: Some(PermissionScope::All),
+                    ..UserPermission::allow(p)
+                })
+                .collect(),
+            ..RunAsGrant::default()
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_row_converts_allow_block_and_labels() {
+        let row = object(json!({
+            "permission": "ReadIncident",
+            "isBlockPermission": false,
+            "scope": "Labels",
+            "labels": [{ "_id": "LBL-1" }, { "_id": "lbl-1" }, { "_id": "lbl-2" }]
+        }));
+        let parsed = permission_row_to_user_permission(&row);
+        assert!(parsed.is_some());
+        if let Some(p) = parsed {
+            assert_eq!(p.permission, "ReadIncident");
+            assert!(!p.is_block_permission);
+            assert_eq!(p.scope, Some(PermissionScope::Labels));
+            assert_eq!(p.label_ids, vec!["lbl-1".to_string(), "lbl-2".to_string()]);
+        }
+    }
+
+    #[test]
+    fn find_missing_permission_checks_project_owner_and_custom_role() {
+        let owner_props = props_for_holder(
+            "proj-1",
+            UserType::User,
+            Some("u1".to_string()),
+            None,
+            vec![UserPermission::allow("ProjectOwner")],
+        );
+        assert!(find_missing_permission(
+            RunAsKind::ProjectOwner,
+            None,
+            &own_props(&owner_props, "proj-1")
+        )
+        .is_none());
+
+        let member_props = props_for_holder(
+            "proj-1",
+            UserType::User,
+            Some("u2".to_string()),
+            None,
+            vec![UserPermission::allow("ProjectMember")],
+        );
+        assert_eq!(
+            find_missing_permission(
+                RunAsKind::ProjectOwner,
+                None,
+                &own_props(&member_props, "proj-1")
+            ),
+            Some("ProjectOwner".to_string())
+        );
+
+        let custom_role = RunAsRole {
+            id: "r1".to_string(),
+            name: "Incident Bot".to_string(),
+            rows: vec![UserPermission {
+                scope: Some(PermissionScope::All),
+                ..UserPermission::allow("CreateIncident")
+            }],
+        };
+        assert_eq!(
+            find_missing_permission(
+                RunAsKind::CustomRole,
+                Some(&custom_role),
+                &own_props(&member_props, "proj-1")
+            ),
+            Some("CreateIncident".to_string())
+        );
+        assert!(find_missing_permission(
+            RunAsKind::CustomRole,
+            Some(&custom_role),
+            &own_props(&owner_props, "proj-1")
+        )
+        .is_none());
+    }
 }

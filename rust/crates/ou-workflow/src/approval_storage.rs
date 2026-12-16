@@ -16,10 +16,13 @@
 
 use std::collections::HashMap;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use fred::prelude::*;
 use parking_lot::Mutex;
+use sqlx::PgPool;
+use tokio::sync::OnceCell;
 
 use crate::approval::ApprovalRecord;
 use crate::js;
@@ -325,5 +328,172 @@ impl ApprovalStorage for InMemoryApprovalStorage {
         let key = project_key(project_id);
         self.indexes.lock().insert(key, approval_ids.to_vec());
         Ok(())
+    }
+}
+
+/// [`ApprovalStorage`] backed by PostgreSQL (`"ou_workflow_approvals"`), used when
+/// Valkey is not configured (single-node mode) so `WorkflowEngine` workers and the
+/// `/workflow/*` HTTP router share approval state and preserve open approvals across
+/// restarts (`#14457` Finding 6).
+#[derive(Clone)]
+pub struct PgApprovalStorage {
+    pool: PgPool,
+    schema_ready: Arc<OnceCell<()>>,
+}
+
+impl Debug for PgApprovalStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgApprovalStorage").finish_non_exhaustive()
+    }
+}
+
+impl PgApprovalStorage {
+    /// Creates a PostgreSQL-backed approval storage on `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            schema_ready: Arc::new(OnceCell::new()),
+        }
+    }
+
+    fn key(namespace: &str, key: &str) -> String {
+        format!("{namespace}-{key}")
+    }
+
+    async fn ensure_schema(&self) -> Result<(), WorkflowError> {
+        self.schema_ready
+            .get_or_try_init(|| async {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS \"ou_workflow_approvals\" (\
+                     \"key\" TEXT PRIMARY KEY, \
+                     \"value\" TEXT NOT NULL, \
+                     \"expires_at\" TIMESTAMPTZ NOT NULL\
+                     )",
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(|err| {
+                    WorkflowError::Internal(format!(
+                        "Failed to ensure workflow approvals table: {err}"
+                    ))
+                })?;
+                Ok(())
+            })
+            .await
+            .copied()
+    }
+
+    async fn get_value(&self, key: &str) -> Result<Option<String>, WorkflowError> {
+        self.ensure_schema().await?;
+        sqlx::query_scalar(
+            "SELECT \"value\" FROM \"ou_workflow_approvals\" \
+             WHERE \"key\" = $1 AND \"expires_at\" > NOW()",
+        )
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(%err, "PostgreSQL failed a workflow approval read");
+            WorkflowError::Internal(format!("Workflow approval read failed: {err}"))
+        })
+    }
+
+    async fn put_value(
+        &self,
+        key: &str,
+        value: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        self.ensure_schema().await?;
+        let ttl = ttl_seconds.max(1) as f64;
+        sqlx::query(
+            "INSERT INTO \"ou_workflow_approvals\" (\"key\", \"value\", \"expires_at\") \
+             VALUES ($1, $2, NOW() + make_interval(secs => $3)) \
+             ON CONFLICT (\"key\") DO UPDATE \
+             SET \"value\" = EXCLUDED.\"value\", \"expires_at\" = EXCLUDED.\"expires_at\"",
+        )
+        .bind(key)
+        .bind(value)
+        .bind(ttl)
+        .execute(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(%err, "PostgreSQL failed a workflow approval write");
+            WorkflowError::Internal(format!("Workflow approval write failed: {err}"))
+        })?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ApprovalStorage for PgApprovalStorage {
+    async fn get_entry(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+    ) -> Result<Option<StoredApproval>, WorkflowError> {
+        let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
+        Ok(parse_record(self.get_value(&key).await?))
+    }
+
+    async fn put_record(
+        &self,
+        record: &ApprovalRecord,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        let key = Self::key(
+            CACHE_NAMESPACE,
+            &record_key(&record.project_id, &record.approval_id),
+        );
+        self.put_value(&key, &record_json(record), ttl_seconds)
+            .await
+    }
+
+    async fn compare_and_swap(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        expected_raw_json: &str,
+        next: &ApprovalRecord,
+        ttl_seconds: u64,
+    ) -> Result<bool, WorkflowError> {
+        self.ensure_schema().await?;
+        let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
+        let ttl = ttl_seconds.max(1) as f64;
+        let updated = sqlx::query(
+            "UPDATE \"ou_workflow_approvals\" \
+             SET \"value\" = $3, \"expires_at\" = NOW() + make_interval(secs => $4) \
+             WHERE \"key\" = $1 AND \"value\" = $2 AND \"expires_at\" > NOW()",
+        )
+        .bind(&key)
+        .bind(expected_raw_json)
+        .bind(record_json(next))
+        .bind(ttl)
+        .execute(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(%err, "PostgreSQL failed a workflow approval compare-and-swap");
+            WorkflowError::Internal(CANNOT_SAVE.to_string())
+        })?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn get_pending_ids(&self, project_id: &str) -> Result<Vec<String>, WorkflowError> {
+        let key = Self::key(INDEX_NAMESPACE, &project_key(project_id));
+        let Some(raw) = self.get_value(&key).await?.filter(|raw| !raw.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&raw).map_err(|_| WorkflowError::BadData(NOT_A_LIST.to_string()))
+    }
+
+    async fn set_pending_ids(
+        &self,
+        project_id: &str,
+        approval_ids: &[String],
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        let key = Self::key(INDEX_NAMESPACE, &project_key(project_id));
+        let ids = serde_json::Value::from(approval_ids.to_vec()).to_string();
+        self.put_value(&key, &ids, ttl_seconds).await
     }
 }

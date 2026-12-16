@@ -1,55 +1,144 @@
 //! The steps that act on other systems - email, chat messages, pages, AI,
-//! runbooks, other tools' incidents and alerts - handed to the workflow's
-//! `IntegrationBackend`.
-//!
-//! The steps themselves are not ported: the only backend is
-//! `RecordingIntegrationBackend`, which records each call and answers as it
-//! is told, so nothing reaches another system. A step the backend did goes
-//! on from the port Node's goes on from when it did its work: `out` for
-//! Execute Runbook, `success` for the rest. Not as Node:
-//!
-//! - Where Node's step chooses its port from what happened - Verify
-//!   Production Health (healthy or regressed), Incident and Alert From
-//!   Another Tool (opened, updated or unchanged), Zabbix: Update Problem
-//!   (updated or unchanged) - the step here goes on from `success`.
-//! - A step the backend could not do takes the error port with only the
-//!   reason, logged as "{component} failed: {reason}", where Node's steps
-//!   each log and return their own (Execute Runbook, for one, logs "Failed
-//!   to start runbook: {reason}" and returns an empty `runbookExecutionId`
-//!   and `status` with the error).
+//! runbooks, other tools' incidents and alerts, Zabbix, OpenStack, production
+//! health verification, and record files/attachments - handed to the workflow's
+//! [`crate::components::IntegrationBackend`] with optional exponential backoff
+//! retry (`retry-count` and `retry-delay-ms`, Node's `RetryHelper.ts`).
 
-use serde_json::{json, Map, Value};
+use std::time::Duration;
+
+use serde_json::{Map, Value};
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::types::WorkflowError;
 
-/// Runs `component_id` on the backend: its answer on success, the reason on
-/// the error port when it fails.
+/// Maximum retry count honored by `retry-count` (`MAX_STEP_RETRY_COUNT`).
+pub const MAX_STEP_RETRY_COUNT: u32 = 5;
+/// Default initial retry backoff delay (`DEFAULT_STEP_RETRY_DELAY_MS`).
+pub const DEFAULT_STEP_RETRY_DELAY_MS: u64 = 1_000;
+/// Maximum capped retry delay (`MAX_STEP_RETRY_DELAY_MS`).
+pub const MAX_STEP_RETRY_DELAY_MS: u64 = 30_000;
+
+/// Parsed step retry configuration (`readStepRetrySettings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepRetrySettings {
+    /// Number of retries after the initial attempt (`0..=5`).
+    pub max_retries: u32,
+    /// Initial backoff delay in milliseconds (`0..=30_000`).
+    pub initial_delay_ms: u64,
+}
+
+/// Reads `retry-count` and `retry-delay-ms` from step arguments (`RetryHelper.readStepRetrySettings`).
+pub fn read_step_retry_settings(args: &Map<String, Value>) -> StepRetrySettings {
+    let parse_f64 = |key: &str| -> Option<f64> {
+        match args.get(key) {
+            Some(Value::Number(n)) => n.as_f64(),
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    trimmed.parse::<f64>().ok()
+                }
+            }
+            _ => None,
+        }
+    };
+    let max_retries = parse_f64("retry-count")
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| (n.floor() as u32).min(MAX_STEP_RETRY_COUNT))
+        .unwrap_or(0);
+    let initial_delay_ms = parse_f64("retry-delay-ms")
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| (n.floor() as u64).min(MAX_STEP_RETRY_DELAY_MS))
+        .unwrap_or(DEFAULT_STEP_RETRY_DELAY_MS);
+    StepRetrySettings {
+        max_retries,
+        initial_delay_ms,
+    }
+}
+
+fn is_retryable_error_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("http 408")
+        || lower.contains("http 429")
+        || lower.contains("http 500")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("request failed")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("not reachable")
+        || lower.contains("dns lookup failed")
+        || lower.contains("smtp send failed")
+    {
+        return true;
+    }
+    // Non-4xx client validation/auth errors are not retried.
+    !(lower.contains("is required")
+        || lower.contains("must start with")
+        || lower.contains("blocked by ssrf")
+        || lower.contains("not in a valid format")
+        || lower.contains("http 400")
+        || lower.contains("http 401")
+        || lower.contains("http 403")
+        || lower.contains("http 404")
+        || lower.contains("http 422"))
+}
+
+/// Runs `component_id` on the backend via [`crate::components::IntegrationBackend::execute_step`],
+/// retrying transient failures when `retry-count` is configured (`#14458` Finding 6).
 pub(crate) async fn run_integration_step(
     component_id: &str,
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    match ctx
-        .integration_backend
-        .execute_integration(component_id, ctx.project_id, args)
-        .await
-    {
-        Ok(answer) => Ok(ComponentRunOutcome::ok(done_port(component_id), answer)),
-        Err(err) => {
-            let error = err.to_string();
-            ctx.logs.push(format!("{component_id} failed: {error}"));
-            Ok(ComponentRunOutcome::ok("error", json!({ "error": error })))
-        }
-    }
-}
+    let retry = read_step_retry_settings(args);
+    let mut attempt: u32 = 0;
 
-/// The port Node's step goes on from when it did its work.
-fn done_port(component_id: &str) -> &'static str {
-    if component_id == "runbook-run" {
-        "out"
-    } else {
-        "success"
+    let backend = std::sync::Arc::clone(&ctx.integration_backend);
+    loop {
+        let outcome = backend.execute_step(component_id, args, ctx).await?;
+
+        if outcome.execute_port != "error" || attempt >= retry.max_retries {
+            return Ok(outcome);
+        }
+
+        let reason = outcome
+            .return_values
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !is_retryable_error_message(reason) {
+            return Ok(outcome);
+        }
+
+        attempt += 1;
+        let factor = 1u64
+            .checked_shl(attempt.saturating_sub(1))
+            .unwrap_or(u64::MAX);
+        let delay_ms = retry
+            .initial_delay_ms
+            .saturating_mul(factor)
+            .min(MAX_STEP_RETRY_DELAY_MS);
+        if ctx.remaining_workflow_ms <= delay_ms {
+            ctx.logs.push(format!(
+                "{component_id} failed, skipping retry {attempt}/{} because remaining workflow execution time ({}ms) is too short.",
+                retry.max_retries, ctx.remaining_workflow_ms
+            ));
+            return Ok(outcome);
+        }
+
+        ctx.logs.push(format!(
+            "{component_id} failed ({reason}). Retrying ({attempt}/{}) in {delay_ms}ms.",
+            retry.max_retries
+        ));
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
     }
 }
 
@@ -59,6 +148,7 @@ mod tests {
     use crate::components::{IntegrationBackend, RecordingIntegrationBackend};
     use crate::test_step_context::StepHarness;
     use async_trait::async_trait;
+    use serde_json::json;
     use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

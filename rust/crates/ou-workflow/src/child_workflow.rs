@@ -10,7 +10,7 @@
 //!   `ObjectID`, which takes only text.
 
 use crate::components::{ChildWorkflowInvoker, ComponentRunContext, ComponentRunOutcome};
-use crate::engine::{QueuedWorkflowJob, WorkflowQueue, WorkflowStore};
+use crate::engine::{enqueue_workflow_run, WorkflowQueue, WorkflowStore};
 use crate::js;
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowRunAs,
@@ -69,7 +69,7 @@ async fn queue_child(
     let payload = match args.get("arguments").filter(|value| js::is_truthy(value)) {
         None => json!({}),
         Some(value @ (Value::Object(_) | Value::Array(_))) => value.clone(),
-        Some(Value::String(text)) => serde_json::from_str(text)
+        Some(Value::String(text)) => crate::json_tolerant::parse_tolerant_json(text)
             .map_err(|err| format!("Arguments must be valid JSON: {err}"))?,
         Some(_) => return Err("Arguments must be a JSON object or a JSON string.".to_string()),
     };
@@ -194,26 +194,27 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
             Some(&target.name),
         )?;
 
-        self.queue
-            .enqueue(QueuedWorkflowJob {
-                request: ExecuteWorkflowRequest {
-                    workflow_id: target.id.clone(),
-                    workflow_log_id: None,
-                    data: payload,
-                    is_test_run: false,
-                    is_dry_run: false,
-                    call_chain: self.call_chain.clone(),
-                    run_only_component_id: None,
-                    pinned_step_outputs: BTreeMap::new(),
-                    resume_state: None,
-                    started_by_user_id: None,
-                    caller_run_as: Some(self.caller_run_as.clone()),
-                    timeout_ms: None,
-                },
-                delay_ms: 0,
-                idempotency_key: None,
-            })
-            .await
+        enqueue_workflow_run(
+            self.store.as_ref(),
+            self.queue.as_ref(),
+            ExecuteWorkflowRequest {
+                workflow_id: target.id.clone(),
+                workflow_log_id: None,
+                data: payload,
+                is_test_run: false,
+                is_dry_run: false,
+                call_chain: self.call_chain.clone(),
+                run_only_component_id: None,
+                pinned_step_outputs: BTreeMap::new(),
+                resume_state: None,
+                started_by_user_id: None,
+                caller_run_as: Some(self.caller_run_as.clone()),
+                timeout_ms: None,
+            },
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 }
 

@@ -24,7 +24,7 @@ use ou_notifications::slack::{
     build_slack_blocks, is_valid_slack_incoming_webhook_url, SlackBlockInput, SlackClient,
 };
 use ou_notifications::teams::{
-    build_incoming_webhook_message_card, is_valid_teams_incoming_webhook_url,
+    is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
@@ -36,8 +36,34 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
-use crate::components::{default_dns_lookup, IntegrationBackend};
+use crate::components::{
+    default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
+};
+use crate::domain_steps::{
+    run_ai_generate_text, run_on_call_page_step, run_runbook_step, AiTextBackend,
+    OnCallPageBackend, RunbookStartBackend,
+};
+use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
+use crate::irc::{run_irc_send_message, IrcTlsConnector};
+use crate::openstack_fix::run_openstack_propose_fix;
+use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
+use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
 use crate::types::WorkflowError;
+use crate::zabbix::run_zabbix_update_problem;
+
+/// Maximum Discord webhook message length (Discord API hard limit).
+pub const DISCORD_MAX_MESSAGE_CHARS: usize = 2_000;
+/// Maximum Mattermost webhook message length (Mattermost API hard limit).
+pub const MATTERMOST_MAX_MESSAGE_CHARS: usize = 16_383;
+
+/// Saved project workspace OAuth record loaded from `"WorkspaceProjectAuthToken"`.
+#[derive(Debug, Clone)]
+pub struct WorkspaceAuthRecord {
+    /// Bot / OAuth bearer token.
+    pub auth_token: String,
+    /// Optional workspace metadata JSON (`teamId`, `serviceUrl`, `availableTeams`, etc.).
+    pub misc_data: Option<Value>,
+}
 
 /// Server-side loader for a project's saved `WorkspaceProjectAuthToken` (Slack / Microsoft Teams),
 /// ensuring connected workspace credentials are loaded from the database rather than caller args
@@ -50,6 +76,21 @@ pub trait WorkspaceAuthLoader: Send + Sync {
         project_id: &str,
         workspace_type: &str,
     ) -> Result<Option<String>, WorkflowError>;
+
+    /// Returns the saved OAuth bot token and `miscData` for `(project_id, workspace_type)`.
+    async fn load_auth_record(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthRecord>, WorkflowError> {
+        Ok(self
+            .load_auth_token(project_id, workspace_type)
+            .await?
+            .map(|auth_token| WorkspaceAuthRecord {
+                auth_token,
+                misc_data: None,
+            }))
+    }
 }
 
 /// PostgreSQL-backed [`WorkspaceAuthLoader`] querying `"WorkspaceProjectAuthToken"`.
@@ -97,10 +138,41 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty()))
     }
+    async fn load_auth_record(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthRecord>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+        let row: Option<(Option<String>, Option<Value>)> = sqlx::query_as(
+            "SELECT \"authToken\", \"miscData\" FROM \"WorkspaceProjectAuthToken\" \
+             WHERE \"projectId\" = $1 AND \"workspaceType\" = $2 AND \"deletedAt\" IS NULL \
+             ORDER BY \"createdAt\" DESC LIMIT 1",
+        )
+        .bind(project_uuid)
+        .bind(workspace_type)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
+        Ok(row.and_then(|(tok, misc_data)| {
+            let auth_token = tok?.trim().to_owned();
+            if auth_token.is_empty() {
+                return None;
+            }
+            Some(WorkspaceAuthRecord {
+                auth_token,
+                misc_data,
+            })
+        }))
+    }
 }
 
 /// Production [`IntegrationBackend`] executing real outbound Email, SMS, Voice Call, Slack,
-/// Microsoft Teams, Discord, Telegram, Mattermost, and Webhook workflow steps with SSRF checks.
+/// Microsoft Teams, Discord, Telegram, Mattermost, IRC, Zabbix, OpenStack, On-Call Paging,
+/// Runbooks, AI Generation, Production Health Verification, Record Files/Attachments,
+/// External-Tool Incident/Alert Sync, and Webhook workflow steps with SSRF checks.
 #[derive(Clone)]
 pub struct LiveIntegrationBackend {
     /// Optional default mail transport used when a `send-email` step omits `smtp-host`.
@@ -111,12 +183,28 @@ pub struct LiveIntegrationBackend {
     gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
     /// Optional Slack API client for connected-workspace channel messages.
     slack_client: Option<Arc<SlackClient>>,
+    /// Optional Microsoft Teams Bot Framework client for connected-workspace channel messages.
+    teams_client: Option<Arc<MicrosoftTeamsClient>>,
     /// Optional server-side loader for `WorkspaceProjectAuthToken` credentials (`#13926`).
     workspace_auth: Option<Arc<dyn WorkspaceAuthLoader>>,
     /// Optional Telegram Bot API client for `telegram-send-message-to-chat`.
     telegram_client: Option<Arc<TelegramClient>>,
-    /// SSRF policy enforced on every outbound webhook and custom SMTP target.
+    /// Optional live backend for `page-users`, `page-team`, `page-on-call`, `page-on-call-policy`.
+    on_call_page_backend: Option<Arc<dyn OnCallPageBackend>>,
+    /// Optional live backend for `runbook-run`.
+    runbook_backend: Option<Arc<dyn RunbookStartBackend>>,
+    /// Optional live backend for `ai-generate-text`.
+    ai_backend: Option<Arc<dyn AiTextBackend>>,
+    /// Optional live telemetry reader for `verify-production-health`.
+    production_health_reader: Option<Arc<dyn ProductionHealthReader>>,
+    /// Optional TLS connector for `irc-send-message-to-channel` when `disable-tls` is `false`.
+    irc_tls_connector: Option<Arc<dyn IrcTlsConnector>>,
+    /// SSRF policy enforced on outbound webhooks.
     ssrf_policy: SsrfPolicy,
+    /// Optional separate egress SSRF policy for SMTP, IRC, and Zabbix (e.g., permitting
+    /// RFC1918 private relays on self-hosted installs while still blocking loopback,
+    /// link-local, and cloud metadata addresses).
+    smtp_ssrf_policy: Option<SsrfPolicy>,
     /// DNS resolver used for SSRF validation and IP pinning.
     dns_lookup: Arc<dyn DnsLookup>,
     /// When `true` (default), enforces official provider webhook URL prefixes for Slack, Teams,
@@ -133,8 +221,21 @@ impl fmt::Debug for LiveIntegrationBackend {
             .field("has_twilio_client", &self.twilio_client.is_some())
             .field("has_gateway_client", &self.gateway_client.is_some())
             .field("has_slack_client", &self.slack_client.is_some())
+            .field("has_teams_client", &self.teams_client.is_some())
             .field("has_workspace_auth", &self.workspace_auth.is_some())
             .field("has_telegram_client", &self.telegram_client.is_some())
+            .field(
+                "has_on_call_page_backend",
+                &self.on_call_page_backend.is_some(),
+            )
+            .field("has_runbook_backend", &self.runbook_backend.is_some())
+            .field("has_ai_backend", &self.ai_backend.is_some())
+            .field(
+                "has_production_health_reader",
+                &self.production_health_reader.is_some(),
+            )
+            .field("has_irc_tls_connector", &self.irc_tls_connector.is_some())
+            .field("has_smtp_ssrf_policy", &self.smtp_ssrf_policy.is_some())
             .field("enforce_provider_hosts", &self.enforce_provider_hosts)
             .finish()
     }
@@ -154,13 +255,75 @@ impl LiveIntegrationBackend {
             twilio_client: None,
             gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com", true))),
+            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
+                MicrosoftTeamsCloud::Commercial,
+                true,
+            ))),
             workspace_auth: None,
             telegram_client: Some(Arc::new(TelegramClient::new("https://api.telegram.org"))),
+            on_call_page_backend: None,
+            runbook_backend: None,
+            ai_backend: None,
+            production_health_reader: None,
+            irc_tls_connector: None,
             ssrf_policy: SsrfPolicy::default(),
+            smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
             enforce_provider_hosts: true,
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
         }
+    }
+
+    /// Configures a Microsoft Teams Bot Framework client.
+    pub fn with_teams_client(mut self, client: Arc<MicrosoftTeamsClient>) -> Self {
+        self.teams_client = Some(client);
+        self
+    }
+
+    /// Configures a live [`OnCallPageBackend`] for `page-users`, `page-team`, `page-on-call`,
+    /// and `page-on-call-policy`.
+    pub fn with_on_call_page_backend(mut self, backend: Arc<dyn OnCallPageBackend>) -> Self {
+        self.on_call_page_backend = Some(backend);
+        self
+    }
+
+    /// Configures a live [`RunbookStartBackend`] for `runbook-run`.
+    pub fn with_runbook_backend(mut self, backend: Arc<dyn RunbookStartBackend>) -> Self {
+        self.runbook_backend = Some(backend);
+        self
+    }
+
+    /// Configures a live [`AiTextBackend`] for `ai-generate-text`.
+    pub fn with_ai_backend(mut self, backend: Arc<dyn AiTextBackend>) -> Self {
+        self.ai_backend = Some(backend);
+        self
+    }
+
+    /// Configures a live [`ProductionHealthReader`] for `verify-production-health`.
+    pub fn with_production_health_reader(
+        mut self,
+        reader: Arc<dyn ProductionHealthReader>,
+    ) -> Self {
+        self.production_health_reader = Some(reader);
+        self
+    }
+
+    /// Configures a TLS connector for `irc-send-message-to-channel`.
+    pub fn with_irc_tls_connector(mut self, connector: Arc<dyn IrcTlsConnector>) -> Self {
+        self.irc_tls_connector = Some(connector);
+        self
+    }
+
+    /// Sets a separate SSRF egress policy for SMTP, IRC, and Zabbix (e.g., permitting private
+    /// RFC1918 relays on self-hosted installs while still refusing loopback, link-local, and
+    /// cloud metadata addresses).
+    pub fn with_smtp_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.smtp_ssrf_policy = Some(policy);
+        self
+    }
+
+    fn egress_ssrf_policy(&self) -> &SsrfPolicy {
+        self.smtp_ssrf_policy.as_ref().unwrap_or(&self.ssrf_policy)
     }
 
     /// Configures a default mail transport for `send-email` steps that do not provide custom SMTP.
@@ -305,7 +468,9 @@ impl LiveIntegrationBackend {
         let to = required_str(args, &["to", "toEmail"])?;
         let from = required_str(args, &["from", "fromEmail"])?;
         let subject = optional_str(args, &["subject"]).unwrap_or_default();
-        let body = optional_str(args, &["body", "html", "text"]).unwrap_or_default();
+        // Match Email.ts: the Builder saves the body under `email-body`; keep `body`/`html`/`text`
+        // as fallbacks for legacy/programmatic workflows.
+        let body = optional_str(args, &["email-body", "body", "html", "text"]).unwrap_or_default();
         let from_name = optional_str(args, &["from-name", "fromName"]);
 
         let message = EmailMessage {
@@ -346,32 +511,46 @@ impl LiveIntegrationBackend {
                     "No IP addresses resolved for SMTP host '{smtp_host}'"
                 )));
             }
-            let probe_url = format!("https://{smtp_host}:{port}/");
-            self.ssrf_policy
+            let probe_host = if smtp_host.contains(':') {
+                format!("[{smtp_host}]")
+            } else {
+                smtp_host.clone()
+            };
+            let probe_url = format!("https://{probe_host}:{port}/");
+            self.egress_ssrf_policy()
                 .validate_url_and_ips(&probe_url, &ips)
                 .map_err(|e| {
                     WorkflowError::BadData(format!("SMTP host blocked by SSRF policy: {e}"))
                 })?;
+            // Match Email.ts: `secure` is explicit implicit-TLS (`true`/`"true"`/`1`), defaulting
+            // to `false` (opportunistic STARTTLS, `SmtpTlsMode::None`), so plaintext/STARTTLS
+            // relays such as Mailpit and corporate port-25/587 relays work identically to Node.
             let secure = args
                 .get("secure")
                 .map(|v| match v {
                     Value::Bool(b) => *b,
-                    Value::String(s) => s.eq_ignore_ascii_case("true"),
+                    Value::String(s) => s.trim().eq_ignore_ascii_case("true"),
                     Value::Number(n) => n.as_i64() == Some(1),
                     _ => false,
                 })
-                .unwrap_or(port == 465);
+                .unwrap_or(false);
             let tls_mode = if secure {
                 SmtpTlsMode::ImplicitTls
             } else {
-                SmtpTlsMode::StartTls
+                SmtpTlsMode::None
             };
             let auth = match (
                 optional_str(args, &["smtp-username", "smtpUsername"]),
                 optional_str(args, &["smtp-password", "smtpPassword"]),
             ) {
                 (Some(username), Some(password)) => SmtpAuth::Plain { username, password },
-                _ => SmtpAuth::None,
+                (None, None) => SmtpAuth::None,
+                _ => {
+                    return Err(WorkflowError::BadData(
+                        "SMTP Username and SMTP Password must both be provided together."
+                            .to_owned(),
+                    ));
+                }
             };
             let transport = SmtpTransport {
                 host: smtp_host,
@@ -571,22 +750,113 @@ impl LiveIntegrationBackend {
         ))
     }
 
-    async fn execute_teams(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
+    async fn execute_teams(
+        &self,
+        project_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
         let text = required_str(args, &["text", "message"])?;
+
+        // Connected Microsoft Teams workspace channel (matching Node's
+        // `MicrosoftTeams/SendMessageToChannel.ts`).
+        if let Some(channel_target) = optional_str(
+            args,
+            &["channel-name", "channelName", "channel-id", "channelId"],
+        ) {
+            let auth_record = match &self.workspace_auth {
+                Some(loader) => {
+                    loader
+                        .load_auth_record(project_id, "MicrosoftTeams")
+                        .await?
+                }
+                None => None,
+            };
+            let Some(auth) = auth_record else {
+                return Err(WorkflowError::BadData(
+                    "Microsoft Teams is not connected for this project. Connect Microsoft Teams in Project Settings, or provide a Teams Incoming Webhook URL."
+                        .to_owned(),
+                ));
+            };
+            let misc = auth.misc_data.as_ref().and_then(Value::as_object);
+            let resolved_team_id = optional_str(args, &["team-id", "teamId"])
+                .or_else(|| {
+                    misc.and_then(|m| m.get("teamId"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    let avail = misc
+                        .and_then(|m| m.get("availableTeams"))
+                        .and_then(Value::as_object)?;
+                    if avail.len() == 1 {
+                        avail.keys().next().cloned()
+                    } else {
+                        None
+                    }
+                });
+            let Some(team_id) = resolved_team_id else {
+                return Err(WorkflowError::BadData(
+                    "Connected Teams Team is required when posting to a connected Microsoft Teams channel."
+                        .to_owned(),
+                ));
+            };
+
+            let conversation_id = if channel_target.starts_with("19:") {
+                channel_target
+            } else {
+                resolve_teams_channel_id(misc, &team_id, &channel_target).ok_or_else(|| {
+                    WorkflowError::BadData(format!(
+                        "Could not find connected Microsoft Teams channel \"{channel_target}\" in team \"{team_id}\"."
+                    ))
+                })?
+            };
+            let service_url = misc
+                .and_then(|m| m.get("serviceUrl"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let title = optional_str(args, &["title"]).unwrap_or_default();
+            let Some(teams_client) = &self.teams_client else {
+                return Err(WorkflowError::ServiceUnavailable(
+                    "Microsoft Teams client is not configured".to_owned(),
+                ));
+            };
+            let posted = teams_client
+                .send_proactive_card(
+                    service_url,
+                    &conversation_id,
+                    &auth.auth_token,
+                    &title,
+                    &text,
+                    &[],
+                )
+                .await
+                .map_err(|e| {
+                    WorkflowError::ServiceUnavailable(format!("Microsoft Teams API failed: {e}"))
+                })?;
+            return Ok(json!({
+                "delivered": true,
+                "activityId": posted.activity_id,
+                "channel": conversation_id,
+            }));
+        }
+
         let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
-        let title = optional_str(args, &["title"]).unwrap_or_else(|| "OneUptime".to_owned());
         if self.enforce_provider_hosts && !is_valid_teams_incoming_webhook_url(&webhook_url) {
             return Err(WorkflowError::BadData(
                 "Invalid Microsoft Teams incoming webhook URL".to_owned(),
             ));
         }
-        let card = build_incoming_webhook_message_card(&title, &text);
+        let title = optional_str(args, &["title"]);
+        let card = build_teams_workflow_adaptive_card(title.as_deref(), &text);
         self.post_pinned_json(&webhook_url, &card, "Microsoft Teams")
             .await
     }
 
     async fn execute_discord(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
-        let text = required_str(args, &["text", "message", "content"])?;
+        let raw_text = required_str(args, &["text", "message", "content"])?;
+        let text = fit_text_to_length(&raw_text, DISCORD_MAX_MESSAGE_CHARS);
         let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
         if self.enforce_provider_hosts && !is_valid_discord_webhook_url(&webhook_url) {
             return Err(WorkflowError::BadData(
@@ -598,7 +868,8 @@ impl LiveIntegrationBackend {
     }
 
     async fn execute_mattermost(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
-        let text = required_str(args, &["text", "message"])?;
+        let raw_text = required_str(args, &["text", "message"])?;
+        let text = fit_text_to_length(&raw_text, MATTERMOST_MAX_MESSAGE_CHARS);
         let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
         let mut payload = Map::new();
         payload.insert("text".to_owned(), Value::String(text));
@@ -690,18 +961,197 @@ impl IntegrationBackend for LiveIntegrationBackend {
             "send-sms" => self.execute_send_sms(project_id, args).await,
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
             "slack-send-message-to-channel" => self.execute_slack(project_id, args).await,
-            "microsoft-teams-send-message-to-channel" => self.execute_teams(args).await,
+            "microsoft-teams-send-message-to-channel" => {
+                self.execute_teams(project_id, args).await
+            }
             "discord-send-message-to-channel" => self.execute_discord(args).await,
             "mattermost-send-message-to-channel" => self.execute_mattermost(args).await,
             "telegram-send-message-to-chat" => self.execute_telegram(args).await,
             "send-webhook" | "outgoing-webhook" | "webhook-send" => {
                 self.execute_webhook(args).await
             }
+            "page-users"
+            | "page-team"
+            | "page-on-call"
+            | "page-on-call-policy"
+            | "runbook-run"
+            | "ai-generate-text"
+            | "incident-from-another-tool"
+            | "alert-from-another-tool"
+            | "zabbix-update-problem"
+            | "openstack-propose-fix"
+            | "verify-production-health"
+            | "get-files-from-markdown"
+            | "get-attachments-from-record"
+            | "irc-send-message-to-channel" => Err(WorkflowError::BadData(format!(
+                "Component '{component_id}' requires full workflow step execution context (execute_step)."
+            ))),
             _ => Err(WorkflowError::ServiceUnavailable(format!(
                 "Integration component '{component_id}' is not supported by LiveIntegrationBackend"
             ))),
         }
     }
+
+    async fn execute_step(
+        &self,
+        component_id: &str,
+        args: &Map<String, Value>,
+        ctx: &mut ComponentRunContext<'_>,
+    ) -> Result<ComponentRunOutcome, WorkflowError> {
+        match component_id {
+            "page-users" | "page-team" | "page-on-call" | "page-on-call-policy" => {
+                run_on_call_page_step(
+                    component_id,
+                    args,
+                    self.on_call_page_backend.as_deref(),
+                    ctx,
+                )
+                .await
+            }
+            "runbook-run" => run_runbook_step(args, self.runbook_backend.as_deref(), ctx).await,
+            "ai-generate-text" => run_ai_generate_text(args, self.ai_backend.as_deref(), ctx).await,
+            "incident-from-another-tool" => {
+                run_from_another_tool(FromAnotherToolKind::Incident, args, ctx).await
+            }
+            "alert-from-another-tool" => {
+                run_from_another_tool(FromAnotherToolKind::Alert, args, ctx).await
+            }
+            "zabbix-update-problem" => {
+                run_zabbix_update_problem(
+                    args,
+                    self.egress_ssrf_policy(),
+                    self.dns_lookup.as_ref(),
+                    ctx.logs,
+                )
+                .await
+            }
+            "openstack-propose-fix" => run_openstack_propose_fix(args, ctx).await,
+            "verify-production-health" => {
+                run_verify_production_health(args, self.production_health_reader.as_deref(), ctx)
+                    .await
+            }
+            "get-files-from-markdown" => run_get_files_from_markdown(args, ctx).await,
+            "get-attachments-from-record" => run_get_attachments_from_record(args, ctx).await,
+            "irc-send-message-to-channel" => {
+                run_irc_send_message(
+                    args,
+                    self.egress_ssrf_policy(),
+                    self.irc_tls_connector.as_deref(),
+                    ctx,
+                )
+                .await
+            }
+            _ => {
+                match self
+                    .execute_integration(component_id, ctx.project_id, args)
+                    .await
+                {
+                    Ok(answer) => Ok(ComponentRunOutcome::ok("success", answer)),
+                    Err(err) => {
+                        let error = err.to_string();
+                        ctx.logs.push(format!("{component_id} failed: {error}"));
+                        Ok(ComponentRunOutcome::ok("error", json!({ "error": error })))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Builds Microsoft Teams' Workflows-compatible Adaptive Card envelope (matching Node's
+/// `MicrosoftTeams/SendMessageToChannel.ts`).
+pub fn build_teams_workflow_adaptive_card(title: Option<&str>, text: &str) -> Value {
+    let mut body = Vec::new();
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        body.push(json!({
+            "type": "TextBlock",
+            "weight": "Bolder",
+            "size": "Medium",
+            "wrap": true,
+            "text": t,
+        }));
+    }
+    body.push(json!({
+        "type": "TextBlock",
+        "wrap": true,
+        "text": text,
+    }));
+    json!({
+        "type": "message",
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "contentUrl": null,
+                "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "msteams": {
+                        "width": "Full",
+                    },
+                    "type": "AdaptiveCard",
+                    "version": "1.2",
+                    "body": body,
+                }
+            }
+        ]
+    })
+}
+
+/// Fits `text` within `max_chars` characters, appending an ellipsis note when truncated
+/// (matching Node's `MessageFit.fitTextToLength` for Discord 2,000 & Mattermost 16,383 limits).
+pub fn fit_text_to_length(text: &str, max_chars: usize) -> String {
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_owned();
+    }
+    let suffix = "… (truncated)";
+    let suffix_chars = suffix.chars().count();
+    if max_chars <= suffix_chars {
+        return text.chars().take(max_chars).collect();
+    }
+    let head: String = text.chars().take(max_chars - suffix_chars).collect();
+    format!("{head}{suffix}")
+}
+
+fn resolve_teams_channel_id(
+    misc: Option<&Map<String, Value>>,
+    team_id: &str,
+    channel_name: &str,
+) -> Option<String> {
+    let target_lower = channel_name.trim().to_ascii_lowercase();
+    let misc = misc?;
+    if let Some(team) = misc
+        .get("availableTeams")
+        .and_then(Value::as_object)
+        .and_then(|teams| teams.get(team_id))
+        .and_then(Value::as_object)
+    {
+        if let Some(channels) = team.get("channels").and_then(Value::as_object) {
+            for (cid, cname) in channels {
+                if cid == channel_name
+                    || cname
+                        .as_str()
+                        .is_some_and(|n| n.trim().to_ascii_lowercase() == target_lower)
+                {
+                    return Some(cid.clone());
+                }
+            }
+        }
+        if let Some(channels) = team.get("channels").and_then(Value::as_array) {
+            for ch in channels {
+                let cid = ch.get("id").and_then(Value::as_str);
+                let cname = ch
+                    .get("name")
+                    .or_else(|| ch.get("displayName"))
+                    .and_then(Value::as_str);
+                if cid == Some(channel_name)
+                    || cname.is_some_and(|n| n.trim().to_ascii_lowercase() == target_lower)
+                {
+                    return cid.map(ToString::to_string);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn optional_str(args: &Map<String, Value>, keys: &[&str]) -> Option<String> {
