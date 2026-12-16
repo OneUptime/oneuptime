@@ -125,7 +125,7 @@ describe("@oneuptime/cli platform mapping", () => {
     expect(() => {
       return resolvePlatform("linux", "x64", { family: "musl", version: null });
     }).toThrow(
-      /linux\/x64 without glibc \(such as Alpine Linux, which uses musl\).*ONEUPTIME_CLI_BINARY_PATH/,
+      /linux\/x64 without glibc \(such as Alpine Linux, which uses musl\).*ONEUPTIME_CLI_BINARY_PATH.*set ONEUPTIME_CLI_SKIP_DOWNLOAD=1\./,
     );
     expect(() => {
       return resolvePlatform("linux", "arm64", {

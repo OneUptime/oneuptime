@@ -98,7 +98,7 @@ function detectLibc(report) {
 
 function unsupported(what) {
   return new Error(
-    `Unsupported platform for @oneuptime/cli: ${what}. The CLI is built for ${SUPPORTED_PLATFORMS_TEXT}. To use it here, build oneuptime-cli from source on this computer (rust/bins/oneuptime-cli in https://github.com/OneUptime/oneuptime) and set ONEUPTIME_CLI_BINARY_PATH to the binary. ONEUPTIME_CLI_DOWNLOAD_BASE_URL only changes where the supported builds are downloaded from.`,
+    `Unsupported platform for @oneuptime/cli: ${what}. The CLI is built for ${SUPPORTED_PLATFORMS_TEXT}. To use it here, build oneuptime-cli from source on this computer (rust/bins/oneuptime-cli in https://github.com/OneUptime/oneuptime) and set ONEUPTIME_CLI_BINARY_PATH to the binary. ONEUPTIME_CLI_DOWNLOAD_BASE_URL only changes where the supported builds are downloaded from. To install the package without the CLI, such as in an image that never runs it, set ONEUPTIME_CLI_SKIP_DOWNLOAD=1.`,
   );
 }
 
