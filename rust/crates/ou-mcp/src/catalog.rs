@@ -1816,6 +1816,40 @@ pub fn not_run_message(tool_name: &str) -> String {
     )
 }
 
+/// Why a tool call failed, as Node's `buildErrorResult` reported it: the message, and for a
+/// request one of OneUptime's routes refused (`OneUptimeApiError`), the status code it answered
+/// with and the body it answered (`details`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpToolFailure {
+    /// What went wrong, as the agent reads it.
+    pub message: String,
+    /// The status code a route refused the request with.
+    pub status_code: Option<u16>,
+    /// What that route answered (`OneUptimeApiError.details`), when it answered anything.
+    pub details: Option<Value>,
+}
+
+impl McpToolFailure {
+    /// A request one of OneUptime's routes refused, with `status_code` and what it answered.
+    pub fn from_api(message: String, status_code: u16, details: Value) -> Self {
+        Self {
+            message,
+            status_code: Some(status_code),
+            details: (!details.is_null()).then_some(details),
+        }
+    }
+}
+
+impl From<String> for McpToolFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status_code: None,
+            details: None,
+        }
+    }
+}
+
 /// Pluggable backend that executes cataloged MCP tools against OneUptime APIs/storage.
 #[async_trait]
 pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
@@ -1827,6 +1861,20 @@ pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String>;
+
+    /// [`Self::execute_tool`], with a failed route request's status code and answer kept, for
+    /// the error result `tools/call` answers with. A backend that calls no route has neither.
+    async fn execute_tool_reporting_status(
+        &self,
+        catalog: &McpCatalog,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
+        self.execute_tool(catalog, tool, arguments, ctx)
+            .await
+            .map_err(McpToolFailure::from)
+    }
 }
 
 /// In-memory CRUD & helper tool backend enforcing tenant isolation, RBAC, AlwaysAskWrites,

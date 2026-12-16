@@ -105,7 +105,7 @@ Listan visar varje sorts post som du kan arbeta med, och dess kommando, till exe
 | `oneuptime whoami` | Visar URL:en och API-nyckeln som nästa kommando kommer att använda, och med `--check` om OneUptime godtar nyckeln | [Autentisering](/docs/cli/authentication#kontrollera-vad-clin-kommer-att-använda) |
 | `oneuptime doctor` | Kontrollerar inloggningsuppgifter, serverns nåbarhet och att CLI-versionen matchar, och listar med en master-API-nyckel vad serverns egna kontroller hittade | [Kommandoreferens](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Frågar efter eller följer applikationsloggar filtrerade efter tjänst, allvarlighetsgrad eller tid | [Kommandoreferens](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Skriver ut ett skalkompletteringsskript för `bash`, `zsh` eller `fish` | [Kommandoreferens](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Skriver ut ett skalkompletteringsskript för `bash`, `zsh`, `fish` eller `powershell` | [Kommandoreferens](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerar en driftsättning, eller en annan ändring, för diagram och OneUptime AI | [Driftsättningar och ändringar](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Gör projektets datakontroller likadana som en fil i ditt repository | [Kommandoreferens](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Skickar ett dbt-projekts artefakter efter ett bygge till Dataobserverbarhet | [Kommandoreferens](/docs/cli/command-reference#oneuptime-dbt-upload) |

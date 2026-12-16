@@ -1949,6 +1949,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "chrono-tz",
@@ -1962,7 +1963,9 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
+ "ou-ops",
  "ou-security",
+ "ou-setup",
  "ou-wire",
  "parking_lot",
  "serde",
@@ -1974,6 +1977,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2020,6 +2024,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "chrono-tz",
+ "futures",
  "hex",
  "http",
  "ou-base-api",
@@ -2036,6 +2042,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 
@@ -2216,16 +2223,19 @@ dependencies = [
 name = "ou-code-host"
 version = "18.8.0"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-log-redaction",
  "ou-schema-ir",
  "ou-wire",
  "percent-encoding",
  "reqwest",
  "serde_json",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -2348,6 +2358,8 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "md-5 0.10.6",
+ "ou-analytics-api",
  "ou-auth",
  "ou-base-api",
  "ou-billing",
@@ -2357,8 +2369,10 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-i18n",
  "ou-jobs",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",

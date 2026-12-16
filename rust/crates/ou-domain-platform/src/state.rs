@@ -16,7 +16,7 @@ use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::SubscriptionPlan;
-use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::server_products::{
@@ -25,7 +25,7 @@ use ou_db_pg::server_products::{
     SERVER_PRODUCTS_ENV_VAR,
 };
 use ou_db_pg::{
-    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, PgService,
+    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError, PgService,
     PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
     WorkflowTriggerEmitter,
 };
@@ -1308,6 +1308,22 @@ pub struct TeamUnsubscribeNotice {
     pub recipient_emails: Vec<String>,
     /// When the unsubscribe occurred.
     pub unsubscribed_at: DateTime<Utc>,
+}
+
+/// OneUptime AI's conversion of one query of a dashboard being imported to
+/// PromQL (Node's `ImportQueryConversion`), for `DashboardAPI`'s
+/// `/import/convert-query-with-ai`.
+#[async_trait]
+pub trait ImportQueryConverter: Send + Sync + fmt::Debug {
+    /// Converts the query the import's preview sent in `body` (its `language`,
+    /// `query` and `variableNames`) for a chart of `project_id`, asked by
+    /// `user_id`. Answers `{ promQL, explanation }`.
+    async fn convert_query(
+        &self,
+        project_id: &str,
+        user_id: Option<&str>,
+        body: &Value,
+    ) -> Result<Value, DbError>;
 }
 
 /// Asynchronous dispatcher for subscriber confirmation, welcome, manage-link,
@@ -4435,6 +4451,12 @@ pub struct PlatformDomainState {
     /// Cache backend holding single-use `WorkspaceOAuthState` entries
     /// (`workspace-oauth-state-{sha256}`).
     pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
+    /// What Node keeps in its `GlobalCache` for the workspace routes, under
+    /// Node's keys: how the last ask of a project's members to connect
+    /// their Slack or Microsoft Teams accounts went
+    /// (`workspace-ask-to-connect-run-*`), and whether a server is asking
+    /// (`workspace-ask-to-connect-lock-*`). Valkey on a server.
+    pub workspace_cache: Arc<dyn CacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
     /// hooks, as Node's services do - writes with. `None` where no server
@@ -4444,6 +4466,9 @@ pub struct PlatformDomainState {
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
+    /// OneUptime AI's conversion of an imported dashboard's query; `None` on
+    /// a server without OneUptime AI, where the route refuses as not served.
+    pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4507,8 +4532,10 @@ impl PlatformDomainState {
             workflow_emitter: None,
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
+            workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
             hooked_service: None,
             receiving_coverage,
+            import_query_converter: None,
         }
     }
 
@@ -4582,6 +4609,13 @@ impl PlatformDomainState {
         self
     }
 
+    /// Keeps what the workspace routes keep in Node's `GlobalCache` in
+    /// `cache` (Valkey on a server, so every replica reads the same).
+    pub fn with_workspace_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.workspace_cache = cache;
+        self
+    }
+
     /// Saves records through `service`, the server's database service with
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
@@ -4640,6 +4674,12 @@ impl PlatformDomainState {
     /// Attaches a custom [`SubscriberNotifier`] (e.g. recording test spy or live mail/SMS sender).
     pub fn with_subscriber_notifier(mut self, notifier: Arc<dyn SubscriberNotifier>) -> Self {
         self.subscriber_notifier = notifier;
+        self
+    }
+
+    /// Attaches OneUptime AI's conversion of an imported dashboard's query.
+    pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
+        self.import_query_converter = Some(converter);
         self
     }
 

@@ -380,8 +380,10 @@ async fn a_records_file_fields_say_which_files_it_holds(pool: &PgPool) -> TestRe
 
 /// A dropdown's options are counted on its project's records as Node's
 /// option editor counts them, the most held first, a list counted entry by
-/// entry; a monitor's field names the fields copying it, each resource's
-/// newest first. A field of another kind counts nothing.
+/// entry; a monitor's field names the fields copying it, each resource's in
+/// the order Node reads them: an incident's fields in their list's order,
+/// the oldest first where two share a place, an alert's newest first. A
+/// field of another kind counts nothing.
 async fn a_dropdowns_options_are_counted_and_its_copiers_named(pool: &PgPool) -> TestResult {
     node_field(
         pool,
@@ -543,8 +545,8 @@ async fn a_dropdowns_options_are_counted_and_its_copiers_named(pool: &PgPool) ->
             Vec::new(),
             vec![
                 copier("Alert", "Alert tier"),
-                copier("Incident", "Newer"),
                 copier("Incident", "Older"),
+                copier("Incident", "Newer"),
             ]
         )
     );

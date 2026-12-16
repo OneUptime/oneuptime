@@ -23,8 +23,9 @@
 
 use crate::api_client::McpApiClient;
 use crate::catalog::{
-    sanitize_tool_suffix, McpOperation, McpToolAccess, McpToolDescriptor, ToolAnnotations,
-    ToolExecutionContext, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, MAX_SELECT_COLUMN_RETRIES,
+    sanitize_tool_suffix, McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure,
+    ToolAnnotations, ToolExecutionContext, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    MAX_SELECT_COLUMN_RETRIES,
 };
 use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone, Utc};
 use ou_schema_ir::{find_ch_table, ChColumnDescriptor, ChTableDescriptor};
@@ -218,19 +219,21 @@ pub fn is_filter_problem(message: &str) -> bool {
     message.starts_with(QUERY_NOT_AN_OBJECT_PREFIX) || message.starts_with(NOT_A_FILTER_PREFIX)
 }
 
-/// What an agent is told to do after a telemetry tool failed with `message`, when the default
-/// would mislead (`buildErrorResult`): the filter to write again, or what the status the API
-/// answered with means (`getSuggestionForStatusCode`).
-pub fn suggestion_for_failure(message: &str, is_oauth: bool) -> Option<&'static str> {
-    if is_filter_problem(message) {
+/// What an agent is told to do after a telemetry tool failed, when the default would mislead
+/// (`buildErrorResult`): the filter to write again, or what the status the API refused the read
+/// with means (`getSuggestionForStatusCode`).
+pub fn suggestion_for_failure(failure: &McpToolFailure, is_oauth: bool) -> Option<&'static str> {
+    if is_filter_problem(&failure.message) {
         return Some(FILTER_PROBLEM_SUGGESTION);
     }
-    let status = message
-        .strip_prefix("API request failed: ")?
-        .get(..3)?
-        .parse::<u16>()
-        .ok()?;
-    Some(match status {
+    failure
+        .status_code
+        .map(|status| suggestion_for_status(status, is_oauth))
+}
+
+/// What a refused request's status code means for the agent (`getSuggestionForStatusCode`).
+pub fn suggestion_for_status(status: u16, is_oauth: bool) -> &'static str {
+    match status {
         400 => "The request was invalid. Check required parameters and value formats against the tool's input schema; the details field usually names the offending field. oneuptime_describe_resource lists a resource's fields and how to filter on them.",
         401 if is_oauth => "The sign-in was not accepted for this request. The user may have left the project or been blocked; ask them to connect this MCP client again.",
         401 => "The API key was rejected. Verify the key is correct and not expired (sent via the x-api-key header).",
@@ -240,16 +243,17 @@ pub fn suggestion_for_failure(message: &str, is_oauth: bool) -> Option<&'static 
         404 => "The resource was not found. Use the corresponding list tool to find valid IDs.",
         429 => "Rate limited. Wait a moment and retry.",
         _ => "Use 'oneuptime_help' for guidance on available tools and workflows.",
-    })
+    }
 }
 
-/// Runs the telemetry tool `tool`, or `None` when it is not one.
+/// Runs the telemetry tool `tool`, or `None` when it is not one. A read the API refused fails
+/// with the status code and the answer it refused it with (`OneUptimeApiError`).
 pub async fn run_telemetry_tool(
     api: Option<&dyn McpApiClient>,
     tool: &McpToolDescriptor,
     ctx: &ToolExecutionContext,
     arguments: &Map<String, Value>,
-) -> Option<Result<Value, String>> {
+) -> Option<Result<Value, McpToolFailure>> {
     if !tool.is_analytics {
         return None;
     }
@@ -261,7 +265,7 @@ async fn run(
     tool: &McpToolDescriptor,
     ctx: &ToolExecutionContext,
     arguments: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<Value, McpToolFailure> {
     let table = tool
         .table_name
         .as_deref()
@@ -274,7 +278,7 @@ async fn run(
 
     // A filter the API would not read as one never reaches it (`Tools/FilterCheck`).
     if let Some(problem) = filter_problem(table, arguments.get("query")) {
-        return Err(problem);
+        return Err(problem.into());
     }
 
     let api = api.ok_or_else(|| {
@@ -303,7 +307,7 @@ async fn run(
     let path = match tool.operation {
         McpOperation::List => format!("/api{crud_path}/get-list?skip={skip}&limit={limit}"),
         McpOperation::Count => format!("/api{crud_path}/count"),
-        _ => return Err(crate::catalog::not_run_message(&tool.name)),
+        _ => return Err(crate::catalog::not_run_message(&tool.name).into()),
     };
     let answer = read_with_select_retry(api, &path, body, &headers).await?;
 
@@ -338,7 +342,7 @@ async fn read_with_select_retry(
     path: &str,
     mut body: Map<String, Value>,
     headers: &[(String, String)],
-) -> Result<Value, String> {
+) -> Result<Value, McpToolFailure> {
     let mut attempt = 0usize;
     loop {
         let response = api
@@ -352,21 +356,24 @@ async fn read_with_select_retry(
             response.status,
             response.error_message()
         );
-        if attempt >= MAX_SELECT_COLUMN_RETRIES {
-            return Err(message);
-        }
-        let Some(column) = refused_column(&message) else {
-            return Err(message);
+        let column = (attempt < MAX_SELECT_COLUMN_RETRIES)
+            .then(|| refused_column(&message))
+            .flatten()
+            .map(str::to_owned);
+        let dropped = match (column, body.get_mut("select")) {
+            (Some(column), Some(Value::Object(select))) => select.remove(&column).map(|_| column),
+            _ => None,
         };
-        let Some(Value::Object(select)) = body.get_mut("select") else {
-            return Err(message);
+        let Some(column) = dropped else {
+            return Err(McpToolFailure::from_api(
+                message,
+                response.status,
+                response.body,
+            ));
         };
-        if select.remove(column).is_none() {
-            return Err(message);
-        }
         attempt += 1;
         tracing::warn!(
-            column,
+            column = %column,
             attempt,
             "the caller may not read a telemetry column; reading again without it"
         );
@@ -864,7 +871,7 @@ mod tests {
         );
         assert!(is_filter_problem(&problem));
         assert_eq!(
-            suggestion_for_failure(&problem, false),
+            suggestion_for_failure(&McpToolFailure::from(problem.clone()), false),
             Some(FILTER_PROBLEM_SUGGESTION)
         );
         // A long value is quoted in part: its first 120 characters.
@@ -1001,15 +1008,33 @@ mod tests {
 
     #[test]
     fn a_failure_is_told_what_its_status_means() {
+        let refused = McpToolFailure::from_api(
+            "API request failed: 403 - Forbidden".to_owned(),
+            403,
+            json!({ "message": "Forbidden" }),
+        );
         assert_eq!(
-            suggestion_for_failure("API request failed: 403 - Forbidden", false),
+            suggestion_for_failure(&refused, false),
             Some("The API key lacks permission for this operation. Ask a Project Admin to grant the relevant permission to the key.")
         );
         assert_eq!(
-            suggestion_for_failure("API request failed: 403 - Forbidden", true),
+            suggestion_for_failure(&refused, true),
             Some("The signed-in user lacks permission for this operation in this project. Ask a Project Admin to grant their team the relevant permission.")
         );
-        assert_eq!(suggestion_for_failure("Invalid date for 'x'", false), None);
+        // A failure no route answered has no status to explain: the default suggestion stands.
+        let invalid = McpToolFailure::from("Invalid date for 'x'".to_owned());
+        assert_eq!(suggestion_for_failure(&invalid, false), None);
+        // What a route answered is kept whole; an answer of nothing is no details.
+        assert_eq!(refused.details, Some(json!({ "message": "Forbidden" })));
+        assert_eq!(
+            McpToolFailure::from_api(
+                "API request failed: 500 - status 500".to_owned(),
+                500,
+                Value::Null
+            )
+            .details,
+            None
+        );
     }
 
     /// A request the API was sent: its path, its body and its headers.
@@ -1084,7 +1109,8 @@ mod tests {
         .unwrap_or_default();
         let answer = run_telemetry_tool(Some(&api), &list_logs()?, &ctx, &args)
             .await
-            .ok_or("a telemetry tool")??;
+            .ok_or("a telemetry tool")?
+            .map_err(|failure| failure.message)?;
         assert_eq!(answer["returnedCount"], json!(1));
         assert_eq!(answer["skip"], json!(15));
         assert_eq!(answer["limit"], json!(5));
@@ -1131,7 +1157,8 @@ mod tests {
             .ok_or("count_logs")?;
         let answer = run_telemetry_tool(Some(&api), &count_logs, &ctx, &Map::new())
             .await
-            .ok_or("a telemetry tool")??;
+            .ok_or("a telemetry tool")?
+            .map_err(|failure| failure.message)?;
         assert_eq!(answer["count"], json!(4));
         let sent = api.sent.lock();
         assert_eq!(sent[0].0, "/api/logs/count");
@@ -1155,9 +1182,9 @@ mod tests {
         let anonymous = ToolExecutionContext::default();
         assert_eq!(
             run_telemetry_tool(Some(&api), &list_logs()?, &anonymous, &Map::new()).await,
-            Some(Err(
+            Some(Err(McpToolFailure::from(
                 "API key is required. Please provide x-api-key header in your request.".to_owned()
-            ))
+            )))
         );
         let ctx = ToolExecutionContext {
             api_key: Some("key-1".to_owned()),
@@ -1170,8 +1197,42 @@ mod tests {
         let refused = run_telemetry_tool(Some(&api), &list_logs()?, &ctx, &args)
             .await
             .ok_or("a telemetry tool")?;
-        assert!(refused.is_err_and(|e| is_filter_problem(&e)));
+        assert!(refused.is_err_and(
+            |failure| is_filter_problem(&failure.message) && failure.status_code.is_none()
+        ));
         assert!(api.sent.lock().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_read_the_api_refuses_keeps_its_status_and_answer() -> Result<(), String> {
+        let refusal = json!({ "message": "You do not have permission to read logs." });
+        let api = ScriptedApi {
+            answers: Mutex::new(vec![McpApiResponse {
+                status: 422,
+                body: refusal.clone(),
+            }]),
+            sent: Mutex::new(Vec::new()),
+        };
+        let ctx = ToolExecutionContext {
+            api_key: Some("key-1".to_owned()),
+            ..ToolExecutionContext::default()
+        };
+        let failure = run_telemetry_tool(Some(&api), &list_logs()?, &ctx, &Map::new())
+            .await
+            .ok_or("a telemetry tool")?
+            .err()
+            .ok_or("a refused read")?;
+        assert_eq!(
+            failure,
+            McpToolFailure {
+                message: "API request failed: 422 - You do not have permission to read logs."
+                    .to_owned(),
+                status_code: Some(422),
+                details: Some(refusal),
+            }
+        );
+        assert_eq!(api.sent.lock().len(), 1);
         Ok(())
     }
 }

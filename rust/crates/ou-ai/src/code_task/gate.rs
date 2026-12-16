@@ -1,20 +1,20 @@
 //! Why AI cannot work in a repository now, or that it can (Node's `CodeTaskGate.getBlocker`):
 //! the project's plan and subscription, the caller's permission, the project's AI switch, the
-//! repository's connection, the LLM provider and its credits, and the daily limits.
-//!
-//! Node also reads the repository's Runner choice and whether a Runner that takes code
-//! fixes is online; this server does not read Runners yet, so those blockers are not
-//! answered here - a task asked while no Runner is online waits in the queue.
+//! repository's connection, the LLM provider and its credits, the daily limits, and a Runner
+//! online to do the work - the one the repository picks in its settings, the project's default
+//! Runner it follows, or a global Runner for one that picks none ([`super::runner`]).
 
 use chrono::Utc;
-use ou_db_pg::{InteractionProps, PgService, PlanType};
-use serde_json::{json, Value};
+use ou_db_pg::{DbError, InteractionProps, PgService, PlanType};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::access::{
     connection_summaries, not_reachable_message, ConnectionState, Repository,
     CODE_TASK_ASK_REFUSED_MESSAGE,
 };
+use super::runner::{RunnerChoice, RunnerStatus};
 use crate::billing::{AiBilling, AutoRechargeState};
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::store::{LlmProviderStore, ProjectAiStore};
@@ -32,11 +32,17 @@ pub const CODE_FIX_NO_LLM_PROVIDER_DETAIL: &str = "AI fix tasks need an LLM prov
 /// `CODE_FIX_AI_CREDITS_USED_UP_DETAIL`.
 pub const CODE_FIX_AI_CREDITS_USED_UP_DETAIL: &str = "AI fix tasks would use the OneUptime-hosted LLM provider, which is paid from this project's AI credits, and they are used up. A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits. A provider of the project's own (Project Settings > AI > LLM Providers) needs no AI credits.";
 
+/// `CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE`: a Git server on a private network, with
+/// no Runner of the project's own.
+pub const CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE: &str = "This repository's Git server is on a network OneUptime does not reach, so a global Runner cannot work in it. Pick one of your own Runners on that network in the repository's settings in Code.";
+
 /// Why AI cannot work now (`CodeTaskBlocker`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Blocker {
     pub(crate) kind: &'static str,
     pub(crate) message: String,
+    /// The Runner of the project's own the repository works on, when it is known.
+    pub(crate) runner_name: Option<String>,
 }
 
 impl Blocker {
@@ -44,18 +50,66 @@ impl Blocker {
         Self {
             kind,
             message: message.into(),
+            runner_name: None,
         }
     }
 
     /// As Code reads it.
     pub(crate) fn to_json(&self) -> Value {
-        json!({ "type": self.kind, "message": self.message })
+        let mut json = Map::new();
+        json.insert("type".to_string(), json!(self.kind));
+        json.insert("message".to_string(), json!(self.message));
+        if let Some(runner_name) = &self.runner_name {
+            json.insert("runnerName".to_string(), json!(runner_name));
+        }
+        Value::Object(json)
     }
+
+    /// `CodeTaskGate.toException`: refused with its own sentence, as an error of its kind.
+    pub(crate) fn to_error(&self) -> DbError {
+        match self.kind {
+            "NoPermission" => DbError::NotAuthorized(self.message.clone()),
+            "PlanRequired" | "SubscriptionUnpaid" => DbError::PaymentRequired(self.message.clone()),
+            _ => DbError::BadData(self.message.clone()),
+        }
+    }
+}
+
+/// `getRepositoryRunnerBlocker`: what stops the repository's Runner doing the work, or None
+/// while something online can.
+pub(crate) fn runner_blocker(status: &RunnerStatus) -> Option<Blocker> {
+    let message = status.describe()?;
+    let is_project_runner = status.decision.is_project_runner();
+    let kind = if is_project_runner {
+        if status.takes_no_code_fixes {
+            "RunnerTakesNoCodeFixes"
+        } else {
+            "RunnerNotOnline"
+        }
+    } else if status.decision == super::runner::Decision::NoRunner {
+        "GlobalRunnersOff"
+    } else if status.needs_own_runner_for_its_token() {
+        "RepositoryTokenNeedsOwnRunner"
+    } else if status.takes_no_code_fixes {
+        "GlobalRunnersTakeNoCodeFixes"
+    } else {
+        "NoAgent"
+    };
+    let mut blocker = Blocker::new(kind, message);
+    // The Runner the repository works on is named, so Code's notice says which one to check.
+    if is_project_runner {
+        blocker.runner_name = status.runner_name.clone();
+    }
+    Some(blocker)
 }
 
 /// What the gate reads.
 pub(crate) struct Gate<'a> {
     pub(crate) db: &'a PgService,
+    pub(crate) pool: &'a PgPool,
+    /// Whether global Runners stay out of repositories reached with their connection's own
+    /// token (OneUptime Cloud, `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
+    pub(crate) keeps_connection_tokens_off_global_runners: bool,
     pub(crate) projects: &'a dyn ProjectAiStore,
     pub(crate) providers: &'a dyn LlmProviderStore,
     pub(crate) usage: &'a AiUsage,
@@ -101,21 +155,34 @@ impl Gate<'_> {
         let Some(project) = project.filter(|project| project.enable_ai) else {
             return Some(Blocker::new("AiDisabled", AI_DISABLED_MESSAGE));
         };
-        if let Some(repository) = repository {
-            let summaries = connection_summaries(self.db, project_id, &[repository.id])
-                .await
-                .ok()
-                .unwrap_or_default();
-            let connection = summaries.get(&repository.id);
-            if connection.is_none_or(|c| c.state != ConnectionState::Connected) {
-                let kind = if connection.is_some_and(|c| c.state == ConnectionState::TokenRefused) {
-                    "RepositoryTokenRefused"
-                } else {
-                    "RepositoryNotConnected"
-                };
-                return Some(Blocker::new(kind, not_reachable_message(connection)));
+        let connection = match repository {
+            Some(repository) => {
+                let summaries = connection_summaries(self.db, project_id, &[repository.id])
+                    .await
+                    .ok()
+                    .unwrap_or_default();
+                let connection = summaries.get(&repository.id).cloned();
+                if connection
+                    .as_ref()
+                    .is_none_or(|c| c.state != ConnectionState::Connected)
+                {
+                    let kind = if connection
+                        .as_ref()
+                        .is_some_and(|c| c.state == ConnectionState::TokenRefused)
+                    {
+                        "RepositoryTokenRefused"
+                    } else {
+                        "RepositoryNotConnected"
+                    };
+                    return Some(Blocker::new(
+                        kind,
+                        not_reachable_message(connection.as_ref()),
+                    ));
+                }
+                connection
             }
-        }
+            None => None,
+        };
         if let Some(blocker) = self
             .llm_provider_blocker(project_id, &project, billing_enabled)
             .await
@@ -135,9 +202,42 @@ impl Gate<'_> {
             )
             .await
             .ok()?;
-        status
-            .reached_limit
-            .map(|_| Blocker::new("DailyLimitReached", project_daily_limit_message(&status)))
+        if status.reached_limit.is_some() {
+            return Some(Blocker::new(
+                "DailyLimitReached",
+                project_daily_limit_message(&status),
+            ));
+        }
+        // No repository yet: no Runner of its own to ask about.
+        let (Some(repository), Some(connection)) = (repository, connection) else {
+            return None;
+        };
+        let status = RunnerChoice {
+            pool: self.pool,
+            project_id,
+            keeps_connection_tokens_off_global_runners: self
+                .keeps_connection_tokens_off_global_runners,
+        }
+        .status_for_repository(repository.id, Utc::now())
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(
+                repository_id = %repository.id,
+                error = %error,
+                "could not read the Runner a repository works on; not asking about it"
+            );
+        })
+        .ok()?;
+        // A Git server only a private network reaches is reached by a Runner of the project's
+        // own on it - the one the repository picks, or the project's default Runner it
+        // follows: a global Runner refuses its address.
+        if !connection.is_reachable_from_server && !status.decision.is_project_runner() {
+            return Some(Blocker::new(
+                "RepositoryNeedsOwnRunner",
+                CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE,
+            ));
+        }
+        runner_blocker(&status)
     }
 
     /// `CodeFixReadiness.getLlmProviderCheck`: no provider, or a metered one whose credits

@@ -36,6 +36,7 @@ pub mod certificates;
 pub mod clock;
 pub mod custom_domain_allowed;
 pub mod fleet_processes;
+pub mod health_actions;
 pub mod health_catalogue;
 pub mod health_findings;
 pub mod health_history;
@@ -44,6 +45,7 @@ pub mod instance_changes;
 pub mod master_admin_auth;
 pub mod migration_status;
 pub mod probe_scheduling;
+pub mod runtime_config;
 pub mod status_health;
 pub mod text;
 pub mod version_util;
@@ -75,6 +77,7 @@ use crate::custom_domain_allowed::{
     CustomDomainAllowedRateLimit, CustomDomainAllowedReader, CustomDomainAllowedState,
     CustomDomainLookup, PgCustomDomainLookup, CUSTOM_DOMAIN_ALLOWED_CACHE_ENTRIES,
 };
+use crate::health_actions::{MigrationRun, MigrationsRunner, ServerTestEmail, SessionConfirmation};
 use crate::health_findings::{
     parse_self_heartbeat_host, HealthThresholds, PgInstallationHealthFindings,
 };
@@ -115,6 +118,11 @@ pub struct AdminState {
     last_network_check: Arc<RwLock<Option<Value>>>,
     app_version: Arc<str>,
     health_settings: HealthSettings,
+    encryption: EncryptionSecrets,
+    session_confirmation: Option<Arc<dyn SessionConfirmation>>,
+    test_email: Option<Arc<dyn ServerTestEmail>>,
+    migrations_runner: Option<MigrationsRunner>,
+    migration_run: MigrationRun,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -136,6 +144,9 @@ pub struct HealthSettings {
     pub app_role: String,
     /// `GIT_SHA`: the commit this process's image was built from.
     pub git_sha: Option<String>,
+    /// What this process read of its own settings as it started: the
+    /// Environment configuration check reads it.
+    pub runtime_config: runtime_config::RuntimeConfigFacts,
 }
 
 impl Default for HealthSettings {
@@ -149,6 +160,7 @@ impl Default for HealthSettings {
             migrate_job: None,
             app_role: String::new(),
             git_sha: None,
+            runtime_config: runtime_config::RuntimeConfigFacts::default(),
         }
     }
 }
@@ -176,6 +188,7 @@ impl HealthSettings {
             migrate_job: health_findings::MigrateJob::from_env(env),
             app_role: env.get("APP_ROLE").unwrap_or_default().to_string(),
             git_sha: env.get_non_empty("GIT_SHA"),
+            runtime_config: runtime_config::RuntimeConfigFacts::from_env(env),
         }
     }
 }
@@ -208,7 +221,11 @@ pub fn server_health_evaluator(
             settings.install_kind,
             settings.migrate_job.as_ref(),
             &app_version,
-        ));
+        ))
+        .with_runtime_config(
+            settings.runtime_config.clone(),
+            runtime_config::encryption_settings(env),
+        );
     if let Some(clickhouse) = clickhouse {
         evaluator = evaluator.with_clickhouse(clickhouse);
     }
@@ -262,11 +279,13 @@ pub struct AdminServices {
 impl AdminState {
     /// The routes' state over the database `pool` connects to.
     pub fn new(pool: PgPool, settings: AdminSettings, services: AdminServices) -> Self {
+        let encryption = settings.encryption.clone();
         let rows: Arc<dyn CertificateRows> =
             Arc::new(PgCertificateRows::new(pool.clone(), settings.encryption));
         let lookup: Arc<dyn CustomDomainLookup> = Arc::new(PgCustomDomainLookup::new(pool.clone()));
         let mut state = Self::from_parts(rows, lookup, &settings.host, services, system_clock());
         state.postgres = Some(pool);
+        state.encryption = encryption;
         state
     }
 
@@ -321,6 +340,11 @@ impl AdminState {
             last_network_check: Arc::new(RwLock::new(None)),
             app_version: Arc::from(ou_config::BUILD_VERSION),
             health_settings: HealthSettings::default(),
+            encryption: EncryptionSecrets::new(String::new(), None),
+            session_confirmation: None,
+            test_email: None,
+            migrations_runner: None,
+            migration_run: MigrationRun::default(),
         }
     }
 
@@ -352,6 +376,62 @@ impl AdminState {
     /// The settings [`Self::with_health_settings`] set.
     pub fn health_settings(&self) -> &HealthSettings {
         &self.health_settings
+    }
+
+    /// The check that a master admin's own session confirmed it's theirs
+    /// before OneUptime Health runs a fix (`MasterAdminAuthorization.
+    /// assertSessionConfirmed`). Without it, every fix is refused: none runs
+    /// unasked.
+    pub fn with_session_confirmation(mut self, confirmation: Arc<dyn SessionConfirmation>) -> Self {
+        self.session_confirmation = Some(confirmation);
+        self
+    }
+
+    /// The check [`Self::with_session_confirmation`] set.
+    pub(crate) fn session_confirmation(&self) -> Option<&Arc<dyn SessionConfirmation>> {
+        self.session_confirmation.as_ref()
+    }
+
+    /// The server's test email, which OneUptime Health's "Send a test
+    /// email" sends to the master admin who pressed it.
+    pub fn with_test_email(mut self, test_email: Arc<dyn ServerTestEmail>) -> Self {
+        self.test_email = Some(test_email);
+        self
+    }
+
+    /// The test email [`Self::with_test_email`] set.
+    pub(crate) fn test_email(&self) -> Option<&Arc<dyn ServerTestEmail>> {
+        self.test_email.as_ref()
+    }
+
+    /// The pending migrations, run as a start of this server runs them:
+    /// handed in only where this server applies them as it starts
+    /// (`RUN_DATABASE_MIGRATIONS_ON_BOOT`). Without it, OneUptime Health's
+    /// fix is the migrate Job's, and "Run the migrations again" is refused.
+    pub fn with_migrations_runner(mut self, runner: MigrationsRunner) -> Self {
+        self.migrations_runner = Some(runner);
+        self
+    }
+
+    /// Whether this server applies the migrations as it starts.
+    pub fn applies_migrations(&self) -> bool {
+        self.migrations_runner.is_some()
+    }
+
+    /// The runner [`Self::with_migrations_runner`] set.
+    pub(crate) fn migrations_runner(&self) -> Option<&MigrationsRunner> {
+        self.migrations_runner.as_ref()
+    }
+
+    /// The run of the pending migrations a press started here, while it runs.
+    pub fn migration_run(&self) -> &MigrationRun {
+        &self.migration_run
+    }
+
+    /// `ENCRYPTION_SECRET`, and `ENCRYPTION_SECRET_PREVIOUS` while a rotation
+    /// is under way, as this server runs with them.
+    pub fn encryption_secrets(&self) -> &EncryptionSecrets {
+        &self.encryption
     }
 
     /// Attaches an [`AuthResolver`] used to enforce master-admin authentication
@@ -524,7 +604,20 @@ impl AdminState {
                 self.health_settings.install_kind,
                 self.health_settings.migrate_job.as_ref(),
                 &self.app_version,
-            ));
+            ))
+            .with_applies_migrations(self.applies_migrations())
+            .with_runtime_config(
+                self.health_settings.runtime_config.clone(),
+                ou_config::setup::EncryptionSettings {
+                    secret: self.encryption.current().to_string(),
+                    previous: self.encryption.previous().map(str::to_string),
+                    allow_mismatch: false,
+                    is_insecure: self
+                        .health_settings
+                        .runtime_config
+                        .is_encryption_secret_shipped,
+                },
+            );
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

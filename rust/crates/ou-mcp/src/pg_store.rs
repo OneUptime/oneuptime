@@ -37,8 +37,8 @@ use crate::api_client::McpApiClient;
 use crate::catalog::{
     check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
     extract_owners_on_create, extract_update_data, not_run_message, BackendReadError, McpCatalog,
-    McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, ToolExecutionContext,
-    AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
+    ToolExecutionContext, AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
 use crate::consent::ProjectDirectory;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
@@ -317,6 +317,21 @@ impl PgMcpBackend {
     }
 }
 
+/// The Always-Ask Data Security writes guard, held before any tool of a table runs.
+fn guard_always_ask_writes(
+    tool: &McpToolDescriptor,
+    arguments: &Map<String, Value>,
+) -> Result<(), String> {
+    if let Some(ref table_name) = tool.table_name {
+        let written = match tool.operation {
+            McpOperation::Create => extract_create_data(table_name, arguments),
+            _ => extract_update_data(arguments),
+        };
+        check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl McpToolBackend for PgMcpBackend {
     async fn execute_tool(
@@ -326,14 +341,7 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String> {
-        // Always-Ask Data Security writes guard
-        if let Some(ref table_name) = tool.table_name {
-            let written = match tool.operation {
-                McpOperation::Create => extract_create_data(table_name, arguments),
-                _ => extract_update_data(arguments),
-            };
-            check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
-        }
+        guard_always_ask_writes(tool, arguments)?;
 
         // Built-in discovery & helper tools
         match tool.name.as_str() {
@@ -473,7 +481,7 @@ impl McpToolBackend for PgMcpBackend {
         if let Some(result) =
             run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
         {
-            return result;
+            return result.map_err(|failure| failure.message);
         }
 
         // A tool with neither a table nor a handler above did nothing, and says so (#14465).
@@ -688,6 +696,28 @@ impl McpToolBackend for PgMcpBackend {
             }
             McpOperation::Custom => Err(not_run_message(&tool.name)),
         }
+    }
+
+    async fn execute_tool_reporting_status(
+        &self,
+        catalog: &McpCatalog,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
+        // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
+        // answer that route gave, as Node's `OneUptimeApiError` did.
+        if tool.is_analytics {
+            guard_always_ask_writes(tool, arguments)?;
+            if let Some(result) =
+                run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
+            {
+                return result;
+            }
+        }
+        self.execute_tool(catalog, tool, arguments, ctx)
+            .await
+            .map_err(McpToolFailure::from)
     }
 }
 

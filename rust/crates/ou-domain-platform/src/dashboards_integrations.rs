@@ -174,7 +174,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- DashboardAPI --
         .route(
             "/dashboard/import/convert-query-with-ai",
-            refusing(MethodFilter::POST, &CONVERT_QUERY_WITH_AI),
+            post(convert_query_with_ai),
         )
         .route("/dashboard/seo/{dashboardIdOrDomain}", get(dashboard_seo))
         .route(
@@ -2065,6 +2065,7 @@ const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
     "Reconciliation Could Not Run",
 ];
 
+/// A `PgService` over `pool` reading with the platform's secrets and RBAC.
 pub(crate) fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
     let config = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
@@ -4386,7 +4387,8 @@ async fn video_call_zoom_events(
 const CONVERT_QUERY_REFUSED: &str =
     "Converting a query with OneUptime AI takes a role that can create dashboards.";
 
-/// `DashboardAPI`'s `/import/convert-query-with-ai`.
+/// `DashboardAPI`'s `/import/convert-query-with-ai`: what Node asks of the
+/// caller first, and what a server without OneUptime AI answers.
 static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
@@ -4396,6 +4398,48 @@ static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
     ],
     "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
 );
+
+/// `DashboardAPI`'s `/import/convert-query-with-ai`: one query of a dashboard
+/// being imported from Grafana or Datadog that no rule converted, converted by
+/// OneUptime AI when the person asks (`ImportQueryConversion`), for them to
+/// read and use. Nothing is created here. Node's checks of the caller come
+/// first: signed in, Dashboards on, a member of the project, and a role that
+/// can create dashboards.
+async fn convert_query_with_ai(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let params = HashMap::new();
+    if let Some(refused) = CONVERT_QUERY_WITH_AI
+        .refuse_caller_with_state(&state, &headers, &params, &body)
+        .await
+    {
+        return refused;
+    }
+    let Some(converter) = state.import_query_converter.clone() else {
+        return CONVERT_QUERY_WITH_AI
+            .answer_with_state(&state, &headers, &params, &body)
+            .await;
+    };
+    let props = match headers.props() {
+        Ok(props) => props,
+        Err(refused) => return refused.into_response(),
+    };
+    let project_id = props.tenant_id.clone().unwrap_or_default();
+    match converter
+        .convert_query(&project_id, props.user_id.as_deref(), &body)
+        .await
+    {
+        Ok(answer) => Json(answer).into_response(),
+        Err(error) => PlatformError::Thrown {
+            code: error.exception_code(),
+            message: error.to_string(),
+        }
+        .into_response(),
+    }
+}
 
 /// What the Mattermost routes are refused with here.
 pub const MATTERMOST_NOT_SERVED: &str = "Mattermost is not served by this OneUptime server yet.";
