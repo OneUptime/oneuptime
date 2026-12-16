@@ -33,7 +33,8 @@ use tokio::time::Instant;
 
 use crate::AppError;
 
-/// How many connections the app's PostgreSQL pool opens at most.
+/// How many connections the app's PostgreSQL pool opens at most when
+/// `DATABASE_MAX_OPEN_CONNECTIONS` does not say ([`ou_config::postgres_pool_size`]).
 pub const POSTGRES_POOL_SIZE: u32 = 20;
 
 /// How long a ClickHouse request may take.
@@ -236,13 +237,15 @@ impl Datastores {
     /// when configured, or initializing single-node in-process [`LocalCacheBackend`]
     /// when `VALKEY_HOST` and `REDIS_HOST` are unset.
     pub async fn connect(env: &EnvSource, valkey_wait: Duration) -> Result<Self, AppError> {
-        let settings = DatastoreConfig::from_env(env);
+        let mut settings = DatastoreConfig::from_env(env);
+        let pool_size =
+            ou_config::postgres_pool_size(env, POSTGRES_POOL_SIZE, &mut settings.warnings);
         for warning in &settings.warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         let postgres_tls = PostgresTlsInfo::from_settings(&settings.postgres);
         let postgres = PgPoolOptions::new()
-            .max_connections(POSTGRES_POOL_SIZE)
+            .max_connections(pool_size)
             .acquire_timeout(Duration::from_millis(
                 settings.postgres.connect_timeout_ms.max(1),
             ))
