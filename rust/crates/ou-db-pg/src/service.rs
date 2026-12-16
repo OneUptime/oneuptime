@@ -2475,6 +2475,9 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
             })
         }
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
+        // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
+        // runs keeps every row from the reader it narrows.
+        ScopePredicate::AiRun(_) => false,
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
