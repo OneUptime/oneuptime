@@ -13,12 +13,14 @@ axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 fred.workspace = true
+futures.workspace = true
 hex.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-markdown.workspace = true
@@ -41,6 +43,7 @@ uuid.workspace = true
 [dev-dependencies]
 base64.workspace = true
 http-body-util.workspace = true
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

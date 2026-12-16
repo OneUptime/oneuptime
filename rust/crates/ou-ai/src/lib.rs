@@ -37,6 +37,7 @@ pub mod daily_usage;
 pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
+pub mod insight_scan;
 pub mod insights_api;
 pub mod investigation;
 pub mod llm;
