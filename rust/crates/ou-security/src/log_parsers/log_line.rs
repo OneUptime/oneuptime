@@ -78,13 +78,34 @@ pub const MAX_RECORD_ATTRIBUTES: usize = 300;
 /// The longest value of an attribute an event made from a record keeps.
 pub const MAX_RECORD_ATTRIBUTE_VALUE_LENGTH: usize = 1000;
 
+/// `${value ? `${prefix}${value}` : ""}`: a part of a message that is there only when its
+/// value is.
+pub(crate) fn prefixed(prefix: &str, value: &str) -> String {
+    if value.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}{value}")
+    }
+}
+
 /// `cutText`: at most `limit` of JavaScript's characters, the last of them an ellipsis.
+///
+/// A cut between an astral character's two halves keeps the first half in JavaScript, which
+/// UTF-8 - and so whatever stores the event - writes as U+FFFD; so does this, the text as long
+/// in JavaScript's characters.
 pub fn cut_text(text: &str, limit: usize) -> String {
     if js_len(text) <= limit {
         return text.to_owned();
     }
 
-    format!("{}…", js_prefix(text, limit.saturating_sub(1)))
+    let units = limit.saturating_sub(1);
+    let head = js_prefix(text, units);
+
+    if js_len(head) < units {
+        format!("{head}\u{fffd}…")
+    } else {
+        format!("{head}…")
+    }
 }
 
 /// `text.slice(0, MAX_TEXT_LINE_LENGTH)`: a text parser's view of a long line.
