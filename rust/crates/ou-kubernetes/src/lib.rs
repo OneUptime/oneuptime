@@ -15,4 +15,5 @@ pub mod otlp_kv;
 pub mod plain;
 pub mod pod_security;
 pub mod policy_objects;
+pub mod storage_health;
 pub mod storage_usage;
