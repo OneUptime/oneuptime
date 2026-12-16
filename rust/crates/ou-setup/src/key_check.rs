@@ -438,6 +438,31 @@ async fn sample_or_unknown(pool: &PgPool, settings: &EncryptionSettings) -> KeyC
     judge_sample(&values, settings)
 }
 
+/// What OneUptime Health reads of the key
+/// (`InstanceEncryptionKeyCheckService.readForHealth`): the stored check, or,
+/// with none stored, a sample of the stored values. Never written down, and
+/// a check that cannot be read is unknown, never a match.
+pub async fn read_for_health(pool: &PgPool, settings: &EncryptionSettings) -> KeyCheckResult {
+    match read_stored(pool).await {
+        Ok(Some(stored)) => read_stored_check(&stored, settings),
+        Ok(None) => sample_or_unknown(pool, settings).await,
+        Err(err) => KeyCheckResult::unknown(format!(
+            "the InstanceEncryptionKeyCheck table could not be read: {}",
+            reason_of(&err.to_string())
+        )),
+    }
+}
+
+/// What the Health page reads of `result` (`EncryptionKeyCheck.toHealthAnswer`):
+/// a check or a sample that does not decrypt is a mismatch either way.
+pub fn health_answer(result: &KeyCheckResult) -> &'static str {
+    match result.verdict {
+        Verdict::DoesNotMatch | Verdict::SampleDoesNotMatch => "mismatch",
+        Verdict::Unknown => "unknown",
+        Verdict::Matches | Verdict::SampleMatches => "matches",
+    }
+}
+
 /// Writes `check_value` down unless a check is stored, and reads back the
 /// one stored (`writeCheckUnlessStored`).
 async fn write_check_unless_stored(

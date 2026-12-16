@@ -97,6 +97,13 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
     let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");
-    state.set_inbound_email(domain, env.get_non_empty("INBOUND_EMAIL_WEBHOOK_SECRET"));
+    // A secret from the guide proves nothing: every delivery is refused until
+    // one of the installation's own is set, as OneUptime Health says.
+    state.set_inbound_email(
+        domain,
+        ou_config::setup::usable_inbound_email_webhook_secret(
+            env.get("INBOUND_EMAIL_WEBHOOK_SECRET"),
+        ),
+    );
     probe_ingest::router(state)
 }

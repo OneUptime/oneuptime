@@ -8,9 +8,11 @@
 //! - [`smart_http`]: a plain Git repository, read with Git's own protocol.
 //! - [`address`]: the addresses a person types, as OneUptime keeps them.
 //! - [`types`]: what the clients hand on, the same whichever server answered.
+//! - [`connection_api`]: a repository's server, reached through its connection.
 
 pub mod address;
 pub mod api;
+pub mod connection_api;
 pub mod forgejo;
 pub mod gitlab;
 pub mod http;
