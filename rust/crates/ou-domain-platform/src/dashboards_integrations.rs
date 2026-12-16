@@ -2065,6 +2065,7 @@ const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
     "Reconciliation Could Not Run",
 ];
 
+/// A `PgService` over `pool` reading with the platform's secrets and RBAC.
 pub(crate) fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
     let config = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
@@ -2079,7 +2080,7 @@ fn db_table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbEr
     find_table(name).ok_or_else(|| DbError::Database(format!("Unknown table: {name}")))
 }
 
-fn map_db_error(err: DbError) -> PlatformError {
+pub(crate) fn map_db_error(err: DbError) -> PlatformError {
     match err {
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }

@@ -13,6 +13,7 @@ use http::{header, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
+use ou_runtime::app_metrics::probe;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -378,10 +379,34 @@ impl ConcurrencyLimiter {
                 }
             }
             if wait_res.is_err() {
+                // Turned away after waiting all its time for a slot: this probe has no
+                // bounded queue of synthetic checks to be full, as the TS probe has.
+                probe::SYNTHETIC_REJECTED_COUNT.add(1.0, &[("reason", "waited_too_long")]);
+            }
+            if wait_res.is_err() {
                 return None;
             }
         }
     }
+}
+
+/// Reads the synthetic checks running now, and those waiting for a slot, as OneUptime's
+/// own metrics (`probe.synthetic.slots.*`).
+fn observe_synthetic_slots(limiter: &Arc<ConcurrencyLimiter>) {
+    let running = Arc::downgrade(limiter);
+    probe::SYNTHETIC_SLOTS_RUNNING.observe(move || {
+        running
+            .upgrade()
+            .map(|limiter| vec![(limiter.state.lock().active as f64, Vec::new())])
+            .unwrap_or_default()
+    });
+    let waiting = Arc::downgrade(limiter);
+    probe::SYNTHETIC_SLOTS_WAITING.observe(move || {
+        waiting
+            .upgrade()
+            .map(|limiter| vec![(limiter.waiter_count() as f64, Vec::new())])
+            .unwrap_or_default()
+    });
 }
 
 /// Fault-isolated client for dispatching `SyntheticMonitor` checks to `oneuptime-browser-runner`.
@@ -412,10 +437,12 @@ impl BrowserRunnerClient {
             .no_proxy()
             .build()
             .unwrap_or_default();
+        let limiter = Arc::new(ConcurrencyLimiter::new(max_concurrency.max(1)));
+        observe_synthetic_slots(&limiter);
         Self {
             endpoint,
             http,
-            limiter: Arc::new(ConcurrencyLimiter::new(max_concurrency.max(1))),
+            limiter,
             allow_private_networks,
             private_network_hint: None,
             key: BrowserRunnerKey::Unset,
@@ -1446,6 +1473,19 @@ mod tests {
             .script_error
             .as_deref()
             .is_some_and(|e| e.contains("concurrency slot")));
+        // OneUptime's own metrics: the check turned away, the one slot running.
+        assert_eq!(
+            probe::SYNTHETIC_REJECTED_COUNT.sum_of(&[("reason", "waited_too_long")]),
+            1.0
+        );
+        assert_eq!(
+            probe::SYNTHETIC_SLOTS_RUNNING.read_now(),
+            vec![(1.0, Vec::new())]
+        );
+        assert_eq!(
+            probe::SYNTHETIC_SLOTS_WAITING.read_now(),
+            vec![(0.0, Vec::new())]
+        );
         drop(held);
 
         // Unix missing socket + Unix HTTP 500 + Unix bad JSON

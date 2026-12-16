@@ -494,6 +494,8 @@ De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekte
 
 Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som de `app`-servere, der giver sonderne deres arbejde, registrerer.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Tæller | `1` | `monitor.type`, `outcome` | Kørte monitortjek, efter `monitor.type` og `outcome` |
@@ -504,6 +506,9 @@ Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe
 | `probe.network_device.poll.slots.in_use` | Måler | `1` | — | Polls af netværksenheder, der kører nu |
 | `probe.network_device.poll.slots.capacity` | Måler | `1` | — | Det største antal, der må køre på én gang (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Måler | `1` | — | Polls, der venter nu på en plads |
+| `probe.certificate_revocation.cache.lookup.count` | Tæller | `1` | `cache`, `result` | Opslag i cacherne for certifikattilbagekaldelse, efter `cache` (`ocsp` eller `crl`) og `result` |
+| `probe.certificate_revocation.crl_cache.size` | Måler | `1` | — | Lister over tilbagekaldte certifikater, der gemmes nu |
+| `probe.certificate_revocation.crl_cache.bytes` | Måler | `By` | — | Den hukommelse, de fylder, holdt under `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Tæller | `1` | `outcome` | Batches af tjekresultater sendt til OneUptime, efter `outcome` |
 | `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hvor lang tid det tog at sende hver batch |
 | `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Tjekresultater i hver batch |

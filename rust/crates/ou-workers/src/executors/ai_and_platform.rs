@@ -18,10 +18,10 @@ use crate::catalog::{
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::code_fix_queue;
-use crate::executors::instance_capacity;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::{finding_alerts, health_record, instance_capacity};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
@@ -211,14 +211,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:RecordFindings" => {
-                record_health_findings(&self.deps, &ctx.deadline).await?
+                health_record::record_health_findings(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:WeeklyHealthDigest" => {
-                platform_jobs::send_weekly_health_digest(&self.deps, &ctx.deadline).await?
+                health_record::send_weekly_health_digest(&self.deps, &ctx.deadline).await?
             }
             "SelfHeartbeat:Send" => self_heartbeat(&self.deps, &ctx.deadline).await?,
             "ServerAlerts:TellMasterAdmins" | "ServerAlerts:Standby" => {
-                platform_jobs::tell_master_admins_server_alerts(&self.deps, &ctx.deadline).await?
+                finding_alerts::tell_master_admins_server_alerts(&self.deps, &ctx.deadline).await?
             }
             // Maintenance / HardDelete
             "HardDelete:HardDeleteItemsInDatabase" => {
@@ -2361,48 +2361,6 @@ async fn settle_verification_verdict(
     }
 
     Ok(true)
-}
-
-/// Records an `InstanceHealthCheckRun` snapshot based on currently open findings.
-async fn record_health_findings(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let row = sqlx::query(
-        r#"SELECT
-               COUNT(*) FILTER (WHERE "level" = 'fix') AS "fixCount",
-               COUNT(*) FILTER (WHERE "level" = 'warn') AS "warnCount"
-           FROM "InstanceHealthFindingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let fix_count: i32 =
-        i32::try_from(row.try_get::<i64, _>("fixCount").map_err(failed)?).unwrap_or(i32::MAX);
-    let warn_count: i32 =
-        i32::try_from(row.try_get::<i64, _>("warnCount").map_err(failed)?).unwrap_or(i32::MAX);
-
-    let run_id = Uuid::new_v4();
-    let now = Utc::now();
-    sqlx::query(
-        r#"INSERT INTO "InstanceHealthCheckRun"
-           ("_id", "version", "checkedAt", "fixCount", "warnCount", "isComplete")
-           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
-    )
-    .bind(run_id)
-    .bind(now)
-    .bind(fix_count)
-    .bind(warn_count)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(1)
 }
 
 async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {

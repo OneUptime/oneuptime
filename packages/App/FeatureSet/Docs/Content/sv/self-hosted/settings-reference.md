@@ -343,7 +343,7 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `DATABASE_IDLE_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
 | `DATABASE_KEEPALIVE_INITIAL_DELAY_MS` |  | a whole number of milliseconds, 0 or more | `10000` |  | npm start / helm upgrade |
 | `DATABASE_LOCK_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `3000` |  | npm start / helm upgrade |
-| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
 | `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` | How long the migrations of an upgrade wait for the backup taken before them, in minutes, with the Enterprise Edition's backups set up. | a whole number, 1 or more | `60` | `migrate.preUpgradeBackup.timeoutMinutes` | npm start / helm upgrade |
 | `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |

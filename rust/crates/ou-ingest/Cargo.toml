@@ -28,6 +28,7 @@ ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-monitor.workspace = true
+ou-runtime.workspace = true
 ou-security.workspace = true
 ou-telemetry.workspace = true
 parking_lot.workspace = true
