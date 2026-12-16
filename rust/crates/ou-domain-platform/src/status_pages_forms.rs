@@ -25,7 +25,7 @@ use crate::state::{
 };
 use crate::status_page_content;
 use crate::status_page_subscribers;
-use crate::unserved::{refusing, Check, Model, Permissions, Unserved};
+use crate::unserved::{refusing, Check, Unserved};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
     custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
@@ -41,7 +41,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{encrypt, sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{AuditEvent, DatabaseRequestType, PlanType, WorkflowTriggerEvent};
+use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_http_kit::ssrf::{is_forbidden_hostname, SsrfPolicy};
@@ -352,7 +352,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/status-page/test-email-report",
-            refusing(MethodFilter::POST, &TEST_EMAIL_REPORT),
+            post(crate::status_page_test_report::post_status_page_test_email_report),
         )
         // -- StatusPage Subscribers --
         .route(
@@ -4652,24 +4652,6 @@ fn extract_string_array(body: &Value, key: &str) -> Vec<String> {
 // ============================================================================
 // Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
 // ============================================================================
-
-/// `StatusPageAPI`'s `/test-email-report` (`TestSendAccess.assertMaySendTestOfSetting`:
-/// checks `StatusPages` product switch, signed-in member, writable credential,
-/// `StatusPage.isReportEnabled` Growth plan, and `StatusPage` update permission).
-static TEST_EMAIL_REPORT: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::StatusPages),
-        Check::Member,
-        Check::CanWrite,
-        Check::OnPlan(PlanType::Growth),
-        Check::Permitted(
-            Permissions::Of(Model::Table("StatusPage"), DatabaseRequestType::Update),
-            "You do not have permission to send this status page's report.",
-        ),
-    ],
-    "Sending a status page's report is not served by this OneUptime server yet.",
-);
 
 /// `ScheduledMaintenanceAPI`'s `/generate-note-from-ai/:scheduledMaintenanceId`.
 static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(

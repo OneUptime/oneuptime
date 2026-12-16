@@ -34,6 +34,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::cron::HandlerError;
 use ou_workers::executors::finding_alerts::{
     self, ServerAlertChannel, ServerAlertSenders, ServerSenders, NO_MASTER_ADMIN_DEVICE,
 };
@@ -41,11 +42,15 @@ use ou_workers::executors::server_alert_destinations::{
     read_destinations, DestinationEndpoints, DestinationLinks, DestinationPoster,
     ServerAlertDestination, ServerAlertDestinationSender,
 };
+use ou_workers::executors::server_alert_subjects::{
+    read_subject_signals, BackgroundWorkSignal, GlobalProbesCount, PostgresConnectionsSignal,
+    SubjectSignals,
+};
 use ou_workers::executors::server_alert_test::{
     send_server_alert_test, test_answer, ServerAlertTestResult, NOT_AN_EMAIL, NOT_A_NUMBER,
     NO_OWN_EMAIL,
 };
-use ou_workers::executors::server_sending_states::PUSH_TURNED_OFF;
+use ou_workers::executors::server_sending_states::{ServerSendingStates, PUSH_TURNED_OFF};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -668,7 +673,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
     }
     let senders = KeptSenders::default();
     let sender = sender(&deps, &base);
-    let told = finding_alerts::tell_master_admins_with(&deps, &senders, &sender, now).await?;
+    let told = tell(&deps, &senders, &sender, now).await?;
     assert_eq!(told, 1);
     // Push is turned off and the email is not set up: neither is tried.
     assert!(senders.pushes.lock().is_empty());
@@ -721,10 +726,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
         }
     });
     let later = cleared_at + Duration::minutes(6);
-    assert_eq!(
-        finding_alerts::tell_master_admins_with(&deps, &senders, &sender, later).await?,
-        1
-    );
+    assert_eq!(tell(&deps, &senders, &sender, later).await?, 1);
     let received = receiver.take();
     assert!(received
         .iter()
@@ -741,8 +743,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
 
     // The next look resolves it again first; taken, nothing is kept open.
     receiver.answer_with(|_| (StatusCode::ACCEPTED, json!({})));
-    finding_alerts::tell_master_admins_with(&deps, &senders, &sender, later + Duration::minutes(1))
-        .await?;
+    tell(&deps, &senders, &sender, later + Duration::minutes(1)).await?;
     let received = receiver.take();
     assert_eq!(received.len(), 1, "{received:?}");
     assert_eq!(
@@ -773,10 +774,7 @@ async fn a_message_goes_only_through_the_server_s_channels_that_can_send_now() -
     // master admin is emailed.
     let senders = KeptSenders::default();
     let sender = ServerAlertDestinationSender::new(&deps);
-    assert_eq!(
-        finding_alerts::tell_master_admins_with(&deps, &senders, &sender, now).await?,
-        1
-    );
+    assert_eq!(tell(&deps, &senders, &sender, now).await?, 1);
     assert_eq!(senders.pushes.lock().len(), 1);
     assert!(senders.emails.lock().is_empty());
 
@@ -800,10 +798,7 @@ async fn a_message_goes_only_through_the_server_s_channels_that_can_send_now() -
         .await?;
     }
     let senders = KeptSenders::default();
-    assert_eq!(
-        finding_alerts::tell_master_admins_with(&deps, &senders, &sender, later).await?,
-        0
-    );
+    assert_eq!(tell(&deps, &senders, &sender, later).await?, 0);
     assert!(senders.pushes.lock().is_empty());
     assert!(senders.emails.lock().is_empty());
     let state = server_alert_state(&pool).await?;
@@ -811,6 +806,282 @@ async fn a_message_goes_only_through_the_server_s_channels_that_can_send_now() -
         state["findings"].get("background-jobs-failing").is_none(),
         "{state}"
     );
+    Ok(())
+}
+
+/// One look of the job, the server's own subjects standing where its
+/// channels stand and nothing else read.
+async fn tell(
+    deps: &ExecutorDeps,
+    senders: &dyn ServerAlertSenders,
+    sender: &ServerAlertDestinationSender,
+    now: chrono::DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    finding_alerts::tell_master_admins_as(
+        deps,
+        senders,
+        sender,
+        Some(&SubjectSignals::of_sending),
+        now,
+    )
+    .await
+}
+
+// ============================================================================
+// The server's own subjects
+// ============================================================================
+
+async fn set_email_health(pool: &PgPool, health: Value) -> TestResult {
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverSendingHealth" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(health)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_that_stops_is_told_by_push_and_to_each_destination_and_again_when_it_works(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    global_config(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    set_email_health(
+        &pool,
+        json!({"email": {"failingSince": "2026-12-16T09:00:00.000Z", "lastFailure": "550 rejected"}}),
+    )
+    .await?;
+    let sender = sender(&deps, &base);
+    let senders = KeptSenders::default();
+    let now = Utc::now();
+
+    // Failing at the first look: told once, by push - never by email, and
+    // not to each master admin's own, which the push took.
+    assert_eq!(tell(&deps, &senders, &sender, now).await?, 1);
+    assert_eq!(
+        *senders.pushes.lock(),
+        vec!["Email from status.example.com stopped working".to_string()]
+    );
+    assert!(senders.emails.lock().is_empty());
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(
+        received[0].header("x-oneuptime-event"),
+        "server-alert.opened"
+    );
+    assert_eq!(received[0].body["findingKey"], "outage:email");
+    assert_eq!(received[0].body["level"], "fix");
+    assert_eq!(
+        received[0].body["words"],
+        "Email from status.example.com stopped working: nobody gets email from it until it is fixed. See why in the Admin Dashboard, under Settings > Emails."
+    );
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["email"]["told"], "failing");
+    assert!(state["email"]["since"].is_string(), "{state}");
+
+    // Told once: the next look says nothing.
+    assert_eq!(
+        tell(&deps, &senders, &sender, now + Duration::minutes(5)).await?,
+        0
+    );
+    assert!(receiver.take().is_empty());
+
+    // It works again: told on the next look.
+    set_email_health(
+        &pool,
+        json!({"email": {"lastSucceededAt": "2026-12-16T10:00:00.000Z"}}),
+    )
+    .await?;
+    let senders = KeptSenders::default();
+    assert_eq!(
+        tell(&deps, &senders, &sender, now + Duration::minutes(10)).await?,
+        1
+    );
+    assert_eq!(
+        *senders.pushes.lock(),
+        vec!["Email from status.example.com works again".to_string()]
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(
+        received[0].header("x-oneuptime-event"),
+        "server-alert.cleared"
+    );
+    assert_eq!(received[0].body["findingKey"], "outage:email");
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["email"]["told"], "working");
+    assert!(state["email"].get("since").is_none(), "{state}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn global_probes_and_background_work_are_read_from_the_server() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    // A server with no global probe has nothing to say of them.
+    let signals = read_subject_signals(&pool, None, ServerSendingStates::default(), now).await;
+    assert_eq!(signals.global_probes, None);
+    assert_eq!(signals.clickhouse_disk, None);
+    for (connected, name) in [("disconnected", "Probe A"), ("connected", "Probe B")] {
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "version", "name", "key", "probeVersion", "isGlobalProbe", "connectionStatus", "slug")
+               VALUES ($1, 1, $2, $3, '1.0.0', TRUE, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(name)
+        .bind(Uuid::new_v4().to_string())
+        .bind(connected)
+        .bind(format!("probe-{}", Uuid::new_v4().simple()))
+        .execute(&pool)
+        .await?;
+    }
+    // A probe of a project's own is not counted.
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "name", "key", "probeVersion", "isGlobalProbe", "connectionStatus", "slug")
+           VALUES ($1, 1, 'Own', $2, '1.0.0', FALSE, 'disconnected', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4().to_string())
+    .bind(format!("probe-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
+    .await?;
+
+    // No server works paging's, notifications' or the scheduled jobs' queue.
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let signals = read_subject_signals(&pool, None, ServerSendingStates::default(), now).await;
+    assert_eq!(
+        signals.global_probes,
+        Some(GlobalProbesCount {
+            total: 2,
+            reporting: 1
+        })
+    );
+    assert_eq!(
+        signals.background_work,
+        Some(BackgroundWorkSignal {
+            is_failing: true,
+            without_workers: vec![
+                "WorkerCritical".to_string(),
+                "WorkerNotifications".to_string(),
+                "Worker".to_string(),
+            ],
+            overdue: None,
+        })
+    );
+    // PostgreSQL's connections are read (their share is this machine's).
+    let read_connections = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(sum(numbackends), 0)::bigint FROM pg_stat_database",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(read_connections > 0);
+
+    // A worker of each queue: background work runs again.
+    for queue in ["WorkerCritical", "WorkerNotifications", "Worker"] {
+        sqlx::query(
+            r#"INSERT INTO "ou_cron_leases" ("job_name", "owner_id", "lease_expires_at")
+               VALUES ($1, 'worker-1', now() + interval '1 minute')"#,
+        )
+        .bind(format!("queue-worker:{queue}:worker-1"))
+        .execute(&pool)
+        .await?;
+    }
+    let signals = read_subject_signals(&pool, None, ServerSendingStates::default(), now).await;
+    assert_eq!(
+        signals.background_work.map(|work| work.is_failing),
+        Some(false)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_work_that_stops_is_told_and_a_capacity_email_speaks_for_postgresql(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    create_master_admin(&pool, "admin@example.com").await?;
+    global_config(&pool).await?;
+    // Push turned off: each master admin's own email carries it all.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = TRUE WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    // The capacity email told them PostgreSQL's connections are nearly full.
+    sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog" ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message", "metadata")
+           VALUES ($1, NOW(), NOW(), 1, 'PostgresConnectionCapacityNotification', 'NotificationActive',
+                   'PostgreSQL connections are nearly full.', '{}')"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let stopped = |sending: ServerSendingStates| SubjectSignals {
+        background_work: Some(BackgroundWorkSignal {
+            is_failing: true,
+            without_workers: vec!["WorkerCritical".to_string()],
+            overdue: None,
+        }),
+        postgres_connections: Some(PostgresConnectionsSignal {
+            is_failing: true,
+            active_connections: 95,
+            max_connections: 100,
+            utilization_percent: 95,
+        }),
+        ..SubjectSignals::of_sending(sending)
+    };
+    let senders = KeptSenders::default();
+    let now = Utc::now();
+    let told = finding_alerts::tell_master_admins_as(
+        &deps,
+        &senders,
+        &ServerAlertDestinationSender::new(&deps),
+        Some(&stopped),
+        now,
+    )
+    .await?;
+    // Both told: background work by email to each master admin, PostgreSQL
+    // by the capacity email already.
+    assert_eq!(told, 2);
+    assert!(senders.pushes.lock().is_empty());
+    assert_eq!(
+        *senders.emails.lock(),
+        vec!["admin@example.com".to_string()]
+    );
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["backgroundWork"]["told"], "failing");
+    assert_eq!(state["postgresConnections"]["told"], "failing");
+    let first_told = state["backgroundWork"]["since"].clone();
+    assert!(first_told.is_string(), "{state}");
+
+    // A day on, both fail still: each reminded, PostgreSQL too, which no
+    // capacity email says twice.
+    let senders = KeptSenders::default();
+    let day_on = now + Duration::hours(25);
+    finding_alerts::tell_master_admins_as(
+        &deps,
+        &senders,
+        &ServerAlertDestinationSender::new(&deps),
+        Some(&stopped),
+        day_on,
+    )
+    .await?;
+    assert_eq!(senders.emails.lock().len(), 2);
+    // Failing since they were first told, told again now.
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(state["backgroundWork"]["since"], first_told);
+    assert_ne!(state["backgroundWork"]["toldAt"], first_told);
     Ok(())
 }
 

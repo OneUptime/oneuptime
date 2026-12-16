@@ -13,7 +13,6 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
-use chrono_tz::Tz;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
@@ -37,6 +36,7 @@ use ou_notifications::telephony_config::{
     build_channel_verification_sms,
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_tz::Tz;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng as _;
 use serde_json::{json, Map, Value};

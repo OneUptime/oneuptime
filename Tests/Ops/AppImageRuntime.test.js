@@ -215,6 +215,9 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
         "-sS",
         "--max-time",
         "60",
+        // The loopback IP routes to a custom status page unless we send the installation host.
+        "-H",
+        `Host: ${env().HOST}`,
         "-D",
         headerFile,
         ...(options.follow ? ["-L"] : []),
@@ -500,15 +503,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     ).toEqual(["Runtime monitor"]);
   });
 
-  /*
-   * The whole spec is the one the image built (#12497,
-   * Common/Server/Utils/OpenAPISpecPrebuilt.ts), which the App reads with
-   * this deployment's server URL put in, so the App doesn't build it. A
-   * scoped spec is built when it is asked for, in the spec's worker thread
-   * (#12168, OpenAPISpecWorker.cjs), from the JavaScript the build compiled
-   * and with the App's own flags.
-   */
-  test("the API's OpenAPI spec: the whole one the image built, a scoped one built in the spec's worker thread", () => {
+  test("the OpenAPI spec supports conditional requests and filtering by group", () => {
     const whole = request("GET", "/api/openapi/spec");
     expect({
       status: whole.status,
@@ -517,7 +512,13 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     const spec = json(whole.body);
     expect(String(spec.openapi)).toMatch(/^3\./);
     expect(Object.keys(spec.paths || {}).length).toBeGreaterThan(2000);
-    expect(whole.headers).toMatch(/^etag: W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"/im);
+    const etag = whole.headers.match(/^etag: ("[0-9a-f]{16}")\r?$/im)?.[1];
+    expect(etag).toBeDefined();
+    const cached = request("GET", "/api/openapi/spec", {
+      headers: { "If-None-Match": etag },
+    });
+    expect(cached.status).toBe(304);
+    expect(cached.body).toBe("");
 
     const settings = env();
     const serverUrl = `${settings.HTTP_PROTOCOL === "https" ? "https" : "http"}://${settings.HOST}/api`;
