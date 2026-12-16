@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tracing::warn;
@@ -118,6 +120,7 @@ impl UnixSocketHttpClient {
     }
 
     /// Issues an HTTP/1.1 request (`GET` or `HEAD`) over the Unix socket.
+    #[cfg(unix)]
     pub async fn request(&self, method: &str, path: &str) -> AgentResult<UnixHttpResponse> {
         let target = self.format_path(path);
         let raw_req = format!(
@@ -134,6 +137,17 @@ impl UnixSocketHttpClient {
         tokio::time::timeout(self.timeout, fut)
             .await
             .map_err(|_| AgentError::Http(format!("unix socket request timed out: {target}")))?
+    }
+
+    /// The Docker, Podman and Docker Swarm collectors read the daemon's Unix
+    /// socket, which this system does not have: every request says so.
+    #[cfg(not(unix))]
+    pub async fn request(&self, _method: &str, path: &str) -> AgentResult<UnixHttpResponse> {
+        Err(AgentError::Other(format!(
+            "cannot request {} from '{}': the Docker, Podman and Docker Swarm collectors read the daemon's Unix socket, and this system has none",
+            self.format_path(path),
+            self.socket_path.display()
+        )))
     }
 
     /// Convenience `GET` returning parsed JSON.
