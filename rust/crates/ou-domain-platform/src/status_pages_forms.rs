@@ -1910,7 +1910,7 @@ fn serialize_master_page_link(link: &StatusPageMasterPageLink) -> Value {
     let mut value = json!({
         "_id": link.id,
         "title": link.title,
-        "link": if link.link.is_empty() { Value::Null } else { json!({ "_type": "URL", "value": link.link }) },
+        "link": link.link.as_ref().map(|target| json!({ "_type": "URL", "value": target })),
         "order": link.order,
     });
     if let Some(path) = &link.navigation_path {

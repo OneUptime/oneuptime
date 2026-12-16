@@ -912,7 +912,7 @@ impl PgPlatformStore {
                 Ok(StatusPageMasterPageLink {
                     id: id_text(r, "_id")?,
                     title: r.try_get("title")?,
-                    link: r.try_get::<Option<String>, _>("link")?.unwrap_or_default(),
+                    link: r.try_get("link")?,
                     navigation_path: r.try_get("navigationPath")?,
                     is_hidden: false,
                     order: r.try_get("order")?,
