@@ -1,13 +1,14 @@
 //! Production PostgreSQL / ClickHouse executors covering all remaining 14 core
-//! domains (127 core jobs): `Cloud`, `Infrastructure`, `Virtualization`, `Network`,
+//! domains (125 core jobs): `Cloud`, `Infrastructure`, `Virtualization`, `Network`,
 //! `PacketCapture`, `DeviceManagement`, `DataObservability`, `DataSecurity`,
 //! `SecuritySiem`, `SecurityDetection`, `SecurityBlocklist`, `SecurityCases`,
 //! `SecurityPlaybooks`, and `ThreatIntel`.
 //!
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
-//! `*:ExpireConnectionTests`) cleanly override their specific jobs when composed
-//! in `ou-app`.
+//! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
+//! `Cloud:EvaluateCloudCommitments`) cleanly override their specific jobs when
+//! composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -82,7 +83,8 @@ impl DomainJobExecutor for DomainSweepsExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
-            // Cloud (13)
+            // Cloud (13): `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments`
+            // run in `ou-domain-core`, which registers them by name.
             "Cloud:CleanupStaleResources" => {
                 cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?
             }
@@ -93,23 +95,18 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 mark_single_connection_read(&self.deps, "CloudConnection", ctx, "cloudConnectionId")
                     .await?
             }
-            "Cloud:EvaluateCloudBudgets" => {
-                domain_jobs::evaluate_cloud_budgets(&self.deps, &ctx.deadline).await?
-            }
-            "Cloud:EvaluateCloudCommitments" => {
-                domain_jobs::evaluate_cloud_commitments(&self.deps, &ctx.deadline).await?
-            }
-            "Cloud:MakeCloudCostGroups" => {
-                domain_jobs::make_cloud_cost_groups(&self.deps, &ctx.deadline).await?
+            // Not ported: what they would write is not true yet, so they write nothing.
+            "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    spec.name
+                )));
             }
             "Cloud:MoveOffRetiredCloudMetrics" => {
                 domain_jobs::move_off_retired_cloud_metrics(&self.deps, &ctx.deadline).await?
             }
             "Cloud:SendCloudCostReports" => {
                 domain_jobs::send_cloud_cost_reports(&self.deps, &ctx.deadline).await?
-            }
-            "Cloud:WatchCloudTags" => {
-                domain_jobs::watch_cloud_tags(&self.deps, &ctx.deadline).await?
             }
             "CloudSavings:RunOffHoursSchedules" => {
                 domain_jobs::run_cloud_off_hours_schedules(&self.deps, &ctx.deadline).await?
