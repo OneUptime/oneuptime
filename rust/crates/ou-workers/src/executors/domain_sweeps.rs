@@ -1,5 +1,5 @@
 //! PostgreSQL / ClickHouse fallback executors for the remaining 14 core domains
-//! (125 core jobs), most of which count rows and are replaced by the executors
+//! (127 core jobs), most of which count rows and are replaced by the executors
 //! of `domain_jobs.rs` and the domain crates (`crate::not_ported` names the
 //! jobs whose work is still not, or only partly, ported): `Cloud`, `Infrastructure`, `Virtualization`, `Network`,
 //! `PacketCapture`, `DeviceManagement`, `DataObservability`, `DataSecurity`,
