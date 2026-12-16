@@ -1374,6 +1374,7 @@ impl NetworkPathMonitor {
             match self.concurrency_sem.try_acquire() {
                 Ok(p) => Some(p),
                 Err(_) => {
+                    ou_runtime::app_metrics::probe::TRACEROUTE_SKIPPED_COUNT.add(1.0, &[]);
                     return NetworkPathTrace {
                         dns_lookup: None,
                         trace_route: Some(TraceRoute {
@@ -1591,6 +1592,27 @@ mod tests {
         assert_eq!(
             wildcard_bind_addr("[2001:db8::53]:53".parse()?),
             "[::]:0".parse::<SocketAddr>()?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_traceroute_past_the_probes_limit_is_skipped_and_counted() -> TestResult {
+        let paths = NetworkPathMonitor::new(1);
+        let _running = paths.concurrency_sem.try_acquire()?;
+        let trace = paths
+            .diagnose("127.0.0.1", true, Duration::from_secs(1))
+            .await;
+        let failure = trace.trace_route.and_then(|route| route.failure_message);
+        assert!(
+            failure
+                .as_deref()
+                .is_some_and(|message| message.contains("limit of 1")),
+            "{failure:?}"
+        );
+        assert_eq!(
+            ou_runtime::app_metrics::probe::TRACEROUTE_SKIPPED_COUNT.sum_of(&[]),
+            1.0
         );
         Ok(())
     }
