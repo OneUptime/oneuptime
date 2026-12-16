@@ -112,8 +112,18 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     assert_eq!(overrides, expected);
     for job_name in expected {
         let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
-        assert!(registry.runs(spec), "registry must run {job_name}");
+        // A job the register lists as not run (#14403) is neither scheduled nor reported
+        // done; every other one runs on its executor.
+        assert_eq!(
+            registry.runs(spec),
+            !ou_workers::not_ported::is_not_run(job_name),
+            "{job_name}"
+        );
     }
+    // The one of them still listed, until Node's paging ladder is read (#14513).
+    assert!(ou_workers::not_ported::is_not_run(
+        BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES
+    ));
     Ok(())
 }
 

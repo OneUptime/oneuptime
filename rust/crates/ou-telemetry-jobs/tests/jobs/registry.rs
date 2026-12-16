@@ -36,7 +36,13 @@ async fn every_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResu
     assert_eq!(actual, expected);
     for name in registry.job_overrides() {
         let spec = find_job_spec(name, false).ok_or("the catalog has the job")?;
-        assert!(registry.runs(spec), "{name}");
+        // A job the register lists as not ported (#14403) is neither scheduled nor reported
+        // done, whatever is registered for it; every other one runs on its executor.
+        assert_eq!(
+            registry.runs(spec),
+            !ou_workers::not_ported::is_not_run(name),
+            "{name}"
+        );
     }
     Ok(())
 }

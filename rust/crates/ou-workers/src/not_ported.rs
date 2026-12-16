@@ -693,11 +693,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
-        "IncidentSla:SendNoteReminders",
-        14513,
-        "Posts reminder notes on schedule with their placeholders unfilled, tells owners about them, and always tells subscribers about public ones.",
-    ),
-    partial(
         "IncomingCallPolicyOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
@@ -935,12 +930,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Refreshes rosters and time logs, but sends a plain email whatever the person's on-call notification settings say.",
-    ),
-    partial(
-        "OnCallDutySchedule:RefreshHolidayCalendars",
-        14513,
-        "Replaces imported holidays, then fails to refresh the rosters of the schedules that use the calendar.",
+        "Refreshes rosters and time logs, but tells people of their shifts by a plain email filed under event names Node does not have, so their notification settings are never read: no text, call, push or WhatsApp, not once per policy that pages the schedule, and nothing in the policy's feed or channels.",
     ),
     partial(
         "OnCallDutySchedule:SendShiftReminders",

@@ -256,8 +256,16 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     assert_eq!(executors.extra_jobs().len(), 21);
     for spec in enterprise_job_catalog() {
         assert!(
-            executors.runs(spec),
+            executors.has_executor(spec),
             "Enterprise job {} was not registered",
+            spec.name
+        );
+        // A job the register lists as not ported (#14403) is neither scheduled nor reported
+        // done, whatever is registered for it; every other one runs.
+        assert_eq!(
+            executors.runs(spec),
+            !ou_workers::not_ported::is_not_run(spec.name),
+            "{}",
             spec.name
         );
     }
