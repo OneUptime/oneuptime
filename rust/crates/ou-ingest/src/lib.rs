@@ -11,10 +11,13 @@
 
 pub mod auth;
 pub mod compatible;
+pub mod compatible_decoders;
 pub mod dsym;
 pub mod dsym_macho;
 pub mod dsym_zip;
 pub mod monitor_ingest;
+pub mod msgpack;
+pub mod otlp_bridge;
 pub mod pg_key_store;
 pub mod probe_heartbeat;
 pub mod probe_ingest;
@@ -24,6 +27,7 @@ pub mod replay_liveness;
 pub mod replay_policy;
 pub mod replay_valkey;
 pub mod secondary;
+pub mod secondary_decoders;
 pub mod secondary_stores;
 pub mod session_replay;
 pub mod source_maps;

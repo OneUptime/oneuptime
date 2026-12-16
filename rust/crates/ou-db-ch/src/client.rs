@@ -12,13 +12,18 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use parking_lot::Mutex;
 use reqwest::Client;
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
 use std::io::Write;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 
 /// Errors returned by ClickHouse client, query compiler, or local-disk WAL operations.
 #[derive(Debug, Error)]
@@ -315,10 +320,532 @@ fn clickhouse_error_code_and_type(body: &str) -> Option<(&str, &str)> {
 pub struct WalFlushReport {
     /// Number of WAL records successfully inserted into ClickHouse.
     pub flushed_records: usize,
+    /// Number of coalesced ClickHouse HTTP `INSERT` requests executed.
+    pub merged_inserts: usize,
     /// Number of permanently rejected poison records/chunks moved to the dead-letter log.
     pub dead_lettered_records: usize,
     /// Number of sealed WAL segments compacted (deleted) after completion.
     pub compacted_segments: usize,
+}
+
+/// Serde helper that accepts either a JSON number or a quoted decimal string as `u64`
+/// (ClickHouse versions prior to 25.8 quote `UInt64` in `JSONEachRow` by default).
+pub fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StrOrU64 {
+        Num(u64),
+        Signed(i64),
+        Str(String),
+    }
+    match StrOrU64::deserialize(deserializer)? {
+        StrOrU64::Num(n) => Ok(n),
+        StrOrU64::Signed(n) => u64::try_from(n).map_err(de::Error::custom),
+        StrOrU64::Str(s) => s.trim().parse::<u64>().map_err(de::Error::custom),
+    }
+}
+
+/// Serde helper that accepts either a JSON number or a quoted decimal string as `i64`
+/// (ClickHouse versions prior to 25.8 quote `Int64` in `JSONEachRow` by default).
+pub fn de_i64_from_str_or_num<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StrOrI64 {
+        Num(i64),
+        Unsigned(u64),
+        Str(String),
+    }
+    match StrOrI64::deserialize(deserializer)? {
+        StrOrI64::Num(n) => Ok(n),
+        StrOrI64::Unsigned(n) => i64::try_from(n).map_err(de::Error::custom),
+        StrOrI64::Str(s) => s.trim().parse::<i64>().map_err(de::Error::custom),
+    }
+}
+
+/// Deserializer wrapper over `&serde_json::Value` that transparently parses
+/// ClickHouse-quoted integer strings (e.g. `"12345"`) when the Rust target type
+/// expects a numeric primitive, while leaving `String` and `Value` fields untouched.
+struct ClickHouseValueDeserializer<'de>(&'de Value);
+
+impl<'de> ClickHouseValueDeserializer<'de> {
+    fn map_err<E: de::Error>(err: serde_json::Error) -> E {
+        de::Error::custom(err)
+    }
+}
+
+struct ClickHouseSeqAccess<'de> {
+    iter: std::slice::Iter<'de, Value>,
+}
+
+impl<'de> SeqAccess<'de> for ClickHouseSeqAccess<'de> {
+    type Error = serde_json::Error;
+
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: de::DeserializeSeed<'de>,
+    {
+        match self.iter.next() {
+            Some(v) => seed.deserialize(ClickHouseValueDeserializer(v)).map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
+struct ClickHouseMapAccess<'de> {
+    iter: serde_json::map::Iter<'de>,
+    value: Option<&'de Value>,
+}
+
+impl<'de> MapAccess<'de> for ClickHouseMapAccess<'de> {
+    type Error = serde_json::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: de::DeserializeSeed<'de>,
+    {
+        match self.iter.next() {
+            Some((k, v)) => {
+                self.value = Some(v);
+                seed.deserialize(de::value::StrDeserializer::<serde_json::Error>::new(
+                    k.as_str(),
+                ))
+                .map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: de::DeserializeSeed<'de>,
+    {
+        let Some(v) = self.value.take() else {
+            return Err(de::Error::custom("map value requested before key"));
+        };
+        seed.deserialize(ClickHouseValueDeserializer(v))
+    }
+}
+
+impl<'de> Deserializer<'de> for ClickHouseValueDeserializer<'de> {
+    type Error = serde_json::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_any(visitor)
+    }
+
+    fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_bool(visitor)
+    }
+
+    fn deserialize_i8<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<i8>() {
+                return visitor.visit_i8(n);
+            }
+        }
+        self.0.deserialize_i8(visitor)
+    }
+
+    fn deserialize_i16<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<i16>() {
+                return visitor.visit_i16(n);
+            }
+        }
+        self.0.deserialize_i16(visitor)
+    }
+
+    fn deserialize_i32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<i32>() {
+                return visitor.visit_i32(n);
+            }
+        }
+        self.0.deserialize_i32(visitor)
+    }
+
+    fn deserialize_i64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<i64>() {
+                return visitor.visit_i64(n);
+            }
+        }
+        self.0.deserialize_i64(visitor)
+    }
+
+    fn deserialize_i128<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<i128>() {
+                return visitor.visit_i128(n);
+            }
+        }
+        self.0.deserialize_i128(visitor)
+    }
+
+    fn deserialize_u8<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<u8>() {
+                return visitor.visit_u8(n);
+            }
+        }
+        self.0.deserialize_u8(visitor)
+    }
+
+    fn deserialize_u16<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<u16>() {
+                return visitor.visit_u16(n);
+            }
+        }
+        self.0.deserialize_u16(visitor)
+    }
+
+    fn deserialize_u32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<u32>() {
+                return visitor.visit_u32(n);
+            }
+        }
+        self.0.deserialize_u32(visitor)
+    }
+
+    fn deserialize_u64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<u64>() {
+                return visitor.visit_u64(n);
+            }
+        }
+        self.0.deserialize_u64(visitor)
+    }
+
+    fn deserialize_u128<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<u128>() {
+                return visitor.visit_u128(n);
+            }
+        }
+        self.0.deserialize_u128(visitor)
+    }
+
+    fn deserialize_f32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<f32>() {
+                return visitor.visit_f32(n);
+            }
+        }
+        self.0.deserialize_f32(visitor)
+    }
+
+    fn deserialize_f64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if let Value::String(s) = self.0 {
+            if let Ok(n) = s.trim().parse::<f64>() {
+                return visitor.visit_f64(n);
+            }
+        }
+        self.0.deserialize_f64(visitor)
+    }
+
+    fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_char(visitor)
+    }
+
+    fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_str(visitor)
+    }
+
+    fn deserialize_string<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_string(visitor)
+    }
+
+    fn deserialize_bytes<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_bytes(visitor)
+    }
+
+    fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_byte_buf(visitor)
+    }
+
+    fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        match self.0 {
+            Value::Null => visitor.visit_none(),
+            _ => visitor.visit_some(self),
+        }
+    }
+
+    fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_unit(visitor)
+    }
+
+    fn deserialize_unit_struct<V>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_unit_struct(name, visitor)
+    }
+
+    fn deserialize_newtype_struct<V>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        match self.0 {
+            Value::Array(arr) => visitor.visit_seq(ClickHouseSeqAccess { iter: arr.iter() }),
+            _ => self.0.deserialize_seq(visitor),
+        }
+    }
+
+    fn deserialize_tuple<V>(self, _len: usize, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_tuple_struct<V>(
+        self,
+        _name: &'static str,
+        _len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        match self.0 {
+            Value::Object(obj) => visitor.visit_map(ClickHouseMapAccess {
+                iter: obj.iter(),
+                value: None,
+            }),
+            _ => self.0.deserialize_map(visitor),
+        }
+    }
+
+    fn deserialize_struct<V>(
+        self,
+        _name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.deserialize_map(visitor)
+    }
+
+    fn deserialize_enum<V>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_enum(name, variants, visitor)
+    }
+
+    fn deserialize_identifier<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0.deserialize_identifier(visitor)
+    }
+
+    fn deserialize_ignored_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.0
+            .deserialize_ignored_any(visitor)
+            .map_err(Self::map_err)
+    }
+}
+
+/// Deserializes a single `JSONEachRow` line returned by ClickHouse, transparently
+/// unquoting 64-bit integer strings emitted by ClickHouse `< 25.8` (or default
+/// `output_format_json_quote_64bit_integers=1`) when the target field is numeric.
+pub fn deserialize_clickhouse_json_row<T: for<'de> Deserialize<'de>>(
+    line: &str,
+) -> Result<T, ClickHouseError> {
+    match serde_json::from_str::<T>(line) {
+        Ok(item) => Ok(item),
+        Err(direct_err) => {
+            let value: Value = serde_json::from_str(line).map_err(|_| protocol_err(direct_err))?;
+            T::deserialize(ClickHouseValueDeserializer(&value)).map_err(protocol_err)
+        }
+    }
+}
+
+async fn join_all_futures<'a, T>(
+    mut futures: Vec<Pin<Box<dyn Future<Output = T> + Send + 'a>>>,
+) -> Vec<T> {
+    let mut results: Vec<Option<T>> = (0..futures.len()).map(|_| None).collect();
+    let mut pending: Vec<Option<Pin<Box<dyn Future<Output = T> + Send + 'a>>>> =
+        futures.drain(..).map(Some).collect();
+    std::future::poll_fn(|cx| {
+        let mut all_done = true;
+        for (idx, slot) in pending.iter_mut().enumerate() {
+            if let Some(fut) = slot.as_mut() {
+                match fut.as_mut().poll(cx) {
+                    Poll::Ready(val) => {
+                        results[idx] = Some(val);
+                        *slot = None;
+                    }
+                    Poll::Pending => {
+                        all_done = false;
+                    }
+                }
+            }
+        }
+        if all_done {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    results.into_iter().flatten().collect()
+}
+
+struct MergedWalBatch {
+    table: String,
+    payload: Vec<u8>,
+    source_records: usize,
+}
+
+fn coalesce_segment_records_by_table(
+    records: Vec<WalRecord>,
+    max_batch_bytes: usize,
+) -> Vec<(String, Vec<MergedWalBatch>)> {
+    let cap = max_batch_bytes.max(1);
+    let mut table_order: Vec<String> = Vec::new();
+    let mut by_table: BTreeMap<String, Vec<MergedWalBatch>> = BTreeMap::new();
+
+    for rec in records {
+        if rec.payload.is_empty() {
+            continue;
+        }
+        if !by_table.contains_key(&rec.table) {
+            table_order.push(rec.table.clone());
+        }
+        let batches = by_table.entry(rec.table.clone()).or_default();
+        let incoming_len = rec.payload.len();
+        let can_append = batches
+            .last()
+            .is_some_and(|last| last.payload.len().saturating_add(incoming_len) <= cap);
+        if can_append {
+            if let Some(last) = batches.last_mut() {
+                if !last.payload.is_empty() && !last.payload.ends_with(b"\n") {
+                    last.payload.push(b'\n');
+                }
+                last.payload.extend_from_slice(&rec.payload);
+                last.source_records = last.source_records.saturating_add(1);
+            }
+        } else {
+            batches.push(MergedWalBatch {
+                table: rec.table,
+                payload: rec.payload,
+                source_records: 1,
+            });
+        }
+    }
+
+    table_order
+        .into_iter()
+        .filter_map(|table| {
+            let batches = by_table.remove(&table)?;
+            Some((table, batches))
+        })
+        .collect()
 }
 
 /// ClickHouse error codes representing transient overload, timeouts, or ambiguous
@@ -600,7 +1127,7 @@ impl ClickHouseClient {
             .await?;
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
+            let item: T = deserialize_clickhouse_json_row(line)?;
             rows.push(item);
         }
         Ok(rows)
@@ -717,7 +1244,7 @@ impl ClickHouseClient {
         let text = self.execute(&query).await?;
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
+            let item: T = deserialize_clickhouse_json_row(line)?;
             rows.push(item);
         }
         Ok(rows)
@@ -754,7 +1281,7 @@ impl ClickHouseClient {
         }
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
+            let item: T = deserialize_clickhouse_json_row(line)?;
             rows.push(item);
         }
         Ok(rows)
@@ -921,9 +1448,12 @@ impl ClickHouseClient {
         }
     }
 
-    /// Flushes all sealed WAL segments to ClickHouse safely, compacting each segment
-    /// as soon as it finishes and dead-lettering permanent 4xx poison records without
-    /// blocking subsequent segments.
+    /// Flushes all sealed WAL segments to ClickHouse safely, coalescing small
+    /// per-table records up to `insert_settings.max_merged_batch_bytes` and
+    /// executing up to `insert_settings.max_concurrent_inserts` distinct table
+    /// inserts in parallel. Compacts each segment as soon as it finishes and
+    /// dead-letters permanent 4xx poison records without blocking subsequent
+    /// segments.
     ///
     /// Rotates any non-empty active segment under the WAL lock before releasing the
     /// lock for network I/O, so records concurrently appended while a flush is in
@@ -938,6 +1468,10 @@ impl ClickHouseClient {
             return Ok(WalFlushReport::default());
         }
 
+        let max_concurrent = self.config.insert_settings.max_concurrent_inserts.max(1);
+        let max_batch_bytes = self.config.insert_settings.max_merged_batch_bytes.max(1);
+        let semaphore = Arc::new(Semaphore::new(max_concurrent));
+
         let mut report = WalFlushReport::default();
         for (seg_id, records) in segments {
             if records.is_empty() {
@@ -947,35 +1481,98 @@ impl ClickHouseClient {
                 continue;
             }
 
+            let per_table = coalesce_segment_records_by_table(records, max_batch_bytes);
+            if per_table.is_empty() {
+                if wal.compact_sealed_segment(seg_id)? {
+                    report.compacted_segments += 1;
+                }
+                continue;
+            }
+
+            type TableFlushResult = (usize, usize, usize, Vec<WalRecord>, Option<ClickHouseError>);
+            type TableFlushFuture<'a> = Pin<Box<dyn Future<Output = TableFlushResult> + Send + 'a>>;
+
+            let mut futures: Vec<TableFlushFuture<'_>> = Vec::with_capacity(per_table.len());
+
+            for (_table, batches) in per_table {
+                let sem = Arc::clone(&semaphore);
+                futures.push(Box::pin(async move {
+                    let mut flushed_recs = 0usize;
+                    let mut inserts_done = 0usize;
+                    let mut dlq_recs = 0usize;
+                    let mut unsent = Vec::new();
+                    let mut first_err: Option<ClickHouseError> = None;
+
+                    let mut iter = batches.into_iter();
+                    for batch in iter.by_ref() {
+                        let Ok(_permit) = sem.acquire().await else {
+                            unsent.push(WalRecord {
+                                table: batch.table,
+                                payload: batch.payload,
+                            });
+                            first_err = Some(ClickHouseError::Protocol(
+                                "WAL flush semaphore closed".to_string(),
+                            ));
+                            break;
+                        };
+                        let source_records = batch.source_records;
+                        let rec = WalRecord {
+                            table: batch.table,
+                            payload: batch.payload,
+                        };
+                        match self.deliver_wal_record(wal, rec).await {
+                            Ok(RecordDelivery::Flushed) => {
+                                flushed_recs = flushed_recs.saturating_add(source_records);
+                                inserts_done = inserts_done.saturating_add(1);
+                            }
+                            Ok(RecordDelivery::DeadLettered {
+                                flushed_chunks,
+                                dead_lettered,
+                            }) => {
+                                if flushed_chunks > 0 {
+                                    flushed_recs = flushed_recs.saturating_add(source_records);
+                                    inserts_done = inserts_done.saturating_add(flushed_chunks);
+                                }
+                                dlq_recs = dlq_recs.saturating_add(dead_lettered);
+                            }
+                            Err((unsent_rec, err)) => {
+                                unsent.push(unsent_rec);
+                                first_err = Some(err);
+                                break;
+                            }
+                        }
+                    }
+
+                    if first_err.is_some() {
+                        for rem in iter {
+                            unsent.push(WalRecord {
+                                table: rem.table,
+                                payload: rem.payload,
+                            });
+                        }
+                    }
+
+                    (flushed_recs, inserts_done, dlq_recs, unsent, first_err)
+                }));
+            }
+
+            let outcomes = join_all_futures(futures).await;
             let mut remaining = Vec::new();
             let mut transient_err: Option<ClickHouseError> = None;
-            let mut iter = records.into_iter();
-            for rec in iter.by_ref() {
-                match self.deliver_wal_record(wal, rec).await {
-                    Ok(RecordDelivery::Flushed) => {
-                        report.flushed_records += 1;
-                    }
-                    Ok(RecordDelivery::DeadLettered {
-                        flushed_chunks,
-                        dead_lettered,
-                    }) => {
-                        if flushed_chunks > 0 {
-                            report.flushed_records += 1;
-                        }
-                        report.dead_lettered_records += dead_lettered;
-                    }
-                    Err((unsent_rec, err)) => {
-                        remaining.push(unsent_rec);
-                        transient_err = Some(err);
-                        break;
-                    }
+            for (flushed_recs, inserts_done, dlq_recs, unsent, err) in outcomes {
+                report.flushed_records = report.flushed_records.saturating_add(flushed_recs);
+                report.merged_inserts = report.merged_inserts.saturating_add(inserts_done);
+                report.dead_lettered_records =
+                    report.dead_lettered_records.saturating_add(dlq_recs);
+                remaining.extend(unsent);
+                if transient_err.is_none() {
+                    transient_err = err;
                 }
             }
 
             if let Some(err) = transient_err {
-                remaining.extend(iter);
                 // Keep only unsent records in this sealed segment so already-delivered
-                // or dead-lettered records are not re-sent on the next retry.
+                // tables/records are never re-sent on the next retry.
                 wal.rewrite_sealed_segment(seg_id, &remaining)?;
                 return Err(err);
             }

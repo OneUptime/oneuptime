@@ -1408,37 +1408,43 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         StatusCode::OK
     );
 
-    // Buffer backpressure on network-flow & syslog -> 503
+    // Buffer backpressure on network-flow & syslog -> 503 with Retry-After: 5
     buf.set_backpressure(Some(503));
+    let (flow_503_status, flow_503_headers, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/probe/network-flow")
+            .body(Body::from(
+                json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "flowRecords": [{"src": "1.1.1.1"}]})
+                    .to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(flow_503_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/probe/network-flow")
-                .body(Body::from(
-                    json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "flowRecords": [{"src": "1.1.1.1"}]})
-                        .to_string(),
-                ))?,
-        )
-        .await?
-        .0,
-        StatusCode::SERVICE_UNAVAILABLE
+        flow_503_headers
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
     );
+    let (syslog_503_status, syslog_503_headers, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/probe/syslog")
+            .body(Body::from(
+                json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "syslogMessages": ["<14>Jan  1 00:00:00 h1 app: fail"]})
+                    .to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(syslog_503_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/probe/syslog")
-                .body(Body::from(
-                    json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "syslogMessages": ["<14>Jan  1 00:00:00 h1 app: fail"]})
-                        .to_string(),
-                ))?,
-        )
-        .await?
-        .0,
-        StatusCode::SERVICE_UNAVAILABLE
+        syslog_503_headers
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
     );
     buf.set_backpressure(None);
 

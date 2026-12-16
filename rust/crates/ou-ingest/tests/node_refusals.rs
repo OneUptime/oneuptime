@@ -1048,7 +1048,7 @@ async fn refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers
         request(
             Method::POST,
             "/change-events/v1/ingest",
-            &[("x-oneuptime-token", SERVER), ("content-encoding", "zstd")],
+            &[("x-oneuptime-token", SERVER), ("content-encoding", "lz4")],
             "{}",
         )?,
     )

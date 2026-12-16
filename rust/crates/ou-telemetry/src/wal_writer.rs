@@ -17,7 +17,7 @@ use serde::Serialize;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -242,6 +242,12 @@ pub struct WalBatcherStats {
     pub dead_letter_records: u64,
     /// Current streak of consecutive retryable ClickHouse drain failures.
     pub consecutive_drain_failures: u32,
+    /// Cumulative number of WAL records flushed to ClickHouse during this process's lifetime.
+    pub flushed_records_total: u64,
+    /// Cumulative number of ClickHouse WAL drain failures during this process's lifetime.
+    pub drain_failures_total: u64,
+    /// Cumulative number of backpressure rejections during this process's lifetime.
+    pub backpressure_rejections_total: u64,
 }
 
 /// Point-in-time WAL buffer utilization and per-project pending byte attribution,
@@ -272,6 +278,9 @@ pub struct WalBatchWriter {
     backpressure: Option<Arc<TelemetryInsertBackpressure>>,
     backpressure_failure_threshold: u32,
     consecutive_drain_failures: AtomicU32,
+    flushed_records_total: AtomicU64,
+    drain_failures_total: AtomicU64,
+    backpressure_rejections_total: AtomicU64,
 }
 
 impl std::fmt::Debug for WalBatchWriter {
@@ -353,6 +362,9 @@ impl WalBatchWriter {
             backpressure: None,
             backpressure_failure_threshold: 1,
             consecutive_drain_failures: AtomicU32::new(0),
+            flushed_records_total: AtomicU64::new(0),
+            drain_failures_total: AtomicU64::new(0),
+            backpressure_rejections_total: AtomicU64::new(0),
         })
     }
 
@@ -377,6 +389,8 @@ impl WalBatchWriter {
     }
 
     async fn record_backpressure(&self) {
+        self.backpressure_rejections_total
+            .fetch_add(1, Ordering::Relaxed);
         if let Some(bp) = &self.backpressure {
             bp.record().await;
         }
@@ -399,7 +413,65 @@ impl WalBatchWriter {
             max_in_memory_bytes: self.config.max_in_memory_bytes,
             dead_letter_records: self.wal.dead_letter_count(),
             consecutive_drain_failures: self.consecutive_drain_failures.load(Ordering::Relaxed),
+            flushed_records_total: self.flushed_records_total.load(Ordering::Relaxed),
+            drain_failures_total: self.drain_failures_total.load(Ordering::Relaxed),
+            backpressure_rejections_total: self
+                .backpressure_rejections_total
+                .load(Ordering::Relaxed),
         }
+    }
+
+    /// Renders Prometheus text exposition metrics for WAL buffer usage, capacity,
+    /// dead-letter count, flush throughput, and backpressure (`#14434`).
+    pub fn render_prometheus_metrics(&self) -> String {
+        let s = self.stats();
+        let ratio = if s.wal_max_bytes > 0 {
+            (s.wal_disk_bytes as f64) / (s.wal_max_bytes as f64)
+        } else {
+            0.0
+        };
+        format!(
+            "# HELP oneuptime_telemetry_wal_disk_bytes Bytes currently buffered in the local-disk telemetry WAL.\n\
+             # TYPE oneuptime_telemetry_wal_disk_bytes gauge\n\
+             oneuptime_telemetry_wal_disk_bytes {}\n\
+             # HELP oneuptime_telemetry_wal_max_bytes Configured byte capacity of the local-disk telemetry WAL.\n\
+             # TYPE oneuptime_telemetry_wal_max_bytes gauge\n\
+             oneuptime_telemetry_wal_max_bytes {}\n\
+             # HELP oneuptime_telemetry_wal_utilization_ratio Ratio of buffered disk bytes to WAL capacity.\n\
+             # TYPE oneuptime_telemetry_wal_utilization_ratio gauge\n\
+             oneuptime_telemetry_wal_utilization_ratio {:.6}\n\
+             # HELP oneuptime_telemetry_wal_in_memory_bytes Bytes staged in volatile memory awaiting WAL commit.\n\
+             # TYPE oneuptime_telemetry_wal_in_memory_bytes gauge\n\
+             oneuptime_telemetry_wal_in_memory_bytes {}\n\
+             # HELP oneuptime_telemetry_wal_in_memory_rows Rows staged in volatile memory awaiting WAL commit.\n\
+             # TYPE oneuptime_telemetry_wal_in_memory_rows gauge\n\
+             oneuptime_telemetry_wal_in_memory_rows {}\n\
+             # HELP oneuptime_telemetry_wal_dead_letter_records_total Permanently rejected ClickHouse records moved to dead-letter.\n\
+             # TYPE oneuptime_telemetry_wal_dead_letter_records_total counter\n\
+             oneuptime_telemetry_wal_dead_letter_records_total {}\n\
+             # HELP oneuptime_telemetry_wal_flushed_records_total WAL records successfully flushed to ClickHouse.\n\
+             # TYPE oneuptime_telemetry_wal_flushed_records_total counter\n\
+             oneuptime_telemetry_wal_flushed_records_total {}\n\
+             # HELP oneuptime_telemetry_wal_drain_failures_total Failed ClickHouse WAL drain attempts.\n\
+             # TYPE oneuptime_telemetry_wal_drain_failures_total counter\n\
+             oneuptime_telemetry_wal_drain_failures_total {}\n\
+             # HELP oneuptime_telemetry_wal_consecutive_drain_failures Current consecutive ClickHouse drain failure streak.\n\
+             # TYPE oneuptime_telemetry_wal_consecutive_drain_failures gauge\n\
+             oneuptime_telemetry_wal_consecutive_drain_failures {}\n\
+             # HELP oneuptime_telemetry_wal_backpressure_rejections_total Telemetry requests rejected due to WAL or memory backpressure.\n\
+             # TYPE oneuptime_telemetry_wal_backpressure_rejections_total counter\n\
+             oneuptime_telemetry_wal_backpressure_rejections_total {}\n",
+            s.wal_disk_bytes,
+            s.wal_max_bytes,
+            ratio,
+            s.in_memory_bytes,
+            s.in_memory_rows,
+            s.dead_letter_records,
+            s.flushed_records_total,
+            s.drain_failures_total,
+            s.consecutive_drain_failures,
+            s.backpressure_rejections_total,
+        )
     }
 
     /// Returns a snapshot of WAL disk/memory utilization and per-project pending bytes
@@ -864,6 +936,10 @@ impl WalBatchWriter {
         match client.flush_wal_detailed(&self.wal).await {
             Ok(report) => {
                 self.consecutive_drain_failures.store(0, Ordering::Relaxed);
+                self.flushed_records_total.fetch_add(
+                    u64::try_from(report.flushed_records).unwrap_or(0),
+                    Ordering::Relaxed,
+                );
                 if report.dead_lettered_records > 0 {
                     tracing::warn!(
                         flushed_records = report.flushed_records,
@@ -876,6 +952,7 @@ impl WalBatchWriter {
                 Ok(report.flushed_records)
             }
             Err(err) => {
+                self.drain_failures_total.fetch_add(1, Ordering::Relaxed);
                 self.reconcile_project_pending_bytes();
                 let retryable = is_retryable_clickhouse_insert_error(&err);
                 tracing::error!(

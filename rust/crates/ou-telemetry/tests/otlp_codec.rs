@@ -36,6 +36,7 @@ fn sample_ctx() -> RowMaterializeContext {
             k8s_cluster_entity_key: "ek-cluster".to_string(),
             container_entity_key: "ek-container".to_string(),
         },
+        resource_stamps: BTreeMap::new(),
         retention_days: 30,
         now: Utc::now(),
     }
@@ -165,7 +166,7 @@ fn logs_protobuf_json_roundtrip_and_row_materialization() -> TestResult {
         dec.resource_logs[0].scope_logs[0].scope.as_ref(),
         &ctx,
     );
-    assert_eq!(row.severity_text, "ERROR");
+    assert_eq!(row.severity_text, "Error");
     assert_eq!(row.severity_number, 17);
     assert_eq!(row.session_id, "sess-123");
     let ch_json: serde_json::Value = serde_json::to_value(&row)?;
@@ -224,24 +225,46 @@ fn logs_protobuf_json_roundtrip_and_row_materialization() -> TestResult {
         "0102030405060708090a0b0c0d0e0f10"
     );
 
-    // Helper coverage: severity normalization & session extraction
+    // Helper coverage: canonical OneUptime severity normalization & session extraction (#14439)
     assert_eq!(
         normalize_severity_text("fatal", 0),
-        ("fatal".to_string(), 21)
+        ("Fatal".to_string(), 21)
     );
-    assert_eq!(normalize_severity_text("warn", 0), ("warn".to_string(), 13));
+    assert_eq!(
+        normalize_severity_text("warn", 0),
+        ("Warning".to_string(), 13)
+    );
     assert_eq!(
         normalize_severity_text("debug", 0),
-        ("debug".to_string(), 5)
+        ("Debug".to_string(), 5)
     );
     assert_eq!(
         normalize_severity_text("trace", 0),
-        ("trace".to_string(), 1)
+        ("Trace".to_string(), 1)
     );
-    assert_eq!(normalize_severity_text("", 9), ("INFO".to_string(), 9));
+    assert_eq!(
+        normalize_severity_text("", 9),
+        ("Information".to_string(), 9)
+    );
     assert_eq!(
         normalize_severity_text("", 0),
         ("Unspecified".to_string(), 0)
+    );
+    assert_eq!(
+        normalize_severity_text("NOTICE", 0),
+        ("Information".to_string(), 10)
+    );
+    assert_eq!(
+        normalize_severity_text("ERROR+4", 0),
+        ("Fatal".to_string(), 21)
+    );
+    assert_eq!(
+        normalize_severity_text("SEVERE", 0),
+        ("Error".to_string(), 17)
+    );
+    assert_eq!(
+        normalize_severity_text("VERBOSE", 0),
+        ("Debug".to_string(), 5)
     );
     assert_eq!(
         extract_session_id(&BTreeMap::from([(
@@ -1148,19 +1171,22 @@ fn otlp_codec_comprehensive_json_protobuf_anyvalue_stale_and_error_paths() -> Te
     // Address-only location produces `0x...` frame string
     assert!(samps[0].stacktrace[0].contains("0x"));
 
-    // Severity text helpers across remaining levels
-    assert_eq!(normalize_severity_text("", 1), ("TRACE".to_string(), 1));
-    assert_eq!(normalize_severity_text("", 5), ("DEBUG".to_string(), 5));
-    assert_eq!(normalize_severity_text("", 13), ("WARN".to_string(), 13));
-    assert_eq!(normalize_severity_text("", 21), ("FATAL".to_string(), 21));
-    assert_eq!(normalize_severity_text("INFO", 0), ("INFO".to_string(), 9));
+    // Severity text helpers across remaining levels (canonical OneUptime words)
+    assert_eq!(normalize_severity_text("", 1), ("Trace".to_string(), 1));
+    assert_eq!(normalize_severity_text("", 5), ("Debug".to_string(), 5));
+    assert_eq!(normalize_severity_text("", 13), ("Warning".to_string(), 13));
+    assert_eq!(normalize_severity_text("", 21), ("Fatal".to_string(), 21));
+    assert_eq!(
+        normalize_severity_text("INFO", 0),
+        ("Information".to_string(), 9)
+    );
     assert_eq!(
         normalize_severity_text("ERROR", 0),
-        ("ERROR".to_string(), 17)
+        ("Error".to_string(), 17)
     );
     assert_eq!(
         normalize_severity_text("CUSTOM", 0),
-        ("CUSTOM".to_string(), 0)
+        ("Unspecified".to_string(), 0)
     );
 
     Ok(())

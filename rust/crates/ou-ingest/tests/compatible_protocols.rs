@@ -207,7 +207,7 @@ async fn loki_push_json_and_snappy_protobuf() -> TestResult {
     let rows = buffer.rows_for_table("LogItemV3");
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["body"], "payment declined");
-    assert_eq!(rows[0]["severityText"], "ERROR");
+    assert_eq!(rows[0]["severityText"], "Error");
     assert_eq!(rows[1]["body"], "retry attempt 1");
     assert_eq!(rows[1]["attributes"]["app"], "orders");
 
@@ -574,7 +574,8 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
     );
 
     assert_eq!(buffer.rows_for_table("ExceptionItemV3").len(), 1);
-    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 1);
+    // Error span (with exception event) + transaction root span + child span
+    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 3);
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
 
     // 2. Store API via `?sentry_key=` query parameter
@@ -591,7 +592,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
         serde_json::from_slice::<Value>(&b)?["id"],
         "fc6d8c0c43fc4630ad850ee518f1b9d0"
     );
-    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 2);
+    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 4);
 
     // 3. Bad envelope / bad store JSON / shedding
     let req = Request::builder()
@@ -1401,11 +1402,25 @@ async fn remote_write_refuses_what_node_refuses_and_keeps_the_rest() -> TestResu
          with no metric name (__name__). The rest of the request (2 samples and 0 native \
          histograms) was accepted."
     );
+    let user_attrs = |v: &Value| -> Value {
+        let map = v
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| {
+                !k.starts_with("resource.")
+                    && !k.starts_with("scope.")
+                    && !k.starts_with("oneuptime.")
+            })
+            .collect();
+        Value::Object(map)
+    };
     let rows = buffer.rows_for_table("MetricItemV3");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"], "up");
     assert_eq!(rows[0]["value"], 1.0);
-    assert_eq!(rows[0]["attributes"], json!({"job": "api"}));
+    assert_eq!(user_attrs(&rows[0]["attributes"]), json!({"job": "api"}));
 
     let req = Request::builder()
         .method(Method::POST)
@@ -1482,24 +1497,47 @@ async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
             "no labels"
         ]
     );
+    let user_attrs = |v: &Value| -> Value {
+        let map = v
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| {
+                !k.starts_with("resource.")
+                    && !k.starts_with("scope.")
+                    && !k.starts_with("oneuptime.")
+            })
+            .collect();
+        Value::Object(map)
+    };
     assert_eq!(
-        rows[0]["attributes"],
+        user_attrs(&rows[0]["attributes"]),
         json!({"app": "web", "code": "200", "ratio": "1", "tiny": "1e-7", "big": "1e+21", "ok": "true",
                "zero": "0", "neg": "-2.5", "quarter": "0.25", "small": "1.5e-7"})
     );
-    assert_eq!(rows[7]["attributes"], json!({}));
-    let at = "2023-11-14T22:13:20+00:00";
+    assert_eq!(user_attrs(&rows[7]["attributes"]), json!({}));
     assert_eq!(
-        (rows[0]["time"].as_str(), rows[1]["time"].as_str()),
-        (Some(at), Some(at))
+        (
+            rows[0]["timeUnixNano"].as_u64(),
+            rows[1]["timeUnixNano"].as_u64()
+        ),
+        (
+            Some(1_700_000_000_000_000_000),
+            Some(1_700_000_000_000_000_000)
+        )
     );
-    assert_eq!(rows[5]["time"], "1970-01-01T00:00:00+00:00");
-    assert_eq!(rows[7]["time"], "2023-11-14T22:13:20.000000001+00:00");
+    assert_eq!(rows[5]["timeUnixNano"], rows[5]["observedTimeUnixNano"]);
+    assert_eq!(rows[7]["timeUnixNano"], 1_700_000_000_000_000_001_u64);
     for row in &rows[2..5] {
         // No time: the time the push was read, which is the observed time.
-        assert_eq!(row["time"], row["observedTime"], "{}", row["body"]);
+        assert_eq!(
+            row["timeUnixNano"], row["observedTimeUnixNano"],
+            "{}",
+            row["body"]
+        );
     }
-    assert_eq!(rows[6]["time"], rows[6]["observedTime"]);
+    assert_eq!(rows[6]["timeUnixNano"], rows[6]["observedTimeUnixNano"]);
 
     // Protobuf: no seconds is no time, and nanoseconds stop at the second.
     let pushed = [
@@ -1512,8 +1550,8 @@ async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
     }
     let rows = buffer.rows_for_table("LogItemV3");
     assert_eq!(rows[8]["body"], "no seconds");
-    assert_eq!(rows[8]["time"], rows[8]["observedTime"]);
-    assert_eq!(rows[9]["time"], "2023-11-14T22:13:20.999999999+00:00");
+    assert_eq!(rows[8]["timeUnixNano"], rows[8]["observedTimeUnixNano"]);
+    assert_eq!(rows[9]["timeUnixNano"], 1_700_000_000_999_999_999_u64);
 
     // What cannot be read is answered in plain text, in Node's words.
     for (content_type, body, said) in [
@@ -1581,20 +1619,37 @@ async fn loki_label_sets_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let rows = buffer.rows_for_table("LogItemV3");
     assert_eq!(rows.len(), 5);
+    let user_attrs = |v: &Value| -> Value {
+        let map = v
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| {
+                !k.starts_with("resource.")
+                    && !k.starts_with("scope.")
+                    && !k.starts_with("oneuptime.")
+            })
+            .collect();
+        Value::Object(map)
+    };
     assert_eq!(
-        rows[0]["attributes"],
+        user_attrs(&rows[0]["attributes"]),
         json!({
             "app": "web", "msg": "a, b=c", "single": "it's", "raw": "C:\\path\\n",
             "esc": "A\u{e9}\u{1F600}\"\\\n\t\r\u{7}\u{8}\u{c}\u{b}", "sur": "\u{fffd}", "e.f:g": "h"
         })
     );
-    assert_eq!(rows[1]["attributes"], json!({"level": "warn"}));
-    assert_eq!(rows[1]["severityText"], "WARN");
+    assert_eq!(user_attrs(&rows[1]["attributes"]), json!({"level": "warn"}));
+    assert_eq!(rows[1]["severityText"], "Warning");
     assert_eq!(
-        (&rows[2]["attributes"], &rows[3]["attributes"]),
-        (&json!({}), &json!({}))
+        (
+            user_attrs(&rows[2]["attributes"]),
+            user_attrs(&rows[3]["attributes"])
+        ),
+        (json!({}), json!({}))
     );
-    assert_eq!(rows[4]["attributes"], json!({"a": "b"}));
+    assert_eq!(user_attrs(&rows[4]["attributes"]), json!({"a": "b"}));
 
     // A set that is not one refuses the whole push, in plain text.
     let long = format!("{{a=\"{}", "x".repeat(300));
@@ -1735,25 +1790,42 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
             ("str.tags", 1.0)
         ]
     );
-    // Sixteen digits are microseconds.
-    assert_eq!(rows[5]["time"], "2023-11-14T22:13:20.123456+00:00");
-    let at = "2023-11-14T22:13:20+00:00";
+    let user_attrs = |v: &Value| -> Value {
+        let map = v
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| {
+                !k.starts_with("resource.")
+                    && !k.starts_with("scope.")
+                    && !k.starts_with("oneuptime.")
+            })
+            .collect();
+        Value::Object(map)
+    };
+    // Sixteen digits are microseconds (ClickHouse DateTime64 format).
+    assert_eq!(rows[5]["time"], "2023-11-14 22:13:20.123456");
+    let at = "2023-11-14 22:13:20.000000";
     assert_eq!(rows[0]["time"], at);
-    assert_eq!(rows[3]["time"], "2023-11-14T22:13:20.123+00:00");
-    assert_eq!(rows[4]["time"], "2023-11-14T22:13:20.500+00:00");
+    assert_eq!(rows[3]["time"], "2023-11-14 22:13:20.123000");
+    assert_eq!(rows[4]["time"], "2023-11-14 22:13:20.500000");
     for row in &rows[1..3] {
-        let time = chrono::DateTime::parse_from_rfc3339(row["time"].as_str().unwrap_or(""))?;
+        let naive = chrono::NaiveDateTime::parse_from_str(
+            row["time"].as_str().unwrap_or(""),
+            "%Y-%m-%d %H:%M:%S%.f",
+        )?;
         assert!(
-            (chrono::Utc::now() - time.to_utc()).num_seconds().abs() < 60,
+            (chrono::Utc::now() - naive.and_utc()).num_seconds().abs() < 60,
             "{row}"
         );
     }
     assert_eq!(
-        rows[0]["attributes"],
+        user_attrs(&rows[0]["attributes"]),
         json!({"host.name": "h1", "env": "prod,dev", "team": "core", "datadog.tags": "bare,:x"})
     );
     assert_eq!(
-        rows[6]["attributes"],
+        user_attrs(&rows[6]["attributes"]),
         json!({"a": "1,2", "datadog.tags": "b"})
     );
 
@@ -1784,7 +1856,7 @@ async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
         (Some(at), Some(at))
     );
     assert_eq!(
-        v2_rows[0]["attributes"],
+        user_attrs(&v2_rows[0]["attributes"]),
         json!({"host.name": "h2", "tier": "web"})
     );
 

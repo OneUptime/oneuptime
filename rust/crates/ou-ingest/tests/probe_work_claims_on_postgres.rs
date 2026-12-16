@@ -257,7 +257,15 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     .bind(project_id)
     .bind(format!("tpl-{}", tpl_id.simple()))
     .bind(json!([{"oid": "1.3.6.1.4.1.9.9.109.1.1.1.1.7.1", "name": "cpu5s"}]))
-    .bind(json!([{"oid": "1.3.6.1.2.1.2.2", "name": "ifTable"}]))
+    .bind(json!([{
+        "key": "bgpPeers",
+        "name": "BGP Peers",
+        "columns": [
+            {"key": "state", "name": "State", "oid": "1.3.6.1.2.1.15.3.1.2"},
+            {"key": "remoteAs", "name": "Remote AS", "oid": "1.3.6.1.2.1.15.3.1.9"}
+        ],
+        "maxRows": 128
+    }]))
     .execute(&pool)
     .await?;
 
@@ -324,10 +332,72 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         .find(|d| d["networkDeviceId"] == dev1_id.to_string())
         .ok_or("dev1 not claimed")?;
     assert_eq!(d1["pollMode"], "snmp");
+    assert_eq!(d1["collectTransceivers"], json!(true));
+    assert_eq!(d1["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["communityString"], "ro-community-99");
     assert_eq!(d1["snmpMonitor"]["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["oids"][0]["name"], "cpu5s");
-    assert_eq!(d1["snmpMonitor"]["tables"][0]["name"], "ifTable");
+    assert_eq!(d1["snmpMonitor"]["tables"][0]["key"], "bgpPeers");
+    assert_eq!(
+        d1["snmpMonitor"]["tables"][0]["columnOids"],
+        json!(["1.3.6.1.2.1.15.3.1.2", "1.3.6.1.2.1.15.3.1.9"])
+    );
+    assert_eq!(d1["snmpMonitor"]["tables"][0]["maxRows"], json!(128));
+
+    // Verify /probe/network-device/response/ingest & ingest-batch stamp dataReceivedAt & probeCapabilities.
+    jobs.clear();
+    let (ing_st, _) = post_json(
+        &router,
+        "/probe/network-device/response/ingest",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "networkDeviceId": dev1_id.to_string(),
+            "isOnline": true,
+            "probeCapabilities": ["network-device-ping", "snmp-tables"]
+        }),
+    )
+    .await?;
+    assert_eq!(ing_st, StatusCode::OK);
+    let single_job = jobs.snapshot().pop().ok_or("expected single poll job")?;
+    assert_eq!(single_job.queue, "probe-network-device-poll");
+    assert!(
+        single_job.payload["dataReceivedAt"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "expected dataReceivedAt on single poll job: {}",
+        single_job.payload
+    );
+    assert_eq!(
+        single_job.payload["probeCapabilities"],
+        json!(["network-device-ping", "snmp-tables"])
+    );
+
+    jobs.clear();
+    let (batch_st, _) = post_json(
+        &router,
+        "/probe/network-device/response/ingest-batch",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "probeCapabilities": ["network-device-ping"],
+            "responses": [{ "networkDeviceId": dev1_id.to_string(), "isOnline": true }]
+        }),
+    )
+    .await?;
+    assert_eq!(batch_st, StatusCode::OK);
+    let batch_job = jobs.snapshot().pop().ok_or("expected batch poll job")?;
+    assert_eq!(batch_job.queue, "probe-network-device-poll-batch");
+    assert!(batch_job.payload["dataReceivedAt"].is_string());
+    assert_eq!(
+        batch_job.payload["probeCapabilities"],
+        json!(["network-device-ping"])
+    );
+    assert!(batch_job.payload["responses"][0]["dataReceivedAt"].is_string());
+    assert_eq!(
+        batch_job.payload["responses"][0]["probeCapabilities"],
+        json!(["network-device-ping"])
+    );
 
     // Second immediate poll sees nothing due.
     let (st2, listed2) = post_json(
@@ -491,7 +561,33 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     assert_eq!(st, StatusCode::OK);
     assert_eq!(g_cap["isPacketCaptureAvailable"], json!(false));
 
-    // 5. /probe/snmp-trap/receiver returns decrypted SNMPv3 users & saves report onto Probe.
+    // 5. /probe/snmp-trap/receiver returns decrypted SNMPv3 users with signedBy holders & saves report onto Probe.
+    let site_v3_profile_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSnmpCredentialProfile"
+             ("_id", "version", "projectId", "name", "snmpVersion", "snmpV3Username",
+              "snmpV3SecurityLevel", "snmpV3AuthProtocol", "snmpV3AuthKey")
+           VALUES ($1, 1, $2, 'Site v3 Traps', 'V3', 'site-trap-user', 'authNoPriv', 'SHA256', $3)"#,
+    )
+    .bind(site_v3_profile_id)
+    .bind(project_id)
+    .bind(ou_crypto::encrypt("site-v3-auth", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let v3_site_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite"
+             ("_id", "version", "projectId", "name", "slug", "probeId", "snmpCredentialProfileId")
+           VALUES ($1, 1, $2, 'Branch-West', $3, $4, $5)"#,
+    )
+    .bind(v3_site_id)
+    .bind(project_id)
+    .bind(format!("site-{}", v3_site_id.simple()))
+    .bind(probe_id)
+    .bind(site_v3_profile_id)
+    .execute(&pool)
+    .await?;
+
     let (st, trap_resp) = post_json(
         &router,
         "/probe/snmp-trap/receiver",
@@ -505,11 +601,34 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     assert_eq!(st, StatusCode::OK);
     assert_eq!(trap_resp["isReportKept"], json!(true));
     let users = trap_resp["users"].as_array().ok_or("missing users")?;
-    assert_eq!(users.len(), 1);
-    assert_eq!(users[0]["username"], "trap-reader");
-    assert_eq!(users[0]["authKey"], "v3-auth-secret");
-    assert_eq!(users[0]["privKey"], "v3-priv-secret");
-    assert_eq!(users[0]["engineId"], "80001f8801020304");
+    assert_eq!(users.len(), 2);
+    let dev_user = users
+        .iter()
+        .find(|u| u["username"] == "trap-reader")
+        .ok_or("expected trap-reader")?;
+    assert_eq!(dev_user["authKey"], "v3-auth-secret");
+    assert_eq!(dev_user["privKey"], "v3-priv-secret");
+    assert_eq!(dev_user["engineId"], "80001f8801020304");
+    assert_eq!(
+        dev_user["signedBy"]["projectIds"],
+        json!([project_id.to_string().to_ascii_lowercase()])
+    );
+    assert_eq!(
+        dev_user["signedBy"]["deviceIds"],
+        json!([dev2_id.to_string().to_ascii_lowercase()])
+    );
+    let site_user = users
+        .iter()
+        .find(|u| u["username"] == "site-trap-user")
+        .ok_or("expected site-trap-user")?;
+    assert_eq!(
+        site_user["signedBy"]["projectIds"],
+        json!([project_id.to_string().to_ascii_lowercase()])
+    );
+    assert_eq!(
+        site_user["signedBy"]["siteIds"],
+        json!([v3_site_id.to_string().to_ascii_lowercase()])
+    );
 
     // 6. monitor-test-ingest refuses spoofed probeId; status-report/offline classifies ICMP-only as needsEmail=false.
     let test_id = Uuid::new_v4();

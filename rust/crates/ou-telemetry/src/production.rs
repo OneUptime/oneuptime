@@ -21,7 +21,10 @@ use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
 use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
 use crate::otlp_grpc::{spawn_otlp_grpc_server, OtlpGrpcServerHandle};
-use crate::otlp_http::{build_otlp_http_router, OtlpIngestService, PipelineConfigProvider};
+use crate::otlp_http::{
+    build_otlp_http_router, set_log_exception_extraction_enabled, OtlpIngestService,
+    PipelineConfigProvider,
+};
 use crate::pipeline_config::PgPipelineConfigProvider;
 use crate::pipelines::ScrubRuleStore;
 use crate::scrub_rules::PgScrubRuleStore;
@@ -35,6 +38,7 @@ use crate::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use axum::Router;
 use ou_billing::{BillingService, SubscriptionPlans};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use sqlx::PgPool;
 use std::fmt;
@@ -69,6 +73,8 @@ pub struct ProductionOtlpConfig {
     pub max_wire_bytes: usize,
     /// Decompressed body ceiling (defaults to [`MAX_DECOMPRESSED_OTLP_BODY_BYTES`]).
     pub max_decompressed_bytes: usize,
+    /// Whether error logs extract exception rows (`TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
+    pub log_exception_extraction_enabled: bool,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -108,6 +114,27 @@ impl ProductionOtlpConfig {
             shedder_settings: QueueShedderSettings::default(),
             max_wire_bytes: MAX_OTLP_REQUEST_BYTES,
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+            log_exception_extraction_enabled: true,
+        }
+    }
+
+    /// Applies registered telemetry environment settings from `env`
+    /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
+    pub fn apply_env(&mut self, env: &EnvSource) {
+        let dir = env
+            .get_non_empty("TELEMETRY_WAL_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| self.wal_config.wal.dir.clone());
+        self.wal_config = WalBatcherConfig::from_env(dir, env);
+        let mut warnings = Vec::new();
+        self.log_exception_extraction_enabled = env.parse_bool(
+            "TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED",
+            true,
+            false,
+            &mut warnings,
+        );
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
         }
     }
 }
@@ -245,6 +272,7 @@ pub fn build_production_otlp_router(
     }
     let wal_writer = Arc::new(wal_writer);
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
+    set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
 
     let service = Arc::new(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),

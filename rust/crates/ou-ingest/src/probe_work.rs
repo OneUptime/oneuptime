@@ -22,10 +22,18 @@ use chrono::{DateTime, Utc};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{build_snmp_monitor_config, SnmpCredentialCarrier};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
+use ou_monitor::snmp_tables::{to_walk_requests, MAX_SNMP_TABLES};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
+
+/// Maximum project IDs attached to one SNMPv3 credential's `signedBy` (`SnmpV3CredentialHolders.ts`).
+const MAX_SNMP_V3_CREDENTIAL_HOLDER_PROJECTS: usize = 1000;
+/// Maximum device IDs attached to one SNMPv3 credential's `signedBy`.
+const MAX_SNMP_V3_CREDENTIAL_HOLDER_DEVICES: usize = 256;
+/// Maximum site IDs attached to one SNMPv3 credential's `signedBy`.
+const MAX_SNMP_V3_CREDENTIAL_HOLDER_SITES: usize = 64;
 
 /// Maximum network devices handed out per `/probe/network-device/list` call.
 pub const MAX_NETWORK_DEVICE_POLL_CLAIM: i64 = 250;
@@ -90,6 +98,11 @@ impl PgProbeWorkStore {
     /// Creates a new work store over `pool` using `secrets` to reveal encrypted columns.
     pub fn new(pool: PgPool, secrets: KeySecrets) -> Self {
         Self { pool, secrets }
+    }
+
+    /// Returns the underlying PostgreSQL connection pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     fn reveal_opt(&self, raw: Option<String>) -> Option<String> {
@@ -280,17 +293,37 @@ impl PgProbeWorkStore {
 
             if let (true, Some(carrier)) = (can_snmp, resolved) {
                 let mut oids = Vec::new();
-                let mut tables = Vec::new();
+                let mut merged_tables: Vec<Value> = Vec::new();
+                let mut table_index_by_key: HashMap<String, usize> = HashMap::new();
+                let mut push_table_defs = |defs: &[Value]| {
+                    for def in defs {
+                        let Some(key) = def
+                            .get("key")
+                            .and_then(Value::as_str)
+                            .map(|k| k.trim().to_ascii_lowercase())
+                            .filter(|k| !k.is_empty())
+                        else {
+                            continue;
+                        };
+                        if let Some(&pos) = table_index_by_key.get(&key) {
+                            merged_tables[pos] = def.clone();
+                        } else if merged_tables.len() < MAX_SNMP_TABLES {
+                            table_index_by_key.insert(key, merged_tables.len());
+                            merged_tables.push(def.clone());
+                        }
+                    }
+                };
                 if let Some(tid) = d.template_id {
                     if let Some((tpl_proj, tpl_oids, tpl_tables)) = templates.get(&tid) {
                         if *tpl_proj == d.project_id {
                             oids.extend(tpl_oids.iter().cloned());
-                            tables.extend(tpl_tables.iter().cloned());
+                            push_table_defs(tpl_tables);
                         }
                     }
                 }
                 oids.extend(d.snmp_oids);
-                tables.extend(d.snmp_tables);
+                push_table_defs(&d.snmp_tables);
+                let walk_requests = to_walk_requests(&merged_tables);
 
                 let mut snmp_monitor = build_snmp_monitor_config(
                     &d.hostname,
@@ -300,8 +333,8 @@ impl PgProbeWorkStore {
                     d.context_name.as_deref(),
                 );
                 if let Some(obj) = snmp_monitor.as_object_mut() {
-                    if !tables.is_empty() {
-                        obj.insert("tables".to_string(), Value::Array(tables));
+                    if !walk_requests.is_empty() {
+                        obj.insert("tables".to_string(), Value::Array(walk_requests));
                     }
                     obj.insert(
                         "collectEndpoints".to_string(),
@@ -312,6 +345,8 @@ impl PgProbeWorkStore {
                     "networkDeviceId": d.id.to_string(),
                     "hostname": d.hostname,
                     "pollMode": "snmp",
+                    "collectEndpoints": d.collect_endpoints,
+                    "collectTransceivers": d.walk_interfaces,
                     "snmpMonitor": snmp_monitor,
                 }));
             } else {
@@ -319,6 +354,7 @@ impl PgProbeWorkStore {
                     "networkDeviceId": d.id.to_string(),
                     "hostname": d.hostname,
                     "pollMode": "ping",
+                    "collectEndpoints": d.collect_endpoints,
                 }));
             }
         }
@@ -787,7 +823,7 @@ impl PgProbeWorkStore {
         .await?;
 
         let site_profile_rows = sqlx::query(
-            r#"SELECT ns."projectId", ns."snmpCredentialProfileId"
+            r#"SELECT ns."_id", ns."projectId", ns."snmpCredentialProfileId"
                FROM "NetworkSite" ns
                INNER JOIN "Project" p ON ns."projectId" = p."_id"
                INNER JOIN "Probe" pr ON ns."probeId" = pr."_id"
@@ -804,11 +840,13 @@ impl PgProbeWorkStore {
 
         let mut profile_ids: HashSet<Uuid> = HashSet::new();
         let mut site_ids: HashSet<Uuid> = HashSet::new();
-        let mut site_direct_profiles: Vec<(Uuid, Uuid)> = Vec::new();
+        let mut site_direct_profiles: Vec<(Uuid, Uuid, Uuid)> = Vec::new();
         for row in &site_profile_rows {
             if let Some(pid) = row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")? {
+                let site_id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
                 profile_ids.insert(pid);
-                site_direct_profiles.push((row.try_get("projectId")?, pid));
+                site_direct_profiles.push((site_id, project_id, pid));
             }
         }
         for row in &device_rows {
@@ -823,61 +861,97 @@ impl PgProbeWorkStore {
         profile_ids.extend(extra_profiles);
         let profiles = self.load_snmp_profiles(&profile_ids).await?;
 
-        let mut seen: HashSet<(String, String, Option<String>)> = HashSet::new();
-        let mut users: Vec<Value> = Vec::new();
-        let mut push_user =
-            |project_id: Uuid, carrier: &SnmpCredentialCarrier, engine_id: Option<String>| {
-                let is_v3 = carrier
-                    .snmp_version
-                    .as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("V3") || v == "3");
-                if !is_v3 {
-                    return;
-                }
-                let Some(username) = carrier
-                    .snmp_v3_username
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|u| !u.is_empty())
-                else {
-                    return;
-                };
-                let key = (
-                    project_id.to_string(),
-                    username.to_string(),
-                    engine_id.clone(),
-                );
-                if !seen.insert(key) {
-                    return;
-                }
-                let mut obj = Map::new();
-                obj.insert("username".to_string(), Value::String(username.to_string()));
-                obj.insert(
-                    "projectId".to_string(),
-                    Value::String(project_id.to_string()),
-                );
-                if let Some(level) = &carrier.snmp_v3_security_level {
-                    obj.insert("securityLevel".to_string(), Value::String(level.clone()));
-                }
-                if let Some(proto) = &carrier.snmp_v3_auth_protocol {
-                    obj.insert("authProtocol".to_string(), Value::String(proto.clone()));
-                }
-                if let Some(k) = &carrier.snmp_v3_auth_key {
-                    obj.insert("authKey".to_string(), Value::String(k.clone()));
-                }
-                if let Some(proto) = &carrier.snmp_v3_priv_protocol {
-                    obj.insert("privProtocol".to_string(), Value::String(proto.clone()));
-                }
-                if let Some(k) = &carrier.snmp_v3_priv_key {
-                    obj.insert("privKey".to_string(), Value::String(k.clone()));
-                }
-                if let Some(eid) = engine_id.filter(|s| !s.trim().is_empty()) {
-                    obj.insert("engineId".to_string(), Value::String(eid));
-                }
-                users.push(Value::Object(obj));
+        struct CollectedV3User {
+            first_project_id: String,
+            username: String,
+            security_level: Option<String>,
+            auth_protocol: Option<String>,
+            auth_key: Option<String>,
+            priv_protocol: Option<String>,
+            priv_key: Option<String>,
+            engine_id: Option<String>,
+            project_ids: BTreeSet<String>,
+            device_ids: BTreeSet<String>,
+            site_ids: BTreeSet<String>,
+        }
+
+        type CredKey = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let mut index_by_cred: HashMap<CredKey, usize> = HashMap::new();
+        let mut collected: Vec<CollectedV3User> = Vec::new();
+        let mut record_holder = |project_id: Uuid,
+                                 device_id: Option<Uuid>,
+                                 holder_site_id: Option<Uuid>,
+                                 carrier: &SnmpCredentialCarrier,
+                                 engine_id: Option<String>| {
+            let is_v3 = carrier
+                .snmp_version
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("V3") || v == "3");
+            if !is_v3 {
+                return;
+            }
+            let Some(username) = carrier
+                .snmp_v3_username
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+            else {
+                return;
             };
+            let clean_engine_id = engine_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let key: CredKey = (
+                username.to_string(),
+                carrier.snmp_v3_security_level.clone(),
+                carrier.snmp_v3_auth_protocol.clone(),
+                carrier.snmp_v3_auth_key.clone(),
+                carrier.snmp_v3_priv_protocol.clone(),
+                carrier.snmp_v3_priv_key.clone(),
+                clean_engine_id.clone(),
+            );
+            let proj_lower = project_id.to_string().to_ascii_lowercase();
+            let entry = if let Some(&idx) = index_by_cred.get(&key) {
+                &mut collected[idx]
+            } else {
+                let idx = collected.len();
+                index_by_cred.insert(key, idx);
+                collected.push(CollectedV3User {
+                    first_project_id: proj_lower.clone(),
+                    username: username.to_string(),
+                    security_level: carrier.snmp_v3_security_level.clone(),
+                    auth_protocol: carrier.snmp_v3_auth_protocol.clone(),
+                    auth_key: carrier.snmp_v3_auth_key.clone(),
+                    priv_protocol: carrier.snmp_v3_priv_protocol.clone(),
+                    priv_key: carrier.snmp_v3_priv_key.clone(),
+                    engine_id: clean_engine_id,
+                    project_ids: BTreeSet::new(),
+                    device_ids: BTreeSet::new(),
+                    site_ids: BTreeSet::new(),
+                });
+                &mut collected[idx]
+            };
+            entry.project_ids.insert(proj_lower);
+            if let Some(did) = device_id {
+                entry
+                    .device_ids
+                    .insert(did.to_string().to_ascii_lowercase());
+            }
+            if let Some(sid) = holder_site_id {
+                entry.site_ids.insert(sid.to_string().to_ascii_lowercase());
+            }
+        };
 
         for row in device_rows {
+            let device_id: Uuid = row.try_get("_id")?;
             let project_id: Uuid = row.try_get("projectId")?;
             let profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
             let site_id: Option<Uuid> = row.try_get("siteId")?;
@@ -897,15 +971,71 @@ impl PgProbeWorkStore {
             if let Some(resolved) =
                 resolve_snmp_carrier(project_id, profile_id, &inline, site_id, &sites, &profiles)
             {
-                push_user(project_id, &resolved, engine_id);
+                record_holder(project_id, Some(device_id), None, &resolved, engine_id);
             }
         }
-        for (project_id, pid) in site_direct_profiles {
+        for (site_id, project_id, pid) in site_direct_profiles {
             if let Some((prof_proj, carrier)) = profiles.get(&pid) {
                 if *prof_proj == project_id {
-                    push_user(project_id, carrier, None);
+                    record_holder(project_id, None, Some(site_id), carrier, None);
                 }
             }
+        }
+
+        let mut users: Vec<Value> = Vec::with_capacity(collected.len());
+        for entry in collected {
+            let mut obj = Map::new();
+            obj.insert("username".to_string(), Value::String(entry.username));
+            obj.insert(
+                "projectId".to_string(),
+                Value::String(entry.first_project_id),
+            );
+            if let Some(level) = entry.security_level {
+                obj.insert("securityLevel".to_string(), Value::String(level));
+            }
+            if let Some(proto) = entry.auth_protocol {
+                obj.insert("authProtocol".to_string(), Value::String(proto));
+            }
+            if let Some(k) = entry.auth_key {
+                obj.insert("authKey".to_string(), Value::String(k));
+            }
+            if let Some(proto) = entry.priv_protocol {
+                obj.insert("privProtocol".to_string(), Value::String(proto));
+            }
+            if let Some(k) = entry.priv_key {
+                obj.insert("privKey".to_string(), Value::String(k));
+            }
+            if let Some(eid) = entry.engine_id {
+                obj.insert("engineId".to_string(), Value::String(eid));
+            }
+            // Attach bounded `signedBy` credential holders (`SnmpV3CredentialHolders.ts`, #14428).
+            if !entry.project_ids.is_empty()
+                && entry.project_ids.len() <= MAX_SNMP_V3_CREDENTIAL_HOLDER_PROJECTS
+            {
+                let mut signed_by = Map::new();
+                signed_by.insert(
+                    "projectIds".to_string(),
+                    Value::Array(entry.project_ids.into_iter().map(Value::String).collect()),
+                );
+                if !entry.device_ids.is_empty()
+                    && entry.device_ids.len() <= MAX_SNMP_V3_CREDENTIAL_HOLDER_DEVICES
+                {
+                    signed_by.insert(
+                        "deviceIds".to_string(),
+                        Value::Array(entry.device_ids.into_iter().map(Value::String).collect()),
+                    );
+                }
+                if !entry.site_ids.is_empty()
+                    && entry.site_ids.len() <= MAX_SNMP_V3_CREDENTIAL_HOLDER_SITES
+                {
+                    signed_by.insert(
+                        "siteIds".to_string(),
+                        Value::Array(entry.site_ids.into_iter().map(Value::String).collect()),
+                    );
+                }
+                obj.insert("signedBy".to_string(), Value::Object(signed_by));
+            }
+            users.push(Value::Object(obj));
         }
 
         Ok((users, is_report_kept))

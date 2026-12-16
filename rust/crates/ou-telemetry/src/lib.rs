@@ -22,8 +22,11 @@ pub mod pipelines;
 pub mod production;
 pub mod scrub_rules;
 pub mod service_resolution;
+pub mod span_repair;
+pub mod special_logs;
 pub mod telemetry_config;
 pub mod ttl_cache;
+pub mod validation;
 pub mod valkey_gates;
 pub mod wal_writer;
 pub mod wall_clock;
@@ -109,22 +112,24 @@ pub use otlp_grpc::{
     GRPC_STATUS_UNIMPLEMENTED, MAX_GRPC_MESSAGE_BYTES,
 };
 pub use otlp_http::{
-    build_otlp_http_router, InMemoryPipelineConfigProvider, IngestProcessError, IngestResultStats,
-    OtlpIngestService, PipelineConfigProvider, ProjectPipelineConfig,
+    build_otlp_http_router, is_log_exception_extraction_enabled,
+    set_log_exception_extraction_enabled, InMemoryPipelineConfigProvider, IngestProcessError,
+    IngestResultStats, OtlpIngestService, PipelineConfigProvider, ProjectPipelineConfig,
 };
 pub use pipelines::{
     builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
-    compile_scrub_rules, evaluate_filter, is_openstack_default_drop_filter,
-    is_reserved_metric_name, matches_security_log_prefilter, parse_key_value_pairs,
+    compile_grok_pattern_checked, compile_scrub_rules, evaluate_filter, grok_pattern_names,
+    is_openstack_default_drop_filter, is_reserved_metric_name, log_severity_number_from_text,
+    matches_security_log_prefilter, normalize_log_severity, parse_key_value_pairs,
     scrub_hash_token, scrub_mask_value, should_drop_by_sampling, CategoryRule, CompiledDropFilter,
     CompiledFilter, CompiledGrok, CompiledScrubRule, DropFilterAction, DropFilterRule,
-    InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline,
-    LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
-    MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
-    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, PipelineRuleCache,
-    RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
-    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping, SpanKindMapping,
-    SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
+    GrokFieldType, InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService,
+    LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
+    LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
+    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
+    PipelineRuleCache, RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
+    ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping,
+    SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
     TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
 pub use production::{
@@ -141,7 +146,34 @@ pub use service_resolution::{
     HOST_ENTITY_TYPE, KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE,
     RUM_APPLICATION_ENTITY_TYPE, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
+pub use span_repair::{
+    apply_obi_span_semantics, apply_span_repairs, build_session_trace_state_member,
+    is_obi_node_inspector_span, is_obi_span, normalize_obi_receiving_side_messaging_span_kind,
+    parse_session_trace_state, repair_openstack_span, ParsedSessionTraceState, SessionTraceState,
+    MAX_TRACE_STATE_LENGTH, MAX_TRACE_STATE_MEMBERS, OSLO_MESSAGING_SCOPE_NAME,
+    OSLO_MIDDLEWARE_SCOPE_NAME, OSPROFILER_DRIVER_SCOPE_NAME, SESSION_TRACE_STATE_KEY,
+};
+pub use special_logs::{
+    any_value_to_otlp_json, apply_special_log_parsers, is_genai_json_text_attribute,
+    is_kubernetes_event_log_record, is_kubernetes_object_log_record,
+    is_openshift_status_log_record, is_openstack_log_record, is_proxmox_notification_log_record,
+    log_body_to_stored_string, otlp_kv_json_to_plain, parse_kubernetes_event_from_log_body,
+    parse_proxmox_backup_guests, scrub_openstack_secrets, stamp_kubernetes_event,
+    stamp_metrickit_diagnostic_event_name, stamp_openshift_status, stamp_openstack_log,
+    stamp_proxmox_notification, strip_ansi_codes, trim_kubernetes_object_any_value,
+    trim_kubernetes_object_body_json, K8sSnapshotDedupCache, ParsedKubernetesEvent,
+    ProxmoxBackupGuestResult, OPENSTACK_SCRUBBED_VALUE,
+};
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
+pub use validation::{
+    effective_telemetry_retention_max_days, validate_custom_scrub_regex, validate_drop_filter,
+    validate_filter_query_syntax, validate_log_pipeline_processor, validate_log_scrub_rule,
+    validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
+    validate_telemetry_retention_days, validate_trace_scrub_rule, DropFilterValidationCandidate,
+    MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate, TelemetryValidationError,
+    MAX_CUSTOM_SCRUB_REGEX_LEN, MAX_RECORDING_RULE_OUTPUT_NAME_LEN,
+    TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS, TELEMETRY_RETENTION_MIN_DAYS,
+};
 pub use valkey_gates::{
     budget_signal_for_job_type, is_retryable_clickhouse_insert_error, is_valkey_over_memory_limit,
     parse_queued_telemetry_job_key, parse_valkey_info, rpm_rate_key, QueueShedderSettings,

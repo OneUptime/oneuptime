@@ -8,6 +8,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use std::io::{Read, Write};
 
+pub mod change_events;
 pub mod client;
 pub mod query;
 pub mod rollup;
@@ -19,7 +20,19 @@ pub mod testing;
 pub mod tls;
 pub mod wal;
 
+pub use change_events::{
+    append_change_event_to_buffer, build_change_event_db_row, build_deployment_status_change_entry,
+    build_release_change_entry, change_event_attr, extract_change_event_entries,
+    generate_time_ordered_id, parse_change_event_entry, parse_github_deployment_status,
+    parse_github_release, resolve_change_event_service_name, write_change_event_to_clickhouse,
+    ChangeEventEntityRef, GitHubChangeRepository, GitHubDeploymentStatusEvent, GitHubReleaseEvent,
+    ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, DEFAULT_CHANGE_EVENT_TYPE,
+    MAX_CHANGE_EVENTS_PER_REQUEST, MAX_CHANGE_EVENT_AGE_IN_DAYS, MAX_CHANGE_EVENT_ATTRIBUTES,
+    MAX_CHANGE_EVENT_DESCRIPTION_LENGTH, MAX_CHANGE_EVENT_FUTURE_SKEW_IN_MINUTES,
+    MAX_CHANGE_EVENT_TITLE_LENGTH, MAX_CHANGE_EVENT_TYPE_LENGTH, RESERVED_CHANGE_ATTRIBUTE_PREFIX,
+};
 pub use client::{
+    de_i64_from_str_or_num, de_u64_from_str_or_num, deserialize_clickhouse_json_row,
     is_clickhouse_timeout_response, is_lightweight_delete_refusal,
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, RowDeletionKind, RowDeletionStatements,
@@ -49,8 +62,11 @@ pub use rollup::{
     MIN_WINDOW_TO_SPLIT_MS,
 };
 pub use schema::{
-    apply_clickhouse_baseline, plan_clickhouse_baseline, BaselineObject, ClickHouseBaseline,
+    apply_clickhouse_baseline, apply_clickhouse_migrations, builtin_clickhouse_migrations,
+    plan_clickhouse_baseline, plan_clickhouse_migrations, BaselineColumnDef, BaselineObject,
+    BaselineProjection, BaselineSkipIndex, ClickHouseBaseline, ClickHouseSchemaMigration,
     ClickHouseSchemaPlan, ClickHouseSchemaReport, ClusterTarget, ObjectKind,
+    BUILTIN_CLICKHOUSE_MIGRATIONS, SCHEMA_MIGRATIONS_TABLE,
 };
 pub use settings::{
     ClickHouseInsertSettings, QueryGuardrailLimits, QueryGuardrailTier, QuerySettings,
@@ -62,7 +78,8 @@ pub use settings::{
     DEFAULT_EXPORT_MAX_RESULT_ROWS, DEFAULT_EXPORT_MAX_ROWS_TO_READ,
     DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ, DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
     DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
-    DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT, DEFAULT_MAX_MEMORY_USAGE_BYTES,
+    DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT, DEFAULT_MAX_CONCURRENT_INSERTS,
+    DEFAULT_MAX_MEMORY_USAGE_BYTES, DEFAULT_MAX_MERGED_BATCH_BYTES,
     DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK, DEFAULT_SUGGESTION_MAX_BYTES_TO_READ,
     DEFAULT_SUGGESTION_MAX_RESULT_ROWS, DEFAULT_SUGGESTION_MAX_ROWS_TO_READ,
     INTERACTIVE_MAX_EXECUTION_TIME_SECS, SUGGESTION_MAX_EXECUTION_TIME_SECS,
