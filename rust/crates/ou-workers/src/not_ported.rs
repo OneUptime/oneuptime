@@ -953,29 +953,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
     partial(
-        "Rum:FinalizeEndedSessions",
-        14517,
-        "Seals ended sessions without their trace and exception links and without checking erasures, under a seal reason Node did not use.",
-    ),
-    partial(
-        "Rum:FinalizeSessions",
-        14517,
-        "Seals idle sessions without their trace and exception links and without checking erasures.",
-    ),
-    partial(
-        "Rum:ProcessSessionErasureRequests",
-        14517,
-        "Rejects every erasure request the dashboard makes, by session, user, date range or app, as unsupported.",
-    ),
-    partial(
         "Rum:PublishSessionReplayBudgetMetrics",
         14517,
         "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
-        "Rum:SweepNeverFinalizedSessions",
-        14517,
-        "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
         "RumApplicationOwner:SendOwnerAddedNotification",
