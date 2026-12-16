@@ -2771,13 +2771,16 @@ fn command_not_acted_on(
     (false, "command-not-acted-on".to_string())
 }
 
-/// A pull (or merge) request's new state, handled only once it is written.
+/// A pull (or merge) request's new state, handled only once it is written on a fix pull
+/// request OneUptime tracks (as Node's `recordFixPullRequestEvent`); one it does not track
+/// is not handled.
 fn tracked_pr_state_written(
     written: Result<u64, sqlx::Error>,
     repo: &CandidateCodeRepositoryRow,
     outcome: String,
 ) -> (bool, String) {
     match written {
+        Ok(0) => (false, "pull-request-not-tracked".to_string()),
         Ok(_) => (true, outcome),
         Err(error) => {
             tracing::error!(
