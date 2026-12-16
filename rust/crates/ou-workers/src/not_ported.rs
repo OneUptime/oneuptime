@@ -1315,7 +1315,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
         14517,
-        "Meters yesterday only, with fixed row sizes and no exceptions, even with billing on; Node metered each day of the past week not yet metered, under a lock.",
+        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",
