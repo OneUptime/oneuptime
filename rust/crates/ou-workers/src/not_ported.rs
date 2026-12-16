@@ -988,11 +988,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
     partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
-    ),
-    partial(
         "RunnerOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,

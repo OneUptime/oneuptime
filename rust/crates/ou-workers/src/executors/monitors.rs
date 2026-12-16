@@ -2775,9 +2775,20 @@ pub async fn can_mark_probes_disconnected_in_cache(
     cache: &dyn CacheBackend,
     grace_secs: u64,
 ) -> bool {
-    let ticked_key = format!("{PROBE_GRACE_NAMESPACE}-ticked-recently");
-    let grace_key = format!("{PROBE_GRACE_NAMESPACE}-disconnect-grace");
-    let cooldown_key = format!("{PROBE_GRACE_NAMESPACE}-disconnect-grace-cooldown");
+    can_mark_disconnected_in_cache(cache, PROBE_GRACE_NAMESPACE, grace_secs).await
+}
+
+/// [`can_mark_probes_disconnected_in_cache`] under the keys of `namespace`: a job of its own,
+/// such as `Runner:UpdateLiveStatus` (`runner-connection-status`), keeps a grace of its own
+/// (`new ProbeConnectionDowntimeGrace(window, namespace)`).
+pub async fn can_mark_disconnected_in_cache(
+    cache: &dyn CacheBackend,
+    namespace: &str,
+    grace_secs: u64,
+) -> bool {
+    let ticked_key = format!("{namespace}-ticked-recently");
+    let grace_key = format!("{namespace}-disconnect-grace");
+    let cooldown_key = format!("{namespace}-disconnect-grace-cooldown");
 
     let ticked_recently = match cache.get(&ticked_key).await {
         Ok(val) => val,
@@ -2948,6 +2959,17 @@ pub fn compute_receiving_silence_cutoff_from_periods(
 }
 
 async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<Utc> {
+    read_silence_cutoff(pool, now, PROBE_OFFLINE_AFTER_MINUTES).await
+}
+
+/// The moment a source silent since is silent for `silence_minutes` of the time OneUptime was
+/// receiving (`ReceivingCoverage.getSilenceCutoff`): time OneUptime itself was down or behind
+/// does not count against it. With no gap, `silence_minutes` ago.
+pub(crate) async fn read_silence_cutoff(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    silence_minutes: i64,
+) -> DateTime<Utc> {
     let lookback_start = now - ChronoDuration::hours(25);
     let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query(
         r#"SELECT "startedAt", "lastReceivingAt"
@@ -2997,12 +3019,7 @@ async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<
     })
     .unwrap_or_default();
 
-    compute_receiving_silence_cutoff_from_periods(
-        &periods,
-        &loss_periods,
-        PROBE_OFFLINE_AFTER_MINUTES,
-        now,
-    )
+    compute_receiving_silence_cutoff_from_periods(&periods, &loss_periods, silence_minutes, now)
 }
 
 #[derive(Debug, Clone)]

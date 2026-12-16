@@ -19,6 +19,7 @@ use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
+use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::executors::{finding_alerts, health_record, instance_capacity};
@@ -71,7 +72,6 @@ const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 30;
 const AGENT_OFFLINE_MINUTES: i64 = 3;
 const AI_AGENT_BRIDGE_OFFLINE_MINUTES: i64 = 5;
-const RUNNER_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
@@ -261,7 +261,11 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 timeout_stuck_runbook_executions(&self.deps, &ctx.deadline).await?
             }
             "Runner:UpdateLiveStatus" => {
-                update_runner_live_status(&self.deps, &ctx.deadline).await?
+                let run = runner_status::update_runner_live_status(&self.deps, &ctx.deadline)
+                    .await?;
+                // The Kubernetes and resource AI agents' bridges are swept offline here too.
+                let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
+                run.moved().saturating_add(swept)
             }
             // Certificates (includes run_on_startup CoreSSL:EnsurePrimaryHostCertificate)
             "CoreSSL:EnsurePrimaryHostCertificate" => {
@@ -4364,71 +4368,6 @@ async fn timeout_stuck_runbook_executions(
     .map_err(failed)?;
 
     Ok(failed_execs.saturating_add(jobs.rows_affected()))
-}
-
-/// Marks `Runner` rows offline when `lastAlive` is older than 5 minutes (and back online
-/// clearing `markedOfflineAt` when fresh), and sweeps stale `KubernetesAiAgent` &
-/// `ResourceAiAgent` rows offline (`#14407`, `#14470`, `#14471`).
-async fn update_runner_live_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(RUNNER_OFFLINE_MINUTES);
-    let offline_res = sqlx::query(
-        r#"UPDATE "Runner"
-           SET "connectionStatus" = 'disconnected',
-               "markedOfflineAt" = COALESCE("markedOfflineAt", $1),
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Runner"
-               WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'connected'
-                 AND ("lastAlive" IS NULL OR "lastAlive" < $2)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let online_res = sqlx::query(
-        r#"UPDATE "Runner"
-           SET "connectionStatus" = 'connected',
-               "markedOfflineAt" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Runner"
-               WHERE "deletedAt" IS NULL
-                 AND ("connectionStatus" IS NULL OR "connectionStatus" <> 'connected')
-                 AND "lastAlive" IS NOT NULL
-                 AND "lastAlive" >= $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let bridge_res = sweep_stale_bridge_ai_agents(&deps.pool, now).await?;
-
-    Ok(offline_res
-        .rows_affected()
-        .saturating_add(online_res.rows_affected())
-        .saturating_add(bridge_res))
 }
 
 /// Removes expired `AcmeCertificate` rows unreferenced by any custom domain table.

@@ -8,6 +8,7 @@ mod fixtures;
 mod health_record;
 mod llm_connections;
 mod registry;
+mod runner_status;
 mod scheduled_maintenance;
 mod server_alerts;
 mod support;
