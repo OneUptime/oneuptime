@@ -1205,12 +1205,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:Standby",
         14399,
-        "Runs Tell master admins in place when it has not run for seven minutes, which tells only of OneUptime Health's findings here.",
+        "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
     ),
     partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Tells master admins and each alert destination what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",
