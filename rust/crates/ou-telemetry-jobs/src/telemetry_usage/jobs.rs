@@ -3,6 +3,7 @@
 //! worker's stores ([`ExecutorDeps`]).
 
 use crate::clock::{to_iso_string, JobClock, SystemClock};
+use crate::telemetry_usage::meter::{MeterTelemetryUsage, METER_TELEMETRY_USAGE};
 use crate::telemetry_usage::retention::{delete_usage_older_than_retention, UsageDeleted};
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -17,7 +18,8 @@ use std::sync::Arc;
 pub const DELETE_OLD_TELEMETRY_USAGE: &str = "TelemetryUsage:DeleteOldTelemetryUsage";
 
 /// Puts the telemetry usage jobs on the worker's executors, reading and
-/// writing through `deps`: [`DELETE_OLD_TELEMETRY_USAGE`].
+/// writing through `deps`: [`DELETE_OLD_TELEMETRY_USAGE`] and
+/// [`METER_TELEMETRY_USAGE`].
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     registry.register_job(
         DELETE_OLD_TELEMETRY_USAGE,
@@ -25,6 +27,10 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
             deps.pool.clone(),
             Arc::new(SystemClock),
         )),
+    );
+    registry.register_job(
+        METER_TELEMETRY_USAGE,
+        Arc::new(MeterTelemetryUsage::from_deps(deps)),
     );
 }
 

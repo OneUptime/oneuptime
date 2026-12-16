@@ -20,6 +20,7 @@
 //! writes feed entries, and marks source records notified ONLY after delivery
 //! succeeds (`#14089`, `#14336`, `#14407`, `#14422`).
 
+use crate::affected_resources;
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
@@ -390,54 +391,6 @@ async fn load_user_locale_prefs(pool: &PgPool, user_id: Uuid) -> UserLocalePrefs
 
 fn format_user_time(dt: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
     format_time_in_user_preference(dt, prefs.timezone.as_deref(), prefs.clock_format.as_deref())
-}
-
-async fn load_incident_affected_monitors(pool: &PgPool, incident_id: Uuid) -> String {
-    let names: Vec<String> = sqlx::query_scalar(
-        r#"SELECT m."name"
-           FROM "IncidentMonitor" im
-           INNER JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
-           WHERE im."incidentId" = $1
-           ORDER BY m."name" ASC"#,
-    )
-    .bind(incident_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    let cleaned: Vec<String> = names
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if cleaned.is_empty() {
-        "None".to_string()
-    } else {
-        cleaned.join(", ")
-    }
-}
-
-async fn load_scheduled_maintenance_affected_monitors(pool: &PgPool, sm_id: Uuid) -> String {
-    let names: Vec<String> = sqlx::query_scalar(
-        r#"SELECT m."name"
-           FROM "ScheduledMaintenanceMonitor" smm
-           INNER JOIN "Monitor" m ON m."_id" = smm."monitorId" AND m."deletedAt" IS NULL
-           WHERE smm."scheduledMaintenanceId" = $1
-           ORDER BY m."name" ASC"#,
-    )
-    .bind(sm_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    let cleaned: Vec<String> = names
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if cleaned.is_empty() {
-        "None".to_string()
-    } else {
-        cleaned.join(", ")
-    }
 }
 
 async fn load_declared_by(
@@ -1852,7 +1805,8 @@ async fn build_incident_created_request_by_id(
     let created_by_user_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
     let created_by_probe_id: Option<Uuid> = row.try_get("createdByProbeId").ok().flatten();
 
-    let affected_monitors = load_incident_affected_monitors(pool, incident_id).await;
+    let affected_monitors =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let declared_by = load_declared_by(pool, created_by_user_id, created_by_probe_id).await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let declared_at_str = format_user_time(declared_at, &prefs);
@@ -2130,7 +2084,7 @@ async fn build_alert_created_request_by_id(
                   p."name" AS "projectName",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  m."name" AS "monitorName", a."seriesLabels"
            FROM "Alert" a
            LEFT JOIN "Project" p ON p."_id" = a."projectId" AND p."deletedAt" IS NULL
            LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
@@ -2197,6 +2151,7 @@ async fn build_alert_created_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let created_at = row
         .try_get::<Option<DateTime<Utc>>, _>("createdAt")
         .ok()
@@ -2230,11 +2185,16 @@ async fn build_alert_created_request_by_id(
     );
     vars.insert(
         "resourcesAffected".to_string(),
-        Value::String(if monitor_name.is_empty() {
-            "None".to_string()
-        } else {
-            monitor_name.clone()
-        }),
+        Value::String(
+            affected_resources::text_for_alert(
+                pool,
+                project_id,
+                alert_id,
+                series_labels.as_ref().and_then(Value::as_object),
+                "None",
+            )
+            .await,
+        ),
     );
     vars.insert("declaredBy".to_string(), Value::String(declared_by));
     vars.insert("declaredAt".to_string(), Value::String(declared_at_str));
@@ -3358,7 +3318,6 @@ async fn build_scheduled_maintenance_created_request_by_id(
     let starts_at: Option<DateTime<Utc>> = row.try_get("startsAt").ok().flatten();
     let ends_at: Option<DateTime<Utc>> = row.try_get("endsAt").ok().flatten();
 
-    let affected_monitors = load_scheduled_maintenance_affected_monitors(pool, sm_id).await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link =
@@ -3387,10 +3346,6 @@ async fn build_scheduled_maintenance_created_request_by_id(
     vars.insert(
         "currentStateTextColor".to_string(),
         Value::String("#ffffff".to_string()),
-    );
-    vars.insert(
-        "resourcesAffected".to_string(),
-        Value::String(affected_monitors),
     );
     if let Some(s) = starts_at {
         vars.insert(
@@ -3864,7 +3819,8 @@ async fn build_incident_state_change_request_by_id(
         changed_at,
     )
     .await;
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
@@ -4112,13 +4068,12 @@ async fn build_alert_state_change_request_by_id(
                   p."name" AS "projectName",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  a."seriesLabels"
            FROM "AlertStateTimeline" tl
            INNER JOIN "Alert" a ON a."_id" = tl."alertId" AND a."deletedAt" IS NULL
            LEFT JOIN "Project" p ON p."_id" = tl."projectId" AND p."deletedAt" IS NULL
            LEFT JOIN "AlertState" st ON st."_id" = tl."alertStateId" AND st."deletedAt" IS NULL
            LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-           LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE tl."_id" = $1 AND tl."projectId" = $2 AND tl."deletedAt" IS NULL"#,
     )
     .bind(timeline_id)
@@ -4171,11 +4126,7 @@ async fn build_alert_state_change_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let monitor_name = row
-        .try_get::<Option<String>, _>("monitorName")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "None".to_string());
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let changed_at = row
         .try_get::<Option<DateTime<Utc>>, _>("startsAt")
         .ok()
@@ -4246,7 +4197,18 @@ async fn build_alert_state_change_request_by_id(
             Value::String(render_safe_markdown(&tl_root_cause)),
         );
     }
-    vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+    let resources_affected = affected_resources::text_for_alert(
+        pool,
+        project_id,
+        alert_id,
+        series_labels.as_ref().and_then(Value::as_object),
+        "",
+    )
+    .await;
+    vars.insert(
+        "resourcesAffected".to_string(),
+        Value::String(resources_affected),
+    );
     vars.insert("alertSeverity".to_string(), Value::String(sev_name));
     vars.insert("alertSeverityColor".to_string(), Value::String(sev_color));
     vars.insert(
@@ -5775,7 +5737,8 @@ async fn build_incident_note_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let note_kind = if is_private { "Private" } else { "Public" };
@@ -6007,13 +5970,12 @@ async fn build_alert_note_request_by_id(
                   p."name" AS "projectName",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  a."seriesLabels"
            FROM "AlertInternalNote" n
            INNER JOIN "Alert" a ON a."_id" = n."alertId" AND a."deletedAt" IS NULL
            LEFT JOIN "Project" p ON p."_id" = n."projectId" AND p."deletedAt" IS NULL
            LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
            LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-           LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE n."_id" = $1 AND n."projectId" = $2 AND n."deletedAt" IS NULL"#,
     )
     .bind(note_id)
@@ -6061,11 +6023,7 @@ async fn build_alert_note_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let monitor_name = row
-        .try_get::<Option<String>, _>("monitorName")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "None".to_string());
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link = format!("{base_url}/dashboard/{project_id}/alerts/{alert_id}");
@@ -6090,7 +6048,18 @@ async fn build_alert_note_request_by_id(
         "alertSeverityTextColor".to_string(),
         Value::String("#ffffff".to_string()),
     );
-    vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+    let resources_affected = affected_resources::text_for_alert(
+        pool,
+        project_id,
+        alert_id,
+        series_labels.as_ref().and_then(Value::as_object),
+        "None",
+    )
+    .await;
+    vars.insert(
+        "resourcesAffected".to_string(),
+        Value::String(resources_affected),
+    );
     vars.insert(
         "note".to_string(),
         Value::String(render_safe_markdown(&note_md)),
@@ -7175,7 +7144,8 @@ pub async fn build_incident_reminder_request_by_id(
         .unwrap_or(now);
 
     let open_duration = format_open_duration((now - declared_at).num_seconds());
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
     let subject = format!("[Reminder] Incident {number_label} is still {state_name} - {title}");
@@ -7289,11 +7259,10 @@ pub async fn build_alert_reminder_request_by_id(
                   a."alertNumber", a."alertNumberWithPrefix", a."createdAt",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  a."seriesLabels"
            FROM "Alert" a
            LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
            LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-           LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
     )
     .bind(alert_id)
@@ -7335,11 +7304,7 @@ pub async fn build_alert_reminder_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let monitor_name = row
-        .try_get::<Option<String>, _>("monitorName")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "None".to_string());
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let created_at = row
         .try_get::<Option<DateTime<Utc>>, _>("createdAt")
         .ok()
@@ -7380,7 +7345,18 @@ pub async fn build_alert_reminder_request_by_id(
         "alertSeverityTextColor".to_string(),
         Value::String("#ffffff".to_string()),
     );
-    vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+    let resources_affected = affected_resources::text_for_alert(
+        pool,
+        project_id,
+        alert_id,
+        series_labels.as_ref().and_then(Value::as_object),
+        "None",
+    )
+    .await;
+    vars.insert(
+        "resourcesAffected".to_string(),
+        Value::String(resources_affected),
+    );
     vars.insert(
         "createdAt".to_string(),
         Value::String(format_user_time(created_at, &prefs)),
@@ -7507,7 +7483,8 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         .unwrap_or(now);
 
     let open_duration = format_open_duration((now - opened_at).num_seconds());
-    let affected = load_scheduled_maintenance_affected_monitors(pool, sm_id).await;
+    let affected =
+        affected_resources::text_for_scheduled_maintenance(pool, project_id, sm_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let view_link =
         format!("{base_url}/dashboard/{project_id}/scheduled-maintenance-events/{sm_id}");
@@ -8661,7 +8638,8 @@ async fn build_incident_member_added_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
@@ -9711,7 +9689,8 @@ async fn build_owner_added_request_for_resource(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "#ef4444".to_string());
-            let affected = load_incident_affected_monitors(pool, resource_id).await;
+            let affected =
+                affected_resources::text_for_incident(pool, project_id, resource_id, "None").await;
             let subject = if team_id.is_some() {
                 format!("[Incident {num}] - Your team was added as an owner")
             } else {
@@ -9788,11 +9767,10 @@ async fn build_owner_added_request_for_resource(
                 r#"SELECT a."title", a."description", a."alertNumber", a."alertNumberWithPrefix",
                           st."name" AS "stateName", st."color" AS "stateColor",
                           sev."name" AS "sevName", sev."color" AS "sevColor",
-                          m."name" AS "monitorName"
+                          a."seriesLabels"
                    FROM "Alert" a
                    LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
                    LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-                   LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
                    WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
             )
             .bind(resource_id)
@@ -9834,11 +9812,7 @@ async fn build_owner_added_request_for_resource(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "#ef4444".to_string());
-            let monitor_name = row
-                .try_get::<Option<String>, _>("monitorName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "None".to_string());
+            let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
             let subject = if team_id.is_some() {
                 format!("[Alert {num}] - Your team was added as an owner")
             } else {
@@ -9863,7 +9837,18 @@ async fn build_owner_added_request_for_resource(
                 "alertSeverityTextColor".to_string(),
                 Value::String("#ffffff".to_string()),
             );
-            vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+            let resources_affected = affected_resources::text_for_alert(
+                pool,
+                project_id,
+                resource_id,
+                series_labels.as_ref().and_then(Value::as_object),
+                "None",
+            )
+            .await;
+            vars.insert(
+                "resourcesAffected".to_string(),
+                Value::String(resources_affected),
+            );
             vars.insert(
                 "alertViewLink".to_string(),
                 Value::String(view_link.clone()),

@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 O leitor de logs passa então a rodar ao lado dos coletores de nó, só para os pods em nós Windows. Os pods Linux mantêm a leitura de arquivos, mais barata, e os dois dividem os pods pelo sistema operacional do nó, então nenhuma linha de log é enviada duas vezes.
 
-- **Versão da imagem do leitor.** A divisão só para Windows está embutida na imagem `kubernetes-log-tailer`. Uma imagem mais antiga a ignora e acompanha *todos* os pods, enviando duas vezes os logs de cada pod Linux. Não fixe `logs.api.image.tag` em uma versão mais antiga que o lançamento do chart e, se um nó puder ter em cache uma imagem `release` antiga, adicione `--set logs.api.image.pullPolicy=Always` à atualização.
+- **Versão da imagem do leitor.** A divisão só para Windows está embutida no leitor de logs, que roda a partir da imagem `oneuptime/agent`. O chart recusa valores que ainda nomeiam a imagem `kubernetes-log-tailer`, que ela substituiu: defina `logs.api.image.repository` como `oneuptime/agent` ou como o seu espelho dela. Não fixe `logs.api.image.tag` em uma versão mais antiga que o lançamento do chart e, se um nó puder ter em cache uma imagem `release` antiga, adicione `--set logs.api.image.pullPolicy=Always` à atualização.
 - **Filtragem por severidade.** Com `filters.logs.minSeverity` definido, uma linha sem severidade reconhecível é descartada no caminho do coletor de nó, mas mantida no do leitor de logs - veja [Filtragem por severidade de log](/docs/telemetry/kubernetes-agent#filtragem-por-severidade-de-log). Os pods Windows podem então enviar mais linhas sem nível do que os pods Linux.
 
 ## Traces de aplicações com eBPF

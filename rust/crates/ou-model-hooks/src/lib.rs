@@ -24,6 +24,7 @@ pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
 pub mod deps;
+pub mod email_rollup;
 pub mod feed;
 pub mod form;
 pub mod global_config;
@@ -37,6 +38,7 @@ pub mod monitor_probe;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
 pub mod off_hours;
+pub mod owner_feeds;
 pub mod owner_picks;
 pub mod recommendation;
 pub mod report_schedule;
@@ -53,9 +55,11 @@ pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
 pub mod telemetry_exception;
+pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
 pub mod user_totp_auth;
 pub mod user_web_authn;
+pub mod vercel_marketplace_installation;
 pub mod views;
 pub mod wave4_defaults_and_checks;
 pub mod workflow;
@@ -164,10 +168,18 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             )),
         ),
         (
+            "TelemetryExceptionActivity",
+            Arc::new(telemetry_exception_activity::TelemetryExceptionActivityHooks),
+        ),
+        (
             "TelemetrySourceMap",
             Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
                 deps.postgres.clone(),
             )),
+        ),
+        (
+            "VercelMarketplaceInstallation",
+            Arc::new(vercel_marketplace_installation::VercelMarketplaceInstallationHooks),
         ),
         (
             "WorkspaceProjectAuthToken",
@@ -286,6 +298,12 @@ pub fn register_model_hooks(
     for (table, hooks) in model_hooks(deps) {
         registry.register(table, hooks)?;
     }
+    for (table, refusal) in email_rollup::EMAIL_ROLLUP_TABLES {
+        registry.register(
+            table,
+            Arc::new(email_rollup::ServerWritesOnlyHooks::new(refusal)),
+        )?;
+    }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
     notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
@@ -293,6 +311,7 @@ pub fn register_model_hooks(
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
+    owner_feeds::register_owner_feed_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -331,7 +350,9 @@ mod tests {
             "DataAlert",
             "MetricType",
             "TelemetryException",
+            "TelemetryExceptionActivity",
             "TelemetrySourceMap",
+            "VercelMarketplaceInstallation",
             "WorkspaceProjectAuthToken",
             // Resource default / identity hooks
             "Domain",
@@ -368,6 +389,7 @@ mod tests {
             // Notification log hooks
             "WorkspaceNotificationLog",
         ];
+        tables.extend(email_rollup::EMAIL_ROLLUP_TABLES.map(|(table, _)| table));
         tables.extend(notification_logs::NOTIFICATION_LOG_TABLES);
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
         tables.extend(
@@ -377,6 +399,7 @@ mod tests {
         );
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
+        tables.extend(owner_feeds::owner_hook_tables());
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
