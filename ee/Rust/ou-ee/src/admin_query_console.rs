@@ -545,8 +545,10 @@ pub async fn run_clickhouse_query(
             "message": "Statement executed successfully.",
         }));
     }
-    let statement = sql.trim();
-    let statement = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+    // As Node's ClickHouse client (`formatQuery`) sends a read: without its
+    // trailing semicolons, and `FORMAT` on a line of its own, so a statement
+    // that ends in a `--` comment does not comment out the format it is read in.
+    let statement = sql.trim().trim_end_matches(';');
     let max_rows = (row_limit + 1).to_string();
     let mut settings = vec![
         ("max_execution_time", timeout.as_str()),
@@ -558,7 +560,7 @@ pub async fn run_clickhouse_query(
         settings.push(("readonly", "2"));
     }
     let body = client
-        .query_with_settings(&format!("{statement} FORMAT JSON"), &settings)
+        .query_with_settings(&format!("{statement} \nFORMAT JSON"), &settings)
         .await
         .map_err(|err| clickhouse_error_message(&err))?;
     let answer: Value = serde_json::from_str(&body).map_err(|err| err.to_string())?;

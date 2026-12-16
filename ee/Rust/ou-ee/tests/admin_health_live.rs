@@ -624,6 +624,16 @@ async fn the_clickhouse_console_reads_under_readonly_and_writes_on_request() -> 
     );
     assert_eq!(typed["truncated"], false);
 
+    // A read that ends in a `--` comment, or in more than one semicolon, is
+    // answered as Node's client sent it: its rows, not ClickHouse's default
+    // format read as no rows at all.
+    let commented =
+        run_clickhouse_query(&clickhouse, "SELECT 42 AS answer -- the answer", true, 10).await?;
+    assert_eq!(commented["columns"], json!(["answer"]));
+    assert_eq!(commented["rows"], json!([{ "answer": 42 }]));
+    let semicolons = run_clickhouse_query(&clickhouse, "SELECT 1 AS one;;", true, 10).await?;
+    assert_eq!(semicolons["rows"], json!([{ "one": 1 }]));
+
     let limited =
         run_clickhouse_query(&clickhouse, "SELECT number FROM numbers(10)", true, 3).await?;
     assert_eq!(limited["rowsReturned"], 3);
