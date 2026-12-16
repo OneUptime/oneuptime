@@ -4,11 +4,10 @@
 //! match a file - judged whole before anything is written, `--dry-run` writing nothing and
 //! `--prune` deleting what an earlier file made and this one no longer names.
 
-use crate::support::{RealIngest, RealServer, TestResult, API_KEY, INGESTION_KEY, PROJECT_ID};
+use crate::support::{RealServer, TestResult, API_KEY, INGESTION_KEY, PROJECT_ID};
 use chrono::{SecondsFormat, Utc};
 use ou_cli::commands::LiveStdout;
 use ou_cli::{CliExitCode, CliRuntime};
-use ou_config::EnvSource;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::path::Path;
@@ -123,16 +122,7 @@ fn write_target(dir: &Path, accepted_values_description: Option<&str>) -> TestRe
 
 /// The runtime of a CI job with the project's ingestion key.
 fn ci_runtime(server: &RealServer) -> CliRuntime {
-    CliRuntime::from_process(
-        EnvSource::from_pairs([
-            ("HOME".to_string(), server.home.path().display().to_string()),
-            (
-                "ONEUPTIME_TELEMETRY_INGESTION_KEY".to_string(),
-                INGESTION_KEY.to_string(),
-            ),
-        ]),
-        false,
-    )
+    server.runtime_with(&[("ONEUPTIME_TELEMETRY_INGESTION_KEY", INGESTION_KEY)])
 }
 
 /// The project's dbt tests' checks, by name: their run, health and what they hold.
@@ -178,7 +168,7 @@ async fn dbt_checks(server: &RealServer) -> TestResult<Vec<Value>> {
 }
 
 /// The check metric's rows ClickHouse holds of the project, once there are `count`.
-async fn check_metric_rows(ingest: &RealIngest, count: usize) -> TestResult<Vec<Value>> {
+async fn check_metric_rows(server: &RealServer, count: usize) -> TestResult<Vec<Value>> {
     let sql = format!(
         "SELECT value, primaryEntityType, primaryEntityId, \
          attributes['oneuptime.data.check.name'] AS checkName, \
@@ -190,7 +180,7 @@ async fn check_metric_rows(ingest: &RealIngest, count: usize) -> TestResult<Vec<
          ORDER BY value, time"
     );
     for _ in 0..50 {
-        let rows: Vec<Value> = ingest.clickhouse.query_json_rows(&sql).await?;
+        let rows: Vec<Value> = server.clickhouse()?.query_json_rows(&sql).await?;
         if rows.len() >= count {
             return Ok(rows);
         }
@@ -201,10 +191,7 @@ async fn check_metric_rows(ingest: &RealIngest, count: usize) -> TestResult<Vec<
 
 #[tokio::test]
 async fn a_dbt_upload_records_each_test_of_a_watched_table_as_a_check() -> TestResult {
-    let Some(server) = RealServer::start().await? else {
-        return Ok(());
-    };
-    let Some(ingest) = server.start_ingest().await? else {
+    let Some(server) = RealServer::start_with_clickhouse().await? else {
         return Ok(());
     };
     watch_orders(&server).await?;
@@ -221,7 +208,7 @@ async fn a_dbt_upload_records_each_test_of_a_watched_table_as_a_check() -> TestR
                 "--target-path",
                 &target_path,
                 "--url",
-                &ingest.url,
+                &server.url,
             ],
             &runtime,
         )
@@ -284,7 +271,7 @@ async fn a_dbt_upload_records_each_test_of_a_watched_table_as_a_check() -> TestR
     assert_eq!(not_null["healthRank"], 2);
 
     // What the tests found, as the checks' metric: one row per test that read a value.
-    let rows = check_metric_rows(&ingest, 2).await?;
+    let rows = check_metric_rows(&server, 2).await?;
     assert_eq!(rows.len(), 2, "{rows:#?}");
     assert_eq!(rows[0]["value"], 0.0);
     assert_eq!(rows[0]["checkName"], "not_null: id");
@@ -342,7 +329,7 @@ async fn a_dbt_upload_records_each_test_of_a_watched_table_as_a_check() -> TestR
                 "--target-path",
                 &target_path,
                 "--url",
-                &ingest.url,
+                &server.url,
                 "--json",
             ],
             &runtime,
@@ -360,7 +347,7 @@ async fn a_dbt_upload_records_each_test_of_a_watched_table_as_a_check() -> TestR
     assert_eq!(checks[0]["description"], "Orders are open or shipped.");
     assert_eq!(checks[2]["isEnabled"], false);
     // One more row for the failed test; none for the test turned off.
-    let rows = check_metric_rows(&ingest, 3).await?;
+    let rows = check_metric_rows(&server, 3).await?;
     assert_eq!(rows.len(), 3, "{rows:#?}");
     Ok(())
 }
@@ -467,7 +454,7 @@ checks:
 
 #[tokio::test]
 async fn data_checks_apply_makes_the_projects_checks_match_the_file() -> TestResult {
-    let Some(server) = RealServer::start_with_data_observability().await? else {
+    let Some(server) = RealServer::start().await? else {
         return Ok(());
     };
     watch_orders(&server).await?;
@@ -592,7 +579,7 @@ async fn data_checks_apply_makes_the_projects_checks_match_the_file() -> TestRes
 
 #[tokio::test]
 async fn a_file_with_a_mistake_applies_nothing() -> TestResult {
-    let Some(server) = RealServer::start_with_data_observability().await? else {
+    let Some(server) = RealServer::start().await? else {
         return Ok(());
     };
     watch_orders(&server).await?;
