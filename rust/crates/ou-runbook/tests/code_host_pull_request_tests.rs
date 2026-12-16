@@ -24,12 +24,18 @@ const TASK_ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const REPOSITORY_ID: &str = "6f1e9a3c-0b7e-4c51-9a55-3f0d2a8b4c11";
 const BRANCH: &str = "oneuptime-fix-exception-0f8fad5b";
 
+/// A request's headers, by name.
+type Headers = Vec<(String, String)>;
+
+/// A request a fake server saw: its path, its headers and its body.
+type SeenRequest = (String, Headers, Value);
+
 /// A server that answers every request with `answer`, and records each request's path,
 /// headers and body.
 #[derive(Clone)]
 struct Recorder {
     answer: Arc<Mutex<(u16, Value)>>,
-    seen: Arc<Mutex<Vec<(String, Vec<(String, String)>, Value)>>>,
+    seen: Arc<Mutex<Vec<SeenRequest>>>,
 }
 
 impl Recorder {
@@ -40,7 +46,7 @@ impl Recorder {
         }
     }
 
-    fn requests_to(&self, path: &str) -> Vec<(Vec<(String, String)>, Value)> {
+    fn requests_to(&self, path: &str) -> Vec<(Headers, Value)> {
         self.seen
             .lock()
             .iter()

@@ -600,9 +600,10 @@ impl CodeFixBackendClient {
             .await
     }
 
-    /// 11. `POST /api/ai-agent-data/record-pull-request`: a pull (or merge) request the
-    /// Runner opened itself, recorded with everything Node's Runner sent
-    /// (`recordOpenedPullRequest`).
+    /// 11. `POST /api/ai-agent-data/record-pull-request`
+    ///
+    /// A pull (or merge) request the Runner opened itself, recorded with everything Node's
+    /// Runner sent (`recordOpenedPullRequest`).
     pub async fn record_pull_request(
         &self,
         req: &RecordPullRequestRequest,

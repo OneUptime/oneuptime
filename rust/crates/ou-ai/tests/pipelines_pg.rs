@@ -2284,22 +2284,19 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["pullRequestId"], first["pullRequestId"]);
-    let row: (
-        String,
-        Option<i32>,
-        Option<i64>,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    ) = sqlx::query_as(
-        r#"SELECT "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState",
-                  "repoOrganizationName", "repoName", "headRefName", "baseRefName",
-                  "runnerVerificationStatus", "runnerVerificationSummary", "title"
+    let row: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                  'pullRequestUrl', "pullRequestUrl",
+                  'pullRequestNumber', "pullRequestNumber",
+                  'pullRequestId', "pullRequestId",
+                  'pullRequestState', "pullRequestState",
+                  'repoOrganizationName', "repoOrganizationName",
+                  'repoName', "repoName",
+                  'headRefName', "headRefName",
+                  'baseRefName', "baseRefName",
+                  'runnerVerificationStatus', "runnerVerificationStatus",
+                  'runnerVerificationSummary', "runnerVerificationSummary",
+                  'title', "title")
            FROM "AIAgentTaskPullRequest"
            WHERE "projectId" = $1 AND "codeRepositoryId" = $2 AND "aiRunId" = $3"#,
     )
@@ -2310,19 +2307,19 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(
         row,
-        (
-            "https://gitlab.example.com/acme/web/-/merge_requests/10".to_string(),
-            Some(10),
-            Some(7000000001_i64),
-            "open".to_string(),
-            Some("acme".to_string()),
-            Some("web".to_string()),
-            Some("oneuptime/fix-0f8fad5b".to_string()),
-            Some("main".to_string()),
-            Some("Passed".to_string()),
-            Some("Setup, build and test all passed.".to_string()),
-            "Fix nil pointer".to_string(),
-        )
+        json!({
+            "pullRequestUrl": "https://gitlab.example.com/acme/web/-/merge_requests/10",
+            "pullRequestNumber": 10,
+            "pullRequestId": 7000000001_i64,
+            "pullRequestState": "open",
+            "repoOrganizationName": "acme",
+            "repoName": "web",
+            "headRefName": "oneuptime/fix-0f8fad5b",
+            "baseRefName": "main",
+            "runnerVerificationStatus": "Passed",
+            "runnerVerificationSummary": "Setup, build and test all passed.",
+            "title": "Fix nil pointer",
+        })
     );
     // A repository of another project, and a run that is not there, record nothing.
     let other_project = seed_project(&pool).await?;

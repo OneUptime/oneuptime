@@ -28,6 +28,7 @@
 //! The token itself is never stored: a row keeps GitLab's id for it, its project and the
 //! connection whose token revokes it.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -579,7 +580,7 @@ impl MintedTokens {
                     continue;
                 }
             }
-            if !connections.contains_key(&row.connection_id) {
+            if let Entry::Vacant(slot) = connections.entry(row.connection_id) {
                 let connection = match (row.connection_id, row.project_id) {
                     (Some(connection_id), Some(project_id)) => {
                         read_connection(&self.db, project_id, connection_id)
@@ -593,7 +594,7 @@ impl MintedTokens {
                     }
                     _ => None,
                 };
-                connections.insert(row.connection_id, connection);
+                slot.insert(connection);
             }
             let Some(connection) = connections.get(&row.connection_id).cloned().flatten() else {
                 self.mark_attempt(
