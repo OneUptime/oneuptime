@@ -826,6 +826,11 @@ pub fn job_name_of(queue: &str, payload: &Value) -> String {
         .to_string()
 }
 
+/// A queue's failures of the last hour when none failed in it.
+fn no_recent_failures() -> Value {
+    json!({"lastFifteenMinutes": 0, "lastHour": 0, "lastAt": null, "job": null, "reason": null})
+}
+
 /// Each queue's failed jobs of the last hour (Node's `QueueJobFailures`
 /// summarized per queue, `InstallationHealthQueueFailures`): how many failed
 /// in the hour and in its last 15 minutes, and the latest's job and reason.
@@ -848,17 +853,14 @@ pub async fn read_recent_queue_failures(
     let recent_from = now - ChronoDuration::minutes(15);
     let mut summaries: HashMap<String, Value> = names
         .iter()
-        .map(|name| {
-            (
-                name.clone(),
-                json!({"lastFifteenMinutes": 0, "lastHour": 0, "lastAt": null, "job": null, "reason": null}),
-            )
-        })
+        .map(|name| (name.clone(), no_recent_failures()))
         .collect();
     for row in &rows {
         let queue: String = row.try_get("queue").unwrap_or_default();
         let failed_at: DateTime<Utc> = row.try_get("failed_at").unwrap_or(now);
-        let summary = summaries.entry(queue.clone()).or_insert_with(|| json!({}));
+        let summary = summaries
+            .entry(queue.clone())
+            .or_insert_with(no_recent_failures);
         let last_hour = summary["lastHour"].as_u64().unwrap_or(0) + 1;
         let last_fifteen = summary["lastFifteenMinutes"].as_u64().unwrap_or(0)
             + u64::from(failed_at >= recent_from);
