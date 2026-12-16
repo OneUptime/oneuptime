@@ -85,7 +85,6 @@ Cada inscrição envia ao seu contato uma mensagem na hora, um e-mail de confirm
 | O que é limitado | Limite |
 | --- | --- |
 | Inscrições a partir de uma rede | 60 em 15 minutos |
-| Inscrições e links de gerenciamento por SMS a partir de uma rede, juntos | 10 em 15 minutos |
 | Links de gerenciamento pedidos a partir de uma rede | 30 em 15 minutos |
 | Inscrições de um endereço de e-mail, um número de telefone, um canal do Slack ou do Microsoft Teams, ou um webhook, em todas as páginas de status juntas | 10 em uma hora |
 | Links de gerenciamento para um endereço de e-mail ou número de telefone em todas as páginas de status juntas, ou para um nome de workspace do Slack ou do Microsoft Teams em uma página de status | 5 em uma hora |
@@ -98,7 +97,7 @@ Cada limite por rede também conta juntos os endereços de um mesmo IPv6 /64, co
 
 **O que sua equipe envia também conta.** Nada limita a rapidez com que sua equipe adiciona assinantes, no painel, em massa, pela API ou por um workflow. Mas a mensagem que um assinante adicionado recebe, o e-mail que pede para confirmar ou a mensagem que diz que está inscrito, conta nas 10 inscrições por hora desse contato, e acima delas essa adição é recusada com `429`. Um assinante adicionado sem mensagem nunca é contado: **Inscrevê-los agora** para um endereço de e-mail, ou **Enviar uma mensagem de boas-vindas** desativado para os outros canais. Se o limitador de taxa não puder ser alcançado, as adições da sua equipe seguem sem ser contadas.
 
-Pedir um link para redefinir a senha na página de login da página de status é limitado da mesma forma, e é contado quer o endereço seja de um usuário privado da página, quer não: 5 e-mails de redefinição para um endereço em uma hora, em todas as páginas de status juntas, e 30 a partir de uma rede em 15 minutos. Um convite, para uma página de status privada ou para um projeto, é contado por endereço no projeto que o envia: 10 de um projeto para um endereço em uma hora, os dois tipos juntos, e 50 para um endereço de todos os projetos juntos. Pedir um link de acesso na página de login também é limitado, e é contado seja o endereço de um usuário privado da página ou não: 10 e-mails para um endereço em uma hora, em todas as páginas de status juntas, e 30 a partir de uma rede em 15 minutos.
+Pedir um link para redefinir a senha na página de login da página de status é limitado da mesma forma, e é contado quer o endereço seja de um usuário privado da página, quer não: 5 e-mails de redefinição para um endereço em uma hora, em todas as páginas de status juntas, e 30 a partir de uma rede em 15 minutos. Pedir um link de acesso na página de login também é limitado, e é contado seja o endereço de um usuário privado da página ou não: 10 e-mails para um endereço em uma hora, em todas as páginas de status juntas, e 30 a partir de uma rede em 15 minutos.
 
 Em uma instalação auto-hospedada, estas variáveis de ambiente do app do OneUptime alteram os limites:
 
@@ -107,7 +106,6 @@ Em uma instalação auto-hospedada, estas variáveis de ambiente do app do OneUp
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | A janela dos limites por rede, em segundos. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | A janela dos limites por contato, em segundos. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Inscrições a partir de um endereço por janela. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Inscrições e links de gerenciamento por SMS a partir de um endereço por janela, juntos. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Links de gerenciamento pedidos a partir de um endereço por janela. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Inscrições de um contato por janela. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Links de gerenciamento para um contato por janela. |
@@ -115,8 +113,6 @@ Em uma instalação auto-hospedada, estas variáveis de ambiente do app do OneUp
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | E-mails de redefinição de senha de usuários privados para um endereço por janela. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Links de acesso de usuários privados pedidos a partir de um endereço por janela. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | E-mails com link de acesso de usuários privados para um endereço por janela. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Convites de um projeto para um endereço por janela, para as páginas de status privadas e as equipes dele juntas. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Convites para um endereço por janela, de todos os projetos juntos. |
 
 No Docker Compose, defina-os no `config.env` e execute `npm start` de novo. Os valores do chart do Helm não os repassam: adicione-os você mesmo ao ambiente do contêiner `app`, com `app.extraEnv`, ou o `extraEnv` do chart inteiro. `TRUSTED_PROXY_HOPS` decide qual endereço os limites por rede contam.
 

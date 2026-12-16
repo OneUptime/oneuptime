@@ -82,9 +82,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/product-feedback/details", "#14411"),
     ("GET", "/api/product-feedback/settings", "#14411"),
     ("GET", "/api/scheduled-maintenance/record-access/{}", "#14411"),
-    ("ANY", "/api/setup-health", "#14411"),
-    ("ANY", "/api/setup-health/record", "#14411"),
-    ("ANY", "/api/setup-health/summary", "#14411"),
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
@@ -291,6 +288,11 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
     ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
     ("POST", "/api/kubernetes-resource/part/{}", "#14503"),
+    // #14672: Setup Health, which refuses an answer a check it does not work
+    // out yet would change (ou_app::not_ported).
+    ("ANY", "/api/setup-health", "#14672"),
+    ("ANY", "/api/setup-health/record", "#14672"),
+    ("ANY", "/api/setup-health/summary", "#14672"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves
