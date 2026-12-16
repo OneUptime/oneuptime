@@ -145,6 +145,8 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 # Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
 x509-parser = "0.18"
 webpki-roots = "0.26"
+# The host agent as a Windows service: it answers the service manager, and configure registers it (oneuptime-agent, #14469).
+windows-service = "0.8"
 # What a host collector config is, read as YAML before OneUptime sends it to hosts (ou-ingest host_collector::policy).
 yaml-rust2 = { version = "0.13", default-features = false }
 yrs = "0.28"

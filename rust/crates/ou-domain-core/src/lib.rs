@@ -28,6 +28,7 @@ pub mod reauthentication;
 pub mod server_config;
 pub mod shown_image_access;
 pub mod state;
+pub mod telemetry_ingestion_budget;
 pub mod telemetry_usage;
 pub mod users;
 pub mod welcome_checklist;
@@ -289,9 +290,11 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
         .merge(guided_setup_run::routes())
-        .merge(telemetry_usage::routes());
+        .merge(telemetry_usage::routes())
+        .merge(telemetry_ingestion_budget::routes());
     Router::new()
         .nest("/api", api)
         .merge(files_settings::root_routes())
@@ -305,9 +308,11 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
         .merge(guided_setup_run::routes())
         .merge(telemetry_usage::routes())
+        .merge(telemetry_ingestion_budget::routes())
 }
 
 // ============================================================================

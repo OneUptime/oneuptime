@@ -18,6 +18,7 @@ use crate::probe_store::StoredProbe;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
+use ou_runtime::app_metrics::probe as metrics;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -542,6 +543,7 @@ impl ProbeSchedulingMetrics {
         let q = st.slot_waits.entry(lane.to_string()).or_default();
         prune_samples(q, now, self.window);
         q.push_back((now, waited_ms.max(0.0)));
+        metrics::SCHEDULING_SLOT_WAIT.record(waited_ms.max(0.0), &[("lane", lane)]);
     }
 
     /// Records a concurrency refusal on `lane` (`queue_full == true` or `waited_too_long`).
@@ -556,6 +558,12 @@ impl ProbeSchedulingMetrics {
         let q = map.entry(lane.to_string()).or_default();
         prune_instants(q, now, self.window);
         q.push_back(now);
+        let reason = if queue_full {
+            "queue-full"
+        } else {
+            "waited-too-long"
+        };
+        metrics::SCHEDULING_REFUSED_COUNT.add(1.0, &[("lane", lane), ("reason", reason)]);
     }
 
     /// Records a `"Connection: close"` reconnect ask on `lane`.
@@ -565,6 +573,7 @@ impl ProbeSchedulingMetrics {
         let q = st.reconnects.entry(lane.to_string()).or_default();
         prune_instants(q, now, self.window);
         q.push_back(now);
+        metrics::SCHEDULING_RECONNECT_COUNT.add(1.0, &[("lane", lane)]);
     }
 
     /// Records monitor dispatch lateness for claimed monitors (`recordMonitorsHandedOut`).
@@ -585,6 +594,7 @@ impl ProbeSchedulingMetrics {
             let late_ms = (handed_ms - due.timestamp_millis()).max(0);
             st.dispatch_lag_secs
                 .push_back((now, late_ms as f64 / 1000.0));
+            metrics::DISPATCH_LAG.record(late_ms as f64, &[]);
             if interval_ms.is_some_and(|iv| iv > 0 && late_ms >= iv) {
                 st.late_by_interval.push_back(now);
             }
@@ -605,6 +615,7 @@ impl ProbeSchedulingMetrics {
             let waited_ms = (handed_ms - asked.timestamp_millis()).max(0);
             st.test_wait_secs
                 .push_back((now, waited_ms as f64 / 1000.0));
+            metrics::MONITOR_TEST_WAIT.record(waited_ms as f64, &[]);
         }
     }
 
@@ -862,6 +873,20 @@ mod tests {
         assert_eq!(snap.monitor_tests_handed_out, 1);
         assert_eq!(snap.lanes["monitor-list"].refused_queue_full, 1);
         assert_eq!(snap.lanes["monitor-list"].reconnects_asked, 1);
+        // OneUptime's own metrics, as Node's ProbeSchedulingMetrics records them.
+        let lane = [("lane", "monitor-list")];
+        assert_eq!(metrics::SCHEDULING_SLOT_WAIT.count_of(&lane), 2);
+        assert_eq!(metrics::SCHEDULING_SLOT_WAIT.sum_of(&lane), 52.5);
+        assert_eq!(
+            metrics::SCHEDULING_REFUSED_COUNT
+                .sum_of(&[("lane", "monitor-list"), ("reason", "queue-full")]),
+            1.0
+        );
+        assert_eq!(metrics::SCHEDULING_RECONNECT_COUNT.sum_of(&lane), 1.0);
+        assert_eq!(metrics::DISPATCH_LAG.count_of(&[]), 1);
+        assert!(metrics::DISPATCH_LAG.sum_of(&[]) >= 90_000.0);
+        assert_eq!(metrics::MONITOR_TEST_WAIT.count_of(&[]), 1);
+        assert!(metrics::MONITOR_TEST_WAIT.sum_of(&[]) >= 5_000.0);
 
         metrics.publish_to_cache(shared.as_ref(), now).await;
         let stored = shared

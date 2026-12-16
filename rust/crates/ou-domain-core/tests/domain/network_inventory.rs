@@ -3275,12 +3275,12 @@ async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
         .send()
         .await?;
     role.assert_ok();
+    // A server that reaches no cloud has no AWS identity to offer: an access key it is.
     assert_eq!(
         role.json,
         json!({
-            "projectId": PROJECT,
-            "externalId": format!("oneuptime-{PROJECT}"),
-            "trustPolicyPrincipal": "arn:aws:iam::123456789012:root",
+            "isAvailable": false,
+            "externalId": ou_domain_core::cloud_savings::aws::external_id_for_project(PROJECT),
         })
     );
     Ok(())

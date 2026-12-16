@@ -194,6 +194,55 @@ mod mock_github {
                         "html_url": format!("https://github.com/{owner}/{name}/pull/{number}#pullrequestreview-77"),
                     }),
                 ),
+                // Pull request #7: two changed files, and a thread of two comments.
+                ("GET", ["repos", owner, name, "pulls", "7"]) => answer(
+                    200,
+                    json!({
+                        "number": 7,
+                        "title": "Fix the cart total",
+                        "body": "The total skips the discount.",
+                        "state": "open",
+                        "html_url": format!("https://github.com/{owner}/{name}/pull/7"),
+                        "user": { "login": "alice", "type": "User" },
+                        "head": { "ref": "fix/cart-total", "sha": "abc1234", "repo": { "full_name": format!("{owner}/{name}") } },
+                        "base": { "ref": "main" },
+                        "draft": false,
+                        "merged_at": null,
+                        "changed_files": 2,
+                        "additions": 3,
+                        "deletions": 1,
+                        "labels": [{ "name": "bug" }],
+                    }),
+                ),
+                ("GET", ["repos", _, _, "pulls", "7", "files"]) => answer(
+                    200,
+                    json!([
+                        { "filename": "src/cart.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1 +1,2 @@\n-total\n+total - discount\n+// checked" },
+                        { "filename": "assets/cart.png", "status": "added", "additions": 1, "deletions": 0 },
+                    ]),
+                ),
+                // Newest first, as GitHub answers `direction=desc`.
+                ("GET", ["repos", _, _, "issues", "7", "comments"]) => answer(
+                    200,
+                    json!([
+                        { "id": 2, "body": "On it.", "user": { "login": "oneuptime-app[bot]", "type": "Bot" }, "created_at": "2026-12-16T10:05:00Z" },
+                        { "id": 1, "body": "CI fails on the cart.", "user": { "login": "alice", "type": "User" }, "created_at": "2026-12-16T10:00:00Z" },
+                    ]),
+                ),
+                // Issue #9, with no comments.
+                ("GET", ["repos", owner, name, "issues", "9"]) => answer(
+                    200,
+                    json!({
+                        "number": 9,
+                        "title": "Checkout fails on Safari",
+                        "body": null,
+                        "state": "open",
+                        "html_url": format!("https://github.com/{owner}/{name}/issues/9"),
+                        "user": { "login": "bob", "type": "User" },
+                        "labels": [{ "name": "bug" }],
+                    }),
+                ),
+                ("GET", ["repos", _, _, "issues", _, "comments"]) => answer(200, json!([])),
                 _ => answer(404, json!({ "message": "Not Found" })),
             }
         }
@@ -529,8 +578,9 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["taskId"], json!(task_id));
+    // An exception fix was started from no GitHub conversation, so it is told of none.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!("This task is not a GitHub task."));
 
     let (st, body) = post_json(
         &app,
@@ -1141,6 +1191,85 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
 
     let events = store.list_run_events(&task_id.to_string()).await?;
     assert!(events.iter().any(|e| e.event_type == "ProgressLog"));
+
+    // 6. A step that ran a tool keeps it: its name, and on the transcript the arguments as
+    //    executed and the output the model saw, cut to their caps. The arguments stay off
+    //    `toolArguments`, which every member of the project reads.
+    let (st, _) = post_json(
+        &app,
+        "/api/ai-agent-task-log/create-log",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key_plain,
+            "taskId": task_id,
+            "severity": "Information",
+            "message": "Ran write_file",
+            "toolName": "write_file",
+            "toolArguments": { "path": "src/billing.rs", "content": "fn total() -> u64 { 0 }" },
+            "toolResult": format!("Wrote src/billing.rs\n{}", "x".repeat(20_000)),
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (tool_name, tool_arguments, content_payload, summary): (
+        Option<String>,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+    ) = sqlx::query_as(
+        r#"SELECT "toolName", "toolArguments", "contentPayload", "resultSummary" FROM "AIRunEvent"
+           WHERE "aiRunId" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tool_name.as_deref(), Some("write_file"));
+    assert_eq!(tool_arguments, None);
+    assert_eq!(
+        summary,
+        Some(json!({ "severity": "Information", "message": "Ran write_file" }))
+    );
+    let payload = content_payload.ok_or("the step's transcript")?;
+    assert_eq!(
+        payload["responseToolCalls"],
+        json!([{
+            "name": "write_file",
+            "arguments": { "path": "src/billing.rs", "content": "fn total() -> u64 { 0 }" },
+        }])
+    );
+    let output = payload["toolResult"].as_str().ok_or("the tool's output")?;
+    assert!(output.starts_with("Wrote src/billing.rs\n"));
+    assert!(output.ends_with("\n… [truncated]"));
+    assert_eq!(
+        output.chars().count(),
+        20_000 + "\n… [truncated]".chars().count()
+    );
+    assert_eq!(payload["isTruncated"], json!(true));
+
+    // A step without a tool keeps no transcript.
+    let (st, _) = post_json(
+        &app,
+        "/api/ai-agent-task-log/create-log",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key_plain,
+            "taskId": task_id,
+            "severity": "Information",
+            "message": "Thinking",
+            "toolResult": "ignored without a tool name",
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (tool_name, content_payload): (Option<String>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "toolName", "contentPayload" FROM "AIRunEvent"
+           WHERE "aiRunId" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tool_name, None);
+    assert_eq!(content_payload, None);
     Ok(())
 }
 
@@ -1545,5 +1674,495 @@ async fn an_ai_review_is_posted_on_the_runs_own_pull_request_or_refused() -> Tes
         reply["message"],
         json!("This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub.")
     );
+    Ok(())
+}
+
+/// What the coding agent sends for one model call of `run_id`: the conversation so far, and
+/// the tools it may call.
+#[tokio::test]
+async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repair() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let mut repo = repository(&project_id, "GitHub", Some("4242"));
+    repo.setup_command = Some("npm ci".to_string());
+    store.seed_code_repository(repo.clone());
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let token = format!("ghp_{}", "a".repeat(36));
+    let ci_repair = |number: i64| {
+        json!({
+            "pullRequestRecordId": Uuid::new_v4().to_string(),
+            "codeRepositoryId": repo.id,
+            "pullRequestNumber": number,
+            "headRefName": "fix/cart-total",
+            "headSha": "abc1234",
+            "attemptNumber": 1,
+            "maxAttempts": 2,
+            "triggerSource": "github_check_run",
+            "failingCheckNames": ["build", " "],
+            "failureSummary": "error TS2322: Type 'string' is not assignable to type 'number'.",
+        })
+    };
+    let details = |run_id: &str| json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "taskId": run_id });
+
+    // A CI repair of pull request #7: the pull request, its files and its thread are read
+    // from GitHub now, with the failing CI the run was started for.
+    let repair = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestRevision",
+        Some(json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": "4242",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": "Revise",
+                "instruction": format!("fix the build, the token is {token}"),
+                "triggeredByLogin": "alice",
+                "pullRequestNumber": 7,
+                "pullRequestHeadRefName": "fix/cart-total",
+                "isPullRequestFromFork": false,
+            },
+            "ciFailureAutoRepair": ci_repair(7),
+        })),
+    )
+    .await?;
+    let (st, mut reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-github-task-details",
+        details(&repair),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    // What a GitHub user wrote is redacted before it leaves the server.
+    let instruction = reply["instruction"].take();
+    let instruction = instruction.as_str().unwrap_or_default();
+    assert!(
+        instruction.starts_with("fix the build, the token is ") && !instruction.contains(&token),
+        "{instruction}"
+    );
+    assert_eq!(
+        reply,
+        json!({
+            "taskType": "GitHubPullRequestRevision",
+            "commandType": "Revise",
+            "instruction": null,
+            "triggeredByLogin": "alice",
+            "repository": {
+                "id": repo.id,
+                "name": "web",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "mainBranchName": "main",
+                "setupCommand": "npm ci",
+                "buildCommand": null,
+                "testCommand": null,
+            },
+            "issue": null,
+            "pullRequest": {
+                "number": 7,
+                "title": "Fix the cart total",
+                "body": "The total skips the discount.",
+                "htmlUrl": "https://github.com/acme/web/pull/7",
+                "headRefName": "fix/cart-total",
+                "isFromFork": false,
+                "headSha": "abc1234",
+                "baseRefName": "main",
+                "authorLogin": "alice",
+                "changedFilesCount": 2,
+                "additions": 3,
+                "deletions": 1,
+            },
+            "files": [
+                { "filename": "src/cart.ts", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1 +1,2 @@\n-total\n+total - discount\n+// checked" },
+                { "filename": "assets/cart.png", "status": "added", "additions": 1, "deletions": 0, "patch": null },
+            ],
+            "filesTruncated": false,
+            "comments": [
+                { "authorLogin": "alice", "isBot": false, "body": "CI fails on the cart.", "createdAt": "2026-12-16T10:00:00Z" },
+                { "authorLogin": "oneuptime-app[bot]", "isBot": true, "body": "On it.", "createdAt": "2026-12-16T10:05:00Z" },
+            ],
+            "ciRepair": {
+                "attemptNumber": 1,
+                "maxAttempts": 2,
+                "triggerSource": "github_check_run",
+                "headSha": "abc1234",
+                "failingCheckNames": ["build"],
+                "failureSummary": "error TS2322: Type 'string' is not assignable to type 'number'.",
+            },
+        })
+    );
+    // Read as the App, with a token of the run's own installation; nothing is written.
+    let reads: Vec<_> = github
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.method == "GET")
+        .collect();
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .all(|seen| seen.authorization == "Bearer installation-token-4242"),
+        "{reads:?}"
+    );
+    assert!(github.writes().is_empty());
+
+    // An issue's fix is told the issue, with no files and no CI repair.
+    let issue_fix = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubIssueFix",
+        Some(json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": "4242",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": "Fix",
+                "instruction": "please fix",
+                "issueNumber": 9,
+            }
+        })),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-github-task-details",
+        details(&issue_fix),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["issue"],
+        json!({
+            "number": 9,
+            "title": "Checkout fails on Safari",
+            "body": "",
+            "htmlUrl": "https://github.com/acme/web/issues/9",
+            "labels": ["bug"],
+            "authorLogin": "bob",
+        })
+    );
+    assert_eq!(reply["pullRequest"], Value::Null);
+    assert_eq!(reply["files"], json!([]));
+    assert_eq!(reply["filesTruncated"], json!(false));
+    assert_eq!(reply["comments"], json!([]));
+    assert_eq!(reply["ciRepair"], Value::Null);
+    assert_eq!(reply["triggeredByLogin"], Value::Null);
+
+    // A CI repair of a GitLab merge request is refused, not answered as no pull request.
+    let gitlab_repair = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestRevision",
+        Some(json!({
+            "codeHostPullRequest": { "provider": "GitLab", "codeRepositoryId": repo.id, "pullRequestNumber": 3 },
+            "ciFailureAutoRepair": ci_repair(3),
+        })),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-github-task-details",
+        details(&gitlab_repair),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.")
+    );
+
+    // A server with no GitHub App says so.
+    let (no_app, other_runner, other_key) = runner_app(&store, &project_id, None);
+    let issue_fix = running_run(
+        &store,
+        &project_id,
+        &other_runner,
+        "GitHubIssueFix",
+        Some(json!({
+            "github": {
+                "codeRepositoryId": repo.id,
+                "installationId": "4242",
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "commandType": "Fix",
+                "issueNumber": 9,
+            }
+        })),
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &no_app,
+        "/api/ai-agent-data/get-github-task-details",
+        json!({ "aiAgentId": other_runner, "aiAgentKey": other_key, "taskId": issue_fix }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot read this task's issue or pull request from GitHub.")
+    );
+    Ok(())
+}
+
+fn completion_request(runner_id: Uuid, runner_key: &str, run_id: Uuid) -> Value {
+    json!({
+        "aiAgentId": runner_id,
+        "aiAgentKey": runner_key,
+        "taskId": run_id,
+        "messages": [
+            { "role": "system", "content": "You fix code." },
+            { "role": "user", "content": "Fix the divide by zero." }
+        ],
+        "tools": [
+            { "name": "read_file", "description": "Reads a file.", "inputSchema": { "type": "object" } }
+        ]
+    })
+}
+
+#[tokio::test]
+async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_answer(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "unit-test-encryption-secret-run-limits";
+
+    // A project that allows 2 model calls and 30 minutes per run, and 15 minutes per command.
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents",
+                                  "aiRunMaxModelCalls", "aiRunTimeLimitInMinutes", "aiRunCommandTimeLimitInMinutes")
+           VALUES ($1, 1, 'Run limits', $2, true, 10000, 2, 30, 15)"#,
+    )
+    .bind(project_id)
+    .bind(format!("run-limits-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let provider_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "name", "slug", "llmType", "modelName", "isGlobalLlm", "isDefault")
+           VALUES ($1, 1, 'Global model', $2, 'OpenAI', 'gpt-4o-mini', true, true)"#,
+    )
+    .bind(provider_id)
+    .bind(format!("global-model-{provider_id}"))
+    .execute(&pool)
+    .await?;
+    let runner_id = Uuid::new_v4();
+    let runner_key = "run-limits-runner-key-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'CI Runner', $3, $4, false, false, true, true)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(encrypt(runner_key, secret))
+    .execute(&pool)
+    .await?;
+    // A project's Runner works for the repositories that pick it.
+    let repository_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "runnerId")
+           VALUES ($1, 1, $2, 'billing', $3, 'GitHub', 'acme', 'billing', 'main', $4)"#,
+    )
+    .bind(repository_id)
+    .bind(project_id)
+    .bind(format!("repo-{repository_id}"))
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+
+    let pipelines =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(secret, None));
+    let run_id = Uuid::new_v4();
+    let mut run = AiRunRecord::new(
+        run_id.to_string(),
+        project_id.to_string(),
+        "CodeFix",
+        "Running",
+    );
+    run.code_fix_task_type = Some("FixException".to_string());
+    run.ai_agent_id = Some(runner_id.to_string());
+    run.started_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+    pipelines.create_run(run).await?;
+
+    // Every call through the project's AI service, logged against the run, as the server runs it.
+    let crud = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            hooks: ou_db_pg::PgHookRegistry::new(),
+            ..ou_db_pg::PgServiceConfig::default()
+        },
+    ));
+    let ai_store = Arc::new(ou_ai::store::pg::PgAiStore::new(pool.clone(), crud));
+    let usage = ou_ai::usage::AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let ai_billing = ou_ai::billing::AiBilling::new(
+        ai_store.clone(),
+        ou_ai::billing::RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let model = Arc::new(RecordingLlm::default());
+    let service = Arc::new(AiService::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        usage,
+        ai_billing.clone(),
+        model.clone(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        model.clone(),
+        pipelines.clone(),
+    )
+    .with_project_llm(service)
+    .with_log_store(ai_store.clone())
+    .with_live_billing(ai_billing, ai_store.clone());
+    let app = build_app_pipelines_router(Arc::new(state));
+    let started_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar(r#"SELECT "startedAt" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?;
+
+    // 1. The first call is answered with the run's limits and what it has used: this call.
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["toolCalls"][0]["name"], json!("read_file"));
+    let limits = &reply["limits"];
+    assert_eq!(limits["maxModelCalls"], json!(2));
+    assert_eq!(limits["maxToolCalls"], Value::Null);
+    assert_eq!(limits["maxTokens"], Value::Null);
+    assert_eq!(limits["timeLimitInMinutes"], json!(30));
+    assert_eq!(limits["timeLimitSource"], json!("Project"));
+    assert_eq!(limits["commandTimeLimitInMinutes"], json!(15));
+    assert_eq!(limits["modelCallsUsed"], json!(1));
+    assert_eq!(limits["toolCallsUsed"], json!(0));
+    assert_eq!(limits["tokensUsed"], json!(140));
+    assert_eq!(limits["lastCallTokens"], json!(140));
+    let deadline = (started_at + chrono::Duration::minutes(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(limits["deadlineAt"], json!(deadline));
+    let time_left = limits["timeLeftMs"].as_i64().ok_or("timeLeftMs")?;
+    assert!(
+        (27 * 60_000..=29 * 60_000).contains(&time_left),
+        "{time_left}"
+    );
+    // A Runner from before the run limits winds down on its old budget, or the project's cap.
+    assert_eq!(
+        reply["budget"],
+        json!({
+            "completionCallsUsed": 1,
+            "maxCompletionCalls": 2,
+            "outputTokensUsed": 40,
+            "maxOutputTokens": 100_000,
+            "toolCallsUsed": 0,
+            "maxToolCalls": 12,
+        })
+    );
+    assert_eq!(reply["contextWindowTokens"], Value::Null);
+    let logged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog" WHERE "aiRunId" = $1"#)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(logged, 1, "the call is the run's own AI Log");
+
+    // 2. The second is counted from the run's AI Logs, not from what the worker says.
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["limits"]["modelCallsUsed"], json!(2));
+    assert_eq!(reply["limits"]["tokensUsed"], json!(280));
+    assert_eq!(reply["budget"]["outputTokensUsed"], json!(80));
+
+    // 3. A third is past the project's cap: refused, naming the setting, and the model is not asked.
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This run has made 2 model calls, this project's limit per run, so it may make no more. Change it in Project Settings → AI → AI Features → More settings → Limits per run.")
+    );
+    assert_eq!(model.seen_tools.lock().len(), 2);
+
+    // 4. With no cap, a run whose time is up is served its answer: without tools, and the
+    //    model's tool calls are dropped.
+    sqlx::query(r#"UPDATE "Project" SET "aiRunMaxModelCalls" = NULL WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "startedAt" = now() - interval '31 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(
+        model.seen_tools.lock().last().cloned(),
+        Some(Vec::<String>::new())
+    );
+    assert_eq!(reply["toolCalls"], json!([]));
+    assert_eq!(reply["stopReason"], json!("stop"));
+    assert_eq!(reply["limits"]["maxModelCalls"], Value::Null);
+    assert_eq!(reply["limits"]["modelCallsUsed"], json!(3));
+    assert_eq!(reply["limits"]["timeLeftMs"], json!(0));
+
+    // 5. Five minutes past its time, the run may make no more calls.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "startedAt" = now() - interval '36 minutes' WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        completion_request(runner_id, runner_key, run_id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply["message"],
+        json!("This run has reached its time limit of 30 minutes, so it may make no more calls. Change it in Project Settings → AI → AI Features → More settings → Limits per run.")
+    );
+    assert_eq!(model.seen_tools.lock().len(), 3);
     Ok(())
 }
