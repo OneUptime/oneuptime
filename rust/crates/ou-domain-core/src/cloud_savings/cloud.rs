@@ -15,8 +15,115 @@ use std::fmt;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// The most times a change waits on its cloud, a minute apart, before it fails: an hour.
+/// The most times a change waits on its cloud, a minute apart, before it fails: an hour -
+/// a snapshot of a large disk can take that long.
 pub const MAX_WAITS: i64 = 60;
+
+/// The tag (a label on Google Cloud) OneUptime puts on a snapshot or a disk it makes for a
+/// change, with the change's id (`CLOUD_SAVINGS_ACTION_TAG_KEY`).
+pub const ACTION_TAG_KEY: &str = "oneuptime-savings-action";
+
+/// The space that keeps a number with its unit ("3000 IOPS", Node's `NO_BREAK_SPACE`).
+pub const NO_BREAK_SPACE: char = '\u{00A0}';
+
+/// The name OneUptime gives a final snapshot of a disk (`getFinalSnapshotName`): what each
+/// cloud takes as a name (Google Cloud's is the strictest - lower case letters, digits and
+/// hyphens, a letter first, at most 63), and the change's id after it, since a project's
+/// snapshot names are one namespace and a disk of the same name can be deleted twice.
+pub fn final_snapshot_name(disk_name: &str, action_id: &str) -> String {
+    let disk_name = if disk_name.is_empty() {
+        "disk"
+    } else {
+        disk_name
+    };
+    let mut disk = String::new();
+    let mut in_run = false;
+    for c in disk_name.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' {
+            disk.push(c);
+            in_run = false;
+        } else if !in_run {
+            disk.push('-');
+            in_run = true;
+        }
+    }
+    let disk: String = disk.chars().take(36).collect();
+    let suffix: String = action_id
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .take(8)
+        .collect();
+    let mut name = String::new();
+    for c in format!("oneuptime-final-{disk}-{suffix}").chars() {
+        if !(c == '-' && name.ends_with('-')) {
+            name.push(c);
+        }
+    }
+    if name.ends_with('-') {
+        name.pop();
+    }
+    name
+}
+
+/// A text a change's steps kept, or "" (Node's `progress.previous || ...`).
+pub fn kept_text<'a>(progress: &'a Map<String, Value>, key: &str) -> &'a str {
+    progress.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Trimmed text read off a cloud's answer, or "" (Node's `readText`).
+pub fn text_at(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// A value as JavaScript's `String(value)` writes it: a whole number without a fraction.
+pub fn js_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(whole), _) => whole.to_string(),
+            (None, Some(real)) if real.fract() == 0.0 && real.abs() < 1e15 => {
+                format!("{real:.0}")
+            }
+            _ => number.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// A value as JavaScript's `Number(value) || 0` reads it.
+pub fn js_number(value: Option<&Value>) -> f64 {
+    let number = match value {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(text)) if text.trim().is_empty() => Some(0.0),
+        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
+        Some(Value::Bool(flag)) => Some(if *flag { 1.0 } else { 0.0 }),
+        _ => None,
+    };
+    number.filter(|number| number.is_finite()).unwrap_or(0.0)
+}
+
+/// A number as JSON writes it from JavaScript: a whole one without a fraction.
+pub fn number_json(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        json!(number as i64)
+    } else {
+        json!(number)
+    }
+}
+
+/// A value JavaScript reads as true: not null, false, 0 or "" (Node's `value || ...`).
+pub fn truthy(value: Option<&Value>) -> Option<&Value> {
+    value.filter(|value| match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    })
+}
 
 /// How long one request to a cloud may take.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -409,6 +516,23 @@ mod tests {
             "http://127.0.0.1:9/aws/sts/us-east-1/"
         );
         assert_eq!(local.gcp_compute(), "http://127.0.0.1:9/gcp");
+    }
+
+    #[test]
+    fn final_snapshots_are_named_as_every_cloud_takes_a_name() {
+        let action = "0F8A1B2C-3d4e-5f60-7182-93a4b5c6d7e8";
+        assert_eq!(
+            final_snapshot_name("vol-0abc", action),
+            "oneuptime-final-vol-0abc-0f8a1b2c"
+        );
+        assert_eq!(
+            final_snapshot_name("My Disk__1 (old)", action),
+            "oneuptime-final-my-disk-1-old-0f8a1b2c"
+        );
+        assert_eq!(final_snapshot_name("", ""), "oneuptime-final-disk");
+        let long = final_snapshot_name(&"a".repeat(80), action);
+        assert_eq!(long, format!("oneuptime-final-{}-0f8a1b2c", "a".repeat(36)));
+        assert!(long.len() <= 63);
     }
 
     #[test]
