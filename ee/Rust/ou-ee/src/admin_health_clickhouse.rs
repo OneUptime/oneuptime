@@ -9,7 +9,7 @@
 //! fails on its own and leaves its part as Node left it.
 
 use crate::admin_health::{
-    clip_chars, js_number, scrub_secrets, to_iso_or_null, to_number_or_null,
+    clip_chars, js_number, logged, put, scrub_secrets, to_iso_or_null, to_number_or_null,
 };
 use ou_db_ch::ClickHouseClient;
 use regex_automata::meta::Regex;
@@ -38,10 +38,7 @@ async fn rows(client: &ClickHouseClient, sql: &str) -> Result<Vec<Row>, String> 
 }
 
 async fn probe(client: &ClickHouseClient, sql: &str, what: &str) -> Option<Vec<Row>> {
-    rows(client, sql)
-        .await
-        .inspect_err(|err| tracing::debug!("AdminHealth: {what} unavailable: {err}"))
-        .ok()
+    logged(rows(client, sql).await, what)
 }
 
 /// Whether ClickHouse answers a query (Node's `getClickhouseHealthSummary`).
@@ -106,13 +103,14 @@ pub fn scrub_disk_path(raw: &str) -> String {
     let without_credentials = URL_CREDENTIALS.as_ref().map_or(raw.to_string(), |pattern| {
         let mut out = String::with_capacity(raw.len());
         let mut last = 0;
-        for found in pattern.captures_iter(raw) {
-            if let (Some(whole), Some(scheme)) = (found.get_match(), found.get_group(1)) {
-                out.push_str(&raw[last..whole.start()]);
-                out.push_str(&raw[scheme.start..scheme.end]);
-                out.push_str("***REDACTED***@");
-                last = whole.end();
-            }
+        let credentials = pattern
+            .captures_iter(raw)
+            .filter_map(|found| found.get_match().zip(found.get_group(1)));
+        for (whole, scheme) in credentials {
+            out.push_str(&raw[last..whole.start()]);
+            out.push_str(&raw[scheme.start..scheme.end]);
+            out.push_str("***REDACTED***@");
+            last = whole.end();
         }
         out.push_str(&raw[last..]);
         out
@@ -626,25 +624,44 @@ pub fn clusters_json(rows: &[Row], storage: &HashMap<String, (Value, Value, Valu
     Value::Array(clusters)
 }
 
-/// The unfinished distributed DDL: how many, per host and status, and the entries.
-pub fn ddl_queue_json(by_status: &[Row], items: &[Row]) -> Value {
+/// The unfinished distributed DDL: how many, per host and status, and the
+/// entries; `None` when either of its probes found nothing.
+pub fn ddl_queue_json(by_status: Option<Vec<Row>>, items: Option<Vec<Row>>) -> Option<Value> {
+    let (by_status, items) = by_status.zip(items)?;
     let unfinished: f64 = by_status
         .iter()
         .filter_map(|row| number_f64(row, "n"))
         .sum();
-    json!({
+    Some(json!({
         "unfinished": js_number(unfinished),
-        "byStatus": project_rows(by_status, DDL_STATUS_FIELDS),
-        "items": project_rows(items, DDL_ITEM_FIELDS),
-    })
+        "byStatus": project_rows(&by_status, DDL_STATUS_FIELDS),
+        "items": project_rows(&items, DDL_ITEM_FIELDS),
+    }))
 }
 
-/// The distributed INSERTs waiting to be sent, per table and per batch.
-pub fn insert_queue_json(tables: &[Row], items: &[Row]) -> Value {
-    json!({
-        "tables": project_rows(tables, INSERT_TABLE_FIELDS),
-        "items": project_rows(items, INSERT_ITEM_FIELDS),
-    })
+/// The distributed INSERTs waiting to be sent, per table and per batch;
+/// `None` when either of its probes found nothing.
+pub fn insert_queue_json(tables: Option<Vec<Row>>, items: Option<Vec<Row>>) -> Option<Value> {
+    let (tables, items) = tables.zip(items)?;
+    Some(json!({
+        "tables": project_rows(&tables, INSERT_TABLE_FIELDS),
+        "items": project_rows(&items, INSERT_ITEM_FIELDS),
+    }))
+}
+
+/// The replicas that are read-only, expired, short of replicas or behind.
+pub fn unhealthy_replicas_json(rows: Vec<Row>) -> Value {
+    project_rows(&rows, UNHEALTHY_REPLICA_FIELDS)
+}
+
+/// The replication queue, per table.
+pub fn replication_queue_json(rows: Vec<Row>) -> Value {
+    project_rows(&rows, REPLICATION_QUEUE_FIELDS)
+}
+
+/// The Keeper (ZooKeeper) connections.
+pub fn keeper_connection_json(rows: Vec<Row>) -> Value {
+    project_rows(&rows, KEEPER_CONNECTION_FIELDS)
 }
 
 /// Node's `/clickhouse-cluster`: `{ connected, ...clusterHealth }` - the
@@ -678,15 +695,17 @@ pub async fn clickhouse_cluster_health(
     .await
     .unwrap_or_default();
     let storage = host_storage(&data_rows, &disk_rows);
-    if let Some(found) = probe(
+    let clusters = probe(
         client,
         &format!("SELECT shard_num, replica_num, host_name, errors_count, slowdowns_count, estimated_recovery_time FROM system.clusters WHERE cluster = '{cluster}' ORDER BY shard_num ASC, replica_num ASC"),
         "system.clusters",
     )
-    .await
-    {
-        result["clusters"] = clusters_json(&found, &storage);
-    }
+    .await;
+    put(
+        &mut result,
+        "clusters",
+        clusters.map(|found| clusters_json(&found, &storage)),
+    );
 
     let by_status = probe(
         client,
@@ -700,9 +719,11 @@ pub async fn clickhouse_cluster_health(
         "system.distributed_ddl_queue",
     )
     .await;
-    if let (Some(by_status), Some(ddl_items)) = (by_status, ddl_items) {
-        result["distributedDdlQueue"] = ddl_queue_json(&by_status, &ddl_items);
-    }
+    put(
+        &mut result,
+        "distributedDdlQueue",
+        ddl_queue_json(by_status, ddl_items),
+    );
 
     let insert_tables = probe(
         client,
@@ -716,37 +737,45 @@ pub async fn clickhouse_cluster_health(
         "system.distribution_queue",
     )
     .await;
-    if let (Some(tables), Some(items)) = (insert_tables, insert_items) {
-        result["distributedInsertQueue"] = insert_queue_json(&tables, &items);
-    }
+    put(
+        &mut result,
+        "distributedInsertQueue",
+        insert_queue_json(insert_tables, insert_items),
+    );
 
-    if let Some(found) = probe(
+    let replicas = probe(
         client,
         "SELECT database, table, is_readonly, is_session_expired, absolute_delay, queue_size, total_replicas, active_replicas FROM system.replicas WHERE is_readonly OR is_session_expired OR active_replicas < total_replicas OR absolute_delay > 60 ORDER BY absolute_delay DESC LIMIT 50",
         "system.replicas",
     )
-    .await
-    {
-        result["unhealthyReplicas"] = project_rows(&found, UNHEALTHY_REPLICA_FIELDS);
-    }
-    if let Some(found) = probe(
+    .await;
+    put(
+        &mut result,
+        "unhealthyReplicas",
+        replicas.map(unhealthy_replicas_json),
+    );
+    let replication_queue = probe(
         client,
         "SELECT database, table, count() AS n, max(num_tries) AS max_tries, max(num_postponed) AS max_postponed FROM system.replication_queue GROUP BY database, table ORDER BY n DESC LIMIT 20",
         "system.replication_queue",
     )
-    .await
-    {
-        result["replicationQueue"] = project_rows(&found, REPLICATION_QUEUE_FIELDS);
-    }
-    if let Some(found) = probe(
+    .await;
+    put(
+        &mut result,
+        "replicationQueue",
+        replication_queue.map(replication_queue_json),
+    );
+    let keeper = probe(
         client,
         "SELECT name, host, is_expired, session_uptime_elapsed_seconds, keeper_api_version FROM system.zookeeper_connection",
         "system.zookeeper_connection",
     )
-    .await
-    {
-        result["keeperConnection"] = project_rows(&found, KEEPER_CONNECTION_FIELDS);
-    }
+    .await;
+    put(
+        &mut result,
+        "keeperConnection",
+        keeper.map(keeper_connection_json),
+    );
 
     result["tieredStorage"] = tiered_storage(client, cluster_name, database).await;
     result
@@ -1247,27 +1276,34 @@ mod tests {
         assert_eq!(clusters[0]["hostName"], "node1.local");
         assert_eq!(clusters[1]["diskFreeInBytes"], Value::Null);
         let ddl = ddl_queue_json(
-            &[
+            Some(vec![
                 row(json!({ "host": "h", "status": "Active", "n": 2 })),
                 row(json!({ "host": "h", "status": "Queued", "n": "3" })),
-            ],
-            &[row(
+            ]),
+            Some(vec![row(
                 json!({ "entry": "query-1", "host": "h", "status": "Active", "exception_code": 0, "exception_text": "", "query_duration_ms": 5 }),
-            )],
-        );
+            )]),
+        )
+        .unwrap_or_default();
         assert_eq!(ddl["unfinished"], 5);
         assert_eq!(ddl["byStatus"][1]["count"], 3);
         assert_eq!(ddl["items"][0]["exceptionText"], Value::Null);
         let inserts = insert_queue_json(
-            &[row(
+            Some(vec![row(
                 json!({ "database": "oneuptime", "table": "LogItemV3", "queue_rows": 1, "last_exception_time": "1970-01-01 00:00:00" }),
-            )],
-            &[row(
+            )]),
+            Some(vec![row(
                 json!({ "database": "oneuptime", "table": "LogItemV3", "data_path": "/p", "last_exception": "Code: 210" }),
-            )],
-        );
+            )]),
+        )
+        .unwrap_or_default();
         assert_eq!(inserts["tables"][0]["lastExceptionTime"], Value::Null);
         assert_eq!(inserts["items"][0]["lastException"], "Code: 210");
+        assert_eq!(ddl_queue_json(None, Some(Vec::new())), None);
+        assert_eq!(insert_queue_json(Some(Vec::new()), None), None);
+        assert_eq!(unhealthy_replicas_json(Vec::new()), json!([]));
+        assert_eq!(replication_queue_json(Vec::new()), json!([]));
+        assert_eq!(keeper_connection_json(Vec::new()), json!([]));
     }
 
     #[test]

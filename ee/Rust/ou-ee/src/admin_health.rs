@@ -147,21 +147,38 @@ fn pg_iso(row: &PgRow, column: &str) -> Value {
         .map_or(Value::Null, |at| to_iso_or_null(&Value::String(iso(at))))
 }
 
+/// `result`'s value; `None`, logged as what `what` failed to read, when it failed.
+pub fn logged<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(err) => {
+            tracing::debug!("AdminHealth: {what} unavailable: {err}");
+            None
+        }
+    }
+}
+
+/// Puts `found` at `key` of `result`, keeping what is there (Node's `null`
+/// or `[]`) when a probe found nothing.
+pub fn put(result: &mut Value, key: &str, found: Option<Value>) {
+    let kept = result[key].take();
+    result[key] = found.unwrap_or(kept);
+}
+
 /// What a probe that answers one JSON value (`answer`) answered.
 async fn pg_answer(pool: &PgPool, sql: &'static str, probe: &str) -> Option<Value> {
-    sqlx::query_scalar::<_, Value>(sql)
-        .fetch_one(pool)
-        .await
-        .inspect_err(|err| tracing::debug!("AdminHealth: postgres {probe} probe failed: {err}"))
-        .ok()
+    let answer = sqlx::query_scalar::<_, Value>(sql).fetch_one(pool).await;
+    logged(answer, probe)
 }
 
 async fn pg_rows(pool: &PgPool, sql: &'static str, probe: &str) -> Option<Vec<PgRow>> {
-    sqlx::query(sql)
-        .fetch_all(pool)
+    logged(sqlx::query(sql).fetch_all(pool).await, probe)
+}
+
+async fn pg_first_row(pool: &PgPool, sql: &'static str, probe: &str) -> Option<PgRow> {
+    pg_rows(pool, sql, probe)
         .await
-        .inspect_err(|err| tracing::debug!("AdminHealth: postgres {probe} probe failed: {err}"))
-        .ok()
+        .and_then(|rows| rows.into_iter().next())
 }
 
 // ---------------------------------------------------------------------------
@@ -309,102 +326,125 @@ pub async fn postgres_cluster_health(pool: &PgPool) -> Value {
     }
     result["connected"] = json!(true);
 
-    if let Some(identity) = pg_rows(pool, PG_IDENTITY_SQL, "identity")
-        .await
-        .and_then(|rows| rows.into_iter().next())
-    {
-        let in_recovery = pg_bool(&identity, "in_recovery");
-        result["clusterName"] = pg_text(&identity, "cluster_name");
-        result["serverVersion"] = pg_text(&identity, "server_version");
-        result["isInRecovery"] = json!(in_recovery);
-        result["role"] = json!(if in_recovery { "standby" } else { "primary" });
-        result["uptimeSeconds"] = pg_num(&identity, "uptime_seconds");
-    }
+    let identity = pg_first_row(pool, PG_IDENTITY_SQL, "identity").await;
+    let in_recovery = identity
+        .as_ref()
+        .is_some_and(|row| pg_bool(row, "in_recovery"));
+    let role = if in_recovery { "standby" } else { "primary" };
+    put(
+        &mut result,
+        "clusterName",
+        identity.as_ref().map(|row| pg_text(row, "cluster_name")),
+    );
+    put(
+        &mut result,
+        "serverVersion",
+        identity.as_ref().map(|row| pg_text(row, "server_version")),
+    );
+    result["isInRecovery"] = json!(in_recovery);
+    put(&mut result, "role", identity.as_ref().map(|_| json!(role)));
+    put(
+        &mut result,
+        "uptimeSeconds",
+        identity.as_ref().map(|row| pg_num(row, "uptime_seconds")),
+    );
 
-    if let Some(replication) = pg_answer(pool, PG_REPLICATION_SQL, "replication").await {
-        result["replication"] = replication;
-    }
-    if let Some(slots) = pg_answer(pool, PG_SLOTS_SQL, "replication slot").await {
-        result["replicationSlots"] = slots;
-    }
+    let replication = pg_answer(pool, PG_REPLICATION_SQL, "replication").await;
+    put(&mut result, "replication", replication);
+    let slots = pg_answer(pool, PG_SLOTS_SQL, "replication slot").await;
+    put(&mut result, "replicationSlots", slots);
 
-    if let Some(conn) = pg_rows(pool, PG_CONNECTIONS_SQL, "connection")
-        .await
-        .and_then(|rows| rows.into_iter().next())
-    {
-        result["connections"] = json!({
-            "maxConnections": pg_num(&conn, "max_connections"),
-            "total": pg_num(&conn, "total"),
-            "active": pg_num(&conn, "active"),
-            "idle": pg_num(&conn, "idle"),
-            "idleInTransaction": pg_num(&conn, "idle_in_transaction"),
-            "waitingOnLock": pg_num(&conn, "waiting_on_lock"),
-            "blocked": pg_num(&conn, "blocked"),
-            "longestTransactionSeconds": pg_num(&conn, "longest_transaction_seconds"),
-            "longestActiveQuerySeconds": pg_num(&conn, "longest_active_query_seconds"),
-            "longestIdleInTransactionSeconds": pg_num(&conn, "longest_idle_in_transaction_seconds"),
-        });
-    }
-
-    if let Some(db) = pg_rows(pool, PG_DATABASE_SQL, "pg_stat_database")
-        .await
-        .and_then(|rows| rows.into_iter().next())
-    {
-        result["database"] = json!({
-            "numBackends": pg_num(&db, "numbackends"),
-            "xactCommit": pg_num(&db, "xact_commit"),
-            "xactRollback": pg_num(&db, "xact_rollback"),
-            "cacheHitRatio": pg_num(&db, "cache_hit_ratio"),
-            "deadlocks": pg_num(&db, "deadlocks"),
-            "conflicts": pg_num(&db, "conflicts"),
-            "tempFiles": pg_num(&db, "temp_files"),
-            "tempBytes": pg_num(&db, "temp_bytes"),
-            "statsReset": pg_iso(&db, "stats_reset"),
-        });
-    }
-
-    if let Some(wrap) = pg_rows(pool, PG_WRAPAROUND_SQL, "wraparound")
-        .await
-        .and_then(|rows| rows.into_iter().next())
-    {
-        result["wraparound"] = json!({
-            "maxXidAge": pg_num(&wrap, "max_xid_age"),
-            "autovacuumFreezeMaxAge": pg_num(&wrap, "freeze_max_age"),
-        });
-    }
-
-    if let Some(rows) = pg_rows(pool, PG_DEAD_TUPLES_SQL, "pg_stat_user_tables").await {
-        result["topTablesByDeadTuples"] = rows
-            .iter()
-            .map(|row| {
-                json!({
-                    "name": table_name(row),
-                    "deadTuples": pg_num(row, "dead_tuples"),
-                    "liveTuples": pg_num(row, "live_tuples"),
-                    "lastAutovacuum": pg_iso(row, "last_autovacuum"),
-                    "lastAutoanalyze": pg_iso(row, "last_autoanalyze"),
-                    "totalSizeInBytes": pg_num(row, "total_bytes"),
-                })
+    let connections = pg_first_row(pool, PG_CONNECTIONS_SQL, "connection").await;
+    put(
+        &mut result,
+        "connections",
+        connections.map(|conn| {
+            json!({
+                "maxConnections": pg_num(&conn, "max_connections"),
+                "total": pg_num(&conn, "total"),
+                "active": pg_num(&conn, "active"),
+                "idle": pg_num(&conn, "idle"),
+                "idleInTransaction": pg_num(&conn, "idle_in_transaction"),
+                "waitingOnLock": pg_num(&conn, "waiting_on_lock"),
+                "blocked": pg_num(&conn, "blocked"),
+                "longestTransactionSeconds": pg_num(&conn, "longest_transaction_seconds"),
+                "longestActiveQuerySeconds": pg_num(&conn, "longest_active_query_seconds"),
+                "longestIdleInTransactionSeconds": pg_num(&conn, "longest_idle_in_transaction_seconds"),
             })
-            .collect();
-    }
+        }),
+    );
 
-    if let Some(rows) = pg_rows(pool, PG_TABLE_SIZES_SQL, "table size").await {
-        result["topTablesBySize"] = rows
-            .iter()
-            .map(|row| {
-                json!({
-                    "name": table_name(row),
-                    "totalSizeInBytes": pg_num(row, "total_bytes"),
-                    "tableSizeInBytes": pg_num(row, "table_bytes"),
-                    "indexSizeInBytes": pg_num(row, "index_bytes"),
-                    "toastSizeInBytes": pg_num(row, "toast_bytes"),
-                    "liveTuples": pg_num(row, "live_tuples"),
-                    "deadTuples": pg_num(row, "dead_tuples"),
-                })
+    let database = pg_first_row(pool, PG_DATABASE_SQL, "pg_stat_database").await;
+    put(
+        &mut result,
+        "database",
+        database.map(|db| {
+            json!({
+                "numBackends": pg_num(&db, "numbackends"),
+                "xactCommit": pg_num(&db, "xact_commit"),
+                "xactRollback": pg_num(&db, "xact_rollback"),
+                "cacheHitRatio": pg_num(&db, "cache_hit_ratio"),
+                "deadlocks": pg_num(&db, "deadlocks"),
+                "conflicts": pg_num(&db, "conflicts"),
+                "tempFiles": pg_num(&db, "temp_files"),
+                "tempBytes": pg_num(&db, "temp_bytes"),
+                "statsReset": pg_iso(&db, "stats_reset"),
             })
-            .collect();
-    }
+        }),
+    );
+
+    let wraparound = pg_first_row(pool, PG_WRAPAROUND_SQL, "wraparound").await;
+    put(
+        &mut result,
+        "wraparound",
+        wraparound.map(|wrap| {
+            json!({
+                "maxXidAge": pg_num(&wrap, "max_xid_age"),
+                "autovacuumFreezeMaxAge": pg_num(&wrap, "freeze_max_age"),
+            })
+        }),
+    );
+
+    let dead_tuples = pg_rows(pool, PG_DEAD_TUPLES_SQL, "pg_stat_user_tables").await;
+    put(
+        &mut result,
+        "topTablesByDeadTuples",
+        dead_tuples.map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "name": table_name(row),
+                        "deadTuples": pg_num(row, "dead_tuples"),
+                        "liveTuples": pg_num(row, "live_tuples"),
+                        "lastAutovacuum": pg_iso(row, "last_autovacuum"),
+                        "lastAutoanalyze": pg_iso(row, "last_autoanalyze"),
+                        "totalSizeInBytes": pg_num(row, "total_bytes"),
+                    })
+                })
+                .collect::<Value>()
+        }),
+    );
+
+    let sizes = pg_rows(pool, PG_TABLE_SIZES_SQL, "table size").await;
+    put(
+        &mut result,
+        "topTablesBySize",
+        sizes.map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    json!({
+                        "name": table_name(row),
+                        "totalSizeInBytes": pg_num(row, "total_bytes"),
+                        "tableSizeInBytes": pg_num(row, "table_bytes"),
+                        "indexSizeInBytes": pg_num(row, "index_bytes"),
+                        "toastSizeInBytes": pg_num(row, "toast_bytes"),
+                        "liveTuples": pg_num(row, "live_tuples"),
+                        "deadTuples": pg_num(row, "dead_tuples"),
+                    })
+                })
+                .collect::<Value>()
+        }),
+    );
 
     result["databaseSizeInBytes"] = postgres_stats(pool).await["databaseSizeInBytes"].clone();
     result
@@ -559,15 +599,13 @@ pub fn info_max_clients(info: &BTreeMap<String, String>) -> Option<f64> {
 /// for a server whose `INFO` leaves it out): a `[name, value]` array, or a
 /// map under RESP3.
 pub async fn config_max_clients(valkey: &ValkeyCacheBackend) -> Option<f64> {
-    let reply: fred::types::Value = valkey
+    let command = CustomCommand::new_static("CONFIG", ClusterHash::Random, false);
+    let reply: Result<fred::types::Value, _> = valkey
         .client()
-        .custom(
-            CustomCommand::new_static("CONFIG", ClusterHash::Random, false),
-            vec!["GET", "maxclients"],
-        )
-        .await
-        .ok()?;
-    reply.into_array().get(1).and_then(reply_number)
+        .custom(command, vec!["GET", "maxclients"])
+        .await;
+    let values = reply.ok()?.into_array();
+    values.get(1).and_then(reply_number)
 }
 
 /// `maxclients` from `info`, else from `CONFIG GET maxclients`.
@@ -585,11 +623,8 @@ pub async fn valkey_max_clients(
 pub async fn read_valkey_info_snapshot(
     valkey: &ValkeyCacheBackend,
 ) -> Result<ValkeyInfoSnapshot, String> {
-    let raw: String = valkey
-        .client()
-        .info(None)
-        .await
-        .map_err(|err| err.to_string())?;
+    let raw: Result<String, _> = valkey.client().info(None).await;
+    let raw = raw.map_err(|err| err.to_string())?;
     let info = parse_valkey_info(&raw);
     let max_clients = valkey_max_clients(valkey, &info).await;
     Ok(build_valkey_info_snapshot(&info, max_clients))
@@ -635,10 +670,7 @@ pub fn valkey_stats_payload(snapshot: Option<&ValkeyInfoSnapshot>) -> Value {
 /// field `null` when this server has no Valkey or it does not answer.
 pub async fn valkey_stats(valkey: Option<&ValkeyCacheBackend>) -> Value {
     let snapshot = match valkey {
-        Some(valkey) => read_valkey_info_snapshot(valkey)
-            .await
-            .inspect_err(|err| tracing::error!("AdminHealth: failed to read Redis stats: {err}"))
-            .ok(),
+        Some(valkey) => logged(read_valkey_info_snapshot(valkey).await, "Redis stats"),
         None => None,
     };
     valkey_stats_payload(snapshot.as_ref())
@@ -911,9 +943,8 @@ pub async fn queue_stats(pool: &PgPool, now: DateTime<Utc>) -> Vec<Value> {
             match &counts {
                 Ok(by_queue) => {
                     let queue_counts = by_queue.get(*name).copied().unwrap_or_default();
-                    if let Value::Object(numbers) = queue_counts.to_json() {
-                        entry.extend(numbers);
-                    }
+                    let numbers = queue_counts.to_json().as_object().cloned();
+                    entry.extend(numbers.unwrap_or_default());
                     entry.extend(fields);
                     entry.insert("error".to_string(), json!(false));
                 }
@@ -1155,6 +1186,16 @@ pub fn known_queue(requested: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use fred::types::Value as Reply;
+
+    #[test]
+    fn a_probe_that_fails_keeps_what_was_there() {
+        assert_eq!(logged(Ok::<_, String>(1), "a probe"), Some(1));
+        assert_eq!(logged(Err::<i32, _>("refused"), "a probe"), None);
+        let mut result = json!({ "replication": [], "role": null });
+        put(&mut result, "replication", None);
+        put(&mut result, "role", Some(json!("primary")));
+        assert_eq!(result, json!({ "replication": [], "role": "primary" }));
+    }
 
     #[test]
     fn numbers_and_times_are_answered_as_javascript_writes_them() {

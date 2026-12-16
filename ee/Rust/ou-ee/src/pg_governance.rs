@@ -3108,20 +3108,14 @@ impl PgGovernanceStore {
         self.cache.as_deref().and_then(|cache| cache.as_valkey())
     }
 
-    /// The instance's PostgreSQL pool.
-    pub fn pool(&self) -> &PgPool {
-        &self.pool
-    }
-
     /// The ClickHouse cluster OneUptime's tables are spread over
     /// (`CLICKHOUSE_CLUSTER_NAME`, `oneuptime` when it names none).
     pub fn clickhouse_cluster_name(&self) -> String {
-        self.backup_env
+        let named = self
+            .backup_env
             .read()
-            .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string())
+            .get_non_empty("CLICKHOUSE_CLUSTER_NAME");
+        named.unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string())
     }
 }
 

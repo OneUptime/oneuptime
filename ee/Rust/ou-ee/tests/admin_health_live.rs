@@ -178,6 +178,7 @@ async fn seed_queues(pool: &PgPool) -> TestResult {
         r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
            VALUES (41, 'Worker', '{"jobName":"Sync 123e4567-e89b-12d3-a456-426614174000","data":{"projectId":"p","token":"secret-value"}}', 5, 'Job timeout of 300000ms exceeded', NOW() - INTERVAL '5 minutes'),
                   (42, 'Worker', '{"jobName":"Old"}', 3, NULL, NOW() - INTERVAL '2 hours'),
+                  (40, 'Telemetry', '{"logs":[0]}', 1, 'Job stalled more than allowable limit', NOW() - INTERVAL '40 minutes'),
                   (43, 'Telemetry', '{"logs":[1,2]}', 1, 'missing lock for job', NOW() - INTERVAL '30 minutes')"#,
     )
     .execute(pool)
@@ -240,6 +241,11 @@ async fn queues_are_read_from_the_job_tables_and_never_answer_a_failed_read_as_e
         json!([{ "release": null, "workers": 1 }])
     );
     assert_eq!(telemetry["recentFailures"]["lastFifteenMinutes"], 0);
+    assert_eq!(telemetry["recentFailures"]["lastHour"], 2);
+    assert_eq!(
+        telemetry["recentFailures"]["reason"],
+        "missing lock for job"
+    );
     assert_eq!(telemetry["recentFailures"]["job"], "Telemetry");
     let idle = queues
         .iter()
@@ -715,12 +721,19 @@ async fn the_valkey_console_runs_commands_on_a_connection_of_its_own() -> TestRe
         .is_some_and(|e| e.contains("wrong number of arguments")));
     assert_eq!(results[5]["reply"], 2);
 
-    let timed_out =
-        run_valkey_commands_within(Some(&valkey), "PING\nPING", true, Duration::ZERO).await?;
+    // A command Valkey holds past the console's timeout (a blocking stream
+    // read on the console's own connection) is answered as timed out.
+    let timed_out = run_valkey_commands_within(
+        Some(&valkey),
+        &format!("XREAD BLOCK 3000 STREAMS {key}:stream $\nPING"),
+        false,
+        Duration::from_millis(200),
+    )
+    .await?;
     assert_eq!(timed_out["results"][0]["ok"], false);
     assert_eq!(
         timed_out["results"][0]["error"],
-        "Valkey command timed out after 0ms"
+        "Valkey command timed out after 200ms"
     );
     assert_eq!(timed_out["commandsRun"], 2);
     let left: Option<String> = valkey.client().get(&key).await?;
@@ -765,7 +778,7 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     assert_eq!(summary["queues"]["totalQueues"], 13);
     assert_eq!(summary["queues"]["unavailableQueues"], 0);
     assert_eq!(summary["queues"]["overdueQueues"], 1);
-    assert_eq!(summary["queues"]["failedJobs"], 3);
+    assert_eq!(summary["queues"]["failedJobs"], 4);
     assert_eq!(summary["queues"]["waitingJobs"], 2);
 
     let (_, queues) = send(&app, "GET", "/queues", &[admin], None).await?;

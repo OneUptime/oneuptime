@@ -242,11 +242,12 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         (r"(?i)\bpg_stat_file\s*\(", "pg_stat_file"),
         (r"(?i)\bdblink\w*\s*\(", "dblink"),
     ];
+    let mut compiled = Vec::with_capacity(blocked.len());
+    for (pattern, label) in blocked {
+        compiled.push((Regex::new(pattern).ok()?, label));
+    }
     Some(ConsolePatterns {
-        blocked: blocked
-            .into_iter()
-            .map(|(pattern, label)| Regex::new(pattern).ok().map(|regex| (regex, label)))
-            .collect::<Option<Vec<_>>>()?,
+        blocked: compiled,
         control: Regex::new(
             r"(?i)\b(?:commit|rollback|prepare\s+transaction|set\s+(?:session|local|transaction))\b",
         )
@@ -260,9 +261,8 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
 });
 
 fn patterns() -> Result<&'static ConsolePatterns, String> {
-    PATTERNS
-        .as_ref()
-        .ok_or_else(|| "The query console's statement checks could not be built.".to_string())
+    let unavailable = "The query console's statement checks could not be built.";
+    PATTERNS.as_ref().ok_or(unavailable.to_string())
 }
 
 /// Node's `assertPostgresStatementAllowed`: refuses what acts on the database host.
@@ -811,12 +811,10 @@ async fn valkey_console_client(
     valkey: &ValkeyCacheBackend,
 ) -> Result<fred::clients::Client, String> {
     let client = valkey.client().clone_new();
-    tokio::time::timeout(QUERY_REDIS_TIMEOUT, client.init())
-        .await
-        .map_err(|_| {
-            "Valkey did not accept a connection for the query console in time.".to_string()
-        })?
-        .map_err(|err| err.to_string())?;
+    let late = "Valkey did not accept a connection for the query console in time.";
+    let connected = tokio::time::timeout(QUERY_REDIS_TIMEOUT, client.init()).await;
+    let initialized = connected.map_err(|_| late.to_string())?;
+    initialized.map_err(|err| err.to_string())?;
     Ok(client)
 }
 

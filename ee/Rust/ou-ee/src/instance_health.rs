@@ -14,7 +14,7 @@
 //! `maxmemory`, connections against `maxclients` and rejected ones, evicted
 //! keys, and failed persistence.
 
-use crate::admin_health::{read_valkey_info_snapshot, ValkeyInfoSnapshot};
+use crate::admin_health::{logged, read_valkey_info_snapshot, ValkeyInfoSnapshot};
 use crate::license::EnterpriseFeature;
 use crate::pg_billing::BillingMailer;
 use crate::workers::EnterpriseJobContext;
@@ -700,6 +700,52 @@ async fn pg_number(pool: &PgPool, sql: &'static str) -> Option<f64> {
         .flatten()
 }
 
+const POSTGRES_CONNECTIONS_SQL: &str = r#"SELECT
+             (SELECT setting::int FROM pg_settings WHERE name = 'max_connections')::float8 AS max_connections,
+             (COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'superuser_reserved_connections'), 0)
+               + COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'reserved_connections'), 0))::float8
+               AS reserved_connections,
+             (SELECT COALESCE(sum(numbackends), 0) FROM pg_stat_database)::float8 AS backends"#;
+
+const POSTGRES_WRAPAROUND_SQL: &str = r#"SELECT max(age(datfrozenxid))::float8 AS max_xid_age,
+                  max(mxid_age(datminmxid))::float8 AS max_mxid_age
+           FROM pg_database"#;
+
+/// The connection figures, from their probe's row when it answered.
+fn fill_connections(snapshot: &mut PostgresHealthSnapshot, row: Option<PgRow>) {
+    let Some(row) = row else {
+        return;
+    };
+    let max: Option<f64> = row.try_get("max_connections").unwrap_or(None);
+    let reserved: f64 = row
+        .try_get::<Option<f64>, _>("reserved_connections")
+        .unwrap_or(None)
+        .unwrap_or(0.0);
+    let backends: Option<f64> = row.try_get("backends").unwrap_or(None);
+    let usable = max.map(|max| (max - reserved.max(0.0)).max(1.0));
+    snapshot.max_connections = max;
+    snapshot.usable_connections = usable;
+    snapshot.client_backends = backends;
+    snapshot.connection_utilization_percent = usable
+        .zip(backends)
+        .map(|(usable, backends)| backends / usable * 100.0);
+}
+
+/// The transaction-ID ages, from their probe's row when it answered.
+fn fill_wraparound(snapshot: &mut PostgresHealthSnapshot, row: Option<PgRow>) {
+    let Some(row) = row else {
+        return;
+    };
+    let xid: Option<f64> = row.try_get("max_xid_age").unwrap_or(None);
+    let mxid: Option<f64> = row.try_get("max_mxid_age").unwrap_or(None);
+    let max_age =
+        (xid.is_some() || mxid.is_some()).then(|| xid.unwrap_or(0.0).max(mxid.unwrap_or(0.0)));
+    snapshot.transaction_id_age = xid;
+    snapshot.multi_xact_id_age = mxid;
+    snapshot.max_transaction_id_age = max_age;
+    snapshot.wraparound_utilization_percent = max_age.map(|age| age / WRAPAROUND_CEILING * 100.0);
+}
+
 /// Node's `getPostgresHealthSnapshot`: `None` when PostgreSQL does not
 /// answer; otherwise each probe on its own, a failed one leaving its part out.
 pub async fn read_postgres_health_snapshot(pool: &PgPool) -> Option<PostgresHealthSnapshot> {
@@ -721,44 +767,16 @@ pub async fn read_postgres_health_snapshot(pool: &PgPool) -> Option<PostgresHeal
         .await,
         ..PostgresHealthSnapshot::default()
     };
-    if let Ok(row) = sqlx::query(
-        r#"SELECT
-             (SELECT setting::int FROM pg_settings WHERE name = 'max_connections')::float8 AS max_connections,
-             (COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'superuser_reserved_connections'), 0)
-               + COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'reserved_connections'), 0))::float8
-               AS reserved_connections,
-             (SELECT COALESCE(sum(numbackends), 0) FROM pg_stat_database)::float8 AS backends"#,
-    )
-    .fetch_one(pool)
-    .await
-    {
-        let max: Option<f64> = row.try_get("max_connections").unwrap_or(None);
-        let reserved: f64 = row.try_get::<Option<f64>, _>("reserved_connections").unwrap_or(None).unwrap_or(0.0);
-        let backends: Option<f64> = row.try_get("backends").unwrap_or(None);
-        let usable = max.map(|max| (max - reserved.max(0.0)).max(1.0));
-        snapshot.max_connections = max;
-        snapshot.usable_connections = usable;
-        snapshot.client_backends = backends;
-        snapshot.connection_utilization_percent = usable.zip(backends).map(|(usable, backends)| backends / usable * 100.0);
-    }
-    if let Ok(row) = sqlx::query(
-        r#"SELECT max(age(datfrozenxid))::float8 AS max_xid_age,
-                  max(mxid_age(datminmxid))::float8 AS max_mxid_age
-           FROM pg_database"#,
-    )
-    .fetch_one(pool)
-    .await
-    {
-        let xid: Option<f64> = row.try_get("max_xid_age").unwrap_or(None);
-        let mxid: Option<f64> = row.try_get("max_mxid_age").unwrap_or(None);
-        let max_age =
-            (xid.is_some() || mxid.is_some()).then(|| xid.unwrap_or(0.0).max(mxid.unwrap_or(0.0)));
-        snapshot.transaction_id_age = xid;
-        snapshot.multi_xact_id_age = mxid;
-        snapshot.max_transaction_id_age = max_age;
-        snapshot.wraparound_utilization_percent =
-            max_age.map(|age| age / WRAPAROUND_CEILING * 100.0);
-    }
+    let connections = sqlx::query(POSTGRES_CONNECTIONS_SQL)
+        .fetch_one(pool)
+        .await
+        .ok();
+    fill_connections(&mut snapshot, connections);
+    let wraparound = sqlx::query(POSTGRES_WRAPAROUND_SQL)
+        .fetch_one(pool)
+        .await
+        .ok();
+    fill_wraparound(&mut snapshot, wraparound);
     snapshot.replication_slots = sqlx::query_scalar::<_, Value>(
         r#"SELECT COALESCE(json_agg(json_build_object(
                   'slotName', slot_name::text,
@@ -1154,9 +1172,7 @@ impl<'a> HealthNotifier<'a> {
                 Ok(()) => succeeded += 1,
                 Err(err) => {
                     failed += 1;
-                    tracing::error!(
-                        "InstanceHealth: Failed to email an instance-health warning: {err}"
-                    );
+                    tracing::error!("InstanceHealth: failed to email a warning: {err}");
                 }
             }
         }
@@ -1462,10 +1478,10 @@ pub async fn evaluate_redis_health(
         || settings.eviction_enabled
         || settings.persistence_enabled;
     let snapshot = match valkey.filter(|_| any) {
-        Some(valkey) => read_valkey_health_snapshot(valkey, sample_key)
-            .await
-            .inspect_err(|err| tracing::debug!("Valkey unreadable for health: {err}"))
-            .ok(),
+        Some(valkey) => logged(
+            read_valkey_health_snapshot(valkey, sample_key).await,
+            "Valkey health",
+        ),
         None => None,
     };
     let host = notifier.host.as_str();
@@ -1540,12 +1556,8 @@ pub async fn run_instance_health_job(
     } else {
         REDIS_HEALTH_LEASE_KEY
     };
-    let Some(lease) = ctx
-        .lock
-        .acquire(lease_key, LEASE_TTL)
-        .await
-        .map_err(|err| err.to_string())?
-    else {
+    let acquired = ctx.lock.acquire(lease_key, LEASE_TTL).await;
+    let Some(lease) = acquired.map_err(|err| err.to_string())? else {
         return Ok((
             0,
             format!("{job}: skipped. Another worker is evaluating it."),
@@ -1626,6 +1638,15 @@ mod tests {
             wal_status: status.to_string(),
             retained_wal_in_bytes: retained,
         }
+    }
+
+    #[test]
+    fn a_probe_that_did_not_answer_leaves_its_figures_out() {
+        let mut snapshot = postgres();
+        fill_connections(&mut snapshot, None);
+        fill_wraparound(&mut snapshot, None);
+        assert_eq!(snapshot.max_connections, Some(100.0));
+        assert_eq!(snapshot.max_transaction_id_age, Some(1_700_000_000.0));
     }
 
     #[test]

@@ -222,13 +222,17 @@ async fn a_query_with_settings_answers_its_own_format() -> TestResult {
                 ("max_result_rows", "3"),
                 ("result_overflow_mode", "break"),
                 ("readonly", "2"),
+                ("output_format_json_quote_64bit_integers", "1"),
             ],
         )
         .await?;
     let answer: serde_json::Value = serde_json::from_str(&body)?;
     assert_eq!(answer["meta"][0]["name"], "rows");
     assert_eq!(answer["meta"][1]["type"], "UInt64");
-    assert_eq!(answer["data"][0]["rows"], "3");
+    // The settings were applied: the setting read back, and 64-bit integers
+    // quoted (`getSetting` answers a constant of the smallest type, UInt8).
+    assert_eq!(answer["data"][0]["rows"], 3);
+    assert_eq!(answer["data"][0]["number"], "0");
     let returned = answer["data"].as_array().map(Vec::len).unwrap_or(0);
     assert!((3..=5).contains(&returned), "{answer}");
     match client
