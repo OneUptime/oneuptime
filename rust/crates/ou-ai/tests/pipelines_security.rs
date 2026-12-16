@@ -3,11 +3,11 @@
 //!   `/api/ai-agent*` routes, including spoofed-header rejection.
 //! - Tenant isolation & RBAC (`403 Forbidden`) for cross-tenant requests and
 //!   read-only/viewer callers.
-//! - Master-admin-only enforcement for `isGlobalProvider: true` on
-//!   `POST /api/llm-provider/test`.
+//! - Server-administrator-only tests of a global provider on
+//!   `POST /api/llm-provider/test`, which names a saved provider (`llmProviderId`).
 //! - Real DNS + SSRF protection blocking loopback, RFC 1918, link-local,
 //!   metadata, and DNS-rebinding targets on `/api/external-mcp-server/{test,discover}`
-//!   and non-global `/api/llm-provider/test`.
+//!   and on the provider `/api/llm-provider/test` asks.
 //! - Constant-time AI agent key verification (plaintext and SHA-256 hash) and
 //!   project scoping on `/api/ai-agent/*`, `/api/ai-agent-task/*`, `/api/ai-agent-data/*`.
 //! - Real billing charger (`LiveAiBillingCharger`) failing closed when billing
@@ -74,6 +74,12 @@ struct SecurityFixture {
     app: axum::Router,
     full_app: axum::Router,
     store: Arc<InMemoryAiPipelinesStore>,
+    /// The saved LLM providers the Test button names.
+    providers: Arc<InMemoryAiStore>,
+    /// Project A's provider, on a public address.
+    provider_a_id: String,
+    /// Project B's provider, on a public address.
+    provider_b_id: String,
     project_a: String,
     project_b: String,
     owner_a_key: String,
@@ -88,6 +94,25 @@ struct SecurityFixture {
     agent_a_key: String,
     agent_hashed_id: String,
     agent_hashed_key: String,
+}
+
+/// Saves an OpenAI-compatible provider at `base_url`: `project`'s, or a global one no project
+/// owns; its id.
+fn save_provider(store: &InMemoryAiStore, project: Option<&str>, base_url: &str) -> String {
+    let id = Uuid::new_v4();
+    let project_id = project.and_then(|project| Uuid::parse_str(project).ok());
+    store.put_provider(ou_ai::store::LlmProviderRecord {
+        id,
+        project_id,
+        name: Some("Test provider".to_string()),
+        llm_type: Some("OpenAICompatible".to_string()),
+        api_key: Some("sk-saved-provider-key".to_string()),
+        base_url: Some(base_url.to_string()),
+        model_name: Some("served-model".to_string()),
+        is_global_llm: project_id.is_none(),
+        ..ou_ai::store::LlmProviderRecord::default()
+    });
+    id.to_string()
 }
 
 fn build_fixture() -> SecurityFixture {
@@ -257,6 +282,18 @@ fn build_fixture() -> SecurityFixture {
         vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
     );
 
+    let providers = Arc::new(InMemoryAiStore::new());
+    let provider_a_id = save_provider(
+        &providers,
+        Some(&project_a),
+        "https://public-llm.example/v1",
+    );
+    let provider_b_id = save_provider(
+        &providers,
+        Some(&project_b),
+        "https://public-llm.example/v1",
+    );
+
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
@@ -267,7 +304,8 @@ fn build_fixture() -> SecurityFixture {
             Arc::clone(&store) as Arc<dyn AiPipelineStore>,
         )
         .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
-        .with_dns_lookup(dns),
+        .with_dns_lookup(dns)
+        .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>),
     );
     state.register_project(project_a.clone(), 10_000);
     state.register_project(project_b.clone(), 10_000);
@@ -278,6 +316,9 @@ fn build_fixture() -> SecurityFixture {
         app,
         full_app,
         store,
+        providers,
+        provider_a_id,
+        provider_b_id,
         project_a,
         project_b,
         owner_a_key: owner_a.to_string(),
@@ -657,27 +698,29 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
     let f = build_fixture();
     let owner_a = [("apikey", f.owner_a_key.as_str())];
     let master = [("apikey", f.master_key.as_str())];
+    let test_body = |provider_id: &str| json!({ "llmProviderId": provider_id });
 
-    // 1. Non-master-admin sending `isGlobalProvider: true` MUST be rejected with 403 Forbidden!
+    // 1. A global provider (OneUptime's own, which may reach a private address) is tested by
+    //    server administrators only.
+    let global_private = save_provider(&f.providers, None, "http://10.0.0.5:8000/v1");
     let (st, resp) = send(
         &f.app,
         Method::POST,
         "/api/llm-provider/test",
         &owner_a,
-        Some(json!({
-            "llmType": "OpenAICompatible",
-            "baseUrl": "http://10.0.0.5:8000/v1",
-            "isGlobalProvider": true
-        })),
+        Some(test_body(&global_private)),
     )
     .await?;
     assert_eq!(
-        st,
-        StatusCode::FORBIDDEN,
-        "non-master-admin isGlobalProvider must be 403: {resp}"
+        (st, resp["message"].as_str()),
+        (
+            StatusCode::FORBIDDEN,
+            Some("Only server administrators can test a global LLM provider, from the Admin Dashboard.")
+        ),
+        "a project owner may not test a global provider: {resp}"
     );
 
-    // 2. Non-global LLM provider test blocks loopback, RFC1918, metadata, and DNS-rebind targets!
+    // 2. A project's provider may not reach loopback, RFC1918, metadata, or DNS-rebind targets.
     for blocked in [
         "http://127.0.0.1:8000/v1",
         "http://[::1]:8000/v1",
@@ -692,61 +735,52 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
         "http://rebind-imds.example/v1",
         "file:///etc/passwd",
     ] {
+        let provider = save_provider(&f.providers, Some(&f.project_a), blocked);
         let (st, resp) = send(
             &f.app,
             Method::POST,
             "/api/llm-provider/test",
             &owner_a,
-            Some(json!({
-                "llmType": "OpenAICompatible",
-                "baseUrl": blocked,
-                "isGlobalProvider": false
-            })),
+            Some(test_body(&provider)),
         )
         .await?;
         assert_eq!(
             st,
             StatusCode::BAD_REQUEST,
-            "non-global llm-provider/test must block SSRF URL {blocked}: {resp}"
+            "a project's provider must not reach {blocked}: {resp}"
         );
+        assert_ne!(resp["success"], json!(true), "{blocked}: {resp}");
     }
 
-    // 3. Even a Master Admin with `isGlobalProvider: true` is STILL blocked from loopback/IMDS!
+    // 3. Even OneUptime's own provider may not reach loopback or the metadata service.
     for forbidden in [
         "http://127.0.0.1:8000/v1",
         "http://169.254.169.254/latest/meta-data/",
         "http://rebind-imds.example/v1",
     ] {
+        let provider = save_provider(&f.providers, None, forbidden);
         let (st, resp) = send(
             &f.app,
             Method::POST,
             "/api/llm-provider/test",
             &master,
-            Some(json!({
-                "llmType": "OpenAICompatible",
-                "baseUrl": forbidden,
-                "isGlobalProvider": true
-            })),
+            Some(test_body(&provider)),
         )
         .await?;
         assert_eq!(
             st,
             StatusCode::BAD_REQUEST,
-            "master admin global provider must still block {forbidden}: {resp}"
+            "a global provider must still not reach {forbidden}: {resp}"
         );
     }
 
-    // 4. Master Admin IS allowed to test an in-cluster RFC1918 global provider.
+    // 4. A server administrator may test an in-cluster RFC1918 global provider.
     let (st, resp) = send(
         &f.app,
         Method::POST,
         "/api/llm-provider/test",
         &master,
-        Some(json!({
-            "llmType": "OpenAICompatible",
-            "baseUrl": "http://10.0.0.5:8000/v1",
-            "isGlobalProvider": true
-        })),
+        Some(test_body(&global_private)),
     )
     .await?;
     assert_eq!(
@@ -754,6 +788,35 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
         StatusCode::OK,
         "master admin global RFC1918 should pass: {resp}"
     );
+    assert_eq!(resp["success"], json!(true));
+
+    // 5. Another project's provider is not there for this project.
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/llm-provider/test",
+        &owner_a,
+        Some(test_body(&f.provider_b_id)),
+    )
+    .await?;
+    assert_eq!(
+        (st, resp["message"].as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("LLM Provider not found, or you do not have access to it.")
+        ),
+        "{resp}"
+    );
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/llm-provider/test",
+        &owner_a,
+        Some(test_body(&f.provider_a_id)),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    assert_eq!(resp["success"], json!(true));
 
     // 5. External MCP server test & discover MUST block loopback, RFC1918, metadata, and DNS-rebind targets!
     for endpoint in [
@@ -1072,18 +1135,7 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     let payloads_without_project_id = [
         (
             "/api/llm-provider/test",
-            json!({
-                "llmType": "OpenAICompatible",
-                "baseUrl": "https://public-llm.example/v1",
-                "isGlobalProvider": false
-            }),
-        ),
-        (
-            "/api/llm-provider/test",
-            json!({
-                "llmType": "OpenAICompatible",
-                "baseUrl": "https://public-llm.example/v1"
-            }),
+            json!({ "llmProviderId": f.provider_a_id }),
         ),
         (
             "/api/external-mcp-server/test",
@@ -1169,12 +1221,7 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     for (uri, body) in [
         (
             "/api/llm-provider/test",
-            json!({
-                "projectId": f.project_a,
-                "llmType": "OpenAICompatible",
-                "baseUrl": "https://public-llm.example/v1",
-                "isGlobalProvider": false
-            }),
+            json!({ "projectId": f.project_a, "llmProviderId": f.provider_a_id }),
         ),
         (
             "/api/external-mcp-server/test",
@@ -1227,24 +1274,21 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         }
     }
 
-    // Viewer & zero-project JWTs also cannot abuse isGlobalProvider: true -> 403 Forbidden.
+    // Viewer & zero-project JWTs also cannot test a global provider -> 403 Forbidden.
+    let global_provider = save_provider(&f.providers, None, "http://10.0.0.5:8000/v1");
     for headers in [&viewer_jwt, &zero_jwt] {
         let (st, resp) = send(
             &f.app,
             Method::POST,
             "/api/llm-provider/test",
             headers,
-            Some(json!({
-                "llmType": "OpenAICompatible",
-                "baseUrl": "http://10.0.0.5:8000/v1",
-                "isGlobalProvider": true
-            })),
+            Some(json!({ "projectId": f.project_a, "llmProviderId": global_provider })),
         )
         .await?;
         assert_eq!(
             st,
             StatusCode::FORBIDDEN,
-            "non-master-admin isGlobalProvider: true must get 403: {resp}"
+            "a member who may not change providers may not test a global one: {resp}"
         );
     }
 

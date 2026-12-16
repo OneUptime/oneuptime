@@ -1055,8 +1055,11 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     .await?;
     assert_eq!(st, StatusCode::OK);
     let dbt_sum: Value = serde_json::from_slice(&b)?;
-    assert_eq!(dbt_sum["modelsMatched"], 1);
-    assert_eq!(dbt_sum["resultsRecorded"], 1);
+    // `DbtIngestSummary`: nodes without a unique id and a name are no tables of dbt's.
+    assert_eq!(dbt_sum["projectName"], "analytics");
+    assert_eq!(dbt_sum["tables"], 0);
+    assert_eq!(dbt_sum["tests"], 0);
+    assert_eq!(dbt_sum["testResults"], 0);
     assert_eq!(
         send(
             &app,
@@ -1217,10 +1220,27 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         StatusCode::OK
     );
 
-    // 7. OpAMP `/opamp/v1`: unpinned Server key, application/x-protobuf, max 1 MiB, ServerToAgent protobuf response
+    // 7. OpAMP `/opamp/v1`: unpinned Server key, application/x-protobuf, max 1 MiB, ServerToAgent
+    //    protobuf response. Without hosts kept, a host that names itself gets OneUptime's default
+    //    for its system, which sends to this OneUptime with the host's own key.
+    let opamp_uid = *b"host-uid-0000001";
+    let mut host_name = ProtoWriter::new();
+    host_name.write_string_field(1, "host.name");
+    let mut host_name_value = ProtoWriter::new();
+    host_name_value.write_string_field(1, "web-01");
+    host_name.write_bytes_field(2, &host_name_value.into_bytes());
+    let mut os_type = ProtoWriter::new();
+    os_type.write_string_field(1, "os.type");
+    let mut os_type_value = ProtoWriter::new();
+    os_type_value.write_string_field(1, "linux");
+    os_type.write_bytes_field(2, &os_type_value.into_bytes());
+    let mut description = ProtoWriter::new();
+    description.write_bytes_field(2, &host_name.into_bytes());
+    description.write_bytes_field(2, &os_type.into_bytes());
     let mut agent_msg = ProtoWriter::new();
-    agent_msg.write_bytes_field(1, b"host-uid-001");
+    agent_msg.write_bytes_field(1, &opamp_uid);
     agent_msg.write_varint_field(2, 7);
+    agent_msg.write_bytes_field(3, &description.into_bytes());
     let (st, hdrs, resp_proto) = send(
         &app,
         Request::builder()
@@ -1254,30 +1274,59 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             }
         }
     }
-    assert_eq!(got_uid.as_deref(), Some(b"host-uid-001".as_slice()));
+    assert_eq!(got_uid.as_deref(), Some(opamp_uid.as_slice()));
     assert_eq!(got_caps, Some(0x23));
     let remote_cfg_bytes = got_remote_cfg.ok_or("expected field 3 remote_config")?;
     let mut rc = ProtoReader::new(&remote_cfg_bytes);
     let mut hash_len = 0usize;
-    let mut saw_config_map = false;
+    let mut config_map: Vec<u8> = Vec::new();
     while rc.has_remaining() {
         let (f, wt) = rc.read_tag()?;
         match (f, wt) {
-            (1, 2) => {
-                let b = rc.read_bytes()?;
-                saw_config_map = !b.is_empty();
-            }
+            (1, 2) => config_map = rc.read_bytes()?.to_vec(),
             (2, 2) => {
                 hash_len = rc.read_bytes()?.len();
             }
             _ => rc.skip_field(wt)?,
         }
     }
-    assert!(saw_config_map);
+    let exporter = b"endpoint: ${env:ONEUPTIME_URL}/otlp";
+    assert!(
+        config_map.windows(exporter.len()).any(|w| w == exporter),
+        "the default sends to this OneUptime"
+    );
     assert_eq!(
         hash_len, 32,
         "OpAMP config_hash must be 32 raw SHA-256 bytes"
     );
+
+    // An instance that is not 16 bytes is answered with an OpAMP error, not a config.
+    let mut short_uid = ProtoWriter::new();
+    short_uid.write_bytes_field(1, b"host-uid-001");
+    let (st, _, resp_proto) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/opamp/v1")
+            .header("x-oneuptime-token", "srv-secret")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(short_uid.into_bytes()))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let mut pr = ProtoReader::new(&resp_proto);
+    let mut error_response: Option<Vec<u8>> = None;
+    while pr.has_remaining() {
+        let (field, wt) = pr.read_tag()?;
+        match (field, wt) {
+            (2, 2) => error_response = Some(pr.read_bytes()?.to_vec()),
+            (3, _) => return Err("an instance that is not 16 bytes is sent no config".into()),
+            _ => pr.skip_field(wt)?,
+        }
+    }
+    let error_response = error_response.ok_or("expected field 2 error_response")?;
+    let refusal = b"instance_uid must be 16 bytes.";
+    assert!(error_response.windows(refusal.len()).any(|w| w == refusal));
 
     // OpAMP errors: pinned key -> 422, non-protobuf -> 415, >1 MiB -> 413
     assert_eq!(
@@ -2900,13 +2949,14 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         );
     }
 
-    // 7. OpAMP protobuf error paths: malformed tag, truncated uid, truncated seq, malformed unknown field, empty uid
+    // 7. OpAMP: bytes that are not an AgentToServer are a 400 (malformed tag, truncated uid,
+    //    truncated seq, a field of the wrong wire type, a known message field sent as a number).
     for bad_proto in [
         vec![0x00u8],           // invalid field 0 tag
         vec![0x0a, 0x10, 0x01], // truncated instance_uid
         vec![0x10, 0x80],       // truncated sequence_num
         vec![0x1b],             // unsupported wire type 3
-        vec![0x10, 0x05],       // valid seq=5, empty instance_uid
+        vec![0x48, 0x2a],       // agent_disconnect (a message) sent as a varint
     ] {
         assert_eq!(
             send(
@@ -2923,24 +2973,29 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
             StatusCode::BAD_REQUEST
         );
     }
-    // OpAMP valid with unknown field skipped
-    let mut opamp_ok = ProtoWriter::new();
-    opamp_ok.write_bytes_field(1, b"uid-123");
-    opamp_ok.write_varint_field(9, 42);
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/opamp/v1")
-                .header("x-oneuptime-token", "srv-spec")
-                .header("content-type", "application/x-protobuf")
-                .body(Body::from(opamp_ok.into_bytes()))?,
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // An AgentToServer with fields this OneUptime does not know (skipped), or without an
+    // instance, is one: answered 200, with an OpAMP error for the missing instance.
+    let mut opamp_unknown_field = ProtoWriter::new();
+    opamp_unknown_field.write_bytes_field(1, b"0123456789abcdef");
+    opamp_unknown_field.write_varint_field(99, 42);
+    let mut opamp_no_instance = ProtoWriter::new();
+    opamp_no_instance.write_varint_field(2, 5);
+    for opamp_ok in [opamp_unknown_field, opamp_no_instance] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/opamp/v1")
+                    .header("x-oneuptime-token", "srv-spec")
+                    .header("content-type", "application/x-protobuf")
+                    .body(Body::from(opamp_ok.into_bytes()))?,
+            )
+            .await?
+            .0,
+            StatusCode::OK
+        );
+    }
 
     // 8. Android invalid JSON
     assert_eq!(

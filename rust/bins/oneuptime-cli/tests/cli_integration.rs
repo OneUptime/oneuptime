@@ -17,12 +17,40 @@ fn oneuptime_cli_binary_runs() -> Result<(), Box<dyn std::error::Error>> {
         .output()?
         .status
         .success());
-    assert!(!std::process::Command::new(bin)
+    Ok(())
+}
+
+/// REGRESSION (#14472, finding 12): a `*_FILE` variable naming a file that cannot be read
+/// made every command exit 1; `packages/CLI` reads no such variable.
+#[test]
+fn a_secret_file_that_cannot_be_read_changes_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_oneuptime-cli"))
+        .env("DATABASE_PASSWORD_FILE", "/nonexistent/secret")
         .env("ENCRYPTION_SECRET_FILE", "/nonexistent/secret")
-        .arg("info")
-        .output()?
-        .status
-        .success());
+        .arg("version")
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("{}\n", env!("CARGO_PKG_VERSION"))
+    );
+    Ok(())
+}
+
+/// REGRESSION (#14472, finding 12): `incident list --all | head` printed a panic and
+/// exited 101 once `head` had gone; what is not read is lost quietly.
+#[test]
+fn output_nobody_reads_is_lost_quietly() -> Result<(), Box<dyn std::error::Error>> {
+    // A pipe whose reading end is closed before the command writes anything.
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_oneuptime-cli"))
+        .arg("version")
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8(output.stderr)?, "");
     Ok(())
 }
 

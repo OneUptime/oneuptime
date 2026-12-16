@@ -14,7 +14,9 @@ use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use async_trait::async_trait;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+#[cfg(any(test, feature = "testkit"))]
+use serde_json::json;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1398,12 +1400,16 @@ pub trait CancellationProbe: Send + Sync + std::fmt::Debug {
     async fn is_cancelled(&self) -> Result<bool, String>;
 }
 
-/// In-memory observability tool executor for deterministic unit and integration tests.
+/// In-memory observability tool executor for deterministic unit and integration tests. It
+/// answers every tool with "0 rows, ok", so it exists in test builds only (`testkit`): a server
+/// built with it would tell OneUptime AI that a service on fire has no errors (#14408).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryObservabilityExecutor {
     responses: HashMap<String, ToolExecutionOutcome>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryObservabilityExecutor {
     /// Creates an executor with default synthetic responses for all 22 observability tools.
     pub fn with_defaults() -> Self {
@@ -1428,6 +1434,7 @@ impl InMemoryObservabilityExecutor {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ObservabilityToolExecutor for InMemoryObservabilityExecutor {
     async fn execute_observability_tool(
@@ -1451,6 +1458,27 @@ impl ObservabilityToolExecutor for InMemoryObservabilityExecutor {
             row_count: Some(0),
             error_message: None,
         })
+    }
+}
+
+/// The observability toolbox of a server that has no readers for it: every tool is refused in
+/// words that say so, never answered with an empty "ok" (#14408). `AiState` starts with it when
+/// it has no PostgreSQL store; the server's composition gives it the real one.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableObservabilityExecutor;
+
+/// Why a tool of [`UnavailableObservabilityExecutor`] did not run.
+pub const OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE: &str = "The telemetry tools of OneUptime AI are not available on this server: it has no PostgreSQL and ClickHouse readers for them, so nothing was read.";
+
+#[async_trait]
+impl ObservabilityToolExecutor for UnavailableObservabilityExecutor {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        _tool_name: &str,
+        _arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        Err(OBSERVABILITY_TOOLS_UNAVAILABLE_MESSAGE.to_string())
     }
 }
 
