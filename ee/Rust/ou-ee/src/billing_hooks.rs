@@ -1484,8 +1484,8 @@ impl ModelHooks for ProjectBillingHooks {
     }
 }
 
-/// Enforces Free plan status page cap (`ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN`, `1`) and unpaid refusal (`StatusPageService.onBeforeCreate`,
-/// `#14483` Finding 3).
+/// Enforces the Free plan status page cap (`ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN`, `1` by
+/// default) and unpaid refusal (`StatusPageService.onBeforeCreate`, `#14483` Finding 3).
 pub struct StatusPageBillingHooks {
     runtime: Arc<BillingHookRuntimeCell>,
 }
@@ -1545,8 +1545,8 @@ impl ModelHooks for StatusPageBillingHooks {
     }
 }
 
-/// Enforces Free plan subscriber cap (`ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN`, `100`) and unpaid refusal (`StatusPageSubscriberService`,
-/// `#14483` Finding 3).
+/// Enforces the Free plan subscriber cap (`ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN`, `100` by
+/// default) and unpaid refusal (`StatusPageSubscriberService`, `#14483` Finding 3).
 pub struct StatusPageSubscriberBillingHooks {
     runtime: Arc<BillingHookRuntimeCell>,
 }
