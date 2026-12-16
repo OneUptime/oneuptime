@@ -33,9 +33,13 @@ use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
+use ou_ai::code_task::readiness::{build_ai_readiness_router, CodeFixReadiness};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::telemetry_exception_ai::{
+    build_telemetry_exception_ai_router, TelemetryExceptionAiState,
+};
 use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -48,6 +52,7 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
@@ -1269,7 +1274,7 @@ const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, al
 const PLATFORM_ROUTER: &str = "ou_domain_platform::build_api_router (status pages, dashboards, forms, workspaces, security and data; under /api, the feeds left to the frontends) on PgPlatformStore and CacheRateLimitStore, telling callers apart with the shared PgAuthResolver";
 
 /// The analytics API's name in the report.
-const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL; under /api) on ClickHouse and SnappedWindowCache, telling callers apart with the shared PgAuthResolver";
+const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL, and OneUptime AI's checks of an exception; under /api) on ClickHouse, SnappedWindowCache, the project's AiService and ServerProducts, telling callers apart with the shared PgAuthResolver";
 
 /// Shared AI stores & LLM service wired into both `ou_ai` and `ou_domain_incidents`.
 struct AiCore {
@@ -1415,6 +1420,12 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     );
     let ai_core = build_ai_core(context);
     let ai_service_for_core = Arc::clone(&ai_core.ai_service);
+    // What the AI buttons of an exception's page, and Code's, read (#14436).
+    let code_fix_readiness = code_fix_readiness(context, &ai_core);
+    let exception_ai = ExceptionAi {
+        llm: Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        readiness: Arc::clone(&code_fix_readiness),
+    };
     let billing_provider_for_core = context
         .edition
         .module()
@@ -1429,7 +1440,13 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
         "its token signing key, set once as the server starts",
     );
-    ai(context, builder, Arc::clone(&resolver), ai_core);
+    ai(
+        context,
+        builder,
+        Arc::clone(&resolver),
+        ai_core,
+        code_fix_readiness,
+    );
     let app_cache = context.datastores.app_cache();
     builder.mount(
         feature_set,
@@ -1451,7 +1468,40 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             Some(ai_service_for_core),
         ),
     );
-    analytics(context, builder, resolver);
+    analytics(context, builder, resolver, exception_ai);
+}
+
+/// Whether OneUptime AI can fix code in a project (`CodeFixReadiness`): its repositories and
+/// Runners read as OneUptime itself, its AI through `ai_core`. Global Runners stay out of a
+/// repository reached through its connection's own token on OneUptime's cloud, or where
+/// `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so
+/// (`GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners`).
+fn code_fix_readiness(context: &Context<'_>, ai_core: &AiCore) -> Arc<CodeFixReadiness> {
+    let mut warnings = Vec::new();
+    let github_only = context.env.parse_switch(
+        "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
+        false,
+        false,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    Arc::new(CodeFixReadiness::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.billing.clone(),
+        crate::billing_enabled(context.env) || github_only,
+    ))
+}
+
+/// What the OneUptime AI buttons of an exception's page ask through: the project's AI, and
+/// the checks of a fix.
+struct ExceptionAi {
+    llm: Arc<dyn ou_ai::ProjectLlm>,
+    readiness: Arc<CodeFixReadiness>,
 }
 
 /// `router`, under `/api`, with its routes under the paths of the tables
@@ -1462,7 +1512,7 @@ fn not_served_yet(router: Router) -> Router {
 }
 
 /// The Code product's routes' name in the report.
-const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats; /api/ai-readiness/code-fix) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
@@ -1480,6 +1530,7 @@ fn ai(
     builder: &mut Builder,
     resolver: Arc<dyn AuthResolver>,
     ai_core: AiCore,
+    code_fix_readiness: Arc<CodeFixReadiness>,
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = ou_ai::api::AiApiState::new(
@@ -1508,7 +1559,9 @@ fn ai(
         CODE_TASK_ROUTER,
         not_served_yet(Router::new().nest(
             "/api",
-            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+            ou_ai::code_task::build_code_task_router(Arc::new(code_state)).merge(
+                build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
+            ),
         )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
@@ -1659,7 +1712,12 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
 /// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`. Under /api,
 /// where Node's BaseAPI mounts TelemetryAPI, the analytics models, PrometheusAPI
 /// and LokiAPI.
-fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+fn analytics(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+    exception_ai: ExceptionAi,
+) {
     let feature_set = Some(FeatureSet::BaseApi);
     let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
@@ -1669,8 +1727,20 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env)),
     );
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let exception_ai = TelemetryExceptionAiState::new(
+        Arc::clone(&state),
+        exception_ai.llm,
+        products,
+        exception_ai.readiness,
+    );
     let router = analytics_router(Arc::clone(&state))
-        .merge(build_telemetry_exception_dashboard_summary_router(state));
+        .merge(build_telemetry_exception_dashboard_summary_router(state))
+        .merge(build_telemetry_exception_ai_router(exception_ai));
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,

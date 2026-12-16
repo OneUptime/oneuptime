@@ -14,6 +14,8 @@ base64.workspace = true
 chrono.workspace = true
 hex.workspace = true
 http.workspace = true
+futures.workspace = true
+ou-ai = { version = "18.8.0", path = "../ou-ai" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-ch.workspace = true
