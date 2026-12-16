@@ -2033,6 +2033,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-schema-ir",
  "ou-telemetry",
  "ou-wire",
