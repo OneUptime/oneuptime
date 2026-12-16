@@ -26,11 +26,11 @@ use ou_db_pg::{
 };
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
-    McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter,
-    McpState, McpToolBackend, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore,
-    PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory, RevocationParams,
-    TokenEndpointParams, ToolExecutionContext, WritePolicy, HEADER_X_API_KEY,
-    REFRESH_REUSE_GRACE_SECS,
+    McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig,
+    McpOAuthServer, McpRateLimiter, McpState, McpToolBackend, ParamValue, PgApiKeyVerifier,
+    PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce,
+    ProjectDirectory, RevocationParams, TokenEndpointParams, ToolExecutionContext, WritePolicy,
+    HEADER_X_API_KEY, REFRESH_REUSE_GRACE_SECS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1298,5 +1298,215 @@ async fn pg_mcp_workflow_tools_write_what_the_dashboard_writes() -> TestResult {
         .err()
         .ok_or("no UUID taken")?;
     assert!(refused.starts_with("'alertId' must be a UUID like"));
+    Ok(())
+}
+
+/// The OneUptime API as a test stands it in: what each call asked for, and one answer for all.
+#[derive(Debug)]
+struct RecordingApi {
+    status: u16,
+    body: Value,
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl McpApiClient for RecordingApi {
+    async fn post_json(
+        &self,
+        path: &str,
+        _body: Value,
+        _headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.calls.lock().push(path.to_owned());
+        Ok(McpApiResponse {
+            status: self.status,
+            body: self.body.clone(),
+        })
+    }
+}
+
+async fn seed_status_page(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    enable_mcp_server: bool,
+    archived: bool,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "enableMcpServer", "isArchived", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("{}-{}", name.to_lowercase(), id.simple()))
+    .bind(enable_mcp_server)
+    .bind(archived)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn seed_status_page_domain(
+    pool: &PgPool,
+    project_id: Uuid,
+    status_page_id: Uuid,
+    full_domain: &str,
+    verified: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let domain_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug", "domainVerificationText", "isVerified", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+    )
+    .bind(domain_id)
+    .bind(project_id)
+    .bind(full_domain)
+    .bind(format!("domain-{}", domain_id.simple()))
+    .bind(format!("oneuptime-verification-{}", domain_id.simple()))
+    .bind(verified)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId", "subdomain", "fullDomain", "cnameVerificationToken", "version")
+           VALUES ($1, $2, $3, $4, '', $5, 'token', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(domain_id)
+    .bind(status_page_id)
+    .bind(full_domain)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_mcp_public_status_page_tools_read_the_pages_own_routes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, _, _) =
+        seed_project_and_user(&pool, "Sigma", "sigma", "sam@sigma.test").await?;
+    let open = seed_status_page(&pool, project_id, "Acme", true, false).await?;
+    let closed = seed_status_page(&pool, project_id, "Closed", false, false).await?;
+    let archived = seed_status_page(&pool, project_id, "Archived", true, true).await?;
+    seed_status_page_domain(&pool, project_id, open, "status.acme.test", true).await?;
+    seed_status_page_domain(&pool, project_id, open, "status.unverified.test", false).await?;
+
+    let overview =
+        json!({ "statusPage": { "name": "Acme" }, "incidents": [{ "title": "Checkout is down" }] });
+    let api = Arc::new(RecordingApi {
+        status: 200,
+        body: overview.clone(),
+        calls: Mutex::new(Vec::new()),
+    });
+    let backend = PgMcpBackend::new(test_pg_service(&pool)).with_api_client(api.clone());
+    let catalog = McpCatalog::build_from_schema_ir();
+    // Public: no credentials at all.
+    let anonymous = ToolExecutionContext::default();
+    let run = |backend: &PgMcpBackend, name: &'static str, arguments: Value| {
+        let backend = backend.clone();
+        let catalog = &catalog;
+        let ctx = anonymous.clone();
+        async move {
+            let tool = catalog.find_tool(name).ok_or(name)?;
+            let arguments = arguments.as_object().cloned().ok_or("object")?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                backend.execute_tool(catalog, tool, &arguments, &ctx).await,
+            )
+        }
+    };
+
+    // The overview is what the page's own route answers, not "Operational" for any address.
+    let answer = run(
+        &backend,
+        "get_public_status_page_overview",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["operation"], "get_overview");
+    assert_eq!(answer["data"], overview);
+    let incident = Uuid::new_v4();
+    let answer = run(
+        &backend,
+        "get_public_status_page_incidents",
+        json!({ "statusPageIdOrDomain": "status.acme.test", "incidentId": incident.to_string() }),
+    )
+    .await??;
+    assert_eq!(answer["incidentId"], incident.to_string());
+    run(
+        &backend,
+        "get_public_status_page_scheduled_maintenance",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await??;
+    run(
+        &backend,
+        "get_public_status_page_announcements",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await??;
+    assert_eq!(
+        api.calls.lock().clone(),
+        vec![
+            format!("/api/status-page/overview/{open}"),
+            format!("/api/status-page/incidents/status.acme.test/{incident}"),
+            format!("/api/status-page/scheduled-maintenance-events/{open}"),
+            format!("/api/status-page/announcements/{open}"),
+        ]
+    );
+
+    // A page whose owner turned MCP access off, an archived page, an unverified domain and an
+    // address that is no ID nor host name are refused, and their routes are never asked.
+    api.calls.lock().clear();
+    for (id_or_domain, error) in [
+        (closed.to_string(), format!("Status page '{closed}' is not available over MCP.")),
+        (archived.to_string(), format!("Status page '{archived}' is not available over MCP.")),
+        (
+            "status.unverified.test".to_owned(),
+            "Status page 'status.unverified.test' is not available over MCP.".to_owned(),
+        ),
+        (
+            "../admin".to_owned(),
+            "Invalid statusPageIdOrDomain '../admin': expected a UUID or a domain name like \"status.company.com\".".to_owned(),
+        ),
+    ] {
+        let refused = run(
+            &backend,
+            "get_public_status_page_overview",
+            json!({ "statusPageIdOrDomain": id_or_domain }),
+        )
+        .await?;
+        assert_eq!(refused, Err(error));
+    }
+    assert!(api.calls.lock().is_empty());
+
+    // What the route refuses is said, never made up.
+    let failing =
+        PgMcpBackend::new(test_pg_service(&pool)).with_api_client(Arc::new(RecordingApi {
+            status: 404,
+            body: json!({ "message": "Status Page not found" }),
+            calls: Mutex::new(Vec::new()),
+        }));
+    let refused = run(
+        &failing,
+        "get_public_status_page_overview",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await?;
+    assert_eq!(
+        refused,
+        Err("Failed to execute get_public_status_page_overview: Error: API request failed: 404 - Status Page not found".to_owned())
+    );
+    let without_api = PgMcpBackend::new(test_pg_service(&pool));
+    assert!(run(
+        &without_api,
+        "get_public_status_page_overview",
+        json!({ "statusPageIdOrDomain": open.to_string() }),
+    )
+    .await?
+    .is_err());
     Ok(())
 }

@@ -504,9 +504,6 @@ Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe
 | `probe.network_device.poll.slots.in_use` | Måler | `1` | — | Polls af netværksenheder, der kører nu |
 | `probe.network_device.poll.slots.capacity` | Måler | `1` | — | Det største antal, der må køre på én gang (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Måler | `1` | — | Polls, der venter nu på en plads |
-| `probe.certificate_revocation.cache.lookup.count` | Tæller | `1` | `cache`, `result` | Opslag i cacherne for certifikattilbagekaldelse, efter `cache` (`ocsp` eller `crl`) og `result` |
-| `probe.certificate_revocation.crl_cache.size` | Måler | `1` | — | Lister over tilbagekaldte certifikater, der gemmes nu |
-| `probe.certificate_revocation.crl_cache.bytes` | Måler | `By` | — | Den hukommelse, de fylder, holdt under `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Tæller | `1` | `outcome` | Batches af tjekresultater sendt til OneUptime, efter `outcome` |
 | `probe.ingest.batch.duration` | Histogram | `ms` | `outcome` | Hvor lang tid det tog at sende hver batch |
 | `probe.ingest.batch.size` | Histogram | `1` | `outcome` | Tjekresultater i hver batch |

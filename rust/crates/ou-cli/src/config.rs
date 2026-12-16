@@ -2,8 +2,8 @@
 //! matching `packages/CLI/Core/ConfigManager.ts` (`#13728`).
 
 use ou_config::EnvSource;
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,11 +13,18 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "camelCase")]
 pub struct CliContext {
     /// Context name (e.g. `"default"`, `"prod"`).
+    #[serde(default)]
     pub name: String,
     /// Base URL of the OneUptime instance (no trailing slash).
+    #[serde(default)]
     pub api_url: String,
     /// Project or master API key.
+    #[serde(default)]
     pub api_key: String,
+    /// Whatever else the file holds for the context, kept as it was (Node's CLI wrote back
+    /// the object it read).
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl std::fmt::Debug for CliContext {
@@ -34,12 +41,122 @@ impl std::fmt::Debug for CliContext {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliConfig {
-    /// Name of the active context, or empty if none.
-    #[serde(default)]
+    /// Name of the active context, or empty if none (`null` in the file is none).
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub current_context: String,
-    /// Saved contexts keyed by context name.
+    /// Saved contexts keyed by context name, in the order they were saved.
     #[serde(default)]
-    pub contexts: BTreeMap<String, CliContext>,
+    pub contexts: Contexts,
+    /// Whatever else the file holds, kept as it was.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A text that may be `null`, read as empty.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// The saved contexts, as the JavaScript object Node's CLI kept them in: by name, in the
+/// order they were first saved (names that are array indexes first, in their order, as
+/// JavaScript orders an object's keys). The first is the one that becomes current when the
+/// current one is deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contexts(Vec<(String, CliContext)>);
+
+impl Contexts {
+    /// The context named `name`.
+    pub fn get(&self, name: &str) -> Option<&CliContext> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, context)| context)
+    }
+
+    /// Whether a context is named `name`.
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    /// Saves `context` as `name`: in its place when one was saved under the name already.
+    pub fn insert(&mut self, name: String, context: CliContext) {
+        match self.0.iter_mut().find(|(key, _)| *key == name) {
+            Some(saved) => saved.1 = context,
+            None => self.0.push((name, context)),
+        }
+    }
+
+    /// Takes the context named `name` out.
+    pub fn remove(&mut self, name: &str) -> Option<CliContext> {
+        let at = self.0.iter().position(|(key, _)| key == name)?;
+        Some(self.0.remove(at).1)
+    }
+
+    /// Whether no context is saved.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The contexts in JavaScript's order of an object's keys.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &CliContext)> {
+        let mut entries: Vec<&(String, CliContext)> = self.0.iter().collect();
+        // A stable sort: array indexes first, by their value; every other name stays put.
+        entries.sort_by_key(|(key, _)| array_index(key).map_or((1, 0), |index| (0, index)));
+        entries.into_iter().map(|(key, context)| (key, context))
+    }
+
+    /// The names, in JavaScript's order.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.iter().map(|(key, _)| key)
+    }
+
+    /// The contexts, in JavaScript's order.
+    pub fn values(&self) -> impl Iterator<Item = &CliContext> {
+        self.iter().map(|(_, context)| context)
+    }
+}
+
+/// `key` as an array index (`0` to `2^32 - 2`, written as JavaScript writes the number).
+fn array_index(key: &str) -> Option<u64> {
+    let index: u64 = key.parse().ok()?;
+    (index < u64::from(u32::MAX) && index.to_string() == key).then_some(index)
+}
+
+impl Serialize for Contexts {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, context) in self.iter() {
+            map.serialize_entry(key, context)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Contexts {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Contexts;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object of contexts")
+            }
+            fn visit_unit<E>(self) -> Result<Contexts, E> {
+                Ok(Contexts::default())
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut entries: A,
+            ) -> Result<Contexts, A::Error> {
+                let mut contexts = Contexts::default();
+                // `JSON.parse`: a name given twice keeps its first place and its last value.
+                while let Some((name, context)) = entries.next_entry::<String, CliContext>()? {
+                    contexts.insert(name, context);
+                }
+                Ok(contexts)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// CLI flag overrides passed by the user for credential resolution.
@@ -82,6 +199,13 @@ impl std::fmt::Debug for ResolvedCredentials {
             .field("context_name", &self.context_name)
             .finish()
     }
+}
+
+/// The process's environment, as `process.env` holds it. `packages/CLI` reads no `*_FILE`
+/// secret, so a `DATABASE_PASSWORD_FILE` naming a file this user cannot read changes nothing
+/// here either (#14472, finding 12: every command exited 1).
+pub fn process_env() -> EnvSource {
+    EnvSource::from_os_pairs(std::env::vars_os())
 }
 
 /// Manages reading and writing `~/.oneuptime/config.json`.
@@ -282,7 +406,9 @@ impl ConfigManager {
             });
         }
 
-        if flag_key.is_some() || flag_url.is_some() || env_key.is_some() || env_url.is_some() {
+        // Partial environment variables with no saved context to fill the other field; a
+        // flag alone is not enough (#14472, finding 12: `--api-key` alone went on with no URL).
+        if env_key.is_some() || env_url.is_some() {
             return Ok(ResolvedCredentials {
                 api_url: flag_url.or(env_url).unwrap_or_default(),
                 api_key: flag_key.or(env_key).unwrap_or_default(),
@@ -487,7 +613,65 @@ mod tests {
             name: name.into(),
             api_url: format!("https://{name}.example"),
             api_key: format!("{name}-key-1234567890"),
+            other: Default::default(),
         }
+    }
+
+    /// REGRESSION (#14472, finding 12): a context lacking a field, or a null current context,
+    /// made the whole file read as empty, so the next `login` wrote over every saved context;
+    /// and deleting the current context made the alphabetically first one current, not the
+    /// first saved.
+    #[test]
+    fn a_context_without_a_field_or_a_null_current_context_keeps_the_file() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        fs::create_dir_all(dir.path().join(".oneuptime"))?;
+        fs::write(
+            mgr.path(),
+            r#"{"currentContext":null,"contexts":{"zeta":{"name":"zeta","apiUrl":"https://z.example","apiKey":"z-key"},"alpha":{"name":"alpha","apiUrl":"https://a.example"}},"telemetry":{"seen":true}}"#,
+        )?;
+        let cfg = mgr.load();
+        assert_eq!(cfg.current_context, "");
+        assert_eq!(
+            cfg.contexts.keys().collect::<Vec<_>>(),
+            vec!["zeta", "alpha"]
+        );
+
+        // A login saves its context beside them, and the file keeps what else it held.
+        mgr.add_context(context("prod"))?;
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(mgr.path())?)?;
+        assert_eq!(
+            saved["contexts"].as_object().map(serde_json::Map::len),
+            Some(3)
+        );
+        assert_eq!(saved["contexts"]["alpha"]["apiUrl"], "https://a.example");
+        assert_eq!(saved["telemetry"], serde_json::json!({ "seen": true }));
+        assert_eq!(saved["currentContext"], "prod");
+
+        // Deleting the current context makes the first one saved current.
+        assert_eq!(mgr.remove_context("prod")?.current_context, "zeta");
+        Ok(())
+    }
+
+    /// REGRESSION (#14472, finding 12): `--api-key` alone, nothing saved and no environment,
+    /// went on with an empty URL, where Node said no credentials were found (exit 2).
+    #[test]
+    fn a_key_flag_alone_with_nothing_saved_finds_no_credentials() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        let flags = CredentialFlags {
+            api_key: Some("key-only".into()),
+            ..CredentialFlags::default()
+        };
+        let err = mgr
+            .resolve_credentials(
+                &flags,
+                &EnvSource::from_pairs(Vec::<(String, String)>::new()),
+            )
+            .err()
+            .ok_or("a key alone is no credentials")?;
+        assert!(err.starts_with("No credentials found"), "{err}");
+        Ok(())
     }
 
     #[test]
@@ -679,6 +863,7 @@ mod tests {
             name: "default".into(),
             api_url: "https://oneuptime.com///".into(),
             api_key: "key-1234567890".into(),
+            other: Default::default(),
         })?;
         assert_eq!(cfg.current_context, "default");
         assert_eq!(
@@ -698,6 +883,7 @@ mod tests {
             name: "staging".into(),
             api_url: "https://staging.oneuptime.com".into(),
             api_key: "stg-1234567890".into(),
+            other: Default::default(),
         })?;
         assert_eq!(cfg2.current_context, "default");
 
@@ -740,11 +926,13 @@ mod tests {
             name: "default".into(),
             api_url: "https://default.example".into(),
             api_key: "def-key-12345".into(),
+            other: Default::default(),
         })?;
         mgr.add_context(CliContext {
             name: "prod".into(),
             api_url: "https://prod.example".into(),
             api_key: "prod-key-12345".into(),
+            other: Default::default(),
         })?;
 
         // 1. Both CLI flags win over everything
@@ -954,6 +1142,7 @@ mod tests {
             name: "prod".to_string(),
             api_url: "https://oneuptime.example.com".to_string(),
             api_key: "ctx-secret-key-999".to_string(),
+            other: Default::default(),
         };
         let ctx_dbg = format!("{ctx:?}");
         assert!(ctx_dbg.contains("[REDACTED]"));

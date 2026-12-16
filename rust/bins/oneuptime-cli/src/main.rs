@@ -1,8 +1,7 @@
 //! Native Rust `oneuptime-cli` binary (Phase 2.7 `#13728`, replacing `packages/CLI`).
 
 use ou_cli::{run_cli, CliOutput, CliRuntime};
-use ou_config::EnvSource;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 /// Runs `oneuptime-cli` with explicit arguments and environment (testable entrypoint).
@@ -12,17 +11,12 @@ pub async fn run_oneuptime_cli_with_runtime(args: &[String], runtime: &CliRuntim
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let env = match EnvSource::from_process_env() {
-        Ok(env) => env,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let env = ou_cli::config::process_env();
     let args: Vec<String> = std::env::args().collect();
     let stdout_is_tty = std::io::stdout().is_terminal();
     let mut runtime = CliRuntime::from_process(env, stdout_is_tty);
     runtime.stderr_is_tty = std::io::stderr().is_terminal();
+    runtime.stdin_is_tty = std::io::stdin().is_terminal();
     runtime.live_stdout = ou_cli::commands::LiveStdout::streaming();
     if args.iter().any(|a| a == "--api-key-stdin") {
         // `readStdinTrimmed`: all of standard input, to its end, read as UTF-8 with U+FFFD for
@@ -33,11 +27,15 @@ async fn main() -> ExitCode {
         runtime.stdin_data = Some(String::from_utf8_lossy(&bytes).into_owned());
     }
     let output = run_oneuptime_cli_with_runtime(&args, &runtime).await;
+    // Whatever reads the output may have gone (`incident list --all | head`): what it did
+    // not read is lost quietly, as in Node, rather than ending in a panic.
     if !output.stdout.is_empty() {
-        println!("{}", output.stdout);
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{}", output.stdout).and_then(|()| stdout.flush());
     }
     if !output.stderr.is_empty() {
-        eprintln!("{}", output.stderr);
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(stderr, "{}", output.stderr).and_then(|()| stderr.flush());
     }
     output.exit_code.to_process_code()
 }
@@ -46,6 +44,7 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
     use ou_cli::CliExitCode;
+    use ou_config::EnvSource;
 
     #[tokio::test]
     async fn binary_entrypoint_executes_commands() {
