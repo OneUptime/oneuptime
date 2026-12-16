@@ -1243,11 +1243,15 @@ fn register_model_hooks_inner(
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
     )?;
     ou_workflow::hooks::register_model_hooks(registry, workflow)?;
+    // The app's Valkey too, where Node's `GlobalCache` keeps what the other processes read: a
+    // blocklist's request for a whole pass, a probe told its Data Security work is due.
     ou_domain_platform::security_data_hooks::register_model_hooks(
         registry,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
             deps.postgres.clone(),
-            None,
+            deps.cache
+                .clone()
+                .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
         ),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
@@ -1270,6 +1274,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_postgres(datastores.postgres.clone())
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
+        .with_app_version(env.app_version())
 }
 
 /// What the workflow models' hooks need: the app's database, and notices

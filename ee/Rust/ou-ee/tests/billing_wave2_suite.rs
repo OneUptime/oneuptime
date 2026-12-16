@@ -2915,7 +2915,7 @@ async fn all_seven_billing_worker_jobs_match_node_parity() -> TestResult {
     // 5. TeamMember:SyncSubscriptionSeats syncs targeted project under lock!
     let res = run_job(
         "TeamMember:SyncSubscriptionSeats",
-        json!({ "projectId": p_paid.to_string() }),
+        json!({ "jobName": "TeamMember:SyncSubscriptionSeats", "data": { "projectId": p_paid.to_string() } }),
     )
     .await?;
     assert_eq!(res.records_processed, 1);
@@ -2923,7 +2923,7 @@ async fn all_seven_billing_worker_jobs_match_node_parity() -> TestResult {
     // 6. ActiveMonitoring:ReportUsage reports count=1 to Stripe si_mon!
     let res = run_job(
         "ActiveMonitoring:ReportUsage",
-        json!({ "projectId": p_paid.to_string() }),
+        json!({ "jobName": "ActiveMonitoring:ReportUsage", "data": { "projectId": p_paid.to_string() } }),
     )
     .await?;
     assert_eq!(res.records_processed, 1);
@@ -3504,7 +3504,10 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             .iter()
             .find(|s| s.name == name)
             .ok_or("missing spec")?;
-        let ctx = WorkerJobContext::new(name, spec.queue, json!({}), JobDeadline::none());
+        // A project in the job, as the billing hooks queue it: the run is for it alone.
+        let payload =
+            json!({ "jobName": name, "data": { "projectId": Uuid::new_v4().to_string() } });
+        let ctx = WorkerJobContext::new(name, spec.queue, payload, JobDeadline::none());
         let _ = exec.execute(spec, &ctx).await?;
     }
 
@@ -4625,7 +4628,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     assert!(closed_exec
         .execute(
             am_spec,
-            &WorkerJobContext::new(am_spec.name, am_spec.queue, json!({}), JobDeadline::none()),
+            &WorkerJobContext::new(
+                am_spec.name,
+                am_spec.queue,
+                json!({ "data": { "projectId": Uuid::new_v4().to_string() } }),
+                JobDeadline::none()
+            ),
         )
         .await
         .is_err());

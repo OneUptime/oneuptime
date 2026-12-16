@@ -14,7 +14,10 @@
 //! - the datastores' shared cache (Valkey in HA mode) for the calendar feeds'
 //!   cached bodies, the setup reminders' claims and the Twilio callbacks'
 //!   health, and the database layer's audit log (Enterprise Edition) for the
-//!   schedule layers and notification rules these routes write.
+//!   schedule layers and notification rules these routes write;
+//! - Setup Health reading whether the server is OneUptime Cloud, orders free
+//!   certificates for custom domains, the release it runs, its email settings
+//!   and the cache failed certificate orders are kept in.
 
 use std::sync::Arc;
 
@@ -25,10 +28,12 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
+use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, SystemClock,
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
+use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_notifications::messaging_push::ExpoPushClient;
 
 use crate::features::{Context, WiredParts};
@@ -117,6 +122,13 @@ pub fn router(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     state.set_server_products(server_products);
+    state.setup_health.configure(SetupHealthSettings {
+        is_billing_enabled: crate::billing_enabled(context.env),
+        issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(context.env),
+        app_version: Some(context.env.app_version()),
+        env: context.env.clone(),
+        cache: Some(context.datastores.cache_backend()),
+    });
     let wiring = state.wiring();
     Ok((
         Router::new().nest("/api", ou_domain_incidents::build_router(state)),

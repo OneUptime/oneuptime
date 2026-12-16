@@ -41,6 +41,9 @@ pub struct ModelHookDeps {
     /// Where a hook refreshes or invalidates cached user/project permission snapshots
     /// (`AccessTokenService.refreshUserAllPermissions` / `TeamMemberService.refreshTokens`).
     pub permissions: PermissionRefreshRelay,
+    /// The release this server runs (`APP_VERSION`, else the build's), for
+    /// what a hook writes to the change log; the build's when unset.
+    pub app_version: Option<String>,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -95,6 +98,12 @@ impl ModelHookDeps {
     /// The same, refreshing permissions through `permissions`.
     pub fn with_permissions(mut self, permissions: PermissionRefreshRelay) -> Self {
         self.permissions = permissions;
+        self
+    }
+
+    /// The same, running `app_version`.
+    pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
+        self.app_version = Some(app_version.into());
         self
     }
 }
