@@ -44,6 +44,7 @@ pub mod executors {
     pub mod on_call;
     pub mod owner_notifications;
     pub mod platform_jobs;
+    pub mod retention;
     pub mod scheduled_maintenance;
     pub mod served_certificate;
     pub mod server_alert_destinations;

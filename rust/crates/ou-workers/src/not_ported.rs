@@ -587,16 +587,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14509,
         "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
-    not_run(
-        "HardDelete:HardDeleteItemsInDatabase",
-        14508,
-        "Hard-deleted rows soft-deleted over 30 days ago: in every table with billing on, network endpoints only otherwise; the job here purged eight fixed tables on every server.",
-    ),
-    partial(
-        "HardDelete:HardDeleteOlderItemsInDatabase",
-        14508,
-        "Purges log retention, AI history, status history and the every-install windows; the 137 windows Node applied only with billing on are never purged.",
-    ),
     partial(
         "HostOwner:SendOwnerAddedNotification",
         14567,
@@ -736,11 +726,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "MessageQueueOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    not_run(
-        "MicrosoftTeams:CheckApp",
-        14510,
-        "Checked the Microsoft Teams app's sign-in when due and recorded its health; the job here always failed and overwrote that health.",
     ),
     partial(
         "MicrosoftTeams:SyncReactionNotes",
@@ -1105,7 +1090,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Takes at most 200 log rows by keyword and then moves its cursor to now, skipping the rest; Node parsed the security formats with a cursor.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, stamp threat intel, store once what another way reads, or screen the real-time rules.",
     ),
     not_run(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
@@ -1221,11 +1206,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "StorageArrayOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "Telegram:PollUpdates",
-        14510,
-        "Links a chat to any row with the code; Node checked the person was a member, used the code once, added default rules and replied.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
