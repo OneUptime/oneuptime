@@ -494,7 +494,7 @@ De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekte
 
 Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som de `app`-servere, der giver sonderne deres arbejde, registrerer.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
