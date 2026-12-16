@@ -189,10 +189,8 @@ fn payload_project_id(ctx: &WorkerJobContext) -> Option<Uuid> {
 /// A queued billing job that does not say which project it is for, dropped as Node dropped it
 /// (`ReportActiveMonitorUsage.ts`, `SyncTeamMemberSeats.ts`): it is never run for every project.
 fn dropped_without_project(spec: &JobSpec) -> JobExecutionResult {
-    tracing::warn!(
-        "{}: a job that does not say which project it is for was dropped.",
-        spec.name
-    );
+    let job = spec.name;
+    tracing::warn!("{job}: a job that does not say which project it is for was dropped.");
     JobExecutionResult {
         records_processed: 0,
         summary: "dropped: the job does not say which project it is for".to_string(),
