@@ -77,7 +77,7 @@ Hij antwoordt `Logged in successfully. Context "default" is now active.` Gebruik
 oneuptime whoami --check
 ```
 
-`login` slaat de sleutel op zonder OneUptime ernaar te vragen. `--check` vraagt het wel: hij toont het project van de sleutel, de versie van je OneUptime en die van de CLI, en wat je moet installeren als die twee verschillen. Weigert OneUptime de sleutel, zie dan [Problemen oplossen](/docs/cli/authentication#problemen-oplossen).
+`login` controleert de sleutel bij OneUptime voordat hij hem opslaat. `--check` vraagt het opnieuw: hij toont het project van de sleutel, de versie van je OneUptime en die van de CLI, en wat je moet installeren als die twee verschillen. Weigert OneUptime de sleutel, zie dan [Problemen oplossen](/docs/cli/authentication#problemen-oplossen).
 
 ### Je incidenten tonen
 
