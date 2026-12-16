@@ -1182,10 +1182,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14508,
         "Recorded the images shown by every record updated during the upgrade, page by page; the job here read 500 rows per table and then marked the work done.",
     ),
-    not_run(
+    partial(
         "SignInSettingsCleared:SendEmail",
-        14508,
-        "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",
+        14752,
+        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
