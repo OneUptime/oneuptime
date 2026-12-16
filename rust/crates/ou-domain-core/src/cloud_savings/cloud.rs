@@ -1,0 +1,429 @@
+//! One change to a cloud for a saving, made in steps (Node's `CloudSavingsCloudTypes.ts`),
+//! and what every cloud's steps share: the connection's settings, where each cloud is
+//! reached, and how a refusal is said.
+//!
+//! Most changes are one call: stop an instance, start it again. Some wait on the cloud
+//! between calls: an instance is started only once its stop has finished. So each cloud's
+//! steps take as many calls as they can without waiting and say where they stopped
+//! (`progress`, kept on the action's row); the runner takes the next step a minute later,
+//! until the change is done or fails. Every step reads before it writes and changes only
+//! what is not already so: run again after a failure for now, it does no more than once.
+
+use crate::live_clients::decrypt_secrets_text;
+use serde_json::{json, Map, Value};
+use std::fmt;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// The most times a change waits on its cloud, a minute apart, before it fails: an hour.
+pub const MAX_WAITS: i64 = 60;
+
+/// How long one request to a cloud may take.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What a cloud's step came to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepOutcome {
+    /// `true`: made (or already so). `false`: the cloud is still at it; ask again in a minute.
+    pub done: bool,
+    /// Whether anything in the cloud changed.
+    pub changed: bool,
+    /// What was done, in a sentence the timeline shows.
+    pub summary: String,
+    /// Where the change is, kept on the action between steps.
+    pub progress: Map<String, Value>,
+}
+
+impl StepOutcome {
+    /// Made, or already so.
+    pub fn done(progress: &Map<String, Value>, changed: bool, summary: impl Into<String>) -> Self {
+        let mut progress = progress.clone();
+        progress.insert("step".to_string(), json!("done"));
+        Self {
+            done: true,
+            changed,
+            summary: summary.into(),
+            progress,
+        }
+    }
+
+    /// The cloud is still at it: one more wait counted.
+    pub fn waiting(progress: &Map<String, Value>, summary: impl Into<String>) -> Self {
+        let mut progress = progress.clone();
+        let waits = progress.get("waits").and_then(Value::as_i64).unwrap_or(0);
+        progress.insert("waits".to_string(), json!(waits + 1));
+        Self {
+            done: false,
+            changed: true,
+            summary: summary.into(),
+            progress,
+        }
+    }
+
+    /// How many times the change has waited.
+    pub fn waits(&self) -> i64 {
+        self.progress
+            .get("waits")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    }
+}
+
+/// Why a step failed, as Node's `CloudConnectionFailureKind` sorts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The credentials were refused.
+    Authentication,
+    /// The credentials may not make the call.
+    Permission,
+    /// The connection's settings, or the resource, are not what they should be.
+    Settings,
+    /// The cloud asked OneUptime to slow down.
+    RateLimited,
+    /// The cloud did not answer, or failed for now.
+    Unavailable,
+    /// Anything else the cloud said.
+    Other,
+}
+
+/// A step that failed, said in words a person reads on the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudError {
+    /// What went wrong, for the change's row and timeline.
+    pub message: String,
+    /// How the failure is sorted.
+    pub kind: FailureKind,
+    /// The HTTP status the cloud answered with, when it answered.
+    pub status: Option<u16>,
+    /// The cloud's answer, for the code it names.
+    pub body: String,
+}
+
+impl CloudError {
+    /// A failure that is no cloud's answer: a setting, a resource that is gone.
+    pub fn settings(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: FailureKind::Settings,
+            status: None,
+            body: String::new(),
+        }
+    }
+
+    /// The cloud's answer, sorted by its status.
+    pub fn from_status(message: impl Into<String>, status: u16, body: String) -> Self {
+        let kind = match status {
+            401 => FailureKind::Authentication,
+            403 => FailureKind::Permission,
+            429 => FailureKind::RateLimited,
+            500 | 502 | 503 | 504 => FailureKind::Unavailable,
+            _ => FailureKind::Other,
+        };
+        Self {
+            message: message.into(),
+            kind,
+            status: Some(status),
+            body,
+        }
+    }
+
+    /// The cloud could not be reached.
+    pub fn unreachable(provider_title: &str, step: &str, error: &reqwest::Error) -> Self {
+        Self {
+            message: format!(
+                "{provider_title} did not answer the {step}: {}",
+                without_url(error)
+            ),
+            kind: FailureKind::Unavailable,
+            status: None,
+            body: String::new(),
+        }
+    }
+}
+
+impl fmt::Display for CloudError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// A `reqwest` error without the URL it names (a query string may hold a secret).
+fn without_url(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "the request timed out".to_string()
+    } else if error.is_connect() {
+        "the connection failed".to_string()
+    } else {
+        "the request failed".to_string()
+    }
+}
+
+/// Where each cloud is reached: the real hosts, or one local address a test answers at.
+#[derive(Debug, Clone, Default)]
+pub struct Endpoints {
+    local_base: Option<String>,
+}
+
+impl Endpoints {
+    /// The clouds' own hosts.
+    pub fn real() -> Self {
+        Self { local_base: None }
+    }
+
+    /// Every cloud answered at `base` (a test's fake cloud): AWS's services under
+    /// `{base}/aws/{service}/{region}/`, Entra under `{base}/azure-login`, Resource Manager
+    /// under `{base}/azure`, Google's token under `{base}/gcp-token` and Compute Engine
+    /// under `{base}/gcp`.
+    pub fn local(base: impl Into<String>) -> Self {
+        Self {
+            local_base: Some(base.into().trim_end_matches('/').to_string()),
+        }
+    }
+
+    /// The endpoint of an AWS query API in a Region (Node's `getAwsHost`).
+    pub fn aws(&self, service: &str, region: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/aws/{service}/{region}/"),
+            None => {
+                let domain = if region.starts_with("cn-") {
+                    "amazonaws.com.cn"
+                } else {
+                    "amazonaws.com"
+                };
+                format!("https://{service}.{region}.{domain}/")
+            }
+        }
+    }
+
+    /// Where Microsoft Entra ID hands out a token, for the cloud the connection names.
+    pub fn azure_login(&self, us_government: bool) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/azure-login"),
+            None if us_government => "https://login.microsoftonline.us".to_string(),
+            None => "https://login.microsoftonline.com".to_string(),
+        }
+    }
+
+    /// Azure Resource Manager, for the cloud the connection names.
+    pub fn azure_management(&self, us_government: bool) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/azure"),
+            None if us_government => "https://management.usgovcloudapi.net".to_string(),
+            None => "https://management.azure.com".to_string(),
+        }
+    }
+
+    /// The scope a Resource Manager token is asked for: always the real host's.
+    pub fn azure_scope(us_government: bool) -> &'static str {
+        if us_government {
+            "https://management.usgovcloudapi.net/.default"
+        } else {
+            "https://management.azure.com/.default"
+        }
+    }
+
+    /// Where Google hands out a token: the service account key's own address.
+    pub fn gcp_token(&self, token_uri: &str) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp-token"),
+            None => token_uri.to_string(),
+        }
+    }
+
+    /// Compute Engine's API (v1).
+    pub fn gcp_compute(&self) -> String {
+        match &self.local_base {
+            Some(base) => format!("{base}/gcp"),
+            None => "https://compute.googleapis.com/compute/v1".to_string(),
+        }
+    }
+}
+
+/// A connection's settings as its cloud's steps read them (Node's
+/// `CloudConnectionSettings`): its project, its settings and its secrets, decrypted.
+#[derive(Clone)]
+pub struct ConnectionSettings {
+    /// The project the connection is in.
+    pub project_id: Uuid,
+    /// The connection.
+    pub connection_id: Uuid,
+    /// `aws`, `azure` or `gcp`.
+    pub provider: String,
+    /// What the connection's form saved.
+    pub config: Map<String, Value>,
+    /// Its secrets, decrypted.
+    pub secrets: Map<String, Value>,
+}
+
+impl fmt::Debug for ConnectionSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The secrets are left out.
+        f.debug_struct("ConnectionSettings")
+            .field("project_id", &self.project_id)
+            .field("connection_id", &self.connection_id)
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectionSettings {
+    /// The settings of a stored connection row: its `config` and its encrypted `secrets`.
+    pub fn from_row(
+        project_id: Uuid,
+        connection_id: Uuid,
+        provider: &str,
+        config: Option<&Value>,
+        secrets_text: &str,
+        encryption_secret: &str,
+        previous_encryption_secret: Option<&str>,
+    ) -> Result<Self, CloudError> {
+        let config = match config {
+            Some(Value::Object(map)) => map.clone(),
+            Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            _ => Map::new(),
+        };
+        let secrets = decrypt_secrets_text(
+            secrets_text,
+            Some(encryption_secret),
+            previous_encryption_secret,
+        )
+        .map_err(|_| {
+            CloudError::settings(
+                "OneUptime could not read the connection's saved credentials, so nothing was changed. Save the connection's credentials again.",
+            )
+        })?;
+        Ok(Self {
+            project_id,
+            connection_id,
+            provider: provider.trim().to_lowercase(),
+            config,
+            secrets,
+        })
+    }
+
+    /// A setting as Node's `readCloudSetting` reads it: trimmed text, a number or a
+    /// switch as text, else empty.
+    pub fn config_text(&self, key: &str) -> String {
+        read_setting(&self.config, key)
+    }
+
+    /// A secret as text, trimmed.
+    pub fn secret_text(&self, key: &str) -> String {
+        read_setting(&self.secrets, key)
+    }
+}
+
+/// Node's `readCloudSetting`.
+pub fn read_setting(values: &Map<String, Value>, key: &str) -> String {
+    match values.get(key) {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Node's `splitCloudConnectionList`: a list typed with commas or spaces, each once.
+pub fn split_list(value: &str) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for item in value
+        .split(',')
+        .flat_map(str::split_whitespace)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !seen.iter().any(|s| s == item) {
+            seen.push(item.to_string());
+        }
+    }
+    seen
+}
+
+/// `text` with every secret in `secrets` (of four characters or more) taken out.
+pub fn scrub(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_string();
+    for secret in secrets {
+        let secret = secret.trim();
+        if secret.len() >= 4 {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
+}
+
+/// The first letter of a sentence in capitals: "disk x was not found" -> "Disk x ...".
+pub fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The HTTP client every cloud's steps share: no redirects, the process's trusted roots.
+pub fn http_client() -> Result<reqwest::Client, String> {
+    ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("The cloud HTTP client could not start: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_count_their_waits() {
+        let progress = Map::new();
+        let first = StepOutcome::waiting(&progress, "waiting");
+        let second = StepOutcome::waiting(&first.progress, "waiting");
+        assert_eq!(second.waits(), 2);
+        assert!(!second.done);
+        let done = StepOutcome::done(&second.progress, true, "done");
+        assert_eq!(done.progress.get("step"), Some(&json!("done")));
+        assert_eq!(done.waits(), 2);
+    }
+
+    #[test]
+    fn endpoints_are_the_real_hosts_or_a_local_fake() {
+        let real = Endpoints::real();
+        assert_eq!(
+            real.aws("ec2", "eu-west-1"),
+            "https://ec2.eu-west-1.amazonaws.com/"
+        );
+        assert_eq!(
+            real.aws("rds", "cn-north-1"),
+            "https://rds.cn-north-1.amazonaws.com.cn/"
+        );
+        assert_eq!(
+            real.azure_management(true),
+            "https://management.usgovcloudapi.net"
+        );
+        let local = Endpoints::local("http://127.0.0.1:9/");
+        assert_eq!(
+            local.aws("sts", "us-east-1"),
+            "http://127.0.0.1:9/aws/sts/us-east-1/"
+        );
+        assert_eq!(local.gcp_compute(), "http://127.0.0.1:9/gcp");
+    }
+
+    #[test]
+    fn lists_split_on_commas_and_spaces() {
+        assert_eq!(split_list("a, b  c,,a"), vec!["a", "b", "c"]);
+        assert!(split_list("").is_empty());
+    }
+
+    #[test]
+    fn settings_read_text_numbers_and_switches() {
+        let values = json!({"a": " x ", "b": 5, "c": true, "d": null});
+        let map = values.as_object().cloned().unwrap_or_default();
+        assert_eq!(read_setting(&map, "a"), "x");
+        assert_eq!(read_setting(&map, "b"), "5");
+        assert_eq!(read_setting(&map, "c"), "true");
+        assert_eq!(read_setting(&map, "d"), "");
+    }
+}

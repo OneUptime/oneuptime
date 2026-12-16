@@ -1,0 +1,784 @@
+//! Off-hours schedules (Node's `CloudOffHoursScheduler.ts`), every five minutes
+//! (`CloudSavings:RunOffHoursSchedules`).
+//!
+//! A schedule acts only when its hours turn: when working hours end (or on its first run
+//! outside them) it stops each non-production instance and database its tag picks; when
+//! they begin it starts again exactly what it stopped. What it stopped is started again
+//! even when the schedule is switched off (once in its working hours) or deleted (at once).
+//! It never stops what is production, or what nothing says is not.
+//!
+//! A schedule's last run is kept on it (`lastRunSummary`): whether its hours were running,
+//! what it picked, stopped, started and skipped, its hours this month and its next change,
+//! which the Schedules page shows. A summary with no `runningNow` (a schedule's first run,
+//! or one written by the release that did not run schedules) is read as not knowing
+//! whether the hours turned: outside working hours the picked resources are stopped, in
+//! them what the schedule stopped is started again.
+
+use super::environment::{self, HoldReason};
+use super::hours::{is_within_working_hours, next_change, OffHours, DEFAULT_TIMEZONE};
+use super::runner::{
+    clamp_text, is_kind_allowed, savings_access, Engine, LONG_TEXT, ORIGIN_SCHEDULE, SHORT_TEXT,
+    STATUS_APPLIED, STATUS_APPLYING, STATUS_ENDED, STATUS_EXPIRED, STATUS_FAILED, STATUS_UNDOING,
+    STEP_LEASE,
+};
+use super::target::{read_resource_target, Target, AWS, AZURE, GCP};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
+use ou_workers::execution::JobDeadline;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use sqlx::Row;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// The resource types a schedule stops, and the change it makes to each.
+pub const RESOURCE_TYPES: [(&str, &str, &str); 4] = [
+    (AWS, "AWS::EC2::Instance", "StopInstance"),
+    (AWS, "AWS::RDS::DBInstance", "StopDatabase"),
+    (AZURE, "Microsoft.Compute/virtualMachines", "StopInstance"),
+    (GCP, "gce_instance", "StopInstance"),
+];
+
+/// The resources a schedule reads in one run, at most.
+pub const MAX_RESOURCES: usize = 500;
+/// The schedules run in one pass, at most.
+pub const SCHEDULES_PER_RUN: i64 = 200;
+
+/// Why a schedule leaves a resource it picks running (`CloudOffHoursSkipReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SkipReason {
+    /// The resource is production.
+    Production,
+    /// Nothing says it is not production.
+    EnvironmentNotKnown,
+    /// Only its OneUptime labels say it is not production.
+    OnlyLabelsSayNonProduction,
+    /// Its connection does not let OneUptime stop it, or OneUptime cannot name it.
+    SavingsActionsOff,
+}
+
+impl SkipReason {
+    /// The stored word (`CloudOffHoursSkipReason`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Production => "Production",
+            Self::EnvironmentNotKnown => "EnvironmentNotKnown",
+            Self::OnlyLabelsSayNonProduction => "OnlyLabelsSayNonProduction",
+            Self::SavingsActionsOff => "SavingsActionsOff",
+        }
+    }
+}
+
+/// What a schedule's run kept, for its page (`CloudOffHoursRunSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSummary {
+    /// Whether its working hours are running.
+    pub running_now: bool,
+    /// The resources its tag picked.
+    pub matched: u64,
+    /// Stopped in this run.
+    pub stopped: u64,
+    /// Started again in this run.
+    pub started: u64,
+    /// Left running: production.
+    pub skipped_production: u64,
+    /// Left running: nothing says they are not production.
+    pub skipped_not_known: u64,
+    /// Left running: their connection does not let OneUptime stop them.
+    pub skipped_no_access: u64,
+    /// Stops or starts that failed in this run.
+    pub failed: u64,
+    /// The hours its stops stand for this month.
+    pub hours_this_month: f64,
+    /// When its hours next turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_change_at: Option<String>,
+}
+
+/// A schedule, as its run reads it.
+#[derive(Debug, Clone)]
+pub struct Schedule {
+    /// The schedule.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+    /// Whether it is on.
+    pub is_enabled: bool,
+    /// The one account it reads, if one.
+    pub cloud_account_id: Option<Uuid>,
+    /// The tag that picks resources.
+    pub tag_key: String,
+    /// The value it must have.
+    pub tag_value: String,
+    /// Its time zone.
+    pub timezone: String,
+    /// Its working days.
+    pub working_days: Option<Value>,
+    /// When working hours start.
+    pub start_time: String,
+    /// When they stop.
+    pub stop_time: String,
+    /// Whether it stops instances.
+    pub stops_instances: bool,
+    /// Whether it stops databases.
+    pub stops_databases: bool,
+    /// What its last run kept.
+    pub last_run_summary: Option<Value>,
+}
+
+const SCHEDULE_COLUMNS: &str = r#""_id", "projectId", "isEnabled", "cloudAccountId", "tagKey",
+    "tagValue", "timezone", "workingDays", "startTime", "stopTime", "stopsInstances",
+    "stopsDatabases", "lastRunSummary""#;
+
+impl Schedule {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            is_enabled: row.try_get("isEnabled")?,
+            cloud_account_id: row.try_get("cloudAccountId")?,
+            tag_key: row.try_get("tagKey")?,
+            tag_value: row.try_get("tagValue")?,
+            timezone: row.try_get("timezone")?,
+            working_days: row.try_get("workingDays")?,
+            start_time: row.try_get("startTime")?,
+            stop_time: row.try_get("stopTime")?,
+            stops_instances: row.try_get("stopsInstances")?,
+            stops_databases: row.try_get("stopsDatabases")?,
+            last_run_summary: row.try_get("lastRunSummary")?,
+        })
+    }
+
+    /// Its hours.
+    pub fn hours(&self) -> OffHours<'_> {
+        OffHours {
+            timezone: if self.timezone.is_empty() {
+                DEFAULT_TIMEZONE
+            } else {
+                &self.timezone
+            },
+            working_days: self.working_days.as_ref(),
+            start_time: &self.start_time,
+            stop_time: &self.stop_time,
+        }
+    }
+}
+
+/// A resource a schedule's tag picks, and what the schedule does with it.
+#[derive(Debug, Clone)]
+pub struct Picked {
+    /// The resource.
+    pub resource_id: Uuid,
+    /// Its name, else its id in its cloud.
+    pub name: String,
+    /// Its cloud.
+    pub provider: String,
+    /// Its type.
+    pub resource_type: String,
+    /// Its region.
+    pub region: String,
+    /// Its id in its cloud.
+    pub provider_resource_id: String,
+    /// The change the schedule makes to it.
+    pub kind: &'static str,
+    /// Where the change is made, when OneUptime can name it.
+    pub target: Option<Target>,
+    /// What every sign says (labels included): what the page shows.
+    pub environment: environment::Environment,
+    /// Its account: `(id, connection)`.
+    pub account_id: Uuid,
+    /// The connection the account is read through.
+    pub connection_id: Option<Uuid>,
+    /// Why it is left running, if it is.
+    pub skip_reason: Option<SkipReason>,
+}
+
+/// What a schedule picks now.
+#[derive(Debug, Clone, Default)]
+pub struct Picks {
+    /// The resources.
+    pub picked: Vec<Picked>,
+    /// Whether there were more than [`MAX_RESOURCES`].
+    pub is_capped: bool,
+}
+
+/// Why a schedule leaves a resource running (`getCloudOffHoursEnvironmentSkip`).
+pub fn environment_skip(readings: &environment::Readings) -> Option<SkipReason> {
+    environment::hold_reason(readings).map(|reason| match reason {
+        HoldReason::Production => SkipReason::Production,
+        HoldReason::OnlyLabelsSayNonProduction => SkipReason::OnlyLabelsSayNonProduction,
+        HoldReason::EnvironmentNotKnown => SkipReason::EnvironmentNotKnown,
+    })
+}
+
+/// The hours an off-hours stop counts this month: the part of it since the 1st, ended or
+/// standing (`getCloudSavingsScheduledHoursThisMonth`).
+pub fn scheduled_hours_this_month(
+    applied_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> f64 {
+    let month_start = Utc
+        .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+        .single()
+        .unwrap_or(now);
+    let from = applied_at.max(month_start);
+    let to = ended_at.map_or(now, |ended| ended.min(now));
+    let hours = (to - from).num_milliseconds() as f64 / 3_600_000.0;
+    ((hours * 100.0).round() / 100.0).max(0.0)
+}
+
+fn count(last: &Map<String, Value>, key: &str) -> u64 {
+    last.get(key)
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as u64)
+        .unwrap_or(0)
+}
+
+impl Engine {
+    /// Every enabled schedule, run; then the stops whose schedule went, started. Returns
+    /// how many schedules (and left stops) acted.
+    pub async fn run_all_schedules(
+        &self,
+        now: DateTime<Utc>,
+        deadline: Option<&JobDeadline>,
+    ) -> Result<u64, sqlx::Error> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {SCHEDULE_COLUMNS} FROM "CloudOffHoursSchedule"
+               WHERE "isEnabled" = TRUE AND "deletedAt" IS NULL
+               ORDER BY "lastRunAt" ASC NULLS FIRST, "_id" ASC
+               LIMIT $1"#
+        )))
+        .bind(SCHEDULES_PER_RUN)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut acted = 0u64;
+        for row in rows {
+            if deadline.is_some_and(JobDeadline::has_passed) {
+                break;
+            }
+            let schedule = Schedule::from_row(&row)?;
+            match self.run_schedule(&schedule, now).await {
+                Ok(Some(summary)) if summary.stopped > 0 || summary.started > 0 => acted += 1,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!("Off-hours schedule {} could not run: {error}", schedule.id)
+                }
+            }
+        }
+        match self.start_left_stops(now).await {
+            Ok(started) => acted += started,
+            Err(error) => tracing::error!(
+                "Off-hours schedules: stops whose schedule went could not be started: {error}"
+            ),
+        }
+        Ok(acted)
+    }
+
+    /// The stops whose schedule is gone, and those of schedules switched off whose working
+    /// hours run now, started again. Returns how many were started.
+    pub async fn start_left_stops(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+        let orphans: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT a."_id" FROM "CloudSavingsAction" a
+               LEFT JOIN "CloudOffHoursSchedule" s ON s."_id" = a."cloudOffHoursScheduleId"
+               WHERE a."deletedAt" IS NULL
+                 AND a."origin" = 'Schedule'
+                 AND a."status" = 'Applied'
+                 AND (a."cloudOffHoursScheduleId" IS NULL OR s."_id" IS NULL
+                      OR s."deletedAt" IS NOT NULL)
+               ORDER BY a."appliedAt" ASC NULLS FIRST
+               LIMIT $1"#,
+        )
+        .bind(MAX_RESOURCES as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut started = self.start_stops(&orphans, now, None).await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {SCHEDULE_COLUMNS} FROM "CloudOffHoursSchedule"
+               WHERE "isEnabled" = FALSE AND "deletedAt" IS NULL
+               ORDER BY "_id" ASC
+               LIMIT $1"#
+        )))
+        .bind(SCHEDULES_PER_RUN)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in rows {
+            let schedule = Schedule::from_row(&row)?;
+            if !is_within_working_hours(&schedule.hours(), now) {
+                continue;
+            }
+            let stops = self.read_stops(&schedule).await?;
+            started += self.start_stops(&stops, now, None).await?;
+        }
+        Ok(started)
+    }
+
+    /// The stops a schedule made that still stand.
+    async fn read_stops(&self, schedule: &Schedule) -> Result<Vec<Uuid>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "CloudSavingsAction"
+               WHERE "projectId" = $1 AND "cloudOffHoursScheduleId" = $2
+                 AND "origin" = 'Schedule' AND "status" = 'Applied'
+                 AND "deletedAt" IS NULL
+               ORDER BY "appliedAt" ASC NULLS FIRST
+               LIMIT $3"#,
+        )
+        .bind(schedule.project_id)
+        .bind(schedule.id)
+        .bind(MAX_RESOURCES as i64)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Claims each stop to be started again, and takes its first step at once.
+    async fn start_stops(
+        &self,
+        stops: &[Uuid],
+        now: DateTime<Utc>,
+        mut summary: Option<&mut RunSummary>,
+    ) -> Result<u64, sqlx::Error> {
+        let mut started = 0u64;
+        for id in stops {
+            if !self.claim_start(*id, now).await? {
+                continue;
+            }
+            if let Err(error) = self.advance(*id, now).await {
+                tracing::error!("Cloud savings: action {id} could not be started: {error}");
+            }
+            let after = self.status_of(*id).await?;
+            let status = after.as_ref().map(|(status, _)| status.as_str());
+            if status == Some(STATUS_ENDED) || status == Some(STATUS_UNDOING) {
+                started += 1;
+                if let Some(summary) = summary.as_deref_mut() {
+                    summary.started += 1;
+                }
+            } else if let Some(summary) = summary.as_deref_mut() {
+                summary.failed += 1;
+            }
+        }
+        Ok(started)
+    }
+
+    /// What a schedule's tag picks now, and what it does with each.
+    pub async fn pick(&self, schedule: &Schedule) -> Result<Picks, sqlx::Error> {
+        let accounts = sqlx::query(
+            r#"SELECT "_id", "provider", "accountId", "environment", "cloudConnectionId"
+               FROM "CloudAccount"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" = $2)
+               LIMIT 1000"#,
+        )
+        .bind(schedule.project_id)
+        .bind(schedule.cloud_account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut account_by_key: HashMap<String, (Uuid, String, Option<Uuid>)> = HashMap::new();
+        for row in &accounts {
+            let id: Uuid = row.try_get("_id")?;
+            let provider: String = row.try_get("provider")?;
+            let account_id: String = row.try_get("accountId")?;
+            let environment: String = row.try_get("environment")?;
+            let connection: Option<Uuid> = row.try_get("cloudConnectionId")?;
+            account_by_key.insert(
+                format!("{provider}|{}", account_id.to_lowercase()),
+                (id, environment, connection),
+            );
+        }
+        let types: Vec<&str> = RESOURCE_TYPES
+            .iter()
+            .filter(|(_, _, kind)| {
+                if *kind == "StopDatabase" {
+                    schedule.stops_databases
+                } else {
+                    schedule.stops_instances
+                }
+            })
+            .map(|(_, resource_type, _)| *resource_type)
+            .collect();
+        if types.is_empty() || accounts.is_empty() {
+            return Ok(Picks::default());
+        }
+        let tag_key = schedule.tag_key.trim().to_lowercase();
+        let tag_value = schedule.tag_value.trim().to_string();
+        // The tag is matched in the database first (so a project with many instances is
+        // read past its first few thousand), then exactly as Node matches it.
+        let resources = sqlx::query(
+            r#"SELECT "_id", "name", "cloudProvider", "cloudResourceType", "cloudAccountId",
+                      "cloudRegion", "providerResourceId", "cloudTags"
+               FROM "CloudResource"
+               WHERE "projectId" = $1 AND "isArchived" = FALSE AND "deletedAt" IS NULL
+                 AND "cloudResourceType" = ANY($2)
+                 AND jsonb_typeof("cloudTags") = 'object'
+                 AND EXISTS (
+                     SELECT 1 FROM jsonb_each("cloudTags") t
+                     WHERE lower(regexp_replace(t.key, '^\s+|\s+$', '', 'g')) = $3
+                       AND jsonb_typeof(t.value) = 'string'
+                       AND regexp_replace(t.value #>> '{}', '^\s+|\s+$', '', 'g') = $4
+                 )
+               ORDER BY "_id" ASC
+               LIMIT $5"#,
+        )
+        .bind(schedule.project_id)
+        .bind(&types)
+        .bind(&tag_key)
+        .bind(&tag_value)
+        .bind((MAX_RESOURCES * 4) as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        let ids: Vec<Uuid> = resources
+            .iter()
+            .filter_map(|row| row.try_get::<Uuid, _>("_id").ok())
+            .collect();
+        let label_rows = sqlx::query(
+            r#"SELECT crl."cloudResourceId", l."name" FROM "CloudResourceLabel" crl
+               INNER JOIN "Label" l ON l."_id" = crl."labelId"
+               WHERE crl."cloudResourceId" = ANY($1) AND l."deletedAt" IS NULL"#,
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut labels: HashMap<Uuid, Vec<String>> = HashMap::new();
+        for row in label_rows {
+            let resource: Uuid = row.try_get("cloudResourceId")?;
+            let name: Option<String> = row.try_get("name")?;
+            labels.entry(resource).or_default().extend(name);
+        }
+        // The accounts' connections, as they read now: (settings, whether on).
+        let connection_ids: Vec<Uuid> = account_by_key
+            .values()
+            .filter_map(|(_, _, connection)| *connection)
+            .collect();
+        let mut connections: HashMap<Uuid, (Option<Value>, bool)> = HashMap::new();
+        for row in sqlx::query(
+            r#"SELECT "_id", "config", "isEnabled" FROM "CloudConnection"
+               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&connection_ids)
+        .bind(schedule.project_id)
+        .fetch_all(&self.pool)
+        .await?
+        {
+            connections.insert(
+                row.try_get("_id")?,
+                (row.try_get("config")?, row.try_get("isEnabled")?),
+            );
+        }
+        let mut picks = Picks::default();
+        for row in resources {
+            let tags: Map<String, Value> = row
+                .try_get::<Option<Value>, _>("cloudTags")?
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let value = tags
+                .iter()
+                .find(|(key, _)| key.trim().to_lowercase() == tag_key)
+                .and_then(|(_, value)| value.as_str());
+            if value.map(str::trim) != Some(tag_value.as_str()) {
+                continue;
+            }
+            let provider: String = row
+                .try_get::<Option<String>, _>("cloudProvider")?
+                .unwrap_or_default();
+            let cloud_account: String = row
+                .try_get::<Option<String>, _>("cloudAccountId")?
+                .unwrap_or_default();
+            let Some((account_id, account_environment, connection_id)) = account_by_key
+                .get(&format!("{provider}|{}", cloud_account.to_lowercase()))
+                .cloned()
+            else {
+                // A resource of another account than the schedule's.
+                continue;
+            };
+            if picks.picked.len() >= MAX_RESOURCES {
+                picks.is_capped = true;
+                return Ok(picks);
+            }
+            let resource_id: Uuid = row.try_get("_id")?;
+            let resource_type: String = row
+                .try_get::<Option<String>, _>("cloudResourceType")?
+                .unwrap_or_default();
+            let kind = RESOURCE_TYPES
+                .iter()
+                .find(|(_, t, _)| *t == resource_type)
+                .map(|(_, _, kind)| *kind)
+                .unwrap_or("StopInstance");
+            let names = labels.get(&resource_id).cloned().unwrap_or_default();
+            let readings =
+                environment::readings(Some(&tags), Some(account_environment.as_str()), &names);
+            let allowed = connection_id
+                .and_then(|id| connections.get(&id))
+                .is_some_and(|(config, enabled)| {
+                    *enabled && is_kind_allowed(savings_access(config.as_ref()), kind)
+                });
+            let region: String = row
+                .try_get::<Option<String>, _>("cloudRegion")?
+                .unwrap_or_default();
+            let provider_resource_id: String = row
+                .try_get::<Option<String>, _>("providerResourceId")?
+                .unwrap_or_default();
+            let target =
+                read_resource_target(&provider, &provider_resource_id, &region, &cloud_account);
+            let skip_reason = environment_skip(&readings).or(if !allowed || target.is_none() {
+                Some(SkipReason::SavingsActionsOff)
+            } else {
+                None
+            });
+            let name: String = row.try_get("name")?;
+            picks.picked.push(Picked {
+                resource_id,
+                name: if name.is_empty() {
+                    provider_resource_id.clone()
+                } else {
+                    name
+                },
+                provider,
+                resource_type,
+                region,
+                provider_resource_id,
+                kind,
+                target,
+                environment: readings.reading.environment,
+                account_id,
+                connection_id,
+                skip_reason,
+            });
+        }
+        Ok(picks)
+    }
+
+    /// Runs one schedule: stops when its working hours end, starts when they begin.
+    pub async fn run_schedule(
+        &self,
+        schedule: &Schedule,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunSummary>, sqlx::Error> {
+        // A schedule switched off is start_left_stops' to finish.
+        if !schedule.is_enabled {
+            return Ok(None);
+        }
+        let hours = schedule.hours();
+        let running_now = is_within_working_hours(&hours, now);
+        let last: Map<String, Value> = schedule
+            .last_run_summary
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let was_running: Option<bool> = last.get("runningNow").and_then(Value::as_bool);
+        let mut summary = RunSummary {
+            running_now,
+            matched: count(&last, "matched"),
+            skipped_production: count(&last, "skippedProduction"),
+            skipped_not_known: count(&last, "skippedNotKnown"),
+            skipped_no_access: count(&last, "skippedNoAccess"),
+            ..RunSummary::default()
+        };
+        // Working hours ended (or the schedule's first run is outside them): stop.
+        if !running_now && was_running != Some(false) {
+            self.stop_picked(schedule, &mut summary, now).await?;
+        }
+        // Working hours began - or a run that does not know whether they did found them
+        // running: start what this schedule stopped.
+        if running_now && was_running != Some(true) {
+            let stops = self.read_stops(schedule).await?;
+            self.start_stops(&stops, now, Some(&mut summary)).await?;
+        }
+        summary.hours_this_month = self.hours_this_month(schedule.id, now).await?;
+        summary.next_change_at = next_change(&hours, now)
+            .map(|(at, _)| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        sqlx::query(
+            r#"UPDATE "CloudOffHoursSchedule"
+               SET "lastRunAt" = $2, "lastRunSummary" = $3,
+                   "updatedAt" = $2, "version" = "version" + 1
+               WHERE "_id" = $1"#,
+        )
+        .bind(schedule.id)
+        .bind(now)
+        .bind(serde_json::to_value(&summary).unwrap_or_else(|_| json!({})))
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(summary))
+    }
+
+    async fn stop_picked(
+        &self,
+        schedule: &Schedule,
+        summary: &mut RunSummary,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let picks = self.pick(schedule).await?;
+        summary.matched = picks.picked.len() as u64;
+        summary.skipped_production = 0;
+        summary.skipped_not_known = 0;
+        summary.skipped_no_access = 0;
+        for entry in picks.picked {
+            match entry.skip_reason {
+                Some(SkipReason::Production) => {
+                    summary.skipped_production += 1;
+                    continue;
+                }
+                // Nothing a schedule reads says it is not production: labels alone do not.
+                Some(SkipReason::EnvironmentNotKnown | SkipReason::OnlyLabelsSayNonProduction) => {
+                    summary.skipped_not_known += 1;
+                    continue;
+                }
+                Some(SkipReason::SavingsActionsOff) => {
+                    summary.skipped_no_access += 1;
+                    continue;
+                }
+                None => {}
+            }
+            let Some(target) = entry.target.as_ref() else {
+                summary.skipped_no_access += 1;
+                continue;
+            };
+            let busy: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "CloudSavingsAction"
+                   WHERE "projectId" = $1 AND "cloudResourceId" = $2 AND "deletedAt" IS NULL
+                     AND ("status" IN ('Applying', 'Undoing')
+                          OR ("status" = 'Applied' AND "origin" = 'Schedule'))
+                   LIMIT 1"#,
+            )
+            .bind(schedule.project_id)
+            .bind(entry.resource_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            if busy.is_some() {
+                continue;
+            }
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "CloudSavingsAction"
+                   ("_id", "version", "createdAt", "updatedAt", "projectId", "cloudAccountId",
+                    "cloudConnectionId", "cloudResourceId", "cloudOffHoursScheduleId",
+                    "provider", "kind", "status", "origin", "environment", "resourceId",
+                    "resourceName", "resourceType", "region", "finalSnapshot", "undo",
+                    "monthlySavings", "currency", "target", "progress", "undoProgress",
+                    "nextStepAt")
+                   VALUES ($1, 1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                           $14, $15, $16, FALSE, 'Undoable', 0, 'USD', $17, '{}'::jsonb,
+                           '{}'::jsonb, $18)"#,
+            )
+            .bind(id)
+            .bind(now)
+            .bind(schedule.project_id)
+            .bind(entry.account_id)
+            .bind(entry.connection_id)
+            .bind(entry.resource_id)
+            .bind(schedule.id)
+            .bind(&entry.provider)
+            .bind(entry.kind)
+            .bind(STATUS_APPLYING)
+            .bind(ORIGIN_SCHEDULE)
+            .bind(entry.environment.as_str())
+            .bind(clamp_text(&entry.provider_resource_id, LONG_TEXT))
+            .bind(clamp_text(
+                if entry.name.is_empty() {
+                    &target.id
+                } else {
+                    &entry.name
+                },
+                SHORT_TEXT,
+            ))
+            .bind(clamp_text(&entry.resource_type, SHORT_TEXT))
+            .bind(clamp_text(&entry.region, SHORT_TEXT))
+            .bind(serde_json::to_value(target).unwrap_or_else(|_| json!({})))
+            // Leased to this run, which takes its first step now: the step job takes it
+            // only if this run dies before finishing it.
+            .bind(now + STEP_LEASE)
+            .execute(&self.pool)
+            .await?;
+            if let Err(error) = self.advance(id, now).await {
+                tracing::error!("Cloud savings: action {id} could not be stopped: {error}");
+            }
+            let Some((status, environment)) = self.status_of(id).await? else {
+                continue;
+            };
+            if status == STATUS_FAILED {
+                summary.failed += 1;
+            } else if status == STATUS_APPLIED || status == STATUS_APPLYING {
+                summary.stopped += 1;
+            } else if status == STATUS_EXPIRED && environment != "NonProduction" {
+                if environment == "Production" {
+                    summary.skipped_production += 1;
+                } else {
+                    summary.skipped_not_known += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The hours the schedule's stops stand for this month, ended or standing.
+    pub async fn hours_this_month(
+        &self,
+        schedule_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<f64, sqlx::Error> {
+        let stops = sqlx::query(
+            r#"SELECT "appliedAt", "endedAt" FROM "CloudSavingsAction"
+               WHERE "cloudOffHoursScheduleId" = $1 AND "deletedAt" IS NULL
+                 AND "status" IN ('Applied', 'Undoing', 'Ended')
+               LIMIT 5000"#,
+        )
+        .bind(schedule_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut hours = 0.0;
+        for stop in stops {
+            let applied_at: Option<DateTime<Utc>> = stop.try_get("appliedAt")?;
+            let ended_at: Option<DateTime<Utc>> = stop.try_get("endedAt")?;
+            if let Some(applied_at) = applied_at {
+                hours += scheduled_hours_this_month(applied_at, ended_at, now);
+            }
+        }
+        Ok((hours * 10.0_f64).round() / 10.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn hours_this_month_count_from_the_first() {
+        let now = at("2026-12-16T12:00:00Z");
+        assert_eq!(
+            scheduled_hours_this_month(at("2026-11-30T18:00:00Z"), None, now),
+            15.0 * 24.0 + 12.0
+        );
+        assert_eq!(
+            scheduled_hours_this_month(
+                at("2026-12-15T19:00:00Z"),
+                Some(at("2026-12-16T08:00:00Z")),
+                now
+            ),
+            13.0
+        );
+        assert_eq!(
+            scheduled_hours_this_month(at("2026-12-17T00:00:00Z"), None, now),
+            0.0
+        );
+    }
+
+    #[test]
+    fn the_summary_is_written_with_nodes_keys() {
+        let summary = RunSummary {
+            running_now: true,
+            next_change_at: Some("2026-12-16T19:00:00.000Z".to_string()),
+            ..RunSummary::default()
+        };
+        let value = serde_json::to_value(&summary).unwrap_or_default();
+        assert_eq!(value["runningNow"], json!(true));
+        assert_eq!(value["skippedNoAccess"], json!(0));
+        assert_eq!(value["hoursThisMonth"], json!(0.0));
+        assert_eq!(value["nextChangeAt"], json!("2026-12-16T19:00:00.000Z"));
+    }
+}
