@@ -70,10 +70,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
-        "Importing from other tools is not served by this OneUptime server yet.",
-        "production imports with LiveImporterClient",
-    ),
-    (
         "Issuing an AI agent key is not served by this OneUptime server yet.",
         "only a store without a PostgreSQL pool answers it",
     ),

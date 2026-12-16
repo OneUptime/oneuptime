@@ -7,8 +7,8 @@ use axum::http::{Method, StatusCode};
 use common::{member_headers, send_json, user_headers, TestResult};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryImporterClient, InMemoryOAuthProvider,
-    PlatformConfig, PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState, PlatformStore,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -23,7 +23,6 @@ fn pg_router(pool: sqlx::PgPool) -> axum::Router {
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     common::router(state)
 }
