@@ -250,6 +250,27 @@ async fn seed_project(pool: &PgPool) -> Result<Uuid, AnyError> {
     Ok(id)
 }
 
+/// The instance's email server: SMTP, which the mailbox stands in for.
+async fn configure_email_server(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587,
+               "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A project owner, by their team's Project Owner permission.
 async fn seed_owner(pool: &PgPool, project: Uuid, email: &str) -> TestResult {
     let user = Uuid::new_v4();
@@ -712,6 +733,7 @@ async fn a_failing_request_is_retried_then_failed_and_its_owners_told() -> TestR
     let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
     let mailbox = Arc::new(Mailbox::default());
     let job = ProcessSessionErasureRequests::new(erasure_deps(&pool, &ch, &valkey, &mailbox));
+    configure_email_server(&pool).await?;
     let project = seed_project(&pool).await?;
     seed_owner(&pool, project, "owner@example.com").await?;
     // A date range with no end cannot be looked up.
