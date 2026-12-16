@@ -26,7 +26,7 @@ use crate::probe_step_gate::{
     is_capability_declared, keep_steps_from_probes_too_old, probe_capability, ItemForProbeKind,
     WithheldStepReport,
 };
-use crate::schedule::MonitorProbeSchedules;
+use crate::schedule::{interval_in_ms, MonitorProbeSchedules};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
@@ -192,6 +192,9 @@ pub struct MonitorClaim {
     /// Synthetic failure reports for steps withheld by `ProbeStepGate` (when
     /// claimed through [`PgProbeStore::claim_monitors_for_request`]).
     pub withheld_reports: Vec<WithheldStepReport>,
+    /// Each claimed monitor's due time and interval in ms, as the claim read them, for
+    /// the dispatch lag this replica reports (`recordMonitorsHandedOut`).
+    pub handed_out: Vec<(Option<DateTime<Utc>>, Option<i64>)>,
 }
 
 /// How many monitors a probe asking for `limit` is handed (`MonitorProbeService.claimLimit`,
@@ -1297,6 +1300,12 @@ impl PgProbeStore {
             }
             claim.monitors.push(monitor_for_probe(&monitor));
             claim.monitor_probe_ids.push(row.id.to_string());
+            claim.handed_out.push((
+                row.due_at,
+                row.monitoring_interval
+                    .as_deref()
+                    .and_then(|interval| interval_in_ms(interval, now)),
+            ));
         }
 
         // Hydrate Network Device SNMP credentials and substitute `{{monitorSecrets.*}}`
@@ -1731,7 +1740,10 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
     ) -> Result<Vec<Value>, ProbeStoreError> {
-        self.claim_monitor_tests_inner(probe_id, limit, false).await
+        Ok(self
+            .claim_monitor_tests_inner(probe_id, limit, false)
+            .await?
+            .0)
     }
 
     /// Claims monitor tests for a probe request body, applying `NetworkDeviceHydration`,
@@ -1742,10 +1754,10 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
         request_body: &Value,
-    ) -> Result<(Vec<Value>, Vec<WithheldStepReport>), ProbeStoreError> {
+    ) -> Result<(Vec<Value>, Vec<WithheldStepReport>, Vec<DateTime<Utc>>), ProbeStoreError> {
         let hand_secret_values_to_hide =
             is_capability_declared(request_body, probe_capability::HIDE_SECRET_VALUES_IN_LOGS);
-        let tests = self
+        let (tests, asked_at) = self
             .claim_monitor_tests_inner(probe_id, limit, hand_secret_values_to_hide)
             .await?;
         let gated = keep_steps_from_probes_too_old(
@@ -1755,7 +1767,7 @@ impl PgProbeStore {
             ItemForProbeKind::MonitorTest,
             now_in_ms(),
         );
-        Ok((gated.items, gated.withheld_reports))
+        Ok((gated.items, gated.withheld_reports, asked_at))
     }
 
     async fn claim_monitor_tests_inner(
@@ -1763,9 +1775,9 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
         hand_secret_values_to_hide: bool,
-    ) -> Result<Vec<Value>, ProbeStoreError> {
+    ) -> Result<(Vec<Value>, Vec<DateTime<Utc>>), ProbeStoreError> {
         let Some(probe) = parse_id(probe_id) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let stale_before = now_in_ms() - Duration::minutes(STALE_TEST_CLAIM_TIMEOUT_IN_MINUTES);
         let claimed: Vec<Uuid> = sqlx::query_scalar(
@@ -1805,11 +1817,11 @@ impl PgProbeStore {
         .fetch_all(&self.pool)
         .await?;
         if claimed.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "monitorId", "monitorType", "monitorSteps"
+            r#"SELECT "_id", "projectId", "monitorId", "monitorType", "monitorSteps", "createdAt"
                FROM "MonitorTest"
                WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -1819,6 +1831,11 @@ impl PgProbeStore {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
+        // When each test was asked for, for how long it waited for a probe.
+        let asked_at: Vec<DateTime<Utc>> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<DateTime<Utc>, _>("createdAt").ok())
+            .collect();
         let mut tests: Vec<Value> = rows
             .iter()
             .map(monitor_test_for_probe)
@@ -1835,7 +1852,7 @@ impl PgProbeStore {
                 )
                 .await;
         }
-        Ok(tests)
+        Ok((tests, asked_at))
     }
 
     async fn hydrate_and_populate_monitor_tests(

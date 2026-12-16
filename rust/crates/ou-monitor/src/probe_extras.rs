@@ -9,11 +9,15 @@
 //! - [`ProbeAliveResponse`]: `/alive` extra answers (`pendingWork`, `raisedLogLevel`,
 //!   `selfMonitoring`) matching `API/ProbeIngest/Probe.ts`.
 //! - [`ProbeSchedulingMetrics`]: rolling-window slot wait, refusals, reconnects asked,
-//!   monitor dispatch lag, monitor test wait, and Valkey snapshot publisher
-//!   (`probe-scheduling-metrics`) matching `ProbeSchedulingMetrics.ts`.
+//!   monitor dispatch lag, monitor test wait and refusal episodes, and the view each
+//!   replica writes into the `probe-scheduling-metrics` hash every 10 seconds, matching
+//!   `ProbeSchedulingMetrics.ts` and `ProbeSchedulingFleetMetrics.publish`.
 //! - [`ProbeUpdateEffects`]: `ProbeService.onUpdateSuccess` / `onDeleteSuccess` cache
 //!   invalidation and pending-work hint upkeep.
 
+use crate::probe_refusal_alarm::{
+    log_refusal_notice, ProbeSchedulingRefusalAlarm, RefusalEpisode, SchedulingOutcome,
+};
 use crate::probe_store::StoredProbe;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
@@ -25,6 +29,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,12 +51,30 @@ const PENDING_WORK_LOCAL_TTL: Duration = Duration::from_secs(5);
 /// Strict timeout for pending work cache reads (`VALKEY_OP_TIMEOUT_MS`).
 const PENDING_WORK_OP_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Cache namespace for probe scheduling metrics snapshots (`probe-scheduling-metrics`).
-pub const PROBE_SCHEDULING_METRICS_KEY_PREFIX: &str = "probe-scheduling-metrics:";
+/// The Valkey hash every App replica that serves probes writes its scheduling view
+/// into, a field each, by the replica's name (`PROBE_SCHEDULING_METRICS_KEY`).
+pub const PROBE_SCHEDULING_METRICS_KEY: &str = "probe-scheduling-metrics";
+/// How often a replica writes its view (`PUBLISH_EVERY_MS`).
+pub const PROBE_SCHEDULING_PUBLISH_EVERY: Duration = Duration::from_secs(10);
+/// How long the hash is kept after the last write (`KEY_TTL_SECONDS`).
+pub const PROBE_SCHEDULING_METRICS_TTL_SECS: i64 = 5 * 60;
+/// A view written longer ago than this is a replica's that stopped (`STALE_AFTER_MS`).
+pub const PROBE_SCHEDULING_STALE_AFTER_MS: i64 = 30 * 1000;
 /// Rolling window for scheduling metrics (`PROBE_SCHEDULING_METRICS_WINDOW_SECONDS`).
-pub const PROBE_SCHEDULING_METRICS_WINDOW_SECS: u64 = 300;
-/// TTL for replica scheduling metric snapshots in Valkey.
-pub const PROBE_SCHEDULING_METRICS_TTL_SECS: u64 = 120;
+pub const PROBE_SCHEDULING_METRICS_WINDOW_SECS: u64 = 60;
+/// The lanes of the probe scheduling limit, as Node names them (`PROBE_SCHEDULING_LANES`).
+pub const PROBE_SCHEDULING_LANES: [&str; 4] =
+    ["work", "monitor-list", "network-devices", "monitor-tests"];
+/// A slot is waited for from no time at all to the lane's wait limit (`SLOT_WAIT_BUCKETS_IN_MS`).
+pub const SLOT_WAIT_BUCKETS_IN_MS: [f64; 16] = [
+    1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0,
+    10000.0, 30000.0,
+];
+/// How late a monitor or a test is handed out (`LATENESS_BUCKETS_IN_SECONDS`).
+pub const LATENESS_BUCKETS_IN_SECONDS: [f64; 18] = [
+    0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0, 300.0, 600.0,
+    900.0, 1800.0, 3600.0,
+];
 
 const MAX_LOCAL_CACHE_ENTRIES: usize = 50_000;
 
@@ -470,20 +493,40 @@ impl ProbeAliveResponse {
     }
 }
 
-/// Rolling summary statistics for a scheduling metric (`RollingSummary`).
+/// Rolling summary statistics for a scheduling metric (`RollingSummary`): its
+/// percentiles read from buckets, as Node's `RollingHistogram` reads them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RollingSummary {
     pub count: u64,
+    pub mean: f64,
     pub p50: f64,
     pub p95: f64,
+    pub p99: f64,
     pub max: f64,
 }
+
+/// What a lane of the probe scheduling limit holds now (`ProbeSchedulingLaneState`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSchedulingLaneState {
+    /// Requests that hold a slot.
+    pub running: u64,
+    /// Requests waiting for one.
+    pub waiting: u64,
+    /// The lane's slots.
+    pub max_concurrent_requests: u64,
+}
+
+/// Reads what a lane of the limiter holds now, by the lane's name.
+pub type ProbeSchedulingStateReader = Arc<dyn Fn(&str) -> ProbeSchedulingLaneState + Send + Sync>;
 
 /// Per-lane scheduling metrics snapshot (`ProbeSchedulingLaneMetrics`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeSchedulingLaneMetrics {
+    #[serde(flatten)]
+    pub state: ProbeSchedulingLaneState,
     pub slot_wait_ms: RollingSummary,
     pub refused: u64,
     pub refused_queue_full: u64,
@@ -491,7 +534,8 @@ pub struct ProbeSchedulingLaneMetrics {
     pub reconnects_asked: u64,
 }
 
-/// Replica-level scheduling metrics snapshot published to Valkey (`ProbeSchedulingMetricsSnapshot`).
+/// One App replica's view, as it writes it into the `probe-scheduling-metrics` hash
+/// (`ProbeSchedulingMetricsSnapshot`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeSchedulingMetricsSnapshot {
@@ -504,6 +548,9 @@ pub struct ProbeSchedulingMetricsSnapshot {
     pub monitors_late_by_an_interval: u64,
     pub monitor_tests_handed_out: u64,
     pub monitor_test_wait_seconds: RollingSummary,
+    /// Each lane's episode of refusing most of its requests (`ProbeSchedulingRefusalAlarm`).
+    #[serde(default)]
+    pub refusal_episodes: Vec<RefusalEpisode>,
 }
 
 #[derive(Debug, Default)]
@@ -515,15 +562,31 @@ struct SchedulingMetricsState {
     dispatch_lag_secs: VecDeque<(Instant, f64)>,
     late_by_interval: VecDeque<Instant>,
     test_wait_secs: VecDeque<(Instant, f64)>,
+    refusal_alarm: ProbeSchedulingRefusalAlarm,
 }
 
-/// Rolling-window probe scheduling metrics recorder & Valkey snapshot publisher
-/// (`ProbeSchedulingMetrics.ts`).
-#[derive(Debug, Clone)]
+/// Rolling-window probe scheduling metrics of this App replica, and the view it writes
+/// for the others to read (`ProbeSchedulingMetrics.ts`, `ProbeSchedulingFleetMetrics.ts`).
+#[derive(Clone)]
 pub struct ProbeSchedulingMetrics {
     replica: String,
     window: Duration,
     state: Arc<Mutex<SchedulingMetricsState>>,
+    lane_state: Arc<Mutex<Option<ProbeSchedulingStateReader>>>,
+    publisher: Option<Arc<dyn CacheBackend>>,
+    is_publishing: Arc<AtomicBool>,
+    /// The clock the refusal alarm reads, in ms (Node's `now` test seam).
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl std::fmt::Debug for ProbeSchedulingMetrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeSchedulingMetrics")
+            .field("replica", &self.replica)
+            .field("window", &self.window)
+            .field("has_publisher", &self.publisher.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProbeSchedulingMetrics {
@@ -533,7 +596,44 @@ impl ProbeSchedulingMetrics {
             replica: replica.into(),
             window: Duration::from_secs(PROBE_SCHEDULING_METRICS_WINDOW_SECS),
             state: Arc::new(Mutex::new(SchedulingMetricsState::default())),
+            lane_state: Arc::new(Mutex::new(None)),
+            publisher: None,
+            is_publishing: Arc::new(AtomicBool::new(false)),
+            clock: Arc::new(|| Utc::now().timestamp_millis()),
         }
+    }
+
+    /// Reads `clock` (ms since the epoch) for when a request was given a slot or answered
+    /// busy, instead of the time of day: for tests.
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Writes this replica's view into `cache` (the server's shared cache, Valkey) once
+    /// it starts publishing ([`Self::ensure_publishing`]).
+    pub fn with_publisher(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.publisher = Some(cache);
+        self
+    }
+
+    /// The replica the view is of.
+    pub fn replica(&self) -> &str {
+        &self.replica
+    }
+
+    /// The limiter whose lanes the view reports (`observe`).
+    pub fn observe(&self, reader: ProbeSchedulingStateReader) {
+        *self.lane_state.lock() = Some(reader);
+    }
+
+    /// What `lane` of the limiter holds now; an idle lane when nothing is observed.
+    pub fn lane_state(&self, lane: &str) -> ProbeSchedulingLaneState {
+        self.lane_state
+            .lock()
+            .as_ref()
+            .map(|reader| reader(lane))
+            .unwrap_or_default()
     }
 
     /// Records how long a probe request waited for a concurrency slot on `lane`.
@@ -566,6 +666,31 @@ impl ProbeSchedulingMetrics {
         metrics::SCHEDULING_REFUSED_COUNT.add(1.0, &[("lane", lane), ("reason", reason)]);
     }
 
+    /// A request of `lane`, of the probe `probe_key`, was given a slot or answered busy:
+    /// what the refusal alarm makes of it (`ProbeSchedulingLimiter.noteOutcome`). An alarm
+    /// it raises, or one that is over, is logged. Never fails: an alarm must not cost a
+    /// probe its answer.
+    pub fn note_outcome(&self, lane: &str, outcome: SchedulingOutcome, probe_key: Option<&str>) {
+        let now_ms = (self.clock)();
+        let notices = self
+            .state
+            .lock()
+            .refusal_alarm
+            .record(lane, outcome, probe_key, now_ms);
+        if notices.is_empty() {
+            return;
+        }
+        let state = self.lane_state(lane);
+        for notice in &notices {
+            log_refusal_notice(
+                notice,
+                state.running,
+                state.waiting,
+                state.max_concurrent_requests,
+            );
+        }
+    }
+
     /// Records a `"Connection: close"` reconnect ask on `lane`.
     pub fn record_reconnect_asked(&self, lane: &str) {
         let now = Instant::now();
@@ -576,7 +701,8 @@ impl ProbeSchedulingMetrics {
         metrics::SCHEDULING_RECONNECT_COUNT.add(1.0, &[("lane", lane)]);
     }
 
-    /// Records monitor dispatch lateness for claimed monitors (`recordMonitorsHandedOut`).
+    /// Records monitor dispatch lateness for claimed monitors (`recordMonitorsHandedOut`):
+    /// each monitor's due time and interval, as its claim read them.
     pub fn record_monitors_handed_out(
         &self,
         handed_out_at: DateTime<Utc>,
@@ -619,59 +745,42 @@ impl ProbeSchedulingMetrics {
         }
     }
 
-    /// Produces a snapshot of all rolling scheduling metrics.
+    /// This replica's view now (`snapshot`): every lane of the limit, what it holds, how
+    /// long its requests waited and how many it refused; dispatch lag, Test Monitor wait,
+    /// and each lane's refusal episode.
     pub fn snapshot(&self, now_utc: DateTime<Utc>) -> ProbeSchedulingMetricsSnapshot {
         let now = Instant::now();
-        let mut st = self.state.lock();
-
-        let mut lane_names: Vec<String> = st
-            .slot_waits
-            .keys()
-            .chain(st.refusals_queue_full.keys())
-            .chain(st.refusals_waited_too_long.keys())
-            .chain(st.reconnects.keys())
-            .cloned()
+        let lane_states: Vec<(String, ProbeSchedulingLaneState)> = PROBE_SCHEDULING_LANES
+            .iter()
+            .map(|lane| ((*lane).to_string(), self.lane_state(lane)))
             .collect();
-        lane_names.sort();
-        lane_names.dedup();
-
+        let mut st = self.state.lock();
+        let window = self.window;
+        let count_of = |map: &mut HashMap<String, VecDeque<Instant>>, lane: &str| -> u64 {
+            map.get_mut(lane)
+                .map(|q| {
+                    prune_instants(q, now, window);
+                    q.len() as u64
+                })
+                .unwrap_or(0)
+        };
         let mut lanes = BTreeMap::new();
-        for lane in lane_names {
+        for (lane, state) in lane_states {
             let slot_wait_ms = st
                 .slot_waits
                 .get_mut(&lane)
                 .map(|q| {
-                    prune_samples(q, now, self.window);
-                    summarize(q)
+                    prune_samples(q, now, window);
+                    summarize(q, &SLOT_WAIT_BUCKETS_IN_MS)
                 })
                 .unwrap_or_default();
-            let refused_queue_full = st
-                .refusals_queue_full
-                .get_mut(&lane)
-                .map(|q| {
-                    prune_instants(q, now, self.window);
-                    q.len() as u64
-                })
-                .unwrap_or(0);
-            let refused_waited_too_long = st
-                .refusals_waited_too_long
-                .get_mut(&lane)
-                .map(|q| {
-                    prune_instants(q, now, self.window);
-                    q.len() as u64
-                })
-                .unwrap_or(0);
-            let reconnects_asked = st
-                .reconnects
-                .get_mut(&lane)
-                .map(|q| {
-                    prune_instants(q, now, self.window);
-                    q.len() as u64
-                })
-                .unwrap_or(0);
+            let refused_queue_full = count_of(&mut st.refusals_queue_full, &lane);
+            let refused_waited_too_long = count_of(&mut st.refusals_waited_too_long, &lane);
+            let reconnects_asked = count_of(&mut st.reconnects, &lane);
             lanes.insert(
                 lane,
                 ProbeSchedulingLaneMetrics {
+                    state,
                     slot_wait_ms,
                     refused: refused_queue_full + refused_waited_too_long,
                     refused_queue_full,
@@ -681,41 +790,99 @@ impl ProbeSchedulingMetrics {
             );
         }
 
-        prune_samples(&mut st.dispatch_lag_secs, now, self.window);
-        prune_instants(&mut st.late_by_interval, now, self.window);
-        prune_samples(&mut st.test_wait_secs, now, self.window);
+        prune_samples(&mut st.dispatch_lag_secs, now, window);
+        prune_instants(&mut st.late_by_interval, now, window);
+        prune_samples(&mut st.test_wait_secs, now, window);
 
-        let dispatch_lag = summarize(&st.dispatch_lag_secs);
-        let test_wait = summarize(&st.test_wait_secs);
+        let dispatch_lag = summarize(&st.dispatch_lag_secs, &LATENESS_BUCKETS_IN_SECONDS);
+        let test_wait = summarize(&st.test_wait_secs, &LATENESS_BUCKETS_IN_SECONDS);
+        let refusal_episodes = st.refusal_alarm.episodes(now_utc.timestamp_millis());
 
         ProbeSchedulingMetricsSnapshot {
             replica: self.replica.clone(),
             at: now_utc.timestamp_millis(),
-            window_seconds: self.window.as_secs(),
+            window_seconds: window.as_secs(),
             lanes,
             monitors_handed_out: dispatch_lag.count,
             dispatch_lag_seconds: dispatch_lag,
             monitors_late_by_an_interval: st.late_by_interval.len() as u64,
             monitor_tests_handed_out: test_wait.count,
             monitor_test_wait_seconds: test_wait,
+            refusal_episodes,
         }
     }
 
-    /// Publishes this replica's snapshot into `cache` under
-    /// `probe-scheduling-metrics:<replica>` (best-effort; never fails callers).
-    pub async fn publish_to_cache(&self, cache: &dyn CacheBackend, now_utc: DateTime<Utc>) {
-        let snap = self.snapshot(now_utc);
-        if let Ok(payload) = serde_json::to_string(&snap) {
-            let key = format!("{PROBE_SCHEDULING_METRICS_KEY_PREFIX}{}", self.replica);
-            let _ = cache
-                .set(
-                    &key,
-                    payload,
-                    Duration::from_secs(PROBE_SCHEDULING_METRICS_TTL_SECS),
-                )
-                .await;
+    /// Writes this replica's view into the `probe-scheduling-metrics` hash, under its
+    /// name, and keeps the hash [`PROBE_SCHEDULING_METRICS_TTL_SECS`] (`publish`: `HSET`,
+    /// then `EXPIRE`). Never fails: metrics must never break serving.
+    pub async fn publish(&self, now_utc: DateTime<Utc>) {
+        let Some(cache) = &self.publisher else {
+            return;
+        };
+        let Ok(view) = serde_json::to_string(&self.snapshot(now_utc)) else {
+            return;
+        };
+        if let Err(error) = write_hash_field(
+            cache.as_ref(),
+            PROBE_SCHEDULING_METRICS_KEY,
+            &self.replica,
+            view,
+            PROBE_SCHEDULING_METRICS_TTL_SECS,
+        )
+        .await
+        {
+            tracing::debug!(error = %error, "Could not write this replica's probe scheduling metrics.");
         }
     }
+
+    /// Starts writing this replica's view every [`PROBE_SCHEDULING_PUBLISH_EVERY`], once:
+    /// from the first probe request this replica schedules (`ensurePublishing`). Without
+    /// a publisher, or outside a runtime, nothing is written.
+    pub fn ensure_publishing(&self) {
+        if self.publisher.is_none() || self.is_publishing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.is_publishing.store(false, Ordering::Release);
+            return;
+        };
+        let metrics = self.clone();
+        runtime.spawn(async move {
+            let mut every = tokio::time::interval(PROBE_SCHEDULING_PUBLISH_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                metrics.publish(Utc::now()).await;
+            }
+        });
+    }
+}
+
+/// `HSET key field value` and `EXPIRE key ttl` when `cache` is Valkey; otherwise a JSON
+/// object kept under `key`, a field each, as a process without Valkey reads it back.
+async fn write_hash_field(
+    cache: &dyn CacheBackend,
+    key: &str,
+    field: &str,
+    value: String,
+    ttl_secs: i64,
+) -> Result<(), String> {
+    let ttl = Duration::from_secs(u64::try_from(ttl_secs).unwrap_or(0));
+    if let Some(valkey) = cache.as_valkey() {
+        return valkey
+            .hash_set_with_expiry(key, field, &value, ttl)
+            .await
+            .map_err(|error| error.to_string());
+    }
+    let mut fields: Map<String, Value> = match cache.get(key).await.map_err(|e| e.to_string())? {
+        Some(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        None => Map::new(),
+    };
+    fields.insert(field.to_string(), Value::String(value));
+    cache
+        .set(key, Value::Object(fields).to_string(), ttl)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn prune_samples(q: &mut VecDeque<(Instant, f64)>, now: Instant, window: Duration) {
@@ -738,22 +905,44 @@ fn prune_instants(q: &mut VecDeque<Instant>, now: Instant, window: Duration) {
     }
 }
 
-fn summarize(q: &VecDeque<(Instant, f64)>) -> RollingSummary {
+/// The samples' summary, as Node's `RollingHistogram.summary` reads it from `bounds`: a
+/// percentile is the bound of the bucket it falls in, at most the largest sample.
+fn summarize(q: &VecDeque<(Instant, f64)>, bounds: &[f64]) -> RollingSummary {
     if q.is_empty() {
         return RollingSummary::default();
     }
-    let mut vals: Vec<f64> = q.iter().map(|&(_, v)| v).collect();
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let n = vals.len();
-    let pct = |p: f64| -> f64 {
-        let idx = ((p / 100.0) * (n.saturating_sub(1) as f64)).round() as usize;
-        vals[idx.min(n - 1)]
+    let mut buckets = vec![0_u64; bounds.len() + 1];
+    let (mut sum, mut max) = (0.0_f64, 0.0_f64);
+    for &(_, value) in q {
+        sum += value;
+        max = max.max(value);
+        let bucket = bounds
+            .iter()
+            .position(|bound| value <= *bound)
+            .unwrap_or(bounds.len());
+        if let Some(count) = buckets.get_mut(bucket) {
+            *count += 1;
+        }
+    }
+    let count = q.len() as u64;
+    let percentile = |fraction: f64| -> f64 {
+        let rank = ((count as f64) * fraction).ceil().max(1.0) as u64;
+        let mut seen = 0_u64;
+        for (index, in_bucket) in buckets.iter().enumerate() {
+            seen += in_bucket;
+            if seen >= rank {
+                return bounds.get(index).map_or(max, |bound| bound.min(max));
+            }
+        }
+        max
     };
     RollingSummary {
-        count: n as u64,
-        p50: pct(50.0),
-        p95: pct(95.0),
-        max: vals[n - 1],
+        count,
+        mean: sum / count as f64,
+        p50: percentile(0.5),
+        p95: percentile(0.95),
+        p99: percentile(0.99),
+        max,
     }
 }
 
@@ -888,12 +1077,47 @@ mod tests {
         assert_eq!(metrics::MONITOR_TEST_WAIT.count_of(&[]), 1);
         assert!(metrics::MONITOR_TEST_WAIT.sum_of(&[]) >= 5_000.0);
 
-        metrics.publish_to_cache(shared.as_ref(), now).await;
+        // The view goes into the hash Node's readers read, under the replica's name, in
+        // Node's shape: every lane, the limiter's state, the summaries.
+        let metrics = metrics.with_publisher(Arc::clone(&shared));
+        metrics.observe(Arc::new(|lane: &str| ProbeSchedulingLaneState {
+            running: u64::from(lane == "work"),
+            waiting: 0,
+            max_concurrent_requests: 32,
+        }));
+        metrics.publish(now).await;
         let stored = shared
-            .get(&format!("{PROBE_SCHEDULING_METRICS_KEY_PREFIX}replica-1"))
+            .get(PROBE_SCHEDULING_METRICS_KEY)
             .await
             .ok()
-            .flatten();
-        assert!(stored.is_some());
+            .flatten()
+            .unwrap_or_default();
+        let fields: Value = serde_json::from_str(&stored).unwrap_or_default();
+        let view: Value = fields["replica-1"]
+            .as_str()
+            .and_then(|view| serde_json::from_str(view).ok())
+            .unwrap_or_default();
+        assert_eq!(view["replica"], "replica-1");
+        assert_eq!(view["at"], now.timestamp_millis());
+        assert_eq!(view["windowSeconds"], 60);
+        let lanes: Vec<&String> = view["lanes"]
+            .as_object()
+            .map(|lanes| lanes.keys().collect())
+            .unwrap_or_default();
+        assert_eq!(
+            lanes,
+            vec!["monitor-list", "monitor-tests", "network-devices", "work"]
+        );
+        assert_eq!(view["lanes"]["work"]["running"], 1);
+        assert_eq!(view["lanes"]["work"]["maxConcurrentRequests"], 32);
+        assert_eq!(view["lanes"]["monitor-list"]["refusedQueueFull"], 1);
+        assert_eq!(view["lanes"]["monitor-list"]["slotWaitMs"]["count"], 2);
+        // 12.5 ms and 40 ms: buckets of 25 and 50, the larger at most the largest wait.
+        assert_eq!(view["lanes"]["monitor-list"]["slotWaitMs"]["p50"], 25.0);
+        assert_eq!(view["lanes"]["monitor-list"]["slotWaitMs"]["max"], 40.0);
+        assert_eq!(view["monitorsHandedOut"], 1);
+        assert_eq!(view["monitorsLateByAnInterval"], 1);
+        assert_eq!(view["dispatchLagSeconds"]["p95"], 90.0);
+        assert_eq!(view["refusalEpisodes"], json!([]));
     }
 }
