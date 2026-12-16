@@ -43,6 +43,9 @@ pub mod executors {
     pub mod platform_jobs;
     pub mod retention;
     pub mod scheduled_maintenance;
+    pub mod server_alert_destinations;
+    pub mod server_alert_test;
+    pub mod server_sending_states;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod support;

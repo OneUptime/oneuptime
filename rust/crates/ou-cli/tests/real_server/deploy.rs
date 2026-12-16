@@ -2,14 +2,13 @@
 //! filed under the service it names, found or created as Node's ingest found it, and kept;
 //! a change that names no service is the project's.
 
-use crate::support::{RealIngest, RealServer, TestResult, INGESTION_KEY, PROJECT_ID};
+use crate::support::{RealServer, TestResult, INGESTION_KEY, PROJECT_ID};
 use chrono::{Duration, Utc};
-use ou_cli::{CliExitCode, CliRuntime};
-use ou_config::EnvSource;
+use ou_cli::CliExitCode;
 use serde_json::Value;
 
 /// The change events of the project ClickHouse holds, oldest first, once there are `count`.
-async fn change_events(ingest: &RealIngest, count: usize) -> TestResult<Vec<Value>> {
+async fn change_events(server: &RealServer, count: usize) -> TestResult<Vec<Value>> {
     let sql = format!(
         "SELECT eventType, title, description, primaryEntityType, primaryEntityId, attributes, \
          toUnixTimestamp(retentionDate) - toUnixTimestamp(now()) AS keptForSeconds, \
@@ -17,7 +16,7 @@ async fn change_events(ingest: &RealIngest, count: usize) -> TestResult<Vec<Valu
          FROM ChangeEventV1 WHERE projectId = '{PROJECT_ID}' ORDER BY time"
     );
     for _ in 0..50 {
-        let rows: Vec<Value> = ingest.clickhouse.query_json_rows(&sql).await?;
+        let rows: Vec<Value> = server.clickhouse()?.query_json_rows(&sql).await?;
         if rows.len() >= count {
             return Ok(rows);
         }
@@ -28,22 +27,10 @@ async fn change_events(ingest: &RealIngest, count: usize) -> TestResult<Vec<Valu
 
 #[tokio::test]
 async fn a_deploy_is_recorded_on_the_service_it_names() -> TestResult {
-    let Some(server) = RealServer::start().await? else {
+    let Some(server) = RealServer::start_with_clickhouse().await? else {
         return Ok(());
     };
-    let Some(ingest) = server.start_ingest().await? else {
-        return Ok(());
-    };
-    let runtime = CliRuntime::from_process(
-        EnvSource::from_pairs([
-            ("HOME".to_string(), server.home.path().display().to_string()),
-            (
-                "ONEUPTIME_TELEMETRY_INGESTION_KEY".to_string(),
-                INGESTION_KEY.to_string(),
-            ),
-        ]),
-        false,
-    );
+    let runtime = server.runtime_with(&[("ONEUPTIME_TELEMETRY_INGESTION_KEY", INGESTION_KEY)]);
 
     let deploy = server
         .cli_with(
@@ -58,7 +45,7 @@ async fn a_deploy_is_recorded_on_the_service_it_names() -> TestResult {
                 "--environment",
                 "production",
                 "--url",
-                &ingest.url,
+                &server.url,
             ],
             &runtime,
         )
@@ -83,7 +70,7 @@ async fn a_deploy_is_recorded_on_the_service_it_names() -> TestResult {
                 "--time",
                 &an_hour_ago,
                 "--url",
-                &ingest.url,
+                &server.url,
             ],
             &runtime,
         )
@@ -103,7 +90,7 @@ async fn a_deploy_is_recorded_on_the_service_it_names() -> TestResult {
         .await?;
     assert_eq!(services.len(), 1, "{services:?}");
 
-    let rows = change_events(&ingest, 2).await?;
+    let rows = change_events(&server, 2).await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (config, deploy) = (&rows[0], &rows[1]);
 

@@ -1,5 +1,6 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
+mod boot_warnings;
 mod migrate;
 mod ops;
 
@@ -290,6 +291,7 @@ async fn build_app_server_with_context(
                     migrate::MigrateOptions {
                         dry_run: false,
                         allow_major_skip: false,
+                        in_server: true,
                     },
                 )
                 .await
@@ -306,6 +308,7 @@ async fn build_app_server_with_context(
                     let options = migrate::MigrateOptions {
                         dry_run: false,
                         allow_major_skip: false,
+                        in_server: true,
                     };
                     match migrate::run_migrate(&env, options).await {
                         Ok(report) => Ok(report),
@@ -375,6 +378,10 @@ async fn build_app_server_with_context(
                 }
             },
         ));
+
+        if runs_startup_migrations_at_boot(config) {
+            boot_steps.push(startup_migrations_boot_step(env.clone()));
+        }
     }
     let server = ou_app::compose(ou_app::ServerInputs {
         config,
@@ -488,6 +495,34 @@ async fn build_app_server_for_serve(
             Err(err) => return Err(err),
         }
     }
+}
+
+/// Whether this process runs the startup migrations at its start besides the
+/// migrations' own run: one that runs the workers (Node's `WorkersFeatureSet`)
+/// and not the migrations, as Node's ran them at every start of every process
+/// with the workers. One that runs the migrations runs them with those.
+fn runs_startup_migrations_at_boot(config: &AppConfig) -> bool {
+    !config.run_database_migrations_on_boot && config.is_feature_enabled(FeatureSet::Workers)
+}
+
+/// The boot step that starts the startup migrations, once the schema is this
+/// release's and ENCRYPTION_SECRET reads the database: in the background, as
+/// Node started them, so neither a slow one nor another replica holding their
+/// lock keeps the routes closed. What fails is said and recorded; the process
+/// goes on.
+fn startup_migrations_boot_step(env: EnvSource) -> ou_app::BootStep {
+    ou_app::BootStep::new("starting the startup migrations", move || {
+        let env = env.clone();
+        async move {
+            tokio::spawn(async move {
+                if let Err(err) = migrate::run_startup_migrations_at_boot(&env).await {
+                    tracing::error!("Error running startup migrations");
+                    tracing::error!("{err}");
+                }
+            });
+            Ok("the startup migrations run in the background".to_string())
+        }
+    })
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role: the
@@ -943,6 +978,7 @@ async fn run_args(
             migrate::MigrateOptions {
                 dry_run,
                 allow_major_skip,
+                in_server: false,
             },
         )
         .await;
@@ -950,6 +986,12 @@ async fn run_args(
 
     if cli.check_config {
         return Ok(serde_json::to_string(&config).unwrap_or_default());
+    }
+
+    // Each setting set here that nothing reads, named once as the server or
+    // the probe starts (#14400): it does nothing, and nothing else says so.
+    for warning in ou_config::settings_set_and_not_read(env) {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
     }
 
     let app_name = match config.role {
@@ -976,6 +1018,13 @@ async fn run_args(
             probe_cfg, state, signal,
         ))
         .await;
+    }
+
+    // The secrets still at a value the repository ships, said once as the
+    // server starts (Node's StartServer.init and App/Index.ts); not by the
+    // marketing site or the docs-only server, which use none of them.
+    if config.role != AppRole::Home && !is_stateless_docs_only(&config) {
+        boot_warnings::log_shipped_secret_warnings(env);
     }
 
     serve_with_shutdown(&config, env, state, signal, enterprise).await
@@ -1473,6 +1522,32 @@ mod tests {
         assert_eq!(custom_mqtt.bind_host, "127.0.0.1");
         assert_eq!(custom_mqtt.port, 2883);
         assert_eq!(custom_mqtt.max_connections, 512);
+        Ok(())
+    }
+
+    #[test]
+    fn a_process_that_runs_the_workers_and_not_the_migrations_runs_the_startup_migrations(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let runs = |role: AppRole, migrates: &str| -> Result<bool, Box<dyn std::error::Error>> {
+            let env = EnvSource::from_pairs([("RUN_DATABASE_MIGRATIONS_ON_BOOT", migrates)]);
+            let config = AppConfig::from_env(&env, Some(role), None)?;
+            Ok(runs_startup_migrations_at_boot(&config))
+        };
+        // The chart's app and worker pods, and the scale overlay's workers.
+        for role in [AppRole::All, AppRole::Worker, AppRole::CriticalWorker] {
+            assert!(runs(role, "false")?, "{role:?}");
+            // The migrations' own run runs them.
+            assert!(!runs(role, "true")?, "{role:?}");
+        }
+        // Node's ran them where the workers run only.
+        for role in [
+            AppRole::Api,
+            AppRole::Ingest,
+            AppRole::TelemetryWriter,
+            AppRole::StatusPage,
+        ] {
+            assert!(!runs(role, "false")?, "{role:?}");
+        }
         Ok(())
     }
 
