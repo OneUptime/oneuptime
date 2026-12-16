@@ -547,26 +547,52 @@ pub async fn handle_installation_choices(
     })))
 }
 
-/// Connects an installation to `project_id` and best-effort imports its repositories.
+/// Connects an installation to `project_id` and imports every repository it can reach.
+///
+/// The repositories are read from GitHub first: when GitHub cannot list them, nothing is
+/// bound and the callback says it could not finish - never that it worked with no
+/// repository (#14464). Node logged the failure and answered that it worked.
 async fn connect_installation(
     state: &CoreDomainState,
     project_id: &str,
     installation_id: &str,
 ) -> Result<(), DomainError> {
+    let repos = state
+        .github_client
+        .list_installation_repositories(installation_id)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                %project_id,
+                %installation_id,
+                error = %err,
+                "GitHub connect: could not list the installation's repositories"
+            );
+            err
+        })?;
     state
         .store
         .bind_project_github_installation(project_id, installation_id)
         .await?;
-    if let Ok(repos) = state
-        .github_client
-        .list_installation_repositories(installation_id)
+    state
+        .store
+        .import_github_repositories_for_project(project_id, installation_id, &repos)
         .await
-    {
-        let _ = state
-            .store
-            .import_github_repositories_for_project(project_id, installation_id, &repos)
-            .await;
-    }
+        .map_err(|err| {
+            tracing::error!(
+                %project_id,
+                %installation_id,
+                error = %err,
+                "GitHub connect: could not import the installation's repositories"
+            );
+            err
+        })?;
+    tracing::info!(
+        %project_id,
+        %installation_id,
+        repositories = repos.len(),
+        "GitHub connect: imported the installation's repositories"
+    );
     Ok(())
 }
 
@@ -1137,20 +1163,40 @@ async fn import_installation_repos_for_linked_projects(
     let repos = if !payload_repos.is_empty() {
         payload_repos.to_vec()
     } else {
-        state
+        match state
             .github_client
             .list_installation_repositories(installation_id)
             .await
-            .unwrap_or_default()
+        {
+            Ok(repos) => repos,
+            Err(err) => {
+                // Logged, not read as "no repository": the next installation event, or
+                // connecting again, imports them.
+                tracing::error!(
+                    %installation_id,
+                    error = %err,
+                    "GitHub webhook: could not list the installation's repositories"
+                );
+                return;
+            }
+        }
     };
     if repos.is_empty() {
         return;
     }
     for project_id in project_ids {
-        let _ = state
+        if let Err(err) = state
             .store
             .import_github_repositories_for_project(&project_id, installation_id, &repos)
-            .await;
+            .await
+        {
+            tracing::error!(
+                %project_id,
+                %installation_id,
+                error = %err,
+                "GitHub webhook: could not import the installation's repositories"
+            );
+        }
     }
 }
 
@@ -2660,6 +2706,30 @@ async fn update_tracked_pr_state(
 // LiveGitHubClient (RS256 App JWT via aws-lc-rs + GitHub REST API)
 // ============================================================================
 
+/// The REST API version every request asks for, as Node's `GitHubUtil` does.
+const GITHUB_API_VERSION: &str = "2022-11-28";
+
+/// The most items GitHub answers on one page of a list; a shorter page is the last.
+const GITHUB_PAGE_SIZE: usize = 100;
+
+/// The most pages read of one list (100,000 items): a server that keeps answering full
+/// pages is refused rather than read forever, and never cut short without a word.
+const GITHUB_MAX_PAGES: usize = 1000;
+
+/// What a person reads when GitHub will not list their installations (Node's words).
+pub const GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE: &str = "Could not read your GitHub App installations from GitHub. Please restart the installation from OneUptime.";
+
+/// At most the first 300 characters of what GitHub answered, for an error message.
+fn truncate_for_error(text: &str) -> String {
+    const MAX_CHARS: usize = 300;
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let cut: String = trimmed.chars().take(MAX_CHARS).collect();
+    format!("{cut}...")
+}
+
 /// Production `GitHubClient` talking to GitHub OAuth & REST APIs.
 #[derive(Clone)]
 pub struct LiveGitHubClient {
@@ -2694,10 +2764,80 @@ impl LiveGitHubClient {
         }
     }
 
+    /// The same client, asking another GitHub: `api_base` for the REST API and `oauth_base`
+    /// for the OAuth token exchange (a test's server, or a GitHub Enterprise Server).
+    #[must_use]
+    pub fn with_api_base(
+        mut self,
+        api_base: impl Into<String>,
+        oauth_base: impl Into<String>,
+    ) -> Self {
+        self.api_base = api_base.into().trim_end_matches('/').to_string();
+        self.oauth_base = oauth_base.into().trim_end_matches('/').to_string();
+        self
+    }
+
     fn http_client(&self) -> Result<&reqwest::Client, DomainError> {
         self.http
             .as_ref()
             .map_err(|e| DomainError::Internal(e.clone()))
+    }
+
+    /// Every item of the list `field` GitHub answers at `path` (a path with no query),
+    /// read page by page - `?per_page=100&page=N` until a page holds fewer than 100, as
+    /// Node's `GitHubUtil` does. Any answer that is not 2xx, or holds no such list, fails
+    /// the whole read with `refusal` and what GitHub said: a partial list is never
+    /// answered as the whole one.
+    async fn list_every_page(
+        &self,
+        path: &str,
+        field: &str,
+        bearer_token: &str,
+        refusal: &str,
+    ) -> Result<Vec<Value>, DomainError> {
+        let mut items: Vec<Value> = Vec::new();
+        for page in 1..=GITHUB_MAX_PAGES {
+            let url = format!(
+                "{}{path}?per_page={GITHUB_PAGE_SIZE}&page={page}",
+                self.api_base
+            );
+            let resp = self
+                .http_client()?
+                .get(&url)
+                .bearer_auth(bearer_token)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .send()
+                .await
+                .map_err(|e| {
+                    DomainError::BadData(format!("{refusal} GitHub could not be reached: {e}"))
+                })?;
+            let status = resp.status();
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(DomainError::BadData(format!(
+                    "{refusal} GitHub answered HTTP {} on page {page}: {}",
+                    status.as_u16(),
+                    truncate_for_error(&text)
+                )));
+            }
+            let body: Value = resp.json().await.map_err(|e| {
+                DomainError::BadData(format!("{refusal} GitHub's answer was not JSON: {e}"))
+            })?;
+            let Some(page_items) = body.get(field).and_then(Value::as_array) else {
+                return Err(DomainError::BadData(format!(
+                    "{refusal} GitHub's answer on page {page} has no \"{field}\" list."
+                )));
+            };
+            let count = page_items.len();
+            items.extend(page_items.iter().cloned());
+            if count < GITHUB_PAGE_SIZE {
+                return Ok(items);
+            }
+        }
+        Err(DomainError::BadData(format!(
+            "{refusal} GitHub kept answering full pages past page {GITHUB_MAX_PAGES}."
+        )))
     }
 
     /// Parses PEM or base64-encoded PEM into DER bytes and builds an `RsaKeyPair`.
@@ -2779,9 +2919,19 @@ impl LiveGitHubClient {
             .post(&url)
             .bearer_auth(&jwt)
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
             .send()
             .await
             .map_err(|e| DomainError::Internal(format!("GitHub token request failed: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(DomainError::BadData(format!(
+                "GitHub refused a token for installation {installation_id} (HTTP {}): {}",
+                status.as_u16(),
+                truncate_for_error(&text)
+            )));
+        }
         let body: Value = resp
             .json()
             .await
@@ -2842,25 +2992,20 @@ impl GitHubClient for LiveGitHubClient {
         oauth_code: &str,
     ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
         let access_token = self.exchange_oauth_code(oauth_code).await?;
-        let url = format!("{}/user/installations?per_page=100", self.api_base);
-        let resp = self
-            .http_client()?
-            .get(&url)
-            .bearer_auth(&access_token)
-            .header("Accept", "application/vnd.github+json")
-            .send()
+        let items = self
+            .list_every_page(
+                "/user/installations",
+                "installations",
+                &access_token,
+                GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE,
+            )
             .await
-            .map_err(|e| {
-                DomainError::Internal(format!("GitHub installations lookup failed: {e}"))
+            .map_err(|err| {
+                tracing::warn!(error = %err, "GitHub: could not list the user's installations");
+                DomainError::BadData(GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE.to_string())
             })?;
-        let body: Value = resp.json().await.map_err(|e| {
-            DomainError::Internal(format!("GitHub installations decode failed: {e}"))
-        })?;
-        let Some(items) = body.get("installations").and_then(Value::as_array) else {
-            return Ok(Vec::new());
-        };
         let mut out = Vec::new();
-        for inst in items {
+        for inst in &items {
             let id = match inst.get("id") {
                 Some(Value::Number(n)) => n.to_string(),
                 Some(Value::String(s)) => s.clone(),
@@ -2902,25 +3047,17 @@ impl GitHubClient for LiveGitHubClient {
         installation_id: &str,
     ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
         let token = self.mint_installation_token(installation_id).await?;
-        let url = format!("{}/installation/repositories?per_page=100", self.api_base);
-        let resp = self
-            .http_client()?
-            .get(&url)
-            .bearer_auth(&token)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .map_err(|e| DomainError::Internal(format!("GitHub repo list failed: {e}")))?;
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| DomainError::Internal(format!("GitHub repo list decode failed: {e}")))?;
-        let repos = body
-            .get("repositories")
-            .and_then(Value::as_array)
-            .map(|arr| extract_repos_from_payload_array(arr))
-            .unwrap_or_default();
-        Ok(repos)
+        let items = self
+            .list_every_page(
+                "/installation/repositories",
+                "repositories",
+                &token,
+                &format!(
+                    "Could not read the repositories of GitHub App installation {installation_id}."
+                ),
+            )
+            .await?;
+        Ok(extract_repos_from_payload_array(&items))
     }
 
     async fn check_collaborator_write_permission(
@@ -3173,5 +3310,349 @@ mod tests {
             body,
             Some(secret)
         ));
+    }
+}
+
+/// `LiveGitHubClient` against a GitHub of the test's own, on a local port: what it asks
+/// (method, path, query, headers) and what it makes of the answers.
+#[cfg(test)]
+mod live_client_tests {
+    use super::*;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use axum::extract::{Path, Query, State};
+    use axum::routing::{get, post};
+    use axum::Router;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// One request the mock GitHub was sent.
+    #[derive(Debug, Clone)]
+    struct Seen {
+        route: String,
+        query: String,
+        authorization: String,
+        api_version: String,
+    }
+
+    /// A GitHub with `repositories` repositories and `installations` installations, which
+    /// answers `failure.1` on page `failure.0` of either list, and refuses tokens for the
+    /// installation `"gone"`.
+    #[derive(Clone)]
+    struct MockGitHub {
+        seen: Arc<Mutex<Vec<Seen>>>,
+        repositories: usize,
+        installations: usize,
+        failure: Option<(usize, u16)>,
+    }
+
+    fn header(headers: &HeaderMap, name: &str) -> String {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    impl MockGitHub {
+        fn new(repositories: usize, installations: usize, failure: Option<(usize, u16)>) -> Self {
+            Self {
+                seen: Arc::new(Mutex::new(Vec::new())),
+                repositories,
+                installations,
+                failure,
+            }
+        }
+
+        fn record(&self, route: String, query: &HashMap<String, String>, headers: &HeaderMap) {
+            let mut pairs: Vec<String> = Vec::new();
+            for key in ["per_page", "page"] {
+                if let Some(value) = query.get(key) {
+                    pairs.push(format!("{key}={value}"));
+                }
+            }
+            self.seen.lock().push(Seen {
+                route,
+                query: pairs.join("&"),
+                authorization: header(headers, "authorization"),
+                api_version: header(headers, "x-github-api-version"),
+            });
+        }
+
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().clone()
+        }
+
+        /// The page `query` asks for of `total` items made by `item`, or the failure.
+        fn page(
+            &self,
+            query: &HashMap<String, String>,
+            total: usize,
+            field: &str,
+            item: impl Fn(usize) -> Value,
+        ) -> Response {
+            let page: usize = query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+            let per_page: usize = query
+                .get("per_page")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(30);
+            if let Some((failing_page, status)) = self.failure {
+                if failing_page == page {
+                    let status =
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    return (status, Json(json!({ "message": "Server Error" }))).into_response();
+                }
+            }
+            let start = (page.saturating_sub(1)) * per_page;
+            let end = (start + per_page).min(total);
+            let items: Vec<Value> = (start..end).map(|n| item(n + 1)).collect();
+            Json(json!({ "total_count": total, field: items })).into_response()
+        }
+
+        async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            async fn token(
+                State(mock): State<MockGitHub>,
+                Path(installation_id): Path<String>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                mock.record(
+                    format!("POST /app/installations/{installation_id}/access_tokens"),
+                    &query,
+                    &headers,
+                );
+                if installation_id == "gone" {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "message": "Not Found" })),
+                    )
+                        .into_response();
+                }
+                Json(json!({ "token": format!("installation-token-{installation_id}") }))
+                    .into_response()
+            }
+            async fn repositories(
+                State(mock): State<MockGitHub>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                mock.record(
+                    "GET /installation/repositories".to_string(),
+                    &query,
+                    &headers,
+                );
+                mock.page(&query, mock.repositories, "repositories", |n| {
+                    json!({
+                        "id": n,
+                        "full_name": format!("acme/repo-{n}"),
+                        "default_branch": "trunk",
+                        "html_url": format!("https://github.com/acme/repo-{n}"),
+                    })
+                })
+            }
+            async fn oauth_token(
+                State(mock): State<MockGitHub>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                mock.record(
+                    "POST /login/oauth/access_token".to_string(),
+                    &query,
+                    &headers,
+                );
+                Json(json!({ "access_token": "user-token" })).into_response()
+            }
+            async fn installations(
+                State(mock): State<MockGitHub>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                mock.record("GET /user/installations".to_string(), &query, &headers);
+                mock.page(&query, mock.installations, "installations", |n| {
+                    json!({
+                        "id": 5000 + n,
+                        "account": { "login": format!("org-{n}"), "type": "Organization" },
+                    })
+                })
+            }
+
+            let router = Router::new()
+                .route(
+                    "/app/installations/{installation_id}/access_tokens",
+                    post(token),
+                )
+                .route("/installation/repositories", get(repositories))
+                .route("/login/oauth/access_token", post(oauth_token))
+                .route("/user/installations", get(installations))
+                .with_state(self.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            Ok(format!("http://{address}"))
+        }
+    }
+
+    /// A client of a GitHub App with a freshly made RSA key, asking the mock at `base`.
+    fn client_of(base: &str) -> Result<LiveGitHubClient, Box<dyn std::error::Error>> {
+        let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+            .map_err(|_| "could not make an RSA key")?;
+        let der: Pkcs8V1Der<'static> = key.as_der().map_err(|_| "could not encode the key")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            BASE64_STD.encode(der.as_ref())
+        );
+        Ok(LiveGitHubClient::new(GitHubAppConfig {
+            app_id: Some("10001".to_string()),
+            app_name: Some("OneUptime".to_string()),
+            client_id: Some("client-id".to_string()),
+            client_secret: Some("client-secret".to_string()),
+            private_key: Some(pem),
+        })
+        .with_api_base(base, base))
+    }
+
+    #[tokio::test]
+    async fn every_page_of_an_installations_repositories_is_read_until_a_short_page() -> TestResult
+    {
+        let mock = MockGitHub::new(250, 0, None);
+        let base = mock.serve().await?;
+        let client = client_of(&base)?;
+
+        let repos = client.list_installation_repositories("4242").await?;
+
+        assert_eq!(repos.len(), 250);
+        assert_eq!(repos[0].full_name, "acme/repo-1");
+        assert_eq!(repos[249].full_name, "acme/repo-250");
+        assert_eq!(repos[249].default_branch, "trunk");
+        let seen = mock.seen();
+        assert_eq!(seen[0].route, "POST /app/installations/4242/access_tokens");
+        // The token is asked for with the App's JWT: header.payload.signature.
+        assert_eq!(
+            seen[0]
+                .authorization
+                .trim_start_matches("Bearer ")
+                .matches('.')
+                .count(),
+            2
+        );
+        let pages: Vec<&Seen> = seen
+            .iter()
+            .filter(|s| s.route == "GET /installation/repositories")
+            .collect();
+        let queries: Vec<&str> = pages.iter().map(|s| s.query.as_str()).collect();
+        assert_eq!(
+            queries,
+            vec![
+                "per_page=100&page=1",
+                "per_page=100&page=2",
+                "per_page=100&page=3"
+            ]
+        );
+        for page in pages {
+            assert_eq!(page.authorization, "Bearer installation-token-4242");
+            assert_eq!(page.api_version, GITHUB_API_VERSION);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_full_last_page_is_followed_by_one_more_ask() -> TestResult {
+        let mock = MockGitHub::new(100, 0, None);
+        let base = mock.serve().await?;
+        let repos = client_of(&base)?
+            .list_installation_repositories("4242")
+            .await?;
+        assert_eq!(repos.len(), 100);
+        let asks = mock
+            .seen()
+            .iter()
+            .filter(|s| s.route == "GET /installation/repositories")
+            .count();
+        assert_eq!(asks, 2, "page 2 comes back empty and ends the list");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_error_on_any_page_fails_the_list_instead_of_answering_part_of_it() -> TestResult {
+        for status in [401_u16, 403, 502] {
+            let mock = MockGitHub::new(250, 0, Some((2, status)));
+            let base = mock.serve().await?;
+            let result = client_of(&base)?
+                .list_installation_repositories("4242")
+                .await;
+            let Err(DomainError::BadData(message)) = result else {
+                return Err(format!("HTTP {status} on page 2 must fail, got {result:?}").into());
+            };
+            assert!(
+                message.contains(&format!("HTTP {status} on page 2")),
+                "{message}"
+            );
+            assert!(message.contains("installation 4242"), "{message}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_installation_token_fails_the_list() -> TestResult {
+        let mock = MockGitHub::new(5, 0, None);
+        let base = mock.serve().await?;
+        let result = client_of(&base)?
+            .list_installation_repositories("gone")
+            .await;
+        let Err(DomainError::BadData(message)) = result else {
+            return Err(format!("a refused token must fail, got {result:?}").into());
+        };
+        assert!(message.contains("HTTP 404"), "{message}");
+        assert!(
+            !mock
+                .seen()
+                .iter()
+                .any(|s| s.route == "GET /installation/repositories"),
+            "no list is asked for without a token"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_page_of_a_persons_installations_is_read_and_an_error_says_so() -> TestResult {
+        let mock = MockGitHub::new(0, 120, None);
+        let base = mock.serve().await?;
+        let installations = client_of(&base)?
+            .list_installations_for_oauth_code("oauth-code")
+            .await?;
+        assert_eq!(installations.len(), 120);
+        assert_eq!(installations[119].installation_id, "5120");
+        assert_eq!(installations[119].account_login, "org-120");
+        let seen = mock.seen();
+        let pages: Vec<&Seen> = seen
+            .iter()
+            .filter(|s| s.route == "GET /user/installations")
+            .collect();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].query, "per_page=100&page=2");
+        assert_eq!(pages[1].authorization, "Bearer user-token");
+        assert_eq!(pages[1].api_version, GITHUB_API_VERSION);
+
+        let failing = MockGitHub::new(0, 120, Some((2, 500)));
+        let base = failing.serve().await?;
+        let result = client_of(&base)?
+            .list_installations_for_oauth_code("oauth-code")
+            .await;
+        assert!(
+            matches!(
+                &result,
+                Err(DomainError::BadData(message)) if message == GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE
+            ),
+            "{result:?}"
+        );
+        // Whether a person administers an installation is never answered from a part.
+        let verified = client_of(&base)?
+            .verify_user_controls_installation("oauth-code", "5001")
+            .await;
+        assert!(verified.is_err(), "{verified:?}");
+        Ok(())
     }
 }

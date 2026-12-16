@@ -22,6 +22,11 @@ use std::fs;
 use std::path::Path;
 use thiserror::Error;
 
+/// The version these crates were built at: the workspace's, which
+/// `Scripts/Install/SyncPackageVersions.js` keeps at the repository's
+/// `VERSION` (`--check` fails a commit or release that drifts).
+pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Errors produced when loading or validating startup configuration.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
@@ -195,6 +200,15 @@ impl EnvSource {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToString::to_string)
+    }
+
+    /// The release this process runs, as Node's `AppVersion` read it:
+    /// `APP_VERSION`, which the image sets from the release, else
+    /// [`BUILD_VERSION`] - the crates' version, which
+    /// `Scripts/Install/SyncPackageVersions.js` keeps at `VERSION` (#14399).
+    pub fn app_version(&self) -> String {
+        self.get_non_empty("APP_VERSION")
+            .unwrap_or_else(|| BUILD_VERSION.to_string())
     }
 
     /// Parses a strict integer (`/^-?\d+$/`) with optional inclusive `[min, max]` bounds.
@@ -876,6 +890,29 @@ fn lossy(text: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The release a process says it runs: `APP_VERSION` as the image sets
+    /// it, trimmed, else the crates' own version - never an empty one.
+    #[test]
+    fn app_version_is_app_version_else_the_build_version() {
+        let set = EnvSource::from_pairs([("APP_VERSION", " 18.8.1 ")]);
+        assert_eq!(set.app_version(), "18.8.1");
+        let blank = EnvSource::from_pairs([("APP_VERSION", "  ")]);
+        assert_eq!(blank.app_version(), BUILD_VERSION);
+        assert_eq!(EnvSource::new().app_version(), BUILD_VERSION);
+        assert!(!BUILD_VERSION.is_empty());
+    }
+
+    /// The crates' version is the repository's `VERSION`, which
+    /// `SyncPackageVersions.js` writes into both workspaces (#14399): a
+    /// release whose crates kept the last version said it was the last one.
+    #[test]
+    fn build_version_is_the_repository_version() {
+        let version_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../VERSION");
+        if let Ok(raw) = fs::read_to_string(version_file) {
+            assert_eq!(BUILD_VERSION, raw.trim());
+        }
+    }
 
     /// The overall shutdown deadline, and its warning, for `raw`.
     fn shutdown_deadline(raw: Option<&str>) -> Result<(u64, Vec<String>), ConfigError> {

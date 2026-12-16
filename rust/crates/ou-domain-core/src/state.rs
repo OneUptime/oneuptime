@@ -2468,12 +2468,15 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
         ))
     }
 
-    /// Lists repositories accessible to `installation_id`.
+    /// Lists every repository accessible to `installation_id`. A server with no GitHub App
+    /// refuses: an empty list would read as "the installation reaches no repository".
     async fn list_installation_repositories(
         &self,
         _installation_id: &str,
     ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
-        Ok(Vec::new())
+        Err(DomainError::ServiceUnavailable(
+            "Listing a GitHub installation's repositories is not wired on this server.".to_string(),
+        ))
     }
 
     /// Checks whether `username` has `write`, `maintain`, or `admin` permission on `owner/repo`.
@@ -2487,7 +2490,8 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
         Ok(false)
     }
 
-    /// Posts a comment on a GitHub issue or pull request.
+    /// Posts a comment on a GitHub issue or pull request. A server with no GitHub App
+    /// refuses rather than answer that it posted.
     async fn create_issue_comment(
         &self,
         _installation_id: &str,
@@ -2496,10 +2500,13 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
         _issue_number: u64,
         _body: &str,
     ) -> Result<(), DomainError> {
-        Ok(())
+        Err(DomainError::ServiceUnavailable(
+            "Commenting on GitHub is not wired on this server.".to_string(),
+        ))
     }
 
-    /// Adds a reaction (e.g. `"eyes"`) to an issue/PR comment.
+    /// Adds a reaction (e.g. `"eyes"`) to an issue/PR comment. A server with no GitHub App
+    /// refuses rather than answer that it reacted.
     async fn add_comment_reaction(
         &self,
         _installation_id: &str,
@@ -2508,7 +2515,9 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
         _comment_id: u64,
         _reaction: &str,
     ) -> Result<(), DomainError> {
-        Ok(())
+        Err(DomainError::ServiceUnavailable(
+            "Reacting to a GitHub comment is not wired on this server.".to_string(),
+        ))
     }
 }
 

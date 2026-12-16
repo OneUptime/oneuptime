@@ -938,10 +938,11 @@ async fn run_args(
     let commit = env
         .get_non_empty("GIT_SHA")
         .unwrap_or_else(|| "dev".to_string());
+    // `/version` says the release the image runs (APP_VERSION), as Node's did (#14399).
     let state = RuntimeState::new(
         app_name,
         config.product_name.clone(),
-        env!("CARGO_PKG_VERSION"),
+        env.app_version(),
         commit,
     );
     let signal = shutdown.subscribe();
