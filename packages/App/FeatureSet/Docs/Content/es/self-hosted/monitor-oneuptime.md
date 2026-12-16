@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Defínelas en `config.env` y después ejecuta `npm start`. Cada servicio tiene su propio interruptor, y todos están en `true` en `config.example.env`, así que un servicio no envía nada hasta que su interruptor está en `false`.
 :::
@@ -85,7 +84,6 @@ Defínelas en `config.env` y después ejecuta `npm start`. Cada servicio tiene s
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` y `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, que ejecuta runbooks y correcciones de código |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, el nginx que está delante de OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, que solo ejecutan las instalaciones de desarrollo |
 
 OneUptime añade por sí mismo `/v1/traces`, `/v1/metrics` y `/v1/logs` al endpoint. Sin una cabecera no envía nada: escribe cada una como `name=value` y separa varias con `;`. Para un colector que no pide ninguna cabecera, como un OpenTelemetry Collector, el Datadog Agent o Prometheus, define las cabeceras como `none`. Al arrancar, OneUptime registra una advertencia cuando no envía nada, y dice por qué.
 
@@ -440,8 +438,6 @@ Todos los procesos de OneUptime registran estas métricas. En el formato de Prom
 | `status.dependency.check.count` | Contador | `1` | `dependency`, `outcome` | Respuestas a `/status/database`, `/status/analytics-database` y `/status/global-cache`, por `dependency` y `outcome` |
 | `oneuptime.log.count` | Contador | `1` | `severity` | Líneas que OneUptime registró, por `severity` |
 | `oneuptime.fault.count` | Contador | `1` | `error.class`, `error.type` | Errores que encontró OneUptime, por `error.class` y `error.type`, incluidos los que quedan fuera de su lista de Problemas |
-| `oneuptime.process.uncaught_exception.count` | Contador | `1` | `outcome` | Errores que nada capturó, por `outcome`: `exit` cuando el proceso termina para que se reinicie, `kept_running` cuando `EXIT_ON_UNCAUGHT_EXCEPTION=false` o el error es de un socket, `shutting_down` cuando ya se estaba deteniendo |
-| `oneuptime.process.unhandled_rejection.count` | Contador | `1` | — | Rechazos de promesas que nada gestionó; el proceso sigue en marcha salvo que `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Contador | `1` | `error.type` | Líneas de registro enviadas por OTLP; `error.type` indica `queue_full` o `export_failed` para las que se perdieron |
 | `otel.sdk.processor.log.queue.size` | Indicador | `1` | — | Líneas de registro que esperan para enviarse |
 | `otel.sdk.processor.log.queue.capacity` | Indicador | `1` | — | El máximo de líneas que admite esa cola antes de descartar las nuevas |

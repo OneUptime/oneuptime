@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Задайте их в `config.env`, затем выполните `npm start`. У каждого сервиса свой переключатель, и в `config.example.env` каждый равен `true`, поэтому сервис ничего не отправляет, пока его переключатель не станет `false`.
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` и `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, который выполняет сборники инструкций и исправления кода |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress` — nginx перед OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, который запускается только в средах разработки |
 
 OneUptime сам добавляет к конечной точке `/v1/traces`, `/v1/metrics` и `/v1/logs`. Без заголовка он ничего не отправляет: записывайте каждый заголовок как `name=value`, а несколько разделяйте `;`. Для коллектора, которому заголовки не нужны, например OpenTelemetry Collector, Datadog Agent или Prometheus, задайте для заголовков значение `none`. Если OneUptime ничего не отправляет, при запуске он пишет в журнал предупреждение и причину.
 
@@ -440,8 +438,6 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 | `status.dependency.check.count` | Счётчик | `1` | `dependency`, `outcome` | Ответы на `/status/database`, `/status/analytics-database` и `/status/global-cache` по `dependency` и `outcome` |
 | `oneuptime.log.count` | Счётчик | `1` | `severity` | Строки, которые OneUptime записал в журнал, по `severity` |
 | `oneuptime.fault.count` | Счётчик | `1` | `error.class`, `error.type` | Ошибки, с которыми столкнулся OneUptime, по `error.class` и `error.type`, включая те, которые не попадают в его список «Проблемы» |
-| `oneuptime.process.uncaught_exception.count` | Счётчик | `1` | `outcome` | Ошибки, которые ничто не перехватило, по `outcome`: `exit`, когда процесс завершается, чтобы его перезапустили, `kept_running`, когда задано `EXIT_ON_UNCAUGHT_EXCEPTION=false` или ошибка относится к сокету, `shutting_down`, когда процесс уже останавливался |
-| `oneuptime.process.unhandled_rejection.count` | Счётчик | `1` | — | Отклонения промисов, которые ничто не обработало; процесс продолжает работать, если не задано `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Счётчик | `1` | `error.type` | Строки журнала, отправленные по OTLP; для потерянных `error.type` равно `queue_full` или `export_failed` |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Строки журнала, ожидающие отправки |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | Наибольшее число строк, которое вмещает эта очередь, прежде чем отбрасывать новые |
