@@ -277,43 +277,28 @@ kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
 
 ## Pods that restart after an error in OneUptime's code
 
-An error that OneUptime's code does not catch ends the pod's process, and
-Kubernetes starts it again: the process cannot know what the error left half
-done. Before it exits with code 1, it takes up to 10 seconds to finish its
-queue jobs and save the data it holds. Its log has the error, the pod's role,
-the version and where in the code the error happened:
+An error that OneUptime's code does not handle (a panic) stops the pod's
+process at once, and Kubernetes starts it again: the process cannot know what
+the error left half done. The container exits on `SIGABRT` (exit code 134),
+and its log has the lines that say where in the code it happened:
 
 ```text
-Uncaught exception in api (APP_ROLE=worker), version 18.3.1. Exiting with code 1 so Docker or Kubernetes starts it again, after up to 10 s finishing its work and saving its data. Set EXIT_ON_UNCAUGHT_EXCEPTION=false to keep it running instead. TypeError: Cannot read properties of undefined (reading 'id')
-    at ...
+thread '<thread>' panicked at crates/<crate>/src/<file>.rs:<line>:<column>:
+<what went wrong>
 ```
 
 `kubectl get pods -n <namespace>` shows how often each pod restarted. The log
 of the container that exited stays until the next restart:
 
 ```console
-kubectl logs <pod> -n <namespace> --previous | grep -A 20 "Uncaught exception"
+kubectl logs <pod> -n <namespace> --previous | grep -A 5 "panicked at"
 ```
 
-Send that log with your bug report. To keep pods running after such an error
-until it is fixed, set this in your values and run `helm upgrade`:
-
-```yaml
-extraEnv:
-  - name: EXIT_ON_UNCAUGHT_EXCEPTION
-    value: "false"
-```
-
-A connection's error that nothing listened for, such as `ECONNRESET`, ends that
-connection only: it is logged, and the pod keeps running. A promise rejection
-that nothing handled is logged with its stack, on a line that starts with
-`Unhandled promise rejection`, and the pod keeps running. To have it exit then
-too, set `EXIT_ON_UNHANDLED_REJECTION` to `"true"` in `extraEnv`. The support
-bundle in the Admin Dashboard counts both since the pod started.
-
-A queue worker that stops taking jobs while nothing stopped it makes
-`/status/live` fail, so Kubernetes restarts that pod too. Its log says which
-queue: `Queue worker for <queue> stopped taking jobs`.
+Send that log with your bug report. The Node.js releases could be told to keep
+running after such an error (`EXIT_ON_UNCAUGHT_EXCEPTION`) or to stop after a
+promise rejection nothing handled (`EXIT_ON_UNHANDLED_REJECTION`); the Rust
+server reads neither, and the chart's notes and OneUptime Health name each when
+`extraEnv` still sets it.
 
 ## PostgreSQL queries that wait for a lock
 

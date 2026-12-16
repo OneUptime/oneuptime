@@ -18,7 +18,8 @@
 # #12834) - the service's disableTelemetryCollection not true, and
 # skipAgentPodLogs not false.
 # Otherwise the annotation would hide logs that go nowhere else. The ingress
-# (nginx) never exports, so it never carries it.
+# (nginx) never exports, so it never carries it, and neither does the test
+# server, which runs none of OneUptime's telemetry code (#14400).
 suite: OneUptime's own pods skip the agent's pod logs while they export
 release:
   name: oneuptime
@@ -128,7 +129,7 @@ tests:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
 
-  - it: annotates the test server's pods
+  - it: never annotates the test server, which exports nothing
     templates:
       - templates/test-server.yaml
     documentSelector:
@@ -137,9 +138,8 @@ tests:
     set:
       testServer.enabled: true
     asserts:
-      - equal:
-          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
-          value: "false"
+      - notExists:
+          path: spec.template.metadata.annotations
 
   - it: never annotates the ingress, which exports nothing
     templates:
@@ -313,7 +313,8 @@ tests:
           path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
           value: "false"
 
-  - it: leaves the test server to the agent when its telemetry is turned off
+  # disableTelemetryCollection and enableProfiling are retired: the schema still takes them (#14400).
+  - it: gives the test server no telemetry switch, even from a values file that still sets one
     templates:
       - templates/test-server.yaml
     documentSelector:
@@ -322,9 +323,20 @@ tests:
     set:
       testServer.enabled: true
       testServer.disableTelemetryCollection: true
+      testServer.enableProfiling: true
     asserts:
       - notExists:
           path: spec.template.metadata.annotations
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DISABLE_TELEMETRY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENABLE_PROFILING
+          any: true
 
   - it: counts a header the pods read from a Secret through extraEnv
     templates:
@@ -396,7 +408,7 @@ tests:
       - notExists:
           path: spec.template.metadata.annotations
 
-  - it: counts an extraEnv header on the test server too
+  - it: leaves the test server to the agent even with an extraEnv header
     templates:
       - templates/test-server.yaml
     documentSelector:
@@ -410,6 +422,5 @@ tests:
         - name: OTEL_EXPORTER_OTLP_HEADERS
           value: x-oneuptime-token=telemetry-key
     asserts:
-      - equal:
-          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
-          value: "false"
+      - notExists:
+          path: spec.template.metadata.annotations

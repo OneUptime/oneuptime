@@ -25,11 +25,10 @@ An incident or alert investigation keeps a recording (`AIRunRecording`) once it 
 takes it: the context it started from, and every tool call it made with the text the tool returned. The text is what
 the model was shown, so it was already redacted and cut to size by the toolbox. A recording is:
 
-- **off until the server's operator turns it on**: `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, a whole number from 0
-  to 100, is the percent of completed incident and alert investigations that keep one, each picked by its run's id.
-  Unset or 0, as it ships, no investigation keeps one: a recording is up to a megabyte of telemetry text that nothing
-  in the product reads. Set it where the investigations run: in `config.env` with Docker Compose, or in `extraEnv` of
-  the Helm chart. A replay can use only the investigations that complete after that;
+- **not kept by the Rust server**: the Node.js releases kept one for the percent of completed incident and alert
+  investigations that `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT` named (0, none, as it shipped), each picked by its
+  run's id. The Rust server of 18.8.0 keeps none and no longer reads the setting (#14400), so a replay can use only the
+  investigations an older release recorded;
 - **compressed**: kept as Brotli (`compressedRecording`), about half of what the same recording took as jsonb, which
   Postgres compresses on its own. Recordings written before are jsonb (`recording`), and the replay reads both;
 - **readable only by the server**: the table has no API and no page, and no user can read or write a row;

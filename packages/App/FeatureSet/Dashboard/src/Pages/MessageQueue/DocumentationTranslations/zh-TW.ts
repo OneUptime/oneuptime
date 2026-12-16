@@ -47,8 +47,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- 一個接收器讀取一個區域和一個命名空間：每個區域新增一個執行個體。",
   "To stream the metrics instead — a CloudWatch Metric Stream through Amazon Data Firehose to the collector's `awsfirehose` receiver — see [Amazon SQS](/docs/telemetry/queues#amazon-sqs).":
     "若要改為串流傳輸指標（透過 CloudWatch Metric Stream 和 Amazon Data Firehose 傳送到 Collector 的 `awsfirehose` 接收器），請參閱 [Amazon SQS](/docs/telemetry/queues#amazon-sqs)。",
-  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER). On a self-hosted OneUptime, `MESSAGE_QUEUE_MIN_SPANS` sets that number.":
-    "透過你的佇列傳送幾則訊息。OneUptime 每 10 分鐘讀取最近 15 分鐘的 span，並在 **佇列** 下列出其中至少 3 個 span 標明的每個目的地（SERVER 以外任何類型的 span）。在自行託管的 OneUptime 上，由 `MESSAGE_QUEUE_MIN_SPANS` 設定這個數量。",
+  "Send a few messages through your queues. Every 10 minutes OneUptime reads the last 15 minutes of spans and lists, under **Queues**, each destination at least 3 of them name (spans of any kind but SERVER).":
+    "透過你的佇列傳送幾則訊息。OneUptime 每 10 分鐘讀取最近 15 分鐘的 span，並在 **佇列** 下列出其中至少 3 個 span 標明的每個目的地（SERVER 以外任何類型的 span）。",
   "One datapoint of a broker metric a queue page charts creates its queue too: cloud monitoring metrics arrive late, so each run reads them from the last 60 minutes. Messaging client metrics, and metrics of your own that carry `messaging.system` and `messaging.destination.name`, never create a queue: they show on the **Metrics** tab of one that exists.":
     "佇列頁面會繪圖的 Broker 指標，哪怕只送達一個資料點，也會建立其佇列：雲端監控指標會延遲送達，因此每次執行都會讀取最近 60 分鐘的資料。訊息用戶端指標，以及你自己帶有 `messaging.system` 和 `messaging.destination.name` 的指標，都不會建立佇列：它們會顯示在既有佇列的 **指標** 分頁上。",
   "Queues are created on their own only while the project is under its [auto-create budget](/docs/telemetry/queues#the-auto-create-budget).":

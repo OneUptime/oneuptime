@@ -35,6 +35,9 @@
  *     applies to them, and a bare "postgres:15" is an anonymous Docker Hub pull;
  *   - every job container (a job that runs in an image, as the browser jobs
  *     run in Playwright's) to naming its registry too, for the same reason;
+ *   - the Helm chart's KinD install (test-release.yaml's test-helm-chart) to
+ *     pulling its datastores from mirror.gcr.io: the cluster's containerd
+ *     pulls them, past the daemon's mirror;
  *   - the action to running the script, so the two cannot drift apart.
  */
 
@@ -95,7 +98,19 @@ const MIRRORED_JOBS = {
   // against a stand-in for the app (check_image_ingress_certificates.py).
   "rust.yml: image-ingress-certificates":
     "docker build -f packages/Nginx/Dockerfile.tpl",
+  // kind's node image, by its digest, is all its daemon pulls: the KinD
+  // cluster pulls OneUptime's images from ghcr.io and the datastores' from
+  // mirror.gcr.io itself (HelmChart/Tests/ci-values.yaml, held below).
+  "test-release.yaml: test-helm-chart": "index.sh",
 };
+
+/*
+ * The values the Helm chart's KinD install (HelmChart/Tests/index.sh) runs
+ * with, and the datastore images in them: the cluster's own containerd pulls
+ * these, which the daemon's mirror does not reach, so they name mirror.gcr.io.
+ */
+const KIND_INSTALL_VALUES = "HelmChart/Tests/ci-values.yaml";
+const KIND_INSTALL_DATASTORES = ["postgresql", "clickhouse", "valkey"];
 
 /*
  * Registries a service container may name. A bare name or a docker.io one is
@@ -228,6 +243,21 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
       expectMirrorBefore(key, entry.steps, pull);
     },
   );
+
+  test("the Helm chart's KinD install pulls its datastores from mirror.gcr.io and OneUptime's images from ghcr.io", () => {
+    const values = yaml.load(read(KIND_INSTALL_VALUES));
+
+    expect(values.image.registry).toBe("ghcr.io");
+    for (const datastore of KIND_INSTALL_DATASTORES) {
+      expect({
+        datastore,
+        repository: values[datastore].image.repository,
+      }).toEqual({
+        datastore,
+        repository: expect.stringMatching(/^mirror\.gcr\.io\//),
+      });
+    }
+  });
 
   test("no other job runs the mirror action", () => {
     const mirrored = allJobs()

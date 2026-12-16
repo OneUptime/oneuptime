@@ -85,7 +85,6 @@ OneUptime Cloud에서는 요금제에 포함되지 않은 스위치 옆에 요�
 | 제한 대상 | 제한 |
 | --- | --- |
 | 한 네트워크에서의 가입 | 15분에 60건 |
-| 한 네트워크에서의 SMS 가입과 SMS 관리 링크 합계 | 15분에 10건 |
 | 한 네트워크에서 요청한 관리 링크 | 15분에 30건 |
 | 하나의 이메일 주소, 전화번호, Slack 또는 Microsoft Teams 채널, 또는 웹훅의 가입(모든 상태 페이지 합계) | 1시간에 10건 |
 | 하나의 이메일 주소나 전화번호에 대한 관리 링크(모든 상태 페이지 합계), 또는 한 상태 페이지에서 하나의 Slack 또는 Microsoft Teams 워크스페이스 이름에 대한 관리 링크 | 1시간에 5건 |
@@ -98,7 +97,7 @@ OneUptime Cloud에서는 요금제에 포함되지 않은 스위치 옆에 요�
 
 **팀이 보내는 것도 셉니다.** 팀이 대시보드에서, 일괄로, API로 또는 워크플로로 구독자를 추가하는 속도는 제한되지 않습니다. 하지만 추가된 구독자에게 보내는 메시지(확인을 요청하는 이메일이나 구독되었다고 알리는 메시지)는 그 연락처의 1시간당 가입 10건에 포함되며, 이를 넘으면 그 추가는 `429`로 거부됩니다. 메시지 없이 추가된 구독자는 세지 않습니다. 이메일 주소는 **지금 구독자로 추가**를 고르고, 다른 채널은 **환영 메시지 보내기**를 끄면 됩니다. 속도 제한기에 연결할 수 없으면 팀의 추가는 세지 않은 채 계속됩니다.
 
-상태 페이지의 로그인 페이지에서 비밀번호 재설정 링크를 요청하는 것도 같은 방식으로 제한되며, 주소가 그 페이지의 비공개 사용자의 것인지와 관계없이 셉니다. 한 주소로 가는 재설정 이메일은 모든 상태 페이지 합계로 1시간에 5건, 한 네트워크에서는 15분에 30건까지입니다. 비공개 상태 페이지나 프로젝트로의 초대는 보내는 프로젝트 안에서 주소별로 셉니다. 두 종류를 합쳐 한 프로젝트에서 한 주소로 1시간에 10건까지이고, 모든 프로젝트를 합쳐서는 한 주소로 1시간에 50건까지입니다. 로그인 페이지에서 로그인 링크를 요청하는 것도 제한되며, 주소가 해당 페이지의 비공개 사용자의 것이든 아니든 셉니다. 한 주소로 가는 이메일은 모든 상태 페이지 합계로 1시간에 10건, 한 네트워크에서는 15분에 30건까지입니다.
+상태 페이지의 로그인 페이지에서 비밀번호 재설정 링크를 요청하는 것도 같은 방식으로 제한되며, 주소가 그 페이지의 비공개 사용자의 것인지와 관계없이 셉니다. 한 주소로 가는 재설정 이메일은 모든 상태 페이지 합계로 1시간에 5건, 한 네트워크에서는 15분에 30건까지입니다. 로그인 페이지에서 로그인 링크를 요청하는 것도 제한되며, 주소가 해당 페이지의 비공개 사용자의 것이든 아니든 셉니다. 한 주소로 가는 이메일은 모든 상태 페이지 합계로 1시간에 10건, 한 네트워크에서는 15분에 30건까지입니다.
 
 자체 호스팅 설치에서는 OneUptime 앱의 다음 환경 변수로 제한을 변경합니다.
 
@@ -107,7 +106,6 @@ OneUptime Cloud에서는 요금제에 포함되지 않은 스위치 옆에 요�
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | 네트워크별 제한의 시간 창(초). |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | 연락처별 제한의 시간 창(초). |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | 시간 창마다 한 주소에서의 가입 수. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | 시간 창마다 한 주소에서의 SMS 가입과 SMS 관리 링크 합계. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | 시간 창마다 한 주소에서 요청한 관리 링크 수. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | 시간 창마다 한 연락처의 가입 수. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | 시간 창마다 한 연락처에 대한 관리 링크 수. |
@@ -115,8 +113,6 @@ OneUptime Cloud에서는 요금제에 포함되지 않은 스위치 옆에 요�
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | 시간 창마다 한 주소로 가는 비공개 사용자 비밀번호 재설정 이메일 수. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | 시간 창마다 한 주소에서 요청한 비공개 사용자 로그인 링크 수. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | 시간 창마다 한 주소로 가는 비공개 사용자 로그인 링크 이메일 수. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 시간 창마다 한 프로젝트에서 한 주소로 가는 초대 수. 그 프로젝트의 비공개 상태 페이지와 팀의 합계입니다. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 시간 창마다 한 주소로 가는 초대 수. 모든 프로젝트의 합계입니다. |
 
 Docker Compose에서는 `config.env`에 설정하고 `npm start`를 다시 실행하세요. Helm 차트의 값은 이 변수들을 전달하지 않으므로, `app.extraEnv` 또는 차트 전체의 `extraEnv`로 `app` 컨테이너의 환경에 직접 추가하세요. 네트워크별 제한이 어떤 주소를 집계할지는 `TRUSTED_PROXY_HOPS`가 정합니다.
 
