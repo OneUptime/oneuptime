@@ -22,7 +22,6 @@ pub mod data_observability;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
-pub mod live_tool_import;
 pub mod message_queue_topology;
 pub mod node_rows;
 pub mod not_served;
@@ -53,6 +52,7 @@ pub mod status_page_uptime;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod tool_import;
 pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
@@ -600,6 +600,8 @@ fn routes(
 /// - Data Security content scanning & Data Observability table health (`#14477`)
 /// - Unified SLO evaluation, burn-rate rules, and error-budget policy tiers (`#14461`)
 /// - GDPR Personal Data & RUM Session Erasure (`#14442`)
+/// - Moving over from PagerDuty and Opsgenie: reading a tool, importing what
+///   was chosen, and sweeping runs that went quiet (`#14473`)
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let detection_ops: Arc<dyn DomainJobExecutor> = Arc::new(
         security_detection::SecurityDetectionAndOpsExecutor::new(deps.clone()),
@@ -681,6 +683,18 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     registry.register_job(
         "SecurityEvents:EraseUsers",
         Arc::new(privacy_erasure::SecurityUserErasureExecutor::new(
+            deps.clone(),
+        )),
+    );
+    registry.register_job(
+        "ToolImport:RunToolImport",
+        Arc::new(tool_import::worker::RunToolImportExecutor::new(
+            deps.clone(),
+        )),
+    );
+    registry.register_job(
+        "ToolImport:SweepStaleToolImports",
+        Arc::new(tool_import::worker::SweepToolImportsExecutor::new(
             deps.clone(),
         )),
     );

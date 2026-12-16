@@ -1,0 +1,147 @@
+//! What the CLI's connections trust (#14472, finding 9): the certificates of the file
+//! `NODE_EXTRA_CA_CERTS` names, as Node's runtime trusted them, any certificate with
+//! `NODE_TLS_REJECT_UNAUTHORIZED=0`, and a failure that says why it failed.
+
+use ou_cli::{run_cli, CliExitCode, CliOutput, CliRuntime};
+use ou_config::EnvSource;
+use ou_http_kit::testing::{TestCa, TestError};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+
+/// Serves HTTPS at 127.0.0.1 with a certificate `ca` signed, answering every request with
+/// `{"count":3}`, until the test ends.
+async fn serve(ca: &TestCa) -> Result<(u16, tokio::task::JoinHandle<()>), TestError> {
+    let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(&["127.0.0.1"])?));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let served = tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    let mut request = [0_u8; 4096];
+                    let _ = tls.read(&mut request).await;
+                    let answer = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"count\":3}";
+                    let _ = tls.write_all(answer.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+        }
+    });
+    Ok((port, served))
+}
+
+async fn count(port: u16, home: &std::path::Path, extra: &[(&str, &str)]) -> CliOutput {
+    let mut pairs = vec![("HOME".to_string(), home.display().to_string())];
+    pairs.extend(
+        extra
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+    );
+    let runtime = CliRuntime::from_process(EnvSource::from_pairs(pairs), false);
+    let line: Vec<String> = [
+        "oneuptime",
+        "incident",
+        "count",
+        "--url",
+        &format!("https://127.0.0.1:{port}"),
+        "--api-key",
+        "key",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_string())
+    .collect();
+    run_cli(&line, &runtime).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_company_ca_is_trusted_through_node_extra_ca_certs() -> Result<(), TestError> {
+    let ca = TestCa::new("Company Root")?;
+    let (port, _served) = serve(&ca).await?;
+    let home = tempfile::tempdir()?;
+
+    // Without it the certificate is refused, and the error says so and what to do.
+    let refused = count(port, home.path(), &[]).await;
+    assert_eq!(refused.exit_code, CliExitCode::GeneralError, "{refused:?}");
+    assert!(
+        refused.stderr.contains(&format!(
+            "Request failed to https://127.0.0.1:{port}/api/incident/count. The server's certificate was not accepted"
+        )),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .stderr
+            .contains("set NODE_EXTRA_CA_CERTS to its path"),
+        "{refused:?}"
+    );
+
+    // With the CA's file named, the same request goes through.
+    let pem = ca.pem_file()?;
+    let path = pem.path().display().to_string();
+    let trusted = count(port, home.path(), &[("NODE_EXTRA_CA_CERTS", &path)]).await;
+    assert_eq!(trusted.exit_code, CliExitCode::Success, "{trusted:?}");
+    assert_eq!(trusted.stdout, "3");
+    assert_eq!(trusted.stderr, "");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn certificate_checks_can_be_turned_off_with_a_warning() -> Result<(), TestError> {
+    let ca = TestCa::new("Unknown Root")?;
+    let (port, _served) = serve(&ca).await?;
+    let home = tempfile::tempdir()?;
+    let out = count(port, home.path(), &[("NODE_TLS_REJECT_UNAUTHORIZED", "0")]).await;
+    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert_eq!(out.stdout, "3");
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_file_of_extra_certificates_is_warned_about() {
+    let env = EnvSource::from_pairs([
+        ("NODE_EXTRA_CA_CERTS", "/nonexistent/company-root.pem"),
+        ("NODE_TLS_REJECT_UNAUTHORIZED", "0"),
+    ]);
+    let (_, warnings) = ou_cli::client::ConnectionSettings::from_env(&env);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].starts_with(
+        "Warning: Ignoring extra certs from `/nonexistent/company-root.pem`, load failed:"
+    ));
+    assert!(warnings[1].contains("NODE_TLS_REJECT_UNAUTHORIZED"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_is_not_found_is_named_as_such() -> Result<(), TestError> {
+    let home = tempfile::tempdir()?;
+    let runtime = CliRuntime::from_process(
+        EnvSource::from_pairs([("HOME", home.path().display().to_string())]),
+        false,
+    );
+    let line: Vec<String> = [
+        "oneuptime",
+        "incident",
+        "count",
+        "--url",
+        "https://oneuptime-cli-test.invalid",
+        "--api-key",
+        "key",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_string())
+    .collect();
+    let out = run_cli(&line, &runtime).await;
+    assert_eq!(out.exit_code, CliExitCode::GeneralError, "{out:?}");
+    assert!(
+        out.stderr.contains(
+            "Request failed to https://oneuptime-cli-test.invalid/api/incident/count. Unknown host: "
+        ),
+        "{out:?}"
+    );
+    Ok(())
+}

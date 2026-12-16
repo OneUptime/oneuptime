@@ -1339,6 +1339,42 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     .await?;
     assert_eq!(preview_llms.status, 200, "{}", preview_llms.body);
 
+    // The MCP server's public status page tool reads that page through the page's own route,
+    // without credentials, and answers what the route serves.
+    let overview = post_json(
+        router,
+        "/mcp",
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "get_public_status_page_overview",
+            "arguments": {"statusPageIdOrDomain": sp_host},
+        }}),
+        &[("accept", "application/json")],
+    )
+    .await?;
+    assert_eq!(overview.status, 200, "{}", overview.body);
+    let overview = overview.json()?;
+    let content = &overview["result"]["structuredContent"];
+    assert_eq!(content["success"], true, "{overview}");
+    assert_eq!(content["operation"], "get_overview", "{overview}");
+    let route = post_json(
+        router,
+        &format!("/api/status-page/overview/{status_page_id}"),
+        &json!({}),
+        &[],
+    )
+    .await?;
+    assert_eq!(route.status, 200, "{}", route.body);
+    assert_eq!(
+        content["data"]["statusPage"],
+        route.json()?["statusPage"],
+        "{overview}"
+    );
+    assert_eq!(
+        content["data"]["statusPage"]["_id"],
+        json!(status_page_id),
+        "{overview}"
+    );
+
     // 5. OTLP, MCP, Workflow, Runbook, Notification, and in-process Identity rate limits.
     let unknown_tok = [("x-oneuptime-token", "no-such-key")];
     assert_eq!(

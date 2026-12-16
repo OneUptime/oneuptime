@@ -9,21 +9,39 @@ workspace = true
 
 [features]
 default = ["server"]
-# The server's side: what reads and writes OneUptime's database. Without it, only the
-# Git-server clients are built, as the Runner links them.
-server = ["dep:ou-db-pg", "dep:ou-schema-ir"]
+# The server's side: what reads and writes OneUptime's database, and what the server asks
+# GitHub as the OneUptime GitHub App (signed with the App's private key, which only the
+# server holds). Without it, only the Git-server clients are built, as the Runner links them.
+server = [
+    "dep:aws-lc-rs",
+    "dep:base64",
+    "dep:ou-db-pg",
+    "dep:ou-http-kit",
+    "dep:ou-schema-ir",
+    "dep:percent-encoding",
+    "dep:reqwest",
+]
 
 [dependencies]
+# The GitHub App's JWT, signed RS256 with its private key.
+aws-lc-rs = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 chrono.workspace = true
 ou-db-pg = { workspace = true, optional = true }
+# The roots this process trusts, for the requests to GitHub.
+ou-http-kit = { workspace = true, optional = true }
 ou-schema-ir = { workspace = true, optional = true }
 ou-wire.workspace = true
+percent-encoding = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 serde_json.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+# The tests' GitHub: a server on this machine that answers as GitHub's REST API does.
+axum.workspace = true
 # The tests run over Node's PostgreSQL tables, each in its own database copied from the
 # Node baseline (`ou_db_pg::testing`).
 ou-db-pg = { workspace = true, features = ["testing"] }

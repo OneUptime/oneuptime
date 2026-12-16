@@ -3904,7 +3904,8 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::Integrations,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // A run may take 70 minutes (`TOOL_IMPORT_RUN_TIMEOUT_MS`).
+        timeout_ms: 4_200_000,
         allow_overlap: false,
         is_enterprise: false,
     },

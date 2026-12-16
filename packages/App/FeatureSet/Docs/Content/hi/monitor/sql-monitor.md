@@ -157,16 +157,7 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows Integrated Authentication
 
-Microsoft SQL Server के लिए, प्रोब process की पहचान से एक भरोसेमंद कनेक्शन खोलने हेतु **प्रमाणीकरण** में **Windows Integrated Authentication** चुनें। तब फ़ॉर्म **उपयोगकर्ता नाम** और **पासवर्ड** छिपा देता है, और इनमें से कोई भी driver को नहीं भेजा जाता। क्योंकि प्रोब को ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे, इस प्रमाणीकरण मोड के लिए self-hosted प्रोब का उपयोग करें।
-
-| प्रोब कहाँ चलता है | क्या सेट करना है |
-|---|---|
-| **Windows** | प्रोब सेवा को ऐसे domain account से चलाएँ जिसके पास केवल-पढ़ने वाला SQL Server login हो। |
-| **Linux या macOS** | SQL Server domain के लिए Kerberos कॉन्फ़िगर करें और प्रोब process को एक मान्य ticket दें (उदाहरण के लिए keytab के ज़रिए)। आधिकारिक Linux प्रोब image में Microsoft ODBC Driver 18, unixODBC और Kerberos client शामिल हैं। Kerberos कॉन्फ़िगरेशन और ticket cache को container में mount करें, उन्हें प्रोब process के लिए पढ़ने योग्य बनाएँ, और उनकी जगह डिफ़ॉल्ट न होने पर `KRB5_CONFIG` या `KRB5CCNAME` सेट करें। |
-
-प्रोब को चलाने वाले होस्ट पर Microsoft ODBC Driver for SQL Server इंस्टॉल होना चाहिए। आधिकारिक प्रोब image में **ODBC Driver 18** शामिल है। जब आप self-hosted या कस्टम प्रोब चलाते हैं, तो प्रोब होस्ट पर रजिस्टर्ड सबसे नया `ODBC Driver N for SQL Server` अपने आप ढूँढकर उपयोग करता है (उदाहरण के लिए, अगर Driver 17 इंस्टॉल है तो वही) — ठीक Driver 18 होना ज़रूरी नहीं। किसी खास driver को तय करने के लिए प्रोब पर `SQL_SERVER_ODBC_DRIVER` environment variable को driver के सटीक नाम पर सेट करें (उदाहरण के लिए `ODBC Driver 17 for SQL Server`)।
-
-SQL Server के पास उपयुक्त `MSSQLSvc` service principal name होना चाहिए, प्रोब और domain controller की घड़ियाँ synchronized होनी चाहिए, और प्रोब को SQL Server तक उस hostname से resolve करके पहुँचना चाहिए जिसे वह service principal कवर करता है। भरोसेमंद पहचान को केवल वही डेटाबेस अधिकार दें जिनकी निगरानी क्वेरी को ज़रूरत है।
+Microsoft SQL Server के लिए, **प्रमाणीकरण** में **Windows Integrated Authentication** का विकल्प है, जो उपयोगकर्ता नाम और पासवर्ड के बजाय प्रोब process की पहचान से एक भरोसेमंद कनेक्शन खोलता है। इस रिलीज़ का प्रोब अभी इस तरह साइन इन नहीं कर सकता: जाँच `Windows Integrated Authentication is not available in this probe build` के साथ विफल होती है, या, जब प्रोब के पास Kerberos टिकट न हो, तो `Windows Integrated Authentication requires a valid Kerberos ticket on the probe` के साथ। तब तक, मॉनिटर को **उपयोगकर्ता नाम और पासवर्ड** के अंतर्गत एक केवल-पढ़ने वाला SQL Server लॉगिन दें।
 
 ## क्वेरी लिखें
 
@@ -274,7 +265,7 @@ WHERE status = 'CANCELLED'
 :::
 
 :::details Windows Integrated Authentication विफल होता है
-प्रोब को Microsoft ODBC Driver for SQL Server और ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे। आधिकारिक प्रोब image चलाएँ, या driver इंस्टॉल करें, फिर [Windows Integrated Authentication](#windows-integrated-authentication) में सेटअप जाँचें।
+इस रिलीज़ का प्रोब अभी Windows खाते से SQL Server में साइन इन नहीं कर सकता: [Windows Integrated Authentication](#windows-integrated-authentication) देखें। मॉनिटर को **उपयोगकर्ता नाम और पासवर्ड** के अंतर्गत एक केवल-पढ़ने वाला SQL Server लॉगिन दें।
 :::
 
 ## अगले कदम
