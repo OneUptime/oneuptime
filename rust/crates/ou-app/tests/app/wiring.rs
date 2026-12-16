@@ -221,6 +221,7 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         datastore_wait: Duration::from_secs(5),
         health_interval: Duration::from_millis(50),
         enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
+        migrations: None,
     })
     .await?;
     let mounts = server

@@ -31,6 +31,7 @@ use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
