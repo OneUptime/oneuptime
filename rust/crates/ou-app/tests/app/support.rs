@@ -116,13 +116,14 @@ pub fn clickhouse_pairs(url: &str) -> TestResult<Vec<(String, String)>> {
 }
 
 impl Services {
-    /// A fresh database holding the baseline, and the Valkey and ClickHouse
+    /// A fresh database holding this release's schema, and the Valkey and ClickHouse
     /// the tests use; `None` when they are not configured (the test skips).
     pub async fn start() -> TestResult<Option<Self>> {
         logged();
-        let Some(db) = ou_db_pg::testing::fresh_database().await? else {
+        let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
+        pool.close().await;
         let (Some(valkey), Some(clickhouse)) = (
             service_url("OU_TEST_VALKEY_URL")?,
             service_url("OU_TEST_CLICKHOUSE_URL")?,
