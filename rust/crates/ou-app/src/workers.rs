@@ -338,7 +338,7 @@ pub async fn start_with_auth(
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
     let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secrets(
         crate::keys::encryption_secret(&composition.env),
-        composition.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        composition.env.previous_encryption_secret(),
     ));
     let runbook_signing_key = crate::keys::token_signing_key(&pool, env)
         .await
@@ -2294,7 +2294,7 @@ impl VideoCallJobExecutor {
         VideoCallOAuthTokenStore::new(
             oauth,
             crate::keys::encryption_secret(&self.env),
-            self.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            self.env.previous_encryption_secret(),
         )
     }
 
@@ -2329,7 +2329,7 @@ impl VideoCallJobExecutor {
         let transcript_provider = PgTranscriptProvider::new(
             self.pool.clone(),
             crate::keys::encryption_secret(&self.env),
-            self.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            self.env.previous_encryption_secret(),
         );
 
         let mut fetched = 0u64;

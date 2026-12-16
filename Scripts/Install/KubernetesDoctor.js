@@ -416,13 +416,14 @@ const whyOf = (result) => {
 };
 
 /*
- * Pure: why node could not run in the app pod, which Kubernetes did not
+ * Pure: why the app pod's own command (`runner`: oneuptime, or node on a
+ * Node.js image before Rust's) could not run, which Kubernetes did not
  * refuse (that is access-exec-refused), from kubectl's words and the pod's
  * state, in diagnose.sh's words (#13099): { cause, fix }, `cause` the words
  * after the pod's name in a finding. Never the exec permission: the doctor
  * is run when the app is down, and a permission it has would not help.
  */
-const appExecFailureOf = (pod, release, namespace, result) => {
+const appExecFailureOf = (pod, release, namespace, result, runner) => {
   const name = nameOf(pod);
   const node = (pod.spec && pod.spec.nodeName) || "";
   const ready = conditionOf(pod, "Ready");
@@ -438,9 +439,9 @@ const appExecFailureOf = (pod, release, namespace, result) => {
       container.state.waiting.reason) ||
     "";
   const said = whyOf(result);
-  // How node ended, when it printed nothing: killed for its memory, 137.
+  // How the command ended, when it printed nothing: killed for its memory, 137.
   const why = /^command terminated with exit code \d+$/.test(said)
-    ? `node printed nothing: ${said}`
+    ? `${runner || "oneuptime"} printed nothing: ${said}`
     : said;
   const again = `Then run ${DOCTOR_COMMAND} again.`;
 
@@ -477,6 +478,66 @@ const isRefused = (result) => {
   return (
     Boolean(result) && String(result.stderr || "").indexOf("(Forbidden)") !== -1
   );
+};
+
+/*
+ * Pure: whether an exec in the app pod failed because its image has no
+ * `binary`, as diagnose.sh's app_exec_missing_binary: the Rust image has
+ * the `oneuptime` binary and no Node.js, the Node.js images before it the
+ * reverse. Never a refusal, nor a container that is not running.
+ */
+const isMissingBinary = (result, binary) => {
+  if (!result || result.error || result.status === 0 || isRefused(result)) {
+    return false;
+  }
+
+  const said = String(result.stderr || "");
+
+  return (
+    said.indexOf("executable file not found") !== -1 ||
+    said.indexOf(`exec: "${binary}":`) !== -1 ||
+    said.indexOf(`exec: '${binary}':`) !== -1 ||
+    said.indexOf(`${binary}: not found`) !== -1 ||
+    said.toLowerCase().indexOf(`${binary}: no such file or directory`) !== -1
+  );
+};
+
+/*
+ * Pure: the finding `oneuptime in-container otlp-grpc cluster` printed in
+ * the app pod, a line in diagnose.sh's words (level|id|component|message|fix):
+ * the finding kubernetesOtlpGrpcFindings makes of the Node.js probe's
+ * answer, in the same words. Null when it printed no such line.
+ */
+const otlpGrpcFindingOf = (result) => {
+  if (!result || result.error) {
+    return null;
+  }
+
+  const line = String(result.stdout || "")
+    .split("\n")
+    .map((entry) => {
+      return entry.trim();
+    })
+    .find((entry) => {
+      return /^(ok|info|warn|fail)\|otlp-grpc-[a-z0-9-]+\|[a-z0-9-]+\|/.test(
+        entry,
+      );
+    });
+
+  if (!line) {
+    return null;
+  }
+
+  const parts = line.split("|");
+
+  return {
+    id: parts[1],
+    component: parts[2],
+    level: parts[0],
+    message: parts[3] || "",
+    fix: parts.slice(4).join("|") || null,
+    details: [],
+  };
 };
 
 const jsonOf = (result) => {
@@ -2448,6 +2509,36 @@ const run = async (options) => {
   // With no pods read, pods-unchecked said so above.
   let appExecFailed = false;
 
+  /*
+   * The app pod is asked with the Rust image's own binary (`oneuptime
+   * in-container ...`), which has no Node.js; a Node.js image before it,
+   * which has no such binary, with node -e. As diagnose.sh's
+   * APP_POD_RUNTIME, the answer is kept: a Node.js pod is tried once.
+   */
+  let appRunner = "oneuptime";
+  const execInApp = (inContainer, nodeArgs) => {
+    if (appRunner === "oneuptime") {
+      const asked = kc(
+        ["exec", nameOf(appPod), "--", "oneuptime", "in-container"].concat(
+          inContainer,
+        ),
+        {
+          timeout: EXEC_TIMEOUT_MS,
+        },
+      );
+
+      if (!isMissingBinary(asked, "oneuptime")) {
+        return asked;
+      }
+
+      appRunner = "node";
+    }
+
+    return kc(["exec", nameOf(appPod), "--", "node", "-e"].concat(nodeArgs), {
+      timeout: EXEC_TIMEOUT_MS,
+    });
+  };
+
   if (succeeded(podsRead) && !appPod) {
     add([
       finding(
@@ -2458,19 +2549,7 @@ const run = async (options) => {
       ),
     ]);
   } else if (appPod && canExec) {
-    const asked = kc(
-      [
-        "exec",
-        nameOf(appPod),
-        "--",
-        "node",
-        "-e",
-        given.appScript || appDoctorScript(),
-      ],
-      {
-        timeout: EXEC_TIMEOUT_MS,
-      },
-    );
+    const asked = execInApp(["doctor"], [given.appScript || appDoctorScript()]);
     const answer =
       asked && asked.error && asked.error.code === "ETIMEDOUT"
         ? { error: "ETIMEDOUT" }
@@ -2488,13 +2567,19 @@ const run = async (options) => {
         );
       } else {
         appExecFailed = true;
-        const failure = appExecFailureOf(appPod, release, namespace, asked);
+        const failure = appExecFailureOf(
+          appPod,
+          release,
+          namespace,
+          asked,
+          appRunner,
+        );
 
         add([
           skippedFinding(
             "server-unchecked",
             "app",
-            `Could not run node in the app pod ${nameOf(appPod)}${failure.cause}, so OneUptime could not say how its databases, migrations, queues and setup are`,
+            `Could not run ${appRunner} in the app pod ${nameOf(appPod)}${failure.cause}, so OneUptime could not say how its databases, migrations, queues and setup are`,
             failure.fix,
           ),
         ]);
@@ -2596,28 +2681,59 @@ const run = async (options) => {
       let http2OffReported = false;
 
       if (appPod && canExec && !appExecFailed) {
-        const otlpAsked = kc(
+        const otlpGiven = {
+          service: `${release}-nginx`,
+          address: `${release}-nginx`,
+          port: otlpService.port,
+          namespace: namespace,
+          release: release,
+          kubectl: kubectlWords,
+          http2Off: otlpEnv.http2Off,
+          proxyProtocol: otlpEnv.proxyProtocol,
+        };
+        const otlpAsked = execInApp(
           [
-            "exec",
-            nameOf(appPod),
-            "--",
-            "node",
-            "-e",
+            "otlp-grpc",
+            "cluster",
+            `${release}-nginx`,
+            String(otlpService.port),
+            release,
+            namespace,
+            kubectlWords,
+            otlpEnv.proxyProtocol ? "true" : "false",
+            otlpEnv.http2Off ? "true" : "false",
+          ],
+          [
             given.otlpGrpcScript || otlpGrpcProbeScript(),
             `${release}-nginx`,
             String(otlpService.port),
             otlpEnv.proxyProtocol ? "true" : "false",
           ],
-          {
-            timeout: EXEC_TIMEOUT_MS,
-          },
         );
-        const otlpAnswer =
-          otlpAsked && otlpAsked.error && otlpAsked.error.code === "ETIMEDOUT"
-            ? { error: "ETIMEDOUT" }
-            : otlpGrpcAnswerOf(otlpAsked);
+        let otlpFindings = null;
 
-        if (otlpAnswer === null) {
+        if (
+          otlpAsked &&
+          otlpAsked.error &&
+          otlpAsked.error.code === "ETIMEDOUT"
+        ) {
+          otlpFindings = kubernetesOtlpGrpcFindings(otlpGiven, {
+            error: "ETIMEDOUT",
+          });
+        } else if (appRunner === "oneuptime") {
+          // The binary says the finding itself, in the same words.
+          const said = otlpGrpcFindingOf(otlpAsked);
+
+          otlpFindings = said ? [said] : null;
+        } else {
+          const otlpAnswer = otlpGrpcAnswerOf(otlpAsked);
+
+          otlpFindings = otlpAnswer
+            ? kubernetesOtlpGrpcFindings(otlpGiven, otlpAnswer)
+            : null;
+        }
+
+        if (otlpFindings === null) {
           if (isRefused(otlpAsked)) {
             canExec = false;
             refusedOnce(
@@ -2633,32 +2749,19 @@ const run = async (options) => {
               release,
               namespace,
               otlpAsked,
+              appRunner,
             );
 
             add([
               skippedFinding(
                 "otlp-grpc-unchecked",
                 "nginx",
-                `Could not run node in the app pod ${nameOf(appPod)}${failure.cause}, so the gateway's OTLP over gRPC port (${release}-nginx:${otlpService.port}) was not checked`,
+                `Could not run ${appRunner} in the app pod ${nameOf(appPod)}${failure.cause}, so the gateway's OTLP over gRPC port (${release}-nginx:${otlpService.port}) was not checked`,
                 failure.fix,
               ),
             ]);
           }
         } else {
-          const otlpFindings = kubernetesOtlpGrpcFindings(
-            {
-              service: `${release}-nginx`,
-              address: `${release}-nginx`,
-              port: otlpService.port,
-              namespace: namespace,
-              release: release,
-              kubectl: kubectlWords,
-              http2Off: otlpEnv.http2Off,
-              proxyProtocol: otlpEnv.proxyProtocol,
-            },
-            otlpAnswer,
-          );
-
           http2OffReported = otlpFindings.some((entry) => {
             return entry.id === "otlp-grpc-http2-off";
           });
@@ -2885,6 +2988,7 @@ module.exports = {
   componentOf,
   readyPodOf,
   appExecFailureOf,
+  isMissingBinary,
   eventsOf,
   crashCauseOf,
   podSignalFindings,
@@ -2898,6 +3002,7 @@ module.exports = {
   OTLP_GRPC_ANSWER_MARK,
   otlpGrpcProbeScript,
   otlpGrpcAnswerOf,
+  otlpGrpcFindingOf,
   logErrorsOf,
   logReadsOf,
   defaultKubectl,

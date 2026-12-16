@@ -8,10 +8,16 @@
 //!   `SupportBundleInAppContainer.js`): POSTs to
 //!   `http://127.0.0.1:${PORT}/api/admin/health/support-bundle` and prints one
 //!   `oneuptime-doctor-answer:{...}` line.
+//! - `oneuptime in-container date` (replaces `date -u`): this container's
+//!   clock, in UTC, to compare with a datastore's and your own.
+//! - `oneuptime in-container fetch <url>` (replaces `node -e "fetch(...)"`):
+//!   whether OneUptime's own server reaches an address, and if not, why.
 
+use std::error::Error as _;
 use std::io::Write;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use serde_json::{json, Map, Value};
@@ -42,6 +48,12 @@ pub const DOCTOR_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum response body length for in-container support bundle (24 MiB).
 pub const SUPPORT_BUNDLE_MAX_BODY_BYTES: usize = 24 * 1024 * 1024;
+
+/// How long `oneuptime in-container fetch` waits for an answer.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most redirects `oneuptime in-container fetch` follows, as Node's `fetch` does.
+pub const FETCH_MAX_REDIRECTS: usize = 20;
 
 /// Environment lookup callback for tests.
 pub type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -107,6 +119,14 @@ pub enum InContainerCommand {
     AddressCheck,
     /// Fetch support bundle and doctor JSON for `diagnose.sh --bundle` (`SUPPORT_BUNDLE_SCRIPT`).
     DiagnoseBundle,
+    /// Print this container's clock in UTC, as `date -u` does (the image has no `date`).
+    Date,
+    /// Ask an address from this container and print the HTTP status it answers, or why
+    /// there is none (the image has no Node.js or curl). Exits 1 when nothing answered.
+    Fetch {
+        /// The address to ask, such as a custom channel's URL.
+        url: String,
+    },
 }
 
 /// Outcome of reading the container's cluster key from `ONEUPTIME_SECRET_FILE` or `ONEUPTIME_SECRET`.
@@ -266,7 +286,57 @@ pub async fn run(args: &InContainerArgs, env: EnvLookup<'_>, out: &mut dyn Write
         }
         InContainerCommand::AddressCheck => run_address_check(env, out).await,
         InContainerCommand::DiagnoseBundle => run_diagnose_bundle(env, out).await,
+        InContainerCommand::Date => {
+            let _ = writeln!(out, "{}", date_line(Utc::now()));
+            0
+        }
+        InContainerCommand::Fetch { url } => run_fetch(url, FETCH_TIMEOUT, out).await,
     }
+}
+
+/// `at` as `date -u` prints it: `Wed Dec 16 10:31:00 UTC 2026`.
+pub fn date_line(at: DateTime<Utc>) -> String {
+    at.format("%a %b %e %H:%M:%S UTC %Y").to_string()
+}
+
+/// Asks `url` with GET, as Node's `fetch` asks it (following redirects), and
+/// prints the HTTP status it answers: any status, even an error status, means
+/// this server reaches it. Without one, prints why, and exits 1.
+pub async fn run_fetch(url: &str, timeout: Duration, out: &mut dyn Write) -> i32 {
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::limited(FETCH_MAX_REDIRECTS))
+        .timeout(timeout)
+        .build();
+    let answered = match client {
+        Ok(client) => client.get(url.trim()).send().await,
+        Err(error) => Err(error),
+    };
+    match answered {
+        Ok(response) => {
+            let _ = writeln!(out, "{}", response.status().as_u16());
+            0
+        }
+        Err(error) => {
+            let _ = writeln!(out, "{}", fetch_error_words(&error));
+            1
+        }
+    }
+}
+
+/// Why a fetch got no answer, with every cause, as Node prints `error.cause`:
+/// `error sending request ...: client error (Connect): dns error: ...`.
+fn fetch_error_words(error: &reqwest::Error) -> String {
+    let mut words = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        let said = next.to_string();
+        if !words.contains(&said) {
+            words.push_str(": ");
+            words.push_str(&said);
+        }
+        cause = next.source();
+    }
+    words
 }
 
 /// Entrypoint for `oneuptime in-container`.
@@ -407,6 +477,102 @@ mod tests {
         assert_eq!(recorded[0].1, recorded[1].1);
 
         server.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn date_is_printed_as_date_u_prints_it() -> Result<(), Box<dyn std::error::Error>> {
+        let at = DateTime::parse_from_rfc3339("2026-12-06T09:05:07Z")?.with_timezone(&Utc);
+        assert_eq!(date_line(at), "Sun Dec  6 09:05:07 UTC 2026");
+        let at = DateTime::parse_from_rfc3339("2026-12-16T10:31:00Z")?.with_timezone(&Utc);
+        assert_eq!(date_line(at), "Wed Dec 16 10:31:00 UTC 2026");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn date_prints_this_containers_clock() -> Result<(), Box<dyn std::error::Error>> {
+        let before = Utc::now();
+        let mut out = Vec::new();
+        let code = run(
+            &InContainerArgs {
+                action: InContainerCommand::Date,
+            },
+            &env_map(&[]),
+            &mut out,
+        )
+        .await;
+        assert_eq!(code, 0);
+        let printed = String::from_utf8(out)?;
+        let line = printed.trim_end();
+        assert!(line.ends_with(&before.format("%Y").to_string()), "{line}");
+        assert!(line.contains(" UTC "), "{line}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetch_prints_any_status_and_follows_redirects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/moved",
+                axum::routing::get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "/refused")],
+                    )
+                }),
+            )
+            .route(
+                "/refused",
+                axum::routing::get(|| async { (StatusCode::FORBIDDEN, "no") }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // An error status is an answer: the server reaches it.
+        let mut out = Vec::new();
+        let code = run(
+            &InContainerArgs {
+                action: InContainerCommand::Fetch {
+                    url: format!("http://{address}/moved"),
+                },
+            },
+            &env_map(&[]),
+            &mut out,
+        )
+        .await;
+        assert_eq!(code, 0);
+        assert_eq!(String::from_utf8(out)?, "403\n");
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetch_says_why_nothing_answered() -> Result<(), Box<dyn std::error::Error>> {
+        // A port nothing listens on: the connection is refused.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        drop(listener);
+        let mut out = Vec::new();
+        let code = run_fetch(
+            &format!("http://{address}/"),
+            Duration::from_secs(5),
+            &mut out,
+        )
+        .await;
+        assert_eq!(code, 1);
+        let said = String::from_utf8(out)?;
+        assert!(said.contains("error sending request"), "{said}");
+        assert!(said.to_lowercase().contains("connect"), "{said}");
+
+        // Not an address at all.
+        let mut out = Vec::new();
+        assert_eq!(
+            run_fetch("not a url", Duration::from_secs(5), &mut out).await,
+            1
+        );
+        assert!(!String::from_utf8(out)?.trim().is_empty());
         Ok(())
     }
 

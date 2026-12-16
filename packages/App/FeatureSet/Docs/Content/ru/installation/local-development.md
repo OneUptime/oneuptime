@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### Сборка сервера на Rust
+
+Сервер написан на Rust: его крейты находятся в `rust/`, а крейты Enterprise Edition — в `ee/Rust/`. Стек разработки собирает его из вашей рабочей копии в Linux-контейнере (`rust/Dockerfile.app`), в том числе на macOS.
+
+Чтобы собрать его с помощью `cargo` вне контейнеров, используйте Linux. В Debian или Ubuntu установите `build-essential`, `pkg-config` и `libssl-dev`, а также Rust через rustup, который берёт версию из `rust/rust-toolchain.toml`. На macOS запускайте `cargo` в виртуальной машине Linux или в Linux-контейнере: нативная сборка `cargo build` на macOS пока не работает ([#14564](https://github.com/OneUptime/oneuptime/issues/14564)).
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### Миграции баз данных
 
 | База данных | Как добавить миграцию |
