@@ -75,17 +75,53 @@ const ROLE_PERMISSIONS_ASKED: Array<{
   scope: unknown;
   labelCount: number;
 }> = [
-  { permission: Permission.IncidentMember, scope: PermissionScope.All, labelCount: 0 },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
   { permission: Permission.IncidentMember, scope: null, labelCount: 0 },
-  { permission: Permission.IncidentMember, scope: PermissionScope.Labels, labelCount: 2 },
-  { permission: Permission.IncidentMember, scope: PermissionScope.Labels, labelCount: 0 },
-  { permission: Permission.IncidentMember, scope: PermissionScope.Owned, labelCount: 1 },
-  { permission: Permission.IncidentMember, scope: PermissionScope.All, labelCount: 1 },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.Labels,
+    labelCount: 2,
+  },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.Labels,
+    labelCount: 0,
+  },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.Owned,
+    labelCount: 1,
+  },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.All,
+    labelCount: 1,
+  },
   { permission: Permission.IncidentMember, scope: "Everything", labelCount: 0 },
-  { permission: Permission.ProjectAdmin, scope: PermissionScope.Labels, labelCount: 1 },
-  { permission: Permission.ProjectAdmin, scope: PermissionScope.All, labelCount: 0 },
-  { permission: Permission.ProjectOwner, scope: PermissionScope.All, labelCount: 0 },
-  { permission: Permission.CustomerSupport, scope: PermissionScope.All, labelCount: 0 },
+  {
+    permission: Permission.ProjectAdmin,
+    scope: PermissionScope.Labels,
+    labelCount: 1,
+  },
+  {
+    permission: Permission.ProjectAdmin,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
+  {
+    permission: Permission.ProjectOwner,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
+  {
+    permission: Permission.CustomerSupport,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
   { permission: "", scope: PermissionScope.All, labelCount: 0 },
   { permission: { read: true }, scope: PermissionScope.All, labelCount: 0 },
 ];
