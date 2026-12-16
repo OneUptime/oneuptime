@@ -513,9 +513,7 @@ fn read_non_negative(value: Option<&Value>) -> Option<f64> {
 fn js_number(value: f64) -> Value {
     if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
         // A whole number below 2^53 is exact as an integer.
-        #[allow(clippy::cast_possible_truncation)]
-        let whole = value as i64;
-        Value::from(whole)
+        Value::from(value as i64)
     } else {
         Value::from(value)
     }
@@ -1086,7 +1084,7 @@ pub fn build_branded_report(
 ) -> String {
     let mut markdown = format!(
         "## 🧠 AI — {AI_ROOT_CAUSE_REPORT_HEADING}\n\n{}",
-        FeedMarkdown::ai_written(analysis).0
+        FeedMarkdown::ai_written(analysis).into_string()
     );
     if let Some(stop_note) = stop_note_markdown.filter(|note| !note.trim().is_empty()) {
         markdown.push_str("\n\n");

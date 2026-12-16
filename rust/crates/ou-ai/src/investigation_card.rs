@@ -1655,10 +1655,10 @@ pub async fn investigation_investigate_now(
     let (viewer, kind, subject_id, pool) =
         subject_viewer_may_investigate(&state, &headers, &body, StartAction::InvestigateNow)
             .await?;
-    let waiting = match waiting_of(&pool, kind, viewer.tenant, subject_id).await {
-        Ok(waiting) => waiting,
-        Err(_) => None,
-    };
+    let waiting = waiting_of(&pool, kind, viewer.tenant, subject_id)
+        .await
+        .ok()
+        .flatten();
     let Some((created_at, wait_until)) = waiting else {
         return Err(
             if has_investigation_run(&pool, viewer.tenant, kind, subject_id).await? {
@@ -2004,11 +2004,7 @@ async fn thread_view(
                 Some("InProgress" | "WaitingForApproval" | "Pending")
             )
         {
-            if let Some(run_id) = ai_run_id {
-                active = Some((id, run_id));
-            } else {
-                active = Some((id, Uuid::nil()));
-            }
+            active = Some((id, ai_run_id.unwrap_or_else(Uuid::nil)));
         }
         let content: Option<String> = row.try_get("contentInMarkdown").map_err(failed)?;
         let error_message: Option<String> = row.try_get("errorMessage").map_err(failed)?;
