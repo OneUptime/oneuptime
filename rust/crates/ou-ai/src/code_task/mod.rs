@@ -24,17 +24,17 @@
 //! limit in front of `/retry` and `/retry-many`, which answers as Node's middleware does
 //! (`message`, with `Retry-After`).
 
-mod access;
+pub(crate) mod access;
 pub(crate) mod brief;
 mod context;
 mod filter;
 mod fix_runs;
-mod gate;
+pub(crate) mod gate;
 mod present;
 mod pull_requests;
 mod reads;
 mod routes;
-mod runner;
+pub(crate) mod runner;
 mod writes;
 
 use std::collections::HashMap;

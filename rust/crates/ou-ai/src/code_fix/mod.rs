@@ -9,8 +9,14 @@
 //!   host (`CodeFixPullRequestOpener`).
 //! - [`github_review`]: an AI review posted on the run's own pull request
 //!   (`AIAgentGitHubAPI`'s `post-github-review`).
+//! - [`pull_request_record`]: a pull request a worker opened itself, recorded on its run
+//!   once (`CodeFixPullRequestRecord`).
+//! - [`runner_token`]: what a Runner is handed to work in a repository, and with which
+//!   token (`CodeHostRunnerToken`, and `AIAgentDataAPI.getGitHubRunnerTokenScope`).
 
 pub mod agent_completion;
 pub mod github_review;
 pub mod pull_request_opener;
+pub mod pull_request_record;
+pub mod runner_token;
 pub mod types;
