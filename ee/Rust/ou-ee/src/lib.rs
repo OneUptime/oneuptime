@@ -21,6 +21,7 @@ pub mod admin_health_clickhouse;
 pub mod admin_query_console;
 pub mod audit_export;
 pub mod backup_engine;
+pub mod backup_scheduler;
 pub mod billing;
 pub mod billing_hooks;
 pub mod caller;

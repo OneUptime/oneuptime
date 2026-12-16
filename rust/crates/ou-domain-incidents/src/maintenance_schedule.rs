@@ -13,7 +13,7 @@
 //!   event's lead time and duration from its `startsAt`.
 
 use chrono::{DateTime, Days, Duration, LocalResult, Months, NaiveDateTime, Offset, TimeZone, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 use serde_json::Value;
 
 /// Tolerance within which a stored `scheduleNextEventAt` matches a calendar occurrence (5 minutes).
