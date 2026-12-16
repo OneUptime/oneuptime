@@ -22,11 +22,20 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const {
+  BUNDLED_VALKEY_HOSTS,
   turnedOffContainersOf,
+  bundledValkeyUsersOf,
+  valkeySettingOf,
   describeRemoved,
   describeNotRemoved,
   stopTurnedOffServices,
 } = require("../../Scripts/Install/StopTurnedOffServices");
+const {
+  applyChangedDefaults,
+} = require("../../Scripts/Install/ChangedDefaults");
+const {
+  readSettings,
+} = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { startStepsOf } = require("../../Scripts/Install/Upgrade");
 const {
   installModulesRequiredBy,
@@ -272,7 +281,7 @@ describe("switching a running install to the low-RAM overlay (#13069)", () => {
       const { result, lines } = stopIn(directory, docker);
 
       expect(changes(docker.calls)).toEqual([]);
-      expect(result).toEqual({ removed: [], failed: [] });
+      expect(result).toEqual({ removed: [], failed: [], kept: [] });
       expect(lines).toEqual([]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -292,7 +301,7 @@ describe("switching a running install to the low-RAM overlay (#13069)", () => {
       const { result, lines } = stopIn(directory, docker);
 
       expect(changes(docker.calls)).toEqual([]);
-      expect(result).toEqual({ removed: [], failed: [] });
+      expect(result).toEqual({ removed: [], failed: [], kept: [] });
       expect(lines).toEqual([]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -349,6 +358,243 @@ describe("switching a running install to the low-RAM overlay (#13069)", () => {
         "no answer",
       ),
     ).toMatch(/^ {2}! /);
+  });
+});
+
+/*
+ * The services the Rust release's docker-compose.yml starts, as Compose
+ * renders them with no profile on: no valkey. The app and the ingress reach
+ * the Valkey their VALKEY_HOST and REDIS_HOST name (`host`), as
+ * docker-compose.base.yml hands config.env's on; "" is none.
+ */
+const stockServices = (host) => {
+  const environment = { VALKEY_HOST: host, REDIS_HOST: host };
+
+  return {
+    app: { environment: environment },
+    clickhouse: {},
+    "global-runner": {},
+    ingress: { environment: environment },
+    postgres: {},
+    "probe-1": {},
+  };
+};
+
+// The containers of a server a Node.js release ran: the bundled Valkey's too,
+// and ClamAV's, whose profile config.env has since turned off.
+const NODE_RELEASE_CONTAINERS = [
+  { id: containerId("a"), service: "app" },
+  { id: containerId("b"), service: "postgres" },
+  { id: containerId("d"), service: "ingress" },
+  { id: containerId("e"), service: "valkey" },
+  { id: containerId("f"), service: "clamav" },
+];
+
+const VALKEY_CONTAINER = { id: containerId("e"), service: "valkey" };
+const CLAMAV_CONTAINER = { id: containerId("f"), service: "clamav" };
+
+const REMOVED_CLAMAV =
+  "  ✓ Stopped and removed the clamav container: with config.env's settings, Compose no longer starts that service, and would have left it running. Its volumes stay.";
+
+// config.env after npm run update's changed defaults (ChangedDefaults.js), with `keep`.
+const updated = (contents, keep) => {
+  const template = fs.readFileSync(
+    path.join(REPO_ROOT, "config.example.env"),
+    "utf8",
+  );
+
+  return applyChangedDefaults({
+    contents: contents,
+    templateSettings: readSettings(template),
+    release: "19.0.0",
+    keep: keep,
+  }).contents;
+};
+
+describe("the valkey container a release before left running (#14400)", () => {
+  test("npm run update empties VALKEY_HOST, and npm start then stops and removes the valkey container, and says so", () => {
+    const config = updated("HOST=oneuptime.example.com\nVALKEY_HOST=valkey\n");
+    const directory = workspace(config);
+    const docker = fakeDocker({
+      services: stockServices(""),
+      containers: NODE_RELEASE_CONTAINERS,
+    });
+
+    try {
+      expect(readSettings(config).get("VALKEY_HOST")).toBe("");
+
+      const { result, lines } = stopIn(directory, docker);
+
+      expect(changes(docker.calls)).toEqual([
+        `docker stop ${containerId("e")} ${containerId("f")}`,
+        `docker rm ${containerId("e")} ${containerId("f")}`,
+      ]);
+      expect(result).toEqual({
+        removed: [VALKEY_CONTAINER, CLAMAV_CONTAINER],
+        failed: [],
+        kept: [],
+      });
+      expect(
+        docker.world.containers.map((container) => {
+          return container.service;
+        }),
+      ).toEqual(["app", "postgres", "ingress"]);
+      expect(lines).toEqual([
+        "  ✓ Stopped and removed the clamav and valkey containers: with config.env's settings, Compose no longer starts those services, and would have left them running. Their volumes stay.",
+      ]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    [
+      "VALKEY_HOST kept at valkey for the update (ONEUPTIME_KEEP_OLD_DEFAULTS), as after the update from a Node.js release",
+      updated(
+        "HOST=oneuptime.example.com\nVALKEY_HOST=valkey\n",
+        "VALKEY_HOST",
+      ),
+      "valkey",
+      "VALKEY_HOST=valkey",
+      "VALKEY_HOST",
+    ],
+    [
+      "REDIS_HOST=redis, from before the rename",
+      "HOST=oneuptime.example.com\nREDIS_HOST=redis\n",
+      "redis",
+      "VALKEY_HOST=redis",
+      "REDIS_HOST",
+    ],
+  ])(
+    "%s: the valkey container the app still reaches is left running, and said; the others still go",
+    (_case, config, host, reached, setting) => {
+      const directory = workspace(config);
+      const docker = fakeDocker({
+        services: stockServices(host),
+        containers: NODE_RELEASE_CONTAINERS,
+      });
+
+      try {
+        const { result, lines } = stopIn(directory, docker);
+
+        expect(changes(docker.calls)).toEqual([
+          `docker stop ${containerId("f")}`,
+          `docker rm ${containerId("f")}`,
+        ]);
+        expect(result).toEqual({
+          removed: [CLAMAV_CONTAINER],
+          failed: [],
+          kept: [VALKEY_CONTAINER],
+        });
+        expect(
+          docker.world.containers.map((container) => {
+            return container.service;
+          }),
+        ).toContain("valkey");
+        expect(lines).toEqual([
+          REMOVED_CLAMAV,
+          `  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app and ingress services still reach Valkey there (${reached}), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env. To run without Valkey, as OneUptime then keeps its cache in its own process, empty ${setting} in config.env: npm start removes it once no service reaches it.`,
+        ]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("docker-compose.scale.yml with none of its profiles points the app at Valkey: the container is left running, and keeping Valkey is said", () => {
+    const directory = workspace(
+      "HOST=oneuptime.example.com\nCOMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\n",
+    );
+    const services = stockServices("");
+
+    services.app = {
+      environment: { VALKEY_HOST: "valkey", REDIS_HOST: "valkey" },
+    };
+
+    const docker = fakeDocker({
+      services: services,
+      containers: NODE_RELEASE_CONTAINERS,
+    });
+
+    try {
+      const { result, lines } = stopIn(directory, docker);
+
+      expect(result.kept).toEqual([VALKEY_CONTAINER]);
+      expect(lines).toEqual([
+        REMOVED_CLAMAV,
+        "  ! Left the valkey container running: Compose no longer starts it with config.env's settings, but the app service still reaches Valkey there (VALKEY_HOST=valkey), and would be left with none. To keep Valkey, add ha to COMPOSE_PROFILES in config.env.",
+      ]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("VALKEY_HOST naming a Valkey of the operator's own: the bundled one goes", () => {
+    const directory = workspace(
+      "HOST=oneuptime.example.com\nVALKEY_HOST=cache.internal.example\n",
+    );
+    const docker = fakeDocker({
+      services: stockServices("cache.internal.example"),
+      containers: NODE_RELEASE_CONTAINERS,
+    });
+
+    try {
+      const { result } = stopIn(directory, docker);
+
+      expect(result.removed).toEqual([VALKEY_CONTAINER, CLAMAV_CONTAINER]);
+      expect(result.kept).toEqual([]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("with the ha profile on, Compose starts valkey: its container stays, and nothing is said", () => {
+    const directory = workspace(
+      "HOST=oneuptime.example.com\nCOMPOSE_PROFILES=ha\nVALKEY_HOST=valkey\n",
+    );
+    const docker = fakeDocker({
+      services: Object.assign(stockServices("valkey"), {
+        clamav: {},
+        valkey: {},
+      }),
+      containers: NODE_RELEASE_CONTAINERS,
+    });
+
+    try {
+      const { result, lines } = stopIn(directory, docker);
+
+      expect(changes(docker.calls)).toEqual([]);
+      expect(result).toEqual({ removed: [], failed: [], kept: [] });
+      expect(lines).toEqual([]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("pure: which services reach the bundled Valkey, and which setting of config.env points them there", () => {
+    expect(
+      bundledValkeyUsersOf({
+        services: {
+          app: { environment: { VALKEY_HOST: " Valkey ", REDIS_HOST: "" } },
+          ingress: { environment: { VALKEY_HOST: "", REDIS_HOST: "redis" } },
+          worker: { environment: { VALKEY_HOST: "cache.example" } },
+          listed: { environment: ["VALKEY_HOST=valkey"] },
+          postgres: {},
+        },
+      }),
+    ).toEqual([
+      { service: "app", setting: "VALKEY_HOST", host: "Valkey" },
+      { service: "ingress", setting: "REDIS_HOST", host: "redis" },
+    ]);
+    expect(bundledValkeyUsersOf(null)).toEqual([]);
+    expect(bundledValkeyUsersOf({ services: { app: null } })).toEqual([]);
+
+    expect(valkeySettingOf({ VALKEY_HOST: "valkey" })).toBe("VALKEY_HOST");
+    expect(valkeySettingOf({ VALKEY_HOST: " ", REDIS_HOST: "redis" })).toBe(
+      "REDIS_HOST",
+    );
+    expect(valkeySettingOf({ VALKEY_HOST: "", REDIS_HOST: "" })).toBe(null);
+    expect(valkeySettingOf(undefined)).toBe(null);
   });
 });
 
@@ -443,5 +689,57 @@ describeWithCompose("what Compose renders (#13069)", () => {
     expect(Object.keys(full.services)).toContain("global-runner");
     // ClamAV is behind its own profile, off as config.example.env ships.
     expect(Object.keys(full.services)).not.toContain("clamav");
+  });
+
+  test("no valkey service, and nothing reaching one, as config.example.env ships; with VALKEY_HOST or REDIS_HOST at its old value, the app reaches the valkey Compose no longer starts (#14400)", () => {
+    const users = (config) => {
+      return bundledValkeyUsersOf(config).map((user) => {
+        return `${user.service} ${user.setting}=${user.host}`;
+      });
+    };
+    const stock = renderCompose(["docker-compose.yml"]);
+    const kept = renderCompose(["docker-compose.yml"], {
+      VALKEY_HOST: "valkey",
+    });
+    const renamed = renderCompose(["docker-compose.yml"], {
+      VALKEY_HOST: undefined,
+      REDIS_HOST: "redis",
+    });
+
+    expect(Object.keys(stock.services)).not.toContain("valkey");
+    expect(users(stock)).toEqual([]);
+    expect(Object.keys(kept.services)).not.toContain("valkey");
+    expect(users(kept)).toContain("app VALKEY_HOST=valkey");
+    expect(Object.keys(renamed.services)).not.toContain("valkey");
+    expect(users(renamed)).toContain("app VALKEY_HOST=redis");
+  });
+
+  test("with the ha profile, the valkey service, reached by its name and its network alias; with the scale overlay and none of its profiles, no valkey service, yet the app reaches it (#14400)", () => {
+    const ha = renderCompose(["docker-compose.yml"], {
+      COMPOSE_PROFILES: "ha",
+      VALKEY_HOST: "valkey",
+    });
+    const scale = renderCompose([
+      "docker-compose.yml",
+      "docker-compose.scale.yml",
+    ]);
+    const aliases = [];
+
+    for (const network of Object.values(ha.services.valkey.networks || {})) {
+      for (const alias of (network && network.aliases) || []) {
+        aliases.push(alias);
+      }
+    }
+
+    expect(Object.keys(ha.services)).toContain("valkey");
+    expect(["valkey"].concat(aliases).sort()).toEqual(
+      BUNDLED_VALKEY_HOSTS.slice().sort(),
+    );
+    expect(Object.keys(scale.services)).not.toContain("valkey");
+    expect(
+      bundledValkeyUsersOf(scale).map((user) => {
+        return user.service;
+      }),
+    ).toEqual(["app"]);
   });
 });

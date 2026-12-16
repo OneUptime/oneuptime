@@ -47,7 +47,7 @@ export interface NetworkSite {
   parentSiteId?: string | null;
   probeId?: string | null;
   projectId?: string;
-  shouldAlertWhenUnhealthy?: boolean | null;
+  shouldAlertWhenUnhealthy?: boolean;
   siteType?: string | null;
   slug?: string;
   snmpCredentialProfileId?: string | null;
@@ -178,7 +178,7 @@ export const NetworkSiteDescriptor: DatabaseModelDescriptor<
     parentSiteId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     probeId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    shouldAlertWhenUnhealthy: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    shouldAlertWhenUnhealthy: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     siteType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     snmpCredentialProfileId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
