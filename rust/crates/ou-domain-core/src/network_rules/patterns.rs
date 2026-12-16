@@ -153,7 +153,7 @@ pub fn parse_ipv4(ip: &str) -> Option<u32> {
     octets.iter().try_fold(0u32, |value, octet| {
         let digits_ok = (1..=3).contains(&octet.len()) && octet.bytes().all(|b| b.is_ascii_digit());
         let octet: u32 = octet.parse().ok().filter(|_| digits_ok)?;
-        (octet <= 255).then(|| (value << 8) | octet)
+        (octet <= 255).then_some((value << 8) | octet)
     })
 }
 

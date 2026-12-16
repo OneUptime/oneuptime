@@ -597,7 +597,7 @@ WHERE "keptRow"."_id" = ANY($1::uuid[])
 /// Which of `ids` a delete leaves (`StateTimelineRowsKept.forTable("NetworkSiteStatusTimeline")`):
 /// each site's current row, and every row that covers part of the last 90 days. A row comes
 /// after another of its site when it starts later, or starts at the same moment and ends later
-/// - an open row last - or, alike in both, has the greater id; a row is over when a later row
+/// (an open row last), or, alike in both, has the greater id; a row is over when a later row
 /// exists and it ended by the oldest moment kept, or, open, the row after it started by then.
 /// A row with no start is kept: nothing can be said of what it covers.
 async fn kept_site_status_rows(
