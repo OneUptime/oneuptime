@@ -881,8 +881,8 @@ pub async fn instance_check_in(
 // 2. Certificates & Custom Domains (17 Jobs)
 // ============================================================================
 
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`) &
-/// `InstanceHealth:EvaluateServedCertificate`: checks `PROVISION_SSL`,
+/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
+/// server registers no ordering of its own: checks `PROVISION_SSL`,
 /// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
 pub async fn check_primary_host_certificate(
     deps: &ExecutorDeps,
