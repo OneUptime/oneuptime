@@ -1,0 +1,47 @@
+//! Cloud budgets, as Node's `CloudBudgetEvaluator` checks them (`Cloud:EvaluateCloudBudgets`):
+//! each budget compared with what its own scope cost - every account of the project, one
+//! account, or the costs its filter's rules match - over its own period (a month, a quarter or
+//! a fiscal year, or a month of a yearly plan), on its own basis and in its own currency.
+//!
+//! - [`words`]: amounts, days and months as Node writes them in an alert.
+//! - [`costs`]: cost bases, a month on course, unusual days and the forecast of the months
+//!   ahead (`Types/Cloud/CloudCost*`).
+//! - [`budget`]: a budget's scope, period, plan and window, and its own rule of an unusual day
+//!   (`Types/Cloud/CloudBudget`).
+//! - [`decide`]: which alerts a check raises, what the budget remembers (`alertState`) and the
+//!   words of each alert.
+//! - [`rules`]: a filter's rules, read and turned into ClickHouse SQL.
+//! - [`spend_reader`]: what a scope cost, read from ClickHouse - a failed read is an error,
+//!   never zero.
+//! - [`summaries`]: what the accounts' own summaries say, for a budget checked from them.
+//! - [`notices`]: a threshold below 100% told to the budget's people.
+//! - [`alerts`]: the alerts raised and resolved, through the alerts' own service.
+//! - [`rotation`]: where a run starts, so one cut short by its deadline is carried on.
+//! - [`evaluator`]: the job itself.
+//! - [`commitments`]: `Cloud:EvaluateCloudCommitments`, the alerts of reserved instances,
+//!   savings plans and committed use discounts - their end, their use and their coverage.
+
+pub mod alerts;
+pub mod budget;
+pub mod commitments;
+pub mod costs;
+pub mod decide;
+pub mod evaluator;
+pub mod notices;
+pub mod rotation;
+pub mod rules;
+pub mod spend_reader;
+pub mod summaries;
+pub mod words;
+
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::ExecutorDeps;
+
+/// The issue the cloud budgets' port is tracked by: what the Rust server cannot do yet says so.
+pub const ISSUE: &str = "#14468";
+
+/// Puts the cloud budgets' jobs on the worker's executors, reading and writing through `deps`.
+pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    evaluator::register_executors(registry, deps);
+    commitments::register_executors(registry, deps);
+}
