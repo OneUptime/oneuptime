@@ -24,7 +24,7 @@ use crate::code_fix::pull_request_opener::{
     REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
 };
 use crate::governance::{
-    frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
+    frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService, AIRunLane,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
     LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
     AI_ALERT_INVESTIGATION_FEATURE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
@@ -55,6 +55,7 @@ use crate::remediation::{
     evaluate_rules_for_alert, evaluate_rules_for_incident, is_valid_plan_fingerprint,
     post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
+use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
@@ -724,6 +725,10 @@ pub struct AiState {
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
+    /// Each run's limits per run, read from its project when it starts (Node's
+    /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
+    /// agentic runner and every investigation (#14466).
+    run_limits: Option<Arc<dyn AiRunLimitsSource>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -741,6 +746,7 @@ impl std::fmt::Debug for AiState {
                 &self.closed_loop_publisher.is_some(),
             )
             .field("has_clickhouse_client", &self.clickhouse_client.is_some())
+            .field("run_limits", &self.run_limits)
             .finish()
     }
 }
@@ -757,6 +763,31 @@ fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecuto
 #[cfg(not(any(test, feature = "testkit")))]
 fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
     Arc::new(crate::agentic::UnavailableObservabilityExecutor)
+}
+
+/// Where each run's limits per run come from: the projects in `store`'s PostgreSQL, with the
+/// Dashboard at `dashboard_url` for the link to the setting; none without PostgreSQL.
+fn run_limits_on(
+    store: &dyn AiPipelineStore,
+    dashboard_url: Option<String>,
+) -> Option<Arc<dyn AiRunLimitsSource>> {
+    store.pg_pool().map(|pool| {
+        Arc::new(PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(dashboard_url))
+            as Arc<dyn AiRunLimitsSource>
+    })
+}
+
+/// The agentic runner of these pipelines, which keeps each run to its project's limits.
+fn agentic_runner_for(
+    llm_backend: &Arc<dyn LlmCompletionBackend>,
+    observability: &Arc<dyn ObservabilityToolExecutor>,
+    run_limits: Option<&Arc<dyn AiRunLimitsSource>>,
+) -> AgenticStepRunner {
+    let runner = AgenticStepRunner::new(Arc::clone(llm_backend), Arc::clone(observability));
+    match run_limits {
+        Some(source) => runner.with_run_limits_source(Arc::clone(source)),
+        None => runner,
+    }
 }
 
 impl AiState {
@@ -797,10 +828,8 @@ impl AiState {
             Some(pool) => Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None)),
             None => observability_executor_without_postgres(),
         };
-        let agentic_runner = Arc::new(AgenticStepRunner::new(
-            Arc::clone(&llm_backend),
-            Arc::clone(&obs),
-        ));
+        let run_limits = run_limits_on(pipeline_store.as_ref(), None);
+        let agentic_runner = Arc::new(agentic_runner_for(&llm_backend, &obs, run_limits.as_ref()));
         Self {
             billing,
             daily_usage: Arc::new(AiDailyUsageCounter::new()),
@@ -826,6 +855,7 @@ impl AiState {
             project_llm: None,
             llm_provider_store: None,
             github_app: None,
+            run_limits,
         }
     }
 
@@ -852,7 +882,19 @@ impl AiState {
     /// Replaces the pipeline persistence store on this `AiState`.
     pub fn with_store(mut self, pipeline_store: Arc<dyn AiPipelineStore>) -> Self {
         self.pipeline_store = pipeline_store;
+        self.read_run_limits_from_the_store();
         self
+    }
+
+    /// Reads each run's limits per run from the projects in the pipeline store's PostgreSQL,
+    /// linking the Dashboard when its address is known; none without PostgreSQL.
+    fn read_run_limits_from_the_store(&mut self) {
+        self.run_limits = run_limits_on(self.pipeline_store.as_ref(), self.dashboard_url.clone());
+        self.agentic_runner = Arc::new(agentic_runner_for(
+            &self.llm_backend,
+            &self.observability_executor,
+            self.run_limits.as_ref(),
+        ));
     }
 
     /// Replaces the read-only observability tool executor used by both `AgenticStepRunner`
@@ -861,9 +903,10 @@ impl AiState {
         mut self,
         executor: Arc<dyn ObservabilityToolExecutor>,
     ) -> Self {
-        self.agentic_runner = Arc::new(AgenticStepRunner::new(
-            Arc::clone(&self.llm_backend),
-            Arc::clone(&executor),
+        self.agentic_runner = Arc::new(agentic_runner_for(
+            &self.llm_backend,
+            &executor,
+            self.run_limits.as_ref(),
         ));
         self.observability_executor = executor;
         self
@@ -907,9 +950,11 @@ impl AiState {
         self
     }
 
-    /// Sets the base dashboard URL used in owner notification settings links.
+    /// Sets the base dashboard URL used in owner notification settings links, and in the note
+    /// that a project's limit stopped a run.
     pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
         self.dashboard_url = Some(dashboard_url.into());
+        self.read_run_limits_from_the_store();
         self
     }
 
@@ -2840,10 +2885,14 @@ async fn investigation_start(
             ),
             None => Arc::clone(&state.llm_backend),
         };
+        let run_limits = state.run_limits.clone().unwrap_or_else(|| {
+            Arc::new(PgAiRunLimitsReader::new(pool.clone())) as Arc<dyn AiRunLimitsSource>
+        });
         match run_agentic_investigation(
             pool,
             state.clickhouse_client.clone(),
             llm_backend,
+            run_limits,
             provider_cfg,
             run_uuid,
             project_uuid,
@@ -2902,6 +2951,7 @@ async fn investigation_start(
         step_req.enable_observability_toolbox = true;
         step_req.max_steps = Some(6);
         step_req.max_tool_calls = Some(12);
+        step_req.run_lane = AIRunLane::of_subject(subject_kind);
         let step_res = match state.agentic_runner.run(&step_req).await {
             Ok(r) if r.success && !r.content.trim().is_empty() => r,
             Ok(r) => {
