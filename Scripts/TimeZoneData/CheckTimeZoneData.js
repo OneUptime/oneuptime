@@ -8,22 +8,29 @@
  * permanent UTC-7 in tzdata 2026b, and OneUptime still carried 2024b seven
  * months later):
  *
- *   - moment-timezone's bundled data (packages/Common), which works out
- *     every rotation, handoff, restriction, maintenance window, report and
- *     summary, on the server and in the browser bundles;
- *   - the ICU inside Node.js in each image's base (the Dockerfile.tpl FROM
- *     lines), which writes dates in the reader's language on the server;
+ *   - chrono-tz's bundled data (rust/Cargo.lock, ee/Rust/Cargo.lock), with
+ *     which the server works out every rotation, handoff, restriction,
+ *     maintenance window, report, summary and status page day, and writes
+ *     dates in the reader's zone (issue #14528);
+ *   - moment-timezone's bundled data (packages/Common), with which the
+ *     browser bundles show and take times in the reader's zone;
  *   - ClickHouse's built-in data, which cuts charts' days in the reader's
  *     zone (docker-compose.base.yml's image, as the Helm chart pins too).
  *
- * Postgres's zoneinfo is no copy OneUptime reads: a status page's uptime
- * days are cut with moment's data and handed to it as instants
- * (UptimeDayGrid, issue #10039), so no zone reaches the database, whichever
+ * Node.js's ICU is no longer one. The server has been Rust since the Node.js
+ * server was removed (9d77202ce4e is the last commit that had it): the
+ * images that still run Node.js, the browser runner and the SIP voice
+ * gateway, compute and show no times, and the others build with it only.
+ *
+ * Postgres's zoneinfo is no copy OneUptime reads either: the server cuts a
+ * status page's uptime days with chrono-tz's data and hands them to it as
+ * instants (issue #10039), so no zone reaches the database, whichever
  * Postgres - a node's old image, a managed one - runs it.
  *
  * It reads IANA's latest release (data.iana.org), the release each copy
- * carries (moment's from the npm package the lockfile pins, the others by
- * running the images), and writes check.json and issue.md to --output
+ * carries (chrono-tz's from the crate the Cargo lockfiles pin, moment's from
+ * the npm package the lockfile pins, ClickHouse's by running the image), and
+ * writes check.json and issue.md to --output
  * (default output/time-zone-data). It exits 1 when a copy has been behind
  * for longer than GRACE_DAYS since IANA published the release it lacks, or
  * could not be read; upstream projects need a few weeks to ship a release,
@@ -135,19 +142,70 @@ function momentTimezoneVersionFromLockfile(lockfileText) {
   return entry.version;
 }
 
-const NODE_FROM = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S*\/node:[^\s@]+)/gim;
+// The Cargo workspaces whose binaries the images ship: the server's, and
+// the Enterprise Edition's.
+const CARGO_LOCKFILES = ["rust/Cargo.lock", "ee/Rust/Cargo.lock"];
 
-// Every Node.js base image the Dockerfile templates build from.
-function nodeImagesFromDockerfiles(dockerfileTexts) {
-  const images = new Set();
+/*
+ * The chrono-tz versions a Cargo.lock builds from crates.io: one, unless two
+ * crates ask for versions that cannot be one.
+ */
+function chronoTzVersionsFromCargoLock(lockfileText) {
+  const versions = new Set();
 
-  for (const text of dockerfileTexts) {
-    for (const match of String(text).matchAll(NODE_FROM)) {
-      images.add(match[1]);
+  for (const block of String(lockfileText).split(/^\[\[package\]\]$/m)) {
+    const name = /^name = "([^"]+)"$/m.exec(block);
+    const version = /^version = "([^"]+)"$/m.exec(block);
+    const source = /^source = "([^"]+)"$/m.exec(block);
+
+    if (
+      name &&
+      name[1] === "chrono-tz" &&
+      version &&
+      source &&
+      source[1].startsWith("registry+")
+    ) {
+      versions.add(version[1]);
     }
   }
 
-  return [...images].sort();
+  return [...versions].sort();
+}
+
+/*
+ * The tz release a chrono-tz crate bundles: the IANA_TZDB_VERSION of its
+ * prebuilt zones (src/prebuilt/directory.rs), which is chrono_tz's own
+ * IANA_TZDB_VERSION.
+ */
+function chronoTzReleaseFromDirectory(directoryText) {
+  const match = /pub const IANA_TZDB_VERSION: &str = "([^"]+)";/.exec(
+    String(directoryText || ""),
+  );
+
+  if (!match) {
+    throw new Error(
+      "chrono-tz's src/prebuilt/directory.rs names no IANA_TZDB_VERSION.",
+    );
+  }
+
+  return match[1];
+}
+
+/*
+ * A Docker Hub image as mirror.gcr.io serves it:
+ * "clickhouse/clickhouse-server:26.7.38.18" is
+ * "mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18", and "postgres:15"
+ * is "mirror.gcr.io/library/postgres:15". An image another registry serves
+ * is pulled from it.
+ */
+function mirrorImage(image) {
+  const [first, ...rest] = String(image).split("/");
+
+  if (rest.length > 0 && /[.:]/.test(first)) {
+    return image;
+  }
+
+  return `mirror.gcr.io/${rest.length > 0 ? image : `library/${image}`}`;
 }
 
 // What the compose files write in front of an image's name (#12978): empty, as CI runs them.
@@ -255,7 +313,7 @@ function issueBody(check) {
     lines.push("### How to update them");
     lines.push("");
 
-    // One line per way to update: the Node.js images share theirs.
+    // One line per way to update: copies updated the same way share theirs.
     const byUpdate = new Map();
 
     for (const source of lagging) {
@@ -278,7 +336,7 @@ function issueBody(check) {
 
   lines.push("");
   lines.push(
-    "The tests that pin British Columbia's 2026b change (issue #9999): `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone), `packages/App/Tests/Telemetry/BritishColumbiaZoneClickhouse.test.ts` (ClickHouse) and `packages/Common/Tests/Server/Services/MonitorStatusTimelineBritishColumbiaPostgres.test.ts` (a status page's days, cut with moment's data on any Postgres, issue #10039).",
+    "The test that pins British Columbia's 2026b change (issue #9999): `packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone). The server's copy, chrono-tz, is followed in issue #14528.",
   );
 
   return `${lines.join("\n")}\n`;
@@ -351,6 +409,34 @@ function momentDataRelease(version) {
   }
 }
 
+// The tz release a chrono-tz version bundles, from its crate on crates.io.
+function chronoTzDataRelease(version) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "chrono-tz-"));
+  const crate = path.join(directory, `chrono-tz-${version}.crate`);
+  const member = `chrono-tz-${version}/src/prebuilt/directory.rs`;
+
+  try {
+    run("curl", [
+      "--fail",
+      "--silent",
+      "--show-error",
+      "--location",
+      "--retry",
+      "3",
+      "--output",
+      crate,
+      `https://static.crates.io/crates/chrono-tz/chrono-tz-${version}.crate`,
+    ]);
+    run("tar", ["-xzf", crate, "-C", directory, member]);
+
+    return chronoTzReleaseFromDirectory(
+      fs.readFileSync(path.join(directory, member), "utf8"),
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 function dockerRun(image, entrypoint, args) {
   return run("docker", [
     "run",
@@ -364,30 +450,6 @@ function dockerRun(image, entrypoint, args) {
   ]);
 }
 
-function dockerfileTemplates() {
-  const found = [];
-
-  const walk = (directory) => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (entry.name === "node_modules" || entry.name.startsWith(".")) {
-        continue;
-      }
-
-      const full = path.join(directory, entry.name);
-
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.name === "Dockerfile.tpl") {
-        found.push(full);
-      }
-    }
-  };
-
-  walk(REPOSITORY);
-
-  return found.sort();
-}
-
 // What to read, and how to read it.
 function sourcesToRead() {
   const lockfile = fs.readFileSync(
@@ -399,17 +461,44 @@ function sourcesToRead() {
     "utf8",
   );
   const momentVersion = momentTimezoneVersionFromLockfile(lockfile);
-  const nodeImages = nodeImagesFromDockerfiles(
-    dockerfileTemplates().map((file) => {
-      return fs.readFileSync(file, "utf8");
-    }),
-  );
   const clickhouseImage = composeImage(compose, "clickhouse");
 
+  // Each chrono-tz version, and the lockfiles that pin it.
+  const chronoTzLockfiles = new Map();
+
+  for (const lockfilePath of CARGO_LOCKFILES) {
+    const versions = chronoTzVersionsFromCargoLock(
+      fs.readFileSync(path.join(REPOSITORY, lockfilePath), "utf8"),
+    );
+
+    if (versions.length === 0) {
+      throw new Error(`${lockfilePath} has no chrono-tz.`);
+    }
+
+    for (const version of versions) {
+      chronoTzLockfiles.set(version, [
+        ...(chronoTzLockfiles.get(version) || []),
+        lockfilePath,
+      ]);
+    }
+  }
+
   return [
+    ...[...chronoTzLockfiles].map(([version, lockfiles]) => {
+      return {
+        name: `chrono-tz ${version}`,
+        role: "The server's rotations, handoffs, restrictions, maintenance windows, reports, summaries and status page days, and the dates it writes in the reader's zone",
+        where: lockfiles.join(", "),
+        update:
+          "move chrono-tz to the first release whose IANA_TZDB_VERSION is the new release (https://github.com/chronotope/chrono-tz/releases), with `cargo update -p chrono-tz` in rust/ and ee/Rust/; while none has it, see issue #14528.",
+        read: () => {
+          return chronoTzDataRelease(version);
+        },
+      };
+    }),
     {
       name: `moment-timezone ${momentVersion}`,
-      role: "Every rotation, handoff, restriction, maintenance window, report and summary, on the server and in the browser",
+      role: "Times the Dashboard, status pages and the other browser bundles show and take in the reader's zone",
       where: "packages/Common/package.json",
       update:
         "bump moment-timezone to the first release whose changelog says it carries the new release (https://github.com/moment/moment-timezone/blob/develop/changelog.md), in packages/Common/package.json and the lockfile of every package that links Common.",
@@ -417,26 +506,17 @@ function sourcesToRead() {
         return momentDataRelease(momentVersion);
       },
     },
-    ...nodeImages.map((image) => {
-      return {
-        name: `Node.js in ${image}`,
-        role: "Dates written in the reader's language on the server (Intl)",
-        where: "the Dockerfile.tpl FROM lines",
-        update:
-          'wait for a Node.js release of this major line with the new tz data (its changelog says "update timezone"); the images take it when they are next built, as they float on the major line.',
-        read: () => {
-          return dockerRun(image, "node", ["-p", "process.versions.tz"]);
-        },
-      };
-    }),
     {
       name: `ClickHouse ${clickhouseImage.split(":").pop()}`,
       role: "Charts' days, weeks and months in the reader's zone",
       where: "docker-compose.base.yml, HelmChart/Public/oneuptime/values.yaml",
       update:
         "move the pin to a ClickHouse patch whose TZDATA_VERSION (SELECT value FROM system.build_options WHERE name = 'TZDATA_VERSION') is the new release, in docker-compose.base.yml, the Helm chart's clickhouse and clickhouseOperator images, .github/workflows/test.app.yaml and .oss-scanner/Dockerfile.",
+      // A pinned patch, never pushed again, so mirror.gcr.io's copy is the
+      // one people pull, without Docker Hub's anonymous pull limit.
+      image: mirrorImage(clickhouseImage),
       read: () => {
-        return dockerRun(clickhouseImage, "clickhouse", [
+        return dockerRun(mirrorImage(clickhouseImage), "clickhouse", [
           "local",
           "-q",
           "SELECT value FROM system.build_options WHERE name = 'TZDATA_VERSION'",
@@ -508,13 +588,16 @@ async function main() {
 }
 
 module.exports = {
+  CARGO_LOCKFILES,
   GRACE_DAYS,
   assess,
+  chronoTzReleaseFromDirectory,
+  chronoTzVersionsFromCargoLock,
   compareReleases,
   composeImage,
   issueBody,
+  mirrorImage,
   momentTimezoneVersionFromLockfile,
-  nodeImagesFromDockerfiles,
   parseRelease,
   readIanaRelease,
   sourcesToRead,

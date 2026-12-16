@@ -430,13 +430,14 @@ pub fn evaluate_server_health_verdict(payload: &Value) -> (&'static str, String)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    // A finding's level, as OneUptime Health answers it (`InstallationHealthFinding.level`).
     let fix_count = findings
         .iter()
-        .filter(|f| f.get("severity").and_then(Value::as_str) == Some("fix"))
+        .filter(|f| f.get("level").and_then(Value::as_str) == Some("fix"))
         .count();
     let warn_count = findings
         .iter()
-        .filter(|f| f.get("severity").and_then(Value::as_str) == Some("warn"))
+        .filter(|f| f.get("level").and_then(Value::as_str) == Some("warn"))
         .count();
 
     if fix_count > 0 {
@@ -1104,12 +1105,17 @@ mod tests {
             "pass"
         );
         assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "severity": "warn" }] })).0,
+            evaluate_server_health_verdict(&json!({ "findings": [{ "level": "warn" }] })).0,
             "warn"
         );
         assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "severity": "fix" }] })).0,
+            evaluate_server_health_verdict(&json!({ "findings": [{ "level": "fix" }] })).0,
             "fail"
+        );
+        // An answer that names no level for a finding is no finding to fix.
+        assert_eq!(
+            evaluate_server_health_verdict(&json!({ "findings": [{ "severity": "fix" }] })).0,
+            "pass"
         );
 
         // Completions
