@@ -16,7 +16,7 @@
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
-mod common;
+pub(crate) mod common;
 pub mod data_check;
 pub mod network_address_block;
 pub mod security_automatic_response_policy;

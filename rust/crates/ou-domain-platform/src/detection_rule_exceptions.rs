@@ -1,0 +1,535 @@
+//! What a detection rule skips, as Node's `SecurityEvent/DetectionRuleExceptions.ts` and
+//! `Types/SecurityEvent/DetectionRuleException.ts` read it: an entity (a user, a host, an
+//! address or range), a value of one field, or a window of time. A run reads only the events no
+//! exception of its rule skips: the exceptions that apply to what it reads become one `NOT (...)`
+//! its every read ANDs in.
+
+use chrono::{DateTime, Utc};
+use ou_db_ch::{
+    escape_ilike_pattern, format_clickhouse_datetime64, ChParamType, ParamOptions, Statement,
+};
+use ou_security::sigma::{resolve_sigma_field, ResolvedColumn};
+use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// `DetectionRuleExceptionKind.Entity`.
+pub const KIND_ENTITY: &str = "Entity";
+/// `DetectionRuleExceptionKind.Value`.
+pub const KIND_VALUE: &str = "Value";
+/// `DetectionRuleExceptionKind.TimeWindow`.
+pub const KIND_TIME_WINDOW: &str = "Time Window";
+
+const WILDCARD: &str = "*";
+/// The most API keys one exception of a user names (`MAX_API_KEY_PRINCIPALS_PER_EXCEPTION`).
+const MAX_API_KEY_PRINCIPALS_PER_EXCEPTION: usize = 100;
+const ELEMENT: &str = "__exception_element";
+
+/// One exception of a rule, as a run reads it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetectionRuleException {
+    /// Its kind.
+    pub kind: String,
+    /// The entity's type, for an entity.
+    pub entity_type: Option<String>,
+    /// The field, for a value.
+    pub field_name: Option<String>,
+    /// What it skips, for an entity or a value.
+    pub value: Option<String>,
+    /// The window's start, for a time window.
+    pub starts_at: Option<DateTime<Utc>>,
+    /// Its end.
+    pub ends_at: Option<DateTime<Utc>>,
+    /// When it stops applying, for an entity or a value.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// The principals of the project's API keys a user exception names by their names.
+    pub api_key_principals: Vec<String>,
+}
+
+/// `value` as an exception compares it: trimmed, a run of wildcards one
+/// (`normalizeDetectionRuleExceptionValue`).
+pub fn normalize_exception_value(value: Option<&str>) -> String {
+    let mut text = value.map(str::trim).unwrap_or("").to_string();
+    while text.contains("**") {
+        text = text.replace("**", "*");
+    }
+    text
+}
+
+/// Whether `value` is an address range (`isDetectionRuleExceptionCidr`).
+pub fn is_exception_cidr(value: &str) -> bool {
+    let text = value.trim();
+    let Some(slash) = text.find('/') else {
+        return false;
+    };
+    if slash == 0 || text.rfind('/') != Some(slash) {
+        return false;
+    }
+    let (address, prefix) = (&text[..slash], &text[slash + 1..]);
+    if !(1..=3).contains(&prefix.len()) || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if !crate::security_signals::entities::is_ip_address(address) {
+        return false;
+    }
+    let maximum = if address.contains(':') { 128 } else { 32 };
+    prefix.parse::<u32>().is_ok_and(|length| length <= maximum)
+}
+
+fn entity_fields(entity_type: &str) -> &'static [&'static str] {
+    match entity_type {
+        "User" => &["principalUser", "targetUser"],
+        "Host" => &["principalHost", "targetHost"],
+        "IP Address" => &["principalIp", "targetIp"],
+        _ => &[],
+    }
+}
+
+fn is_exception_entity_type(entity_type: Option<&str>) -> bool {
+    matches!(entity_type, Some("User" | "Host" | "IP Address"))
+}
+
+/// Whether `exception` applies to a read of events that happened from `from` to `until`, at
+/// `now`: a window that overlaps it, an entity or value exception not expired
+/// (`doesDetectionRuleExceptionApply`).
+pub fn does_exception_apply(
+    exception: &DetectionRuleException,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    match exception.kind.as_str() {
+        KIND_TIME_WINDOW => match (exception.starts_at, exception.ends_at) {
+            (Some(starts), Some(ends)) if ends > starts => starts < until && ends > from,
+            _ => false,
+        },
+        KIND_ENTITY | KIND_VALUE => exception.expires_at.is_none_or(|expires| expires > now),
+        _ => false,
+    }
+}
+
+/// Whether `exception` names users, so the API keys named as it are skipped too
+/// (`doesDetectionRuleExceptionNameUsers`).
+pub fn does_exception_name_users(exception: &DetectionRuleException) -> bool {
+    match exception.kind.as_str() {
+        KIND_ENTITY => exception.entity_type.as_deref() == Some("User"),
+        KIND_VALUE => {
+            let field = exception.field_name.as_deref().map(str::trim).unwrap_or("");
+            !field.is_empty() && resolve_sigma_field(field) == ResolvedColumn::Text("principalUser")
+        }
+        _ => false,
+    }
+}
+
+/// Whether the exception's `value` - a name, or a pattern with `*` - is `text`, case aside
+/// (`doesDetectionRuleExceptionValueMatchText`).
+pub fn does_exception_value_match_text(value: Option<&str>, text: &str) -> bool {
+    let pattern = normalize_exception_value(value).to_lowercase();
+    let candidate = text.to_lowercase();
+    if pattern.is_empty() || pattern == WILDCARD || candidate.is_empty() {
+        return false;
+    }
+    if !pattern.contains(WILDCARD) {
+        return candidate == pattern;
+    }
+    let pieces: Vec<&str> = pattern.split(WILDCARD).collect();
+    let (first, rest) = match pieces.split_first() {
+        Some(split) => split,
+        None => return false,
+    };
+    let Some(mut remaining) = candidate.strip_prefix(first) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return true;
+    };
+    for piece in middle {
+        match remaining.find(piece) {
+            Some(index) => remaining = &remaining[index + piece.len()..],
+            None => return false,
+        }
+    }
+    remaining.len() >= last.len() && remaining.ends_with(last)
+}
+
+/// The principals of the API keys whose names `exception` names (`getApiKeyPrincipalsNamedBy`).
+pub fn api_key_principals_named_by(
+    exception: &DetectionRuleException,
+    api_keys: &[(Uuid, String)],
+) -> Vec<String> {
+    if !does_exception_name_users(exception) {
+        return Vec::new();
+    }
+    let mut principals: Vec<String> = Vec::new();
+    for (id, name) in api_keys {
+        let principal = format!("api-key:{id}");
+        if !principals.contains(&principal)
+            && does_exception_value_match_text(exception.value.as_deref(), name)
+        {
+            principals.push(principal);
+        }
+        if principals.len() >= MAX_API_KEY_PRINCIPALS_PER_EXCEPTION {
+            break;
+        }
+    }
+    principals
+}
+
+fn keep_out() -> ParamOptions {
+    ParamOptions::keep_out_of_plan()
+}
+
+/// `expression`'s text matches `value`: equal case aside, a `LIKE` of a pattern with `*`, or -
+/// an address range - an address in it (`buildTextMatchesValue`).
+fn text_matches(expression: &Statement, value: &str, is_address_range: bool) -> Statement {
+    let mut stmt = Statement::new();
+    if is_address_range {
+        stmt.push_sql("((isIPv4String(");
+        stmt.append(expression);
+        stmt.push_sql(") OR isIPv6String(");
+        stmt.append(expression);
+        stmt.push_sql(")) AND isIPAddressInRange(if((isIPv4String(");
+        stmt.append(expression);
+        stmt.push_sql(") OR isIPv6String(");
+        stmt.append(expression);
+        stmt.push_sql(")), ");
+        stmt.append(expression);
+        stmt.push_sql(", '::'), ");
+        stmt.push_text_param(value, keep_out());
+        stmt.push_sql("))");
+        return stmt;
+    }
+    let lowered = value.to_lowercase();
+    stmt.push_sql("lowerUTF8(");
+    stmt.append(expression);
+    if lowered.contains(WILDCARD) {
+        stmt.push_sql(") LIKE ");
+        let pattern: Vec<String> = lowered.split(WILDCARD).map(escape_ilike_pattern).collect();
+        stmt.push_text_param(&pattern.join("%"), keep_out());
+        return stmt;
+    }
+    stmt.push_sql(") = ");
+    stmt.push_text_param(&lowered, keep_out());
+    stmt
+}
+
+fn column(name: &str) -> Statement {
+    Statement::from_sql(name)
+}
+
+fn any_element_matches(array_column: &str, value: &str, is_address_range: bool) -> Statement {
+    let mut stmt = Statement::from_sql(&format!("arrayExists({ELEMENT} -> "));
+    stmt.append(&text_matches(&column(ELEMENT), value, is_address_range));
+    stmt.push_sql(&format!(", {array_column})"));
+    stmt
+}
+
+fn or_all(parts: &[Statement]) -> Statement {
+    let mut stmt = Statement::from_sql("(");
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            stmt.push_sql(" OR ");
+        }
+        stmt.push_sql("(");
+        stmt.append(part);
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(")");
+    stmt
+}
+
+fn principal_is_one_of(principals: &[String]) -> Statement {
+    let lowered: Vec<String> = principals.iter().map(|p| p.to_lowercase()).collect();
+    let mut stmt = Statement::from_sql("lowerUTF8(principalUser) IN ");
+    stmt.push_param(ChParamType::ArrayString, ou_db_ch::to_array_text(&lowered));
+    stmt
+}
+
+fn api_key_principals_of(exception: &DetectionRuleException) -> &[String] {
+    let len = exception
+        .api_key_principals
+        .len()
+        .min(MAX_API_KEY_PRINCIPALS_PER_EXCEPTION);
+    &exception.api_key_principals[..len]
+}
+
+/// The events `exception` skips, as a condition; `None` for one that skips nothing
+/// (`buildDetectionRuleExceptionMatch`).
+pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> {
+    if exception.kind == KIND_TIME_WINDOW {
+        let (starts, ends) = (exception.starts_at?, exception.ends_at?);
+        if ends <= starts {
+            return None;
+        }
+        let mut stmt = Statement::from_sql("(time >= ");
+        stmt.push_param(
+            ChParamType::DateTime64,
+            format_clickhouse_datetime64(starts),
+        );
+        stmt.push_sql(" AND time < ");
+        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(ends));
+        stmt.push_sql(")");
+        return Some(stmt);
+    }
+    let value = normalize_exception_value(exception.value.as_deref());
+    if value.is_empty() || value == WILDCARD {
+        return None;
+    }
+    if exception.kind == KIND_ENTITY {
+        let entity_type = exception.entity_type.as_deref();
+        if !is_exception_entity_type(entity_type) {
+            return None;
+        }
+        let entity_type = entity_type.unwrap_or("");
+        let is_address_range = entity_type == "IP Address" && is_exception_cidr(&value);
+        let mut parts: Vec<Statement> = entity_fields(entity_type)
+            .iter()
+            .map(|field| text_matches(&column(field), &value, is_address_range))
+            .collect();
+        parts.push(any_element_matches("observables", &value, is_address_range));
+        if entity_type == "User" {
+            let principals = api_key_principals_of(exception);
+            if !principals.is_empty() {
+                parts.push(principal_is_one_of(principals));
+            }
+        }
+        return Some(or_all(&parts));
+    }
+    if exception.kind == KIND_VALUE {
+        let field = exception.field_name.as_deref().map(str::trim).unwrap_or("");
+        if field.is_empty() {
+            return None;
+        }
+        return Some(match resolve_sigma_field(field) {
+            ResolvedColumn::Attribute(key) => {
+                let mut expression = Statement::from_sql("attributes[");
+                expression.push_text_param(&key, ParamOptions::plain());
+                expression.push_sql("]");
+                text_matches(&expression, &value, false)
+            }
+            ResolvedColumn::Number(name) => {
+                text_matches(&column(&format!("toString({name})")), &value, false)
+            }
+            ResolvedColumn::Array(name) => any_element_matches(name, &value, false),
+            ResolvedColumn::Text(name) => {
+                let matched = text_matches(&column(name), &value, false);
+                let principals = if name == "principalUser" {
+                    api_key_principals_of(exception)
+                } else {
+                    &[]
+                };
+                if principals.is_empty() {
+                    matched
+                } else {
+                    or_all(&[matched, principal_is_one_of(principals)])
+                }
+            }
+        });
+    }
+    None
+}
+
+/// What a run ANDs into its reads: `NOT` the events any exception skips; `None` when none skips
+/// anything (`buildDetectionRuleExceptionsFilter`).
+pub fn exceptions_filter(exceptions: &[DetectionRuleException]) -> Option<Statement> {
+    let matches: Vec<Statement> = exceptions.iter().filter_map(exception_match).collect();
+    if matches.is_empty() {
+        return None;
+    }
+    let mut stmt = Statement::from_sql("NOT ");
+    stmt.append(&or_all(&matches));
+    Some(stmt)
+}
+
+/// `(first) AND (second)`, either alone when the other is none (`andRestrictions`).
+pub fn and_restrictions(
+    first: Option<&Statement>,
+    second: Option<&Statement>,
+) -> Option<Statement> {
+    match (first, second) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only.clone()),
+        (Some(first), Some(second)) => {
+            let mut stmt = Statement::from_sql("(");
+            stmt.append(first);
+            stmt.push_sql(") AND (");
+            stmt.append(second);
+            stmt.push_sql(")");
+            Some(stmt)
+        }
+    }
+}
+
+/// The exceptions of the project's rules `rule_ids` that apply to a read of events that happened
+/// from `from` to `until`, at `now`, by rule (`DetectionRuleExceptions.loadForProject`).
+///
+/// # Errors
+///
+/// When PostgreSQL cannot be read: no rule runs blind to the exceptions somebody added.
+pub async fn load_exceptions_for_project(
+    pool: &PgPool,
+    project_id: Uuid,
+    rule_ids: &[Uuid],
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<BTreeMap<Uuid, Vec<DetectionRuleException>>, String> {
+    let mut by_rule: BTreeMap<Uuid, Vec<DetectionRuleException>> = BTreeMap::new();
+    if rule_ids.is_empty() {
+        return Ok(by_rule);
+    }
+    let rows = sqlx::query(
+        r#"SELECT "detectionRuleId", "kind", "entityType", "fieldName", "value",
+                  "startsAt", "endsAt", "expiresAt"
+           FROM "DetectionRuleException"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "detectionRuleId" = ANY($2)
+           ORDER BY "_id" ASC"#,
+    )
+    .bind(project_id)
+    .bind(rule_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("The detection rules' exceptions could not be read: {e}"))?;
+    let mut applying: Vec<(Uuid, DetectionRuleException)> = Vec::new();
+    for row in rows {
+        let Some(rule_id) = row
+            .try_get::<Option<Uuid>, _>("detectionRuleId")
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
+        let date = |column: &str| {
+            row.try_get::<Option<DateTime<Utc>>, _>(column)
+                .ok()
+                .flatten()
+        };
+        let exception = DetectionRuleException {
+            kind: text("kind").unwrap_or_default(),
+            entity_type: text("entityType"),
+            field_name: text("fieldName"),
+            value: text("value"),
+            starts_at: date("startsAt"),
+            ends_at: date("endsAt"),
+            expires_at: date("expiresAt"),
+            api_key_principals: Vec::new(),
+        };
+        if does_exception_apply(&exception, from, until, now) {
+            applying.push((rule_id, exception));
+        }
+    }
+    let api_keys: Vec<(Uuid, String)> =
+        if applying.iter().any(|(_, e)| does_exception_name_users(e)) {
+            sqlx::query(
+                r#"SELECT "_id", "name" FROM "ApiKey"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "_id" ASC LIMIT 200"#,
+            )
+            .bind(project_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("The project's API keys could not be read: {e}"))?
+            .iter()
+            .filter_map(|row| {
+                let id: Uuid = row.try_get("_id").ok()?;
+                let name = row
+                    .try_get::<Option<String>, _>("name")
+                    .ok()
+                    .flatten()?
+                    .trim()
+                    .to_string();
+                (!name.is_empty()).then_some((id, name))
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+    for (rule_id, mut exception) in applying {
+        exception.api_key_principals = api_key_principals_named_by(&exception, &api_keys);
+        by_rule.entry(rule_id).or_default().push(exception);
+    }
+    Ok(by_rule)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn exception(kind: &str) -> DetectionRuleException {
+        DetectionRuleException {
+            kind: kind.to_string(),
+            ..DetectionRuleException::default()
+        }
+    }
+
+    #[test]
+    fn an_exception_applies_while_it_has_not_expired_or_its_window_overlaps_the_read() {
+        let now = Utc::now();
+        let mut entity = exception(KIND_ENTITY);
+        assert!(does_exception_apply(&entity, now, now, now));
+        entity.expires_at = Some(now - Duration::minutes(1));
+        assert!(!does_exception_apply(&entity, now, now, now));
+        let mut window = exception(KIND_TIME_WINDOW);
+        window.starts_at = Some(now - Duration::hours(2));
+        window.ends_at = Some(now - Duration::hours(1));
+        assert!(does_exception_apply(
+            &window,
+            now - Duration::hours(3),
+            now,
+            now
+        ));
+        assert!(!does_exception_apply(
+            &window,
+            now - Duration::minutes(30),
+            now,
+            now
+        ));
+        assert!(!does_exception_apply(&exception("Other"), now, now, now));
+    }
+
+    #[test]
+    fn a_value_pattern_matches_names_case_aside() {
+        assert!(does_exception_value_match_text(
+            Some("scanner*"),
+            "Scanner-Prod"
+        ));
+        assert!(does_exception_value_match_text(
+            Some("*-prod"),
+            "scanner-PROD"
+        ));
+        assert!(does_exception_value_match_text(Some("a*b*c"), "aXXbYYc"));
+        assert!(!does_exception_value_match_text(Some("a*b*c"), "aXXcYYb"));
+        assert!(!does_exception_value_match_text(Some("*"), "anything"));
+        assert!(does_exception_value_match_text(Some("ci"), "CI"));
+    }
+
+    #[test]
+    fn a_range_is_an_address_and_a_prefix_in_range() {
+        assert!(is_exception_cidr("10.20.0.0/16"));
+        assert!(is_exception_cidr("2001:db8::/32"));
+        assert!(!is_exception_cidr("10.20.0.0/33"));
+        assert!(!is_exception_cidr("host/16"));
+        assert!(!is_exception_cidr("10.0.0.0/8/8"));
+    }
+
+    #[test]
+    fn exceptions_become_one_not_of_what_they_skip() {
+        let mut user = exception(KIND_ENTITY);
+        user.entity_type = Some("User".into());
+        user.value = Some("svc-*".into());
+        user.api_key_principals = vec!["api-key:abc".into()];
+        let mut empty = exception(KIND_VALUE);
+        empty.field_name = Some("processName".into());
+        empty.value = Some("*".into());
+        let filter = exceptions_filter(&[user, empty]);
+        let sql = filter.map(|f| f.sql).unwrap_or_default();
+        assert!(sql.starts_with("NOT (("), "{sql}");
+        assert!(sql.contains("principalUser"), "{sql}");
+        assert!(sql.contains("targetUser"), "{sql}");
+        assert!(sql.contains("arrayExists"), "{sql}");
+        assert!(sql.contains("IN "), "{sql}");
+        assert!(exceptions_filter(&[exception(KIND_VALUE)]).is_none());
+    }
+}
