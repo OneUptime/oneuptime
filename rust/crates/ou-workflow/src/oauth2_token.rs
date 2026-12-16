@@ -29,7 +29,7 @@ use chrono::{DateTime, Utc};
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
 use ou_notifications::email_words::{replace_html_markup_as, HtmlMarkupReading};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -37,7 +37,7 @@ use serde_json::{Map, Value};
 use url::Url;
 use uuid::Uuid;
 
-use crate::template::{OAuth2TokenRefresher, OAuth2TokenUpdate};
+use crate::template::{OAuth2TokenRefresher, OAuth2TokenUpdate, RefreshNowRefusal};
 use crate::types::{WorkflowError, WorkflowVariable};
 
 /// How long a token request may take (`OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS`).
@@ -1056,23 +1056,19 @@ impl PgOAuth2TokenRefresher {
         let table = find_table("WorkflowVariable").ok_or_else(|| {
             WorkflowError::Internal("WorkflowVariable is not in the schema".to_string())
         })?;
-        let select: Map<String, Value> = TOKEN_COLUMNS
-            .iter()
-            .map(|column| ((*column).to_string(), Value::Bool(true)))
-            .collect();
         let row = self
             .service
-            .find_one_by_id(table, id, Some(&select), &InteractionProps::root())
+            .find_one_by_id(
+                table,
+                id,
+                Some(&selection(&TOKEN_COLUMNS)),
+                &InteractionProps::root(),
+            )
             .await
             .map_err(|error| WorkflowError::Internal(error.to_string()))?
             .ok_or_else(|| WorkflowError::BadData("Workflow variable not found.".to_string()))?;
         if text(&row, "variableType").as_deref() != Some(OAUTH2_VARIABLE_TYPE) {
-            let name = text(&row, "name")
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "This variable".to_string());
-            return Err(WorkflowError::BadData(format!(
-                "\"{name}\" is not an OAuth 2.0 variable, so it has no access token to refresh."
-            )));
+            return Err(WorkflowError::BadData(not_oauth2_message(&row)));
         }
         let held_token = text(&row, "oauthAccessToken").filter(|token| !token.is_empty());
         let expires_at = time(&row, "oauthAccessTokenExpiresAt");
@@ -1199,7 +1195,92 @@ impl OAuth2TokenRefresher for PgOAuth2TokenRefresher {
         .await
     }
 
+    async fn refresh_now(
+        &self,
+        variable_id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<OAuth2TokenUpdate, RefreshNowRefusal> {
+        let table = find_table("WorkflowVariable").ok_or_else(|| {
+            RefreshNowRefusal::Refused(DbError::Database(
+                "WorkflowVariable is not in the schema".to_string(),
+            ))
+        })?;
+        let not_found =
+            || RefreshNowRefusal::Refused(DbError::BadData(VARIABLE_NOT_FOUND_MESSAGE.to_string()));
+        // Read with the caller's own permissions first: another project's variable, or one
+        // they may not read, is answered as a variable there is not.
+        let variable = self
+            .service
+            .find_one_by_id(
+                table,
+                variable_id,
+                Some(&selection(&["_id", "name", "variableType"])),
+                props,
+            )
+            .await
+            .map_err(RefreshNowRefusal::Refused)?
+            .ok_or_else(not_found)?;
+        // Then as one they may edit, since a refresh writes to it.
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(variable_id.to_string()));
+        let mut update = UpdateBy::new(query, PgRow::new(), props.clone());
+        let editable = self
+            .service
+            .find_rows_and_hold_update_to_them(
+                table,
+                &mut update,
+                &selection(&["_id", "projectId", "workflowId"]),
+            )
+            .await
+            .map_err(RefreshNowRefusal::Refused)?;
+        if editable.is_empty() {
+            return Err(not_found());
+        }
+        if text(&variable, "variableType").as_deref() != Some(OAUTH2_VARIABLE_TYPE) {
+            return Err(RefreshNowRefusal::Refused(DbError::BadData(
+                not_oauth2_message(&variable),
+            )));
+        }
+        self.access_token(
+            &variable_id.to_string(),
+            true,
+            None,
+            OAUTH2_TOKEN_REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|error| {
+            RefreshNowRefusal::NotRefreshed(match error {
+                // Node answers a failure that is none of its exceptions so.
+                WorkflowError::Internal(_) => WorkflowError::BadData(
+                    "Could not refresh the access token. Try again in a few minutes.".to_string(),
+                ),
+                refused => refused,
+            })
+        })
+    }
+
     fn asks_identity_providers(&self) -> bool {
         true
     }
+}
+
+/// What "Refresh now" answers for a variable there is not, or one the caller may not
+/// refresh (`WorkflowVariableAPI`'s `NOT_FOUND_MESSAGE`).
+pub const VARIABLE_NOT_FOUND_MESSAGE: &str =
+    "Workflow variable not found, or you do not have access to it.";
+
+/// `columns`, as a read selects them.
+fn selection(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
+        .collect()
+}
+
+/// The refusal of a variable that is no OAuth 2.0 variable, named as it is.
+fn not_oauth2_message(variable: &PgRow) -> String {
+    let name = text(variable, "name")
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This variable".to_string());
+    format!("\"{name}\" is not an OAuth 2.0 variable, so it has no access token to refresh.")
 }

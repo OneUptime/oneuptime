@@ -14,9 +14,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_testkit::TestPgDatabase;
 use ou_workflow::oauth2_token::{
@@ -25,7 +29,11 @@ use ou_workflow::oauth2_token::{
     PgOAuth2TokenRefresher, PinnedTokenTransport, OAUTH2_TOKEN_REQUEST_TIMEOUT,
     OAUTH2_TOKEN_RESPONSE_MAX_BYTES,
 };
-use ou_workflow::{OAuth2TokenRefresher, WorkflowError, WorkflowVariable, WorkflowVariableType};
+use ou_workflow::{
+    build_router, InMemoryBaseModelStore, InMemoryWorkflowQueue, InMemoryWorkflowStore,
+    OAuth2TokenRefresher, WorkflowEngine, WorkflowError, WorkflowState, WorkflowVariable,
+    WorkflowVariableType,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1430,5 +1438,189 @@ async fn only_an_oauth_variable_that_is_there_has_a_token() -> TestResult {
         matches!(&text, Err(WorkflowError::BadData(message)) if message == "\"plain\" is not an OAuth 2.0 variable, so it has no access token to refresh."),
         "{text:?}"
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// "Refresh now": POST /api/workflow-variable/:id/refresh-oauth-token.
+// ---------------------------------------------------------------------------------------
+
+/// A member of `project` holding `permissions`, signed in: their `user-token` cookie.
+fn signed_in(
+    resolver: &InMemoryAuthResolver,
+    project: &str,
+    permissions: &[&str],
+) -> Fallible<String> {
+    let user = Uuid::new_v4().to_string();
+    resolver.set_user_global_permissions(
+        &user,
+        UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        &user,
+        project,
+        UserTenantAccessPermission {
+            permissions: permissions
+                .iter()
+                .map(|permission| UserPermission::allow(*permission))
+                .collect(),
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: user,
+        session_id: Some(Uuid::new_v4().to_string()),
+        is_master_admin: false,
+        exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
+    })?;
+    Ok(format!("user-token={token}"))
+}
+
+/// "Refresh now" for `variable_id`, by the caller with `cookie` in `project`: the status,
+/// and the answer.
+async fn refresh_now(
+    app: &axum::Router,
+    variable_id: &str,
+    cookie: Option<&str>,
+    project: &str,
+) -> Fallible<(StatusCode, Value)> {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/workflow-variable/{variable_id}/refresh-oauth-token"
+        ))
+        .header("content-type", "application/json")
+        .header("tenantid", project);
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let response =
+        tower::ServiceExt::oneshot(app.clone(), request.body(axum::body::Body::from("{}"))?)
+            .await?;
+    let status = response.status();
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await?
+        .to_bytes();
+    Ok((status, serde_json::from_slice(&body)?))
+}
+
+/// The Dashboard's "Refresh now", as Node's `WorkflowVariableAPI` serves it: a new token is
+/// asked of the identity provider for someone who may edit the variable, even while the one
+/// it holds would still do, and the answer says when it expires and never carries it; the
+/// variable of another project, or one the caller may only read, is refused before anyone
+/// is asked.
+#[tokio::test]
+async fn refresh_now_asks_the_provider_for_an_editor_and_tells_when_the_token_expires() -> TestResult
+{
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let (provider, token_url) = identity_provider().await?;
+    provider.answering(
+        200,
+        json!({ "access_token": FRESH_TOKEN, "token_type": "Bearer", "expires_in": 3600 }),
+    );
+    let variable = oauth_variable(&harness, &token_url, json!({})).await?;
+    let plain = harness
+        .service
+        .create(
+            find_table("WorkflowVariable").ok_or("no WorkflowVariable table")?,
+            json!({ "projectId": PROJECT, "name": "plain", "content": "x", "isSecret": false })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string();
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("refresh-now-signing"));
+    let other_project = Uuid::new_v4().to_string();
+    for project in [PROJECT, other_project.as_str()] {
+        resolver.add_project(ProjectAuthState {
+            project_id: project.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let editor = signed_in(&resolver, PROJECT, &["WorkflowAdmin"])?;
+    let viewer = signed_in(&resolver, PROJECT, &["Viewer"])?;
+    let outsider = signed_in(&resolver, &other_project, &["ProjectOwner"])?;
+    let mut state = WorkflowState::in_memory(
+        "cluster-key",
+        Arc::new(InMemoryWorkflowStore::default()),
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    );
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&state.store), Arc::clone(&state.queue));
+    engine.oauth_refresher = Arc::new(refresher(&harness, to_this_machine()?));
+    state.engine = Arc::new(engine);
+    state.auth_resolver = Some(resolver as Arc<dyn AuthResolver>);
+    let app = build_router(Arc::new(state));
+
+    let asked_at = Utc::now();
+    let (status, answer) = refresh_now(&app, &variable.id, Some(&editor), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!answer.to_string().contains(FRESH_TOKEN), "{answer}");
+    let expires_at = answer["oauthAccessTokenExpiresAt"]
+        .as_str()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .ok_or("no expiry")?;
+    assert!(expires_at.timestamp() >= (asked_at + chrono::Duration::seconds(3590)).timestamp());
+    assert!(answer["oauthLastRefreshedAt"].is_string(), "{answer}");
+    let kept = stored(&harness, &variable).await?;
+    assert_eq!(kept["oauthAccessToken"], json!(FRESH_TOKEN));
+    // The token held would do for an hour: "Refresh now" asks all the same.
+    let (status, _) = refresh_now(&app, &variable.id, Some(&editor), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(provider.heard().len(), 2);
+
+    // Refused before anyone is asked.
+    let not_found =
+        json!({ "error": "Workflow variable not found, or you do not have access to it." });
+    let (status, answer) = refresh_now(&app, &variable.id, Some(&viewer), PROJECT).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(answer["error"].is_string(), "{answer}");
+    let (status, answer) = refresh_now(&app, &variable.id, Some(&outsider), &other_project).await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, not_found.clone())
+    );
+    let (status, answer) = refresh_now(&app, "not-an-id", Some(&editor), PROJECT).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, not_found));
+    let (status, answer) = refresh_now(&app, &plain, Some(&editor), PROJECT).await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "\"plain\" is not an OAuth 2.0 variable, so it has no access token to refresh." })
+        )
+    );
+    let (status, _) = refresh_now(&app, &variable.id, None, PROJECT).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(provider.heard().len(), 2);
+
+    // A refresh the provider refuses answers with its words, which the variable now keeps.
+    provider.answering(
+        400,
+        json!({ "error": "invalid_grant", "error_description": "The refresh token was revoked" }),
+    );
+    let (status, answer) = refresh_now(&app, &variable.id, Some(&editor), PROJECT).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let reason = answer["message"].as_str().ok_or("no message")?;
+    assert!(reason.contains("The refresh token was revoked"), "{reason}");
+    let kept = stored(&harness, &variable).await?;
+    assert_eq!(kept["oauthLastRefreshError"], json!(reason));
     Ok(())
 }

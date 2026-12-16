@@ -104,8 +104,9 @@ pub use step_trace::{deserialize_step_trace, serialize_step_trace};
 pub use template::{
     extract_referenced_variables, refresh_referenced_oauth_variables,
     serialize_value_for_json_string, EmptyValueOptions, OAuth2TokenRefresher, OAuth2TokenUpdate,
-    StorageMap, TemplateEngine, VariableScopeRef, WorkflowVariableReference,
-    MAX_EACH_BLOCKS_PER_EXPANSION, OAUTH2_REFRESH_LEEWAY_SECS, OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS,
+    RefreshNowRefusal, StorageMap, TemplateEngine, VariableScopeRef, WorkflowVariableReference,
+    MAX_EACH_BLOCKS_PER_EXPANSION, OAUTH2_REFRESH_LEEWAY_SECS, OAUTH2_TOKENS_NOT_ASKED_MESSAGE,
+    OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS,
 };
 pub use types::{
     ExecuteWorkflowRequest, IncidentSeveritySummary, ResumeState, UnhandledStepFailure,
