@@ -3472,7 +3472,8 @@ const INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
     "AI insight not found (or you do not have access to it).";
 
 /// Why `/ai-insight/triage-try-again` starts nothing: the triage runner is not ported.
-pub const INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE: &str = "AI triage of insights is not available on this OneUptime server yet, so no new triage was started.";
+pub const INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE: &str =
+    "Triaging an AI insight again is not served by this OneUptime server yet.";
 
 /// The insight of `insightId`, once the caller may read it (`findAccessibleInsight`).
 async fn accessible_insight(

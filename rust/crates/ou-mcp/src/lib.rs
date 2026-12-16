@@ -14,6 +14,7 @@
 //!   lazy `RequestGate`, audit log emission, live closed-loop SSE events (`/mcp/events`), and
 //!   SSRF-guarded signed outbound webhooks (`/mcp/webhooks`).
 
+pub mod api_client;
 pub mod authorization;
 pub mod catalog;
 pub mod closed_loop_events;
@@ -21,6 +22,7 @@ mod consent;
 pub mod event_broadcaster;
 pub mod oauth;
 pub mod pg_store;
+pub mod public_status_page_tools;
 mod qs;
 mod sdk_schema;
 pub mod server;
@@ -29,6 +31,7 @@ pub mod workflow_tools;
 use axum::Router;
 use std::sync::Arc;
 
+pub use api_client::{McpApiClient, McpApiResponse};
 pub use authorization::{
     authorization_location, error_redirect, redirect_display_target, success_redirect,
     with_parameters, AuthorizationDisplayErrorCode, AuthorizationRefusal,

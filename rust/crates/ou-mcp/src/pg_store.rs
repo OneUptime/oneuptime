@@ -33,6 +33,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::api_client::McpApiClient;
 use crate::catalog::{
     check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
     extract_owners_on_create, extract_update_data, not_run_message, BackendReadError, McpCatalog,
@@ -45,6 +46,7 @@ use crate::oauth::{
     McpOAuthTokenType, OAuthGrantRecord, RegisteredOAuthClient, StoredOAuthToken,
     REFRESH_TOKEN_TTL_SECS,
 };
+use crate::public_status_page_tools::run_public_status_page_tool;
 use crate::server::{
     ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore, ProjectEventAccessGuard,
 };
@@ -101,12 +103,14 @@ fn truncate_chars(text: &str, max: usize) -> String {
 pub struct PgMcpBackend {
     service: Arc<PgService>,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
+    api_client: Option<Arc<dyn McpApiClient>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgMcpBackend")
             .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .field("has_api_client", &self.api_client.is_some())
             .finish()
     }
 }
@@ -117,6 +121,7 @@ impl PgMcpBackend {
         Self {
             service,
             auth_resolver: None,
+            api_client: None,
         }
     }
 
@@ -130,7 +135,16 @@ impl PgMcpBackend {
         Self {
             service,
             auth_resolver: Some(auth_resolver),
+            api_client: None,
         }
+    }
+
+    /// The OneUptime API the tools that read the server's own routes call (the public status
+    /// page tools): the app's router, in the same process.
+    #[must_use]
+    pub fn with_api_client(mut self, api_client: Arc<dyn McpApiClient>) -> Self {
+        self.api_client = Some(api_client);
+        self
     }
 
     async fn build_interaction_props(
@@ -401,6 +415,18 @@ impl McpToolBackend for PgMcpBackend {
                 return Ok(res);
             }
             _ => {}
+        }
+
+        // What a public status page shows, from its own routes, without credentials.
+        if let Some(result) = run_public_status_page_tool(
+            &self.service,
+            self.api_client.as_deref(),
+            &tool.name,
+            arguments,
+        )
+        .await
+        {
+            return result;
         }
 
         // Acknowledge, resolve and notes of incidents and alerts, and moves in a list, as the

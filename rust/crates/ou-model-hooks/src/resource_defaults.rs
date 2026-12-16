@@ -2404,6 +2404,9 @@ const DEFAULT_ON_CALL_UPDATES_TO_POST: [&str; 2] = ["OnCallNow", "NobodyOnCall"]
 ///   key is absent (preserving explicit `null` and explicit lists).
 /// - On update: preserves a single rule's stored `notificationRule.updatesToPost`
 ///   when the updated `notificationRule` omits that key.
+/// - A rule whose `notificationRule` is written again forgets what its channel
+///   refused (`onUpdateSuccess`, #12939): `brokenSince` and `brokenReason` are
+///   cleared, so the next post says how the channels it names now do.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorkspaceNotificationRuleHooks;
 
@@ -2465,6 +2468,31 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
             }
         }
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// Node clears the two columns in `onUpdateSuccess`, with a write of its own after the
+    /// update has passed every check. They are OneUptime's to write (no caller may update
+    /// them), so they are added here, once the caller's update is permitted, and never
+    /// checked as the caller's: a rule its owner edits is not refused for them. An edit that
+    /// leaves `notificationRule` out, or writes it null, keeps them.
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by
+            .data
+            .get("notificationRule")
+            .is_some_and(|rule| !rule.is_null())
+        {
+            update_by
+                .data
+                .insert("brokenSince".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("brokenReason".to_string(), Value::Null);
+        }
+        Ok(())
     }
 }
 
