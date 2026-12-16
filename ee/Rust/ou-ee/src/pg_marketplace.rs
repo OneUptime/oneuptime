@@ -1422,9 +1422,12 @@ pub struct PgCloudMarketplaceState {
     pub azure_jwks_url: Option<String>,
     /// Optional static bearer fallback when GCP Pub/Sub OIDC env vars are unset.
     pub gcp_events_bearer: String,
-    /// Expected OIDC audience for GCP Pub/Sub push JWTs (`GOOGLE_CLOUD_MARKETPLACE_PUSH_AUDIENCE`).
+    /// Expected OIDC audience for GCP Pub/Sub push JWTs (`GOOGLE_CLOUD_MARKETPLACE_PUSH_AUDIENCE`,
+    /// or Node's `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE`; with a service account and
+    /// neither, the push endpoint's own URL).
     pub gcp_push_audience: Option<String>,
-    /// Expected service-account email for GCP Pub/Sub push JWTs (`GOOGLE_CLOUD_MARKETPLACE_PUSH_SERVICE_ACCOUNT`).
+    /// Expected service-account email for GCP Pub/Sub push JWTs (`GOOGLE_CLOUD_MARKETPLACE_PUSH_SERVICE_ACCOUNT`,
+    /// or Node's `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL`).
     pub gcp_push_service_account: Option<String>,
     /// JWKS URL for GCP OIDC verification (`GOOGLE_CLOUD_MARKETPLACE_OIDC_JWKS_URL`).
     pub gcp_oidc_jwks_url: String,
@@ -1483,6 +1486,22 @@ impl PgCloudMarketplaceState {
         let vercel_configured = vercel_client_id.is_some()
             || !vercel_oidc_token.is_empty()
             || !vercel_webhook_secret.is_empty();
+        // Read under the Node.js server's names too, which installs set
+        // (#14400): GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL and
+        // GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE.
+        let gcp_push_service_account = env
+            .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PUSH_SERVICE_ACCOUNT")
+            .or_else(|| env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL"));
+        // Pub/Sub signs each push for the push endpoint's own URL unless its
+        // subscription names another audience: Node's default.
+        let gcp_push_audience = env
+            .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PUSH_AUDIENCE")
+            .or_else(|| env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE"))
+            .or_else(|| {
+                gcp_push_service_account
+                    .as_ref()
+                    .map(|_| format!("{public_origin}/api/marketplace/google-cloud/events"))
+            });
         let oidc_verifier = Arc::new(OidcJwtVerifier::new());
         let purchase_resolver = Arc::new(HttpMarketplacePurchaseResolver::from_env(
             env,
@@ -1515,9 +1534,8 @@ impl PgCloudMarketplaceState {
             gcp_events_bearer: env
                 .get_non_empty("GCP_MARKETPLACE_EVENTS_BEARER")
                 .unwrap_or_default(),
-            gcp_push_audience: env.get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PUSH_AUDIENCE"),
-            gcp_push_service_account: env
-                .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_PUSH_SERVICE_ACCOUNT"),
+            gcp_push_audience,
+            gcp_push_service_account,
             gcp_oidc_jwks_url: env
                 .get_non_empty("GOOGLE_CLOUD_MARKETPLACE_OIDC_JWKS_URL")
                 .unwrap_or_else(|| GOOGLE_OIDC_JWKS_URL.to_string()),

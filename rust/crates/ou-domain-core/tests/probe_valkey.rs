@@ -310,13 +310,14 @@ async fn probe_routes_read_capacity_self_checks_refusal_and_problems_from_valkey
         exp,
     })?;
 
-    let pg_store = Arc::new(PgCoreStore::new(pool.clone()).with_valkey(Arc::clone(&valkey)));
+    let pg_store = Arc::new(PgCoreStore::new(pool.clone()).with_atomic_cache(Arc::clone(&valkey)));
     let state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig::default(),
         Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
         pg_store,
     )
-    .with_valkey(Arc::clone(&valkey));
+    .with_atomic_cache(Arc::clone(&valkey));
+    assert_eq!(state.wiring(), vec![("probe_status_in_valkey", true)]);
     let app = build_router(Arc::new(state));
 
     // 1. /probe/work-status -> isKnown=true, refusedSince=null

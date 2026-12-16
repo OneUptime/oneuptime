@@ -33,7 +33,7 @@ use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise;
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
 
@@ -134,7 +134,10 @@ where
         env,
     );
     let cache_backend: Arc<dyn CacheBackend> = cache;
-    core.account_mailer = crate::mail::account_mailer(app, env, database, Some(cache_backend));
+    core.account_mailer =
+        crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
+    core.server_alert_tests =
+        server_alert_tests(app, env, datastores, database, edition, cache_backend);
     core.ssl_orderer = Arc::new(PgAcmeSslOrderer::new(
         datastores.postgres.clone(),
         env.clone(),
@@ -146,28 +149,55 @@ where
     Arc::new(core)
 }
 
+/// The Outage Notifications card's tests, sent as the Workers' outage
+/// notifications are: through the server's own push, SMS and email, and to
+/// the alert destinations.
+fn server_alert_tests(
+    app: &AppConfig,
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+    edition: &Edition,
+    cache: Arc<dyn CacheBackend>,
+) -> Arc<dyn ou_workers::executors::server_alert_test::ServerAlertTests> {
+    let mail_service = Arc::new(crate::mail::mail_service(
+        app,
+        env,
+        database,
+        Some(Arc::clone(&cache)),
+    ));
+    let deps =
+        ou_workers::ExecutorDeps::new(datastores.postgres.clone(), database.service(), cache)
+            .with_env(env.clone())
+            .with_billing_enabled(crate::billing_enabled(env))
+            .with_enterprise_edition(edition.is_enterprise())
+            .with_mail_service(mail_service);
+    Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
+}
+
 /// Builds `ou-domain-core`'s Axum router for the composed app, leaving
 /// `/api/user-webauthn/*` to `ou-auth`'s real passkey registration routes.
 pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<C>) -> Router
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    router_with_providers(context, auth, cache, None, None)
+    router_with_providers(context, auth, cache, None, None).0
 }
 
 /// Builds `ou-domain-core`'s Axum router wired with optional live
-/// [`BillingProvider`] (`#13892`) and [`AiService`] (`#14036`).
+/// [`BillingProvider`] (`#13892`) and [`AiService`] (`#14036`), and says what
+/// its state was built with ([`CoreDomainState::wiring`]).
 pub fn router_with_providers<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
-) -> Router
+) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    build_router_without_webauthn(state_with_providers(
+    let state = state_with_providers(
         context.config,
         context.env,
         context.datastores,
@@ -177,7 +207,9 @@ where
         cache,
         billing_provider,
         ai_service,
-    ))
+    );
+    let wiring = state.wiring();
+    (build_router_without_webauthn(state), wiring)
 }
 
 /// Builds [`AcmeConfig`] from the installation's environment (`ACME_DIRECTORY_URL`,

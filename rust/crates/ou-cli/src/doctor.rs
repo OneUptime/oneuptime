@@ -1391,7 +1391,8 @@ mod tests {
         }
 
         // The address must not read as loopback to the doctor, so it listens on
-        // 127.0.0.2, which only Linux routes to this computer without setup.
+        // 127.0.0.2, which only Linux routes to this computer without setup. A stand-in, as
+        // the proof it must answer comes from the fake in-pod doctor, not from a server.
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn kubernetes_checks_the_address_people_open_from_this_computer() -> TestResult {

@@ -137,13 +137,10 @@ services:
       # via sh -c in docker-compose.base.yml so it overrides the 2gb default.
       VALKEY_MAX_MEMORY: "${SCALE_VALKEY_MAX_MEMORY:-4gb}"
 
-  # Tells the app it runs with this overlay: OneUptime Health > Capacity >
-  # Plan reads the medium profile from it and the tiers config.env hands
-  # their work (#12915). Multi-container scale profiles default VALKEY_HOST
-  # to the bundled Valkey service so queue workers share state.
+  # Multi-container scale profiles default VALKEY_HOST to the bundled
+  # Valkey service so queue workers share state.
   app:
     environment:
-      ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
       VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
       REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
 

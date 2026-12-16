@@ -11,6 +11,7 @@ use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
+use ou_db_pg::{DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1265,10 +1266,10 @@ impl fmt::Debug for OAuth2TokenUpdate {
 }
 
 /// Gets an OAuth 2.0 variable's access token
-/// (`WorkflowVariableOAuthToken.getAccessToken`). The client that asks the
-/// identity provider (`OAuth2TokenClient`, which also keeps a rotated
-/// refresh token) is not ported; the engine's default,
-/// `NoopOAuth2Refresher`, fails every request.
+/// (`WorkflowVariableOAuthToken.getAccessToken`): in production
+/// [`crate::oauth2_token::PgOAuth2TokenRefresher`], which asks the identity
+/// provider (`OAuth2TokenClient`) and keeps the token, and a rotated refresh
+/// token, on the variable.
 #[async_trait]
 pub trait OAuth2TokenRefresher: Send + Sync + Debug {
     /// An access token for `variable` within `timeout`: the one the
@@ -1281,7 +1282,50 @@ pub trait OAuth2TokenRefresher: Send + Sync + Debug {
         accept_token_refreshed_at_or_after: DateTime<Utc>,
         timeout: Duration,
     ) -> Result<OAuth2TokenUpdate, WorkflowError>;
+
+    /// "Refresh now" (`POST /api/workflow-variable/:id/refresh-oauth-token`,
+    /// `WorkflowVariableAPI`): the variable `variable_id` read with the caller's
+    /// own permissions (`props`), then held to those they may edit - a refresh
+    /// writes to it - and a new access token asked of its identity provider,
+    /// whether or not the one it holds would still do.
+    ///
+    /// # Errors
+    ///
+    /// The refusal the caller is answered with: by default, that no identity
+    /// provider is asked here.
+    async fn refresh_now(
+        &self,
+        variable_id: uuid::Uuid,
+        props: &InteractionProps,
+    ) -> Result<OAuth2TokenUpdate, RefreshNowRefusal> {
+        let _ = (variable_id, props);
+        Err(RefreshNowRefusal::NotRefreshed(
+            WorkflowError::ServiceUnavailable(OAUTH2_TOKENS_NOT_ASKED_MESSAGE.to_string()),
+        ))
+    }
+
+    /// Whether it asks identity providers for tokens, as the server's start-up
+    /// report says: a stand-in that fails or answers every request itself
+    /// does not.
+    fn asks_identity_providers(&self) -> bool {
+        false
+    }
 }
+
+/// Why "Refresh now" answered no token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshNowRefusal {
+    /// The variable is none the caller may refresh, or no OAuth 2.0 variable: what the
+    /// route hands Express's error handler (`next(err)`).
+    Refused(DbError),
+    /// No token came of asking the identity provider: what the variable now says, as
+    /// `Response.sendErrorResponse` answers it.
+    NotRefreshed(WorkflowError),
+}
+
+/// What "Refresh now" is answered where no identity provider is asked for tokens.
+pub const OAUTH2_TOKENS_NOT_ASKED_MESSAGE: &str =
+    "This server asks no identity provider for OAuth 2.0 tokens, so the access token was not refreshed.";
 
 /// What [`refresh_referenced_oauth_variables`] did, for the run to note.
 #[derive(Clone, Default, PartialEq, Eq)]

@@ -484,6 +484,50 @@ pub fn validate_document(
                 }
             }
         }
+
+        // The column a relation names as holding the related record's ID is one of the model's.
+        for rel in &model.relations {
+            if let Some(column) = &rel.many_to_one_relation_column {
+                if !col_names.contains(column.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "relation {:?} names {column:?} as its column, which the model does not have",
+                            rel.property_name
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // The declared order, when recorded, names every column and relation once
+        // (`canonicalize` keeps it so).
+        if !model.field_order.is_empty() {
+            let mut ordered: BTreeSet<&str> = BTreeSet::new();
+            for name in &model.field_order {
+                if !col_names.contains(name.as_str()) && !rel_names.contains(name.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "fieldOrder names {name:?}, which is neither a column nor a relation"
+                        ),
+                    ));
+                } else if !ordered.insert(name.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!("fieldOrder names {name:?} twice"),
+                    ));
+                }
+            }
+            for name in col_names.iter().chain(rel_names.iter()) {
+                if !ordered.contains(name) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!("fieldOrder leaves out {name:?}"),
+                    ));
+                }
+            }
+        }
     }
 
     let mut seen_ch_tables: BTreeSet<&str> = BTreeSet::new();
