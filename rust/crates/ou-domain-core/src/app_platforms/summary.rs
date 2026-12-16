@@ -347,7 +347,10 @@ async fn count_environments_one_by_one(
     let provider = |name: &str| environments_and(&[("cloudProvider", json!(name))]);
     let (total, connected, aws, gcp, azure) = tokio::try_join!(
         count(environments_query()),
-        count(environments_and(&[("otelCollectorStatus", json!("connected"))])),
+        count(environments_and(&[(
+            "otelCollectorStatus",
+            json!("connected")
+        )])),
         count(provider(CLOUD_PROVIDERS[0])),
         count(provider(CLOUD_PROVIDERS[1])),
         count(provider(CLOUD_PROVIDERS[2])),
@@ -397,7 +400,10 @@ pub async fn read_app_platforms_summary(
             query
         }),
         count(apps, in_an_environment(&[])),
-        count(apps, in_an_environment(&[("lastSeenAt", after(live_since))])),
+        count(
+            apps,
+            in_an_environment(&[("lastSeenAt", after(live_since))])
+        ),
         // A deploy names the revision it replaced; an app's first does not.
         count(
             revisions,
@@ -534,7 +540,11 @@ mod tests {
         }
     }
 
-    fn group(provider: Option<&str>, status: Option<&str>, count: u64) -> AppPlatformsEnvironmentGroup {
+    fn group(
+        provider: Option<&str>,
+        status: Option<&str>,
+        count: u64,
+    ) -> AppPlatformsEnvironmentGroup {
         AppPlatformsEnvironmentGroup {
             cloud_provider: provider.map(str::to_string),
             otel_collector_status: status.map(str::to_string),
@@ -578,18 +588,33 @@ mod tests {
         };
         let summary = summarize_app_platforms_environments(counts(10, 4), 2);
         assert_eq!(
-            (summary.environments, summary.connected, summary.waiting, summary.disconnected),
+            (
+                summary.environments,
+                summary.connected,
+                summary.waiting,
+                summary.disconnected
+            ),
             (10, 4, 2, 4)
         );
         // Counted side by side, the reads may disagree: never more than there are.
         let summary = summarize_app_platforms_environments(counts(3, 5), 9);
         assert_eq!(
-            (summary.environments, summary.connected, summary.waiting, summary.disconnected),
+            (
+                summary.environments,
+                summary.connected,
+                summary.waiting,
+                summary.disconnected
+            ),
             (3, 3, 0, 0)
         );
         let summary = summarize_app_platforms_environments(counts(5, 1), 9);
         assert_eq!(
-            (summary.environments, summary.connected, summary.waiting, summary.disconnected),
+            (
+                summary.environments,
+                summary.connected,
+                summary.waiting,
+                summary.disconnected
+            ),
             (5, 1, 4, 0)
         );
     }

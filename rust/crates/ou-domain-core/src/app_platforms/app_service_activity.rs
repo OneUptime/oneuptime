@@ -162,13 +162,15 @@ impl KeptAppServiceReads {
     /// Takes one live read of `account`'s last minute, in this process (Node's
     /// `CloudLiveReadRateLimit.takeLocal`): `false` when none is left.
     fn take_local(&mut self, account: &str, now_ms: i64) -> bool {
-        let in_the_last_minute = |taken_at: &i64| now_ms - taken_at < LIVE_READ_WINDOW_MS && *taken_at <= now_ms;
+        let in_the_last_minute =
+            |taken_at: &i64| now_ms - taken_at < LIVE_READ_WINDOW_MS && *taken_at <= now_ms;
         let mut recent: Vec<i64> = self
             .live_reads
             .get(account)
             .map(|taken| taken.iter().copied().filter(in_the_last_minute).collect())
             .unwrap_or_default();
-        let is_left = recent.len() < usize::try_from(CLOUD_LIVE_READS_PER_MINUTE).unwrap_or(usize::MAX);
+        let is_left =
+            recent.len() < usize::try_from(CLOUD_LIVE_READS_PER_MINUTE).unwrap_or(usize::MAX);
         if is_left {
             recent.push(now_ms);
         }
@@ -233,8 +235,14 @@ async fn read_site_as_caller(
         state.config.billing_enabled,
     );
     let mut query = Map::new();
-    query.insert("_id".to_string(), Value::String(cloud_resource_id.to_string()));
-    query.insert("projectId".to_string(), Value::String(project_id.to_string()));
+    query.insert(
+        "_id".to_string(),
+        Value::String(cloud_resource_id.to_string()),
+    );
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
     let select: Map<String, Value> = [
         "_id",
         "cloudProvider",
@@ -289,7 +297,9 @@ async fn read_connection(
         return Ok(None);
     };
     let failed = |error: sqlx::Error| {
-        DomainError::Internal(format!("Failed reading the App Service app's cloud connection: {error}"))
+        DomainError::Internal(format!(
+            "Failed reading the App Service app's cloud connection: {error}"
+        ))
     };
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "provider", "config", "secrets"::text AS "secretsText",
@@ -349,7 +359,9 @@ fn read_app(settings: &ConnectionSettings) -> Result<bool, DomainError> {
         ));
     }
     if settings.secret_text("clientSecret").is_empty() {
-        return Err(DomainError::BadData("Client secret is required.".to_string()));
+        return Err(DomainError::BadData(
+            "Client secret is required.".to_string(),
+        ));
     }
     Ok(cloud == "usgov")
 }
@@ -437,7 +449,9 @@ fn asked_wait(headers: &HeaderMap) -> Option<Duration> {
             Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => Some(seconds * 1000.0),
             Ok(_) => None,
             Err(_) if is_retry_after => DateTime::parse_from_rfc2822(text).ok().map(|at| {
-                (at.with_timezone(&Utc) - Utc::now()).num_milliseconds().max(0) as f64
+                (at.with_timezone(&Utc) - Utc::now())
+                    .num_milliseconds()
+                    .max(0) as f64
             }),
             Err(_) => None,
         };
@@ -561,9 +575,10 @@ fn part<T>(read: Result<Vec<T>, ArmFailure>) -> AppServiceSiteActivityPart<T> {
 
 /// Why signing in failed, as each part says it: Microsoft Entra's answer, as Azure's.
 fn sign_in_failure(error: &CloudError) -> AppServiceSiteReadError {
-    error
-        .status
-        .map_or(AppServiceSiteReadError::Failed, AppServiceSiteReadError::of_status)
+    error.status.map_or(
+        AppServiceSiteReadError::Failed,
+        AppServiceSiteReadError::of_status,
+    )
 }
 
 fn iso(ms: i64) -> String {
@@ -600,8 +615,8 @@ async fn read_site(
         token,
         budget: ReadBudget::new(),
     };
-    let [instances_url, deployments_url, config_url] = ["/instances", "/deployments", "/config/web"]
-        .map(|path| {
+    let [instances_url, deployments_url, config_url] =
+        ["/instances", "/deployments", "/config/web"].map(|path| {
             format!("{management}{site_id}{path}?api-version={APP_SERVICE_SITE_API_VERSION}")
         });
     let (instances, deployments, config) = tokio::join!(
@@ -691,8 +706,8 @@ pub async fn read_app_service_site_activity(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::app_service_answers::{AppServiceInstanceState, AppServiceSiteInstance};
+    use super::*;
     use reqwest::header::HeaderValue;
 
     fn activity(id: &str) -> AppServiceSiteActivity {
@@ -711,8 +726,14 @@ mod tests {
     fn a_read_is_kept_for_a_minute_and_the_oldest_go_first() {
         let mut kept = KeptAppServiceReads::default();
         kept.keep("p:site".to_string(), 1_000, activity("a"));
-        assert_eq!(kept.kept("p:site", 1_000 + APP_SERVICE_ACTIVITY_CACHE_MS - 1), Some(activity("a")));
-        assert_eq!(kept.kept("p:site", 1_000 + APP_SERVICE_ACTIVITY_CACHE_MS), None);
+        assert_eq!(
+            kept.kept("p:site", 1_000 + APP_SERVICE_ACTIVITY_CACHE_MS - 1),
+            Some(activity("a"))
+        );
+        assert_eq!(
+            kept.kept("p:site", 1_000 + APP_SERVICE_ACTIVITY_CACHE_MS),
+            None
+        );
         assert_eq!(kept.kept("p:other", 1_000), None);
 
         for index in 0..=APP_SERVICE_MAX_CACHED_SITES {
@@ -771,9 +792,15 @@ mod tests {
         );
         assert_eq!(asked_wait(&headers(&[("retry-after", "0")])), None);
         assert_eq!(asked_wait(&headers(&[("retry-after", "soon")])), None);
-        assert_eq!(asked_wait(&headers(&[("x-ms-ratelimit-retry-after", "5")])), None);
         assert_eq!(
-            asked_wait(&headers(&[("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")])),
+            asked_wait(&headers(&[("x-ms-ratelimit-retry-after", "5")])),
+            None
+        );
+        assert_eq!(
+            asked_wait(&headers(&[(
+                "retry-after",
+                "Wed, 21 Oct 2015 07:28:00 GMT"
+            )])),
             None
         );
     }
@@ -786,8 +813,14 @@ mod tests {
         for status in [400, 401, 403, 404, 409, 500] {
             assert!(!is_retryable(status), "{status}");
         }
-        assert_eq!(ArmFailure::BudgetSpent.read_error(), AppServiceSiteReadError::Busy);
-        assert_eq!(ArmFailure::Failed.read_error(), AppServiceSiteReadError::Failed);
+        assert_eq!(
+            ArmFailure::BudgetSpent.read_error(),
+            AppServiceSiteReadError::Busy
+        );
+        assert_eq!(
+            ArmFailure::Failed.read_error(),
+            AppServiceSiteReadError::Failed
+        );
     }
 
     #[test]
@@ -810,11 +843,26 @@ mod tests {
             (Ok(a), Ok(b)) => is_same_origin(&a, &b),
             _ => false,
         };
-        assert!(same("https://management.azure.com/subscriptions/x?api-version=1", "https://management.azure.com"));
-        assert!(same("https://management.azure.com:443/x", "https://management.azure.com"));
-        assert!(!same("http://management.azure.com/x", "https://management.azure.com"));
-        assert!(!same("https://management.azure.com.evil.example/x", "https://management.azure.com"));
-        assert!(!same("https://management.azure.comsubscriptions/x", "https://management.azure.com"));
+        assert!(same(
+            "https://management.azure.com/subscriptions/x?api-version=1",
+            "https://management.azure.com"
+        ));
+        assert!(same(
+            "https://management.azure.com:443/x",
+            "https://management.azure.com"
+        ));
+        assert!(!same(
+            "http://management.azure.com/x",
+            "https://management.azure.com"
+        ));
+        assert!(!same(
+            "https://management.azure.com.evil.example/x",
+            "https://management.azure.com"
+        ));
+        assert!(!same(
+            "https://management.azure.comsubscriptions/x",
+            "https://management.azure.com"
+        ));
     }
 
     fn settings(config: Value, secrets: Value) -> ConnectionSettings {
@@ -839,12 +887,16 @@ mod tests {
         let tenant = "b3c1b5fc-828c-45fa-a1e1-10d74f6d6e9c";
         let client = "00001111-aaaa-2222-bbbb-3333cccc4444";
         let secret = serde_json::json!({ "clientSecret": "s" });
-        let config = |cloud: &str, tenant: &str, client: &str| {
-            serde_json::json!({ "cloud": cloud, "tenantId": tenant, "clientId": client })
-        };
-        assert!(matches!(read_app(&settings(config("", tenant, client), secret.clone())), Ok(false)));
+        let config = |cloud: &str, tenant: &str, client: &str| serde_json::json!({ "cloud": cloud, "tenantId": tenant, "clientId": client });
         assert!(matches!(
-            read_app(&settings(config(" USGOV ", "contoso.onmicrosoft.com", client), secret.clone())),
+            read_app(&settings(config("", tenant, client), secret.clone())),
+            Ok(false)
+        ));
+        assert!(matches!(
+            read_app(&settings(
+                config(" USGOV ", "contoso.onmicrosoft.com", client),
+                secret.clone()
+            )),
             Ok(true)
         ));
         assert_eq!(
@@ -860,7 +912,10 @@ mod tests {
             "Application (client) ID must be a GUID such as 00000000-0000-0000-0000-000000000000."
         );
         assert_eq!(
-            refusal_of(config("public", tenant, client), serde_json::json!({ "clientSecret": "  " })),
+            refusal_of(
+                config("public", tenant, client),
+                serde_json::json!({ "clientSecret": "  " })
+            ),
             "Client secret is required."
         );
     }
@@ -868,9 +923,18 @@ mod tests {
     #[test]
     fn a_failed_sign_in_says_why_in_each_part() {
         let answered = |status| CloudError::from_status("refused", status, String::new());
-        assert_eq!(sign_in_failure(&answered(401)), AppServiceSiteReadError::NoAccess);
-        assert_eq!(sign_in_failure(&answered(400)), AppServiceSiteReadError::Failed);
-        assert_eq!(sign_in_failure(&answered(429)), AppServiceSiteReadError::Busy);
+        assert_eq!(
+            sign_in_failure(&answered(401)),
+            AppServiceSiteReadError::NoAccess
+        );
+        assert_eq!(
+            sign_in_failure(&answered(400)),
+            AppServiceSiteReadError::Failed
+        );
+        assert_eq!(
+            sign_in_failure(&answered(429)),
+            AppServiceSiteReadError::Busy
+        );
         assert_eq!(
             sign_in_failure(&CloudError::settings("no token")),
             AppServiceSiteReadError::Failed

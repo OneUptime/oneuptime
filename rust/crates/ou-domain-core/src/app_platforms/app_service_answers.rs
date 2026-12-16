@@ -244,10 +244,7 @@ fn read_time(value: Option<&Value>) -> Option<String> {
 
 /// The last segment of an ARM id: an instance's or a deployment's own name.
 fn last_segment(id: &str) -> &str {
-    id.split('/')
-        .filter(|part| !part.is_empty())
-        .next_back()
-        .unwrap_or("")
+    id.split('/').rfind(|part| !part.is_empty()).unwrap_or("")
 }
 
 /// What a deployment's status number means (Kudu's `DeployStatus`).
@@ -258,10 +255,10 @@ pub fn read_app_service_deployment_status(value: Option<&Value>) -> AppServiceDe
         _ => None,
     };
     match status {
-        Some(s) if s == 0.0 => AppServiceDeploymentStatus::Pending,
-        Some(s) if s == 1.0 || s == 2.0 => AppServiceDeploymentStatus::InProgress,
-        Some(s) if s == 3.0 => AppServiceDeploymentStatus::Failed,
-        Some(s) if s == 4.0 => AppServiceDeploymentStatus::Succeeded,
+        Some(0.0) => AppServiceDeploymentStatus::Pending,
+        Some(1.0 | 2.0) => AppServiceDeploymentStatus::InProgress,
+        Some(3.0) => AppServiceDeploymentStatus::Failed,
+        Some(4.0) => AppServiceDeploymentStatus::Succeeded,
         _ => AppServiceDeploymentStatus::Unknown,
     }
 }
@@ -295,7 +292,8 @@ pub fn read_app_service_instances(items: &[Value]) -> Vec<AppServiceSiteInstance
         if id.is_empty() || !seen.insert(id.to_lowercase()) {
             continue;
         }
-        let state = read_instance_state(read_object(row.get("properties")).and_then(|p| p.get("state")));
+        let state =
+            read_instance_state(read_object(row.get("properties")).and_then(|p| p.get("state")));
         instances.push(AppServiceSiteInstance { id, state });
         if instances.len() >= APP_SERVICE_MAX_INSTANCES {
             break;
@@ -469,7 +467,10 @@ mod tests {
         let many: Vec<Value> = (0..150)
             .map(|index| json!({ "name": format!("instance-{index}") }))
             .collect();
-        assert_eq!(read_app_service_instances(&many).len(), APP_SERVICE_MAX_INSTANCES);
+        assert_eq!(
+            read_app_service_instances(&many).len(),
+            APP_SERVICE_MAX_INSTANCES
+        );
     }
 
     #[test]
@@ -536,7 +537,10 @@ mod tests {
         );
         assert_eq!(read[0].status, AppServiceDeploymentStatus::InProgress);
         assert!(!read[0].active);
-        assert_eq!(read[0].start_time.as_deref(), Some("2026-11-21T08:00:00.000Z"));
+        assert_eq!(
+            read[0].start_time.as_deref(),
+            Some("2026-11-21T08:00:00.000Z")
+        );
         assert_eq!(read[0].end_time, None);
         assert_eq!(read[2].message, "First try");
         assert_eq!(read[2].status, AppServiceDeploymentStatus::Failed);
@@ -544,7 +548,10 @@ mod tests {
         let many: Vec<Value> = (0..30)
             .map(|index| json!({ "name": format!("site/d{index}") }))
             .collect();
-        assert_eq!(read_app_service_deployments(&many).len(), APP_SERVICE_MAX_DEPLOYMENTS);
+        assert_eq!(
+            read_app_service_deployments(&many).len(),
+            APP_SERVICE_MAX_DEPLOYMENTS
+        );
     }
 
     #[test]
@@ -561,7 +568,11 @@ mod tests {
             (json!("done"), AppServiceDeploymentStatus::Unknown),
             (json!(null), AppServiceDeploymentStatus::Unknown),
         ] {
-            assert_eq!(read_app_service_deployment_status(Some(&value)), status, "{value}");
+            assert_eq!(
+                read_app_service_deployment_status(Some(&value)),
+                status,
+                "{value}"
+            );
         }
         assert_eq!(
             read_app_service_deployment_status(None),
@@ -571,17 +582,25 @@ mod tests {
 
     #[test]
     fn only_a_container_app_names_an_image() {
-        let image = |properties: Value| read_app_service_image(&json!({ "properties": properties }));
+        let image =
+            |properties: Value| read_app_service_image(&json!({ "properties": properties }));
         assert_eq!(
-            image(json!({ "linuxFxVersion": "DOCKER|otel/opentelemetry-collector-contrib:0.118.0" })),
+            image(
+                json!({ "linuxFxVersion": "DOCKER|otel/opentelemetry-collector-contrib:0.118.0" })
+            ),
             Some("otel/opentelemetry-collector-contrib:0.118.0".to_string())
         );
         assert_eq!(
-            image(json!({ "linuxFxVersion": "", "windowsFxVersion": "docker| registry/checkout:1.4.2 " })),
+            image(
+                json!({ "linuxFxVersion": "", "windowsFxVersion": "docker| registry/checkout:1.4.2 " })
+            ),
             Some("registry/checkout:1.4.2".to_string())
         );
         assert_eq!(image(json!({ "linuxFxVersion": "NODE|20-lts" })), None);
-        assert_eq!(image(json!({ "linuxFxVersion": "COMPOSE|dmVyc2lvbjo=" })), None);
+        assert_eq!(
+            image(json!({ "linuxFxVersion": "COMPOSE|dmVyc2lvbjo=" })),
+            None
+        );
         assert_eq!(image(json!({ "linuxFxVersion": "|image" })), None);
         assert_eq!(image(json!({ "linuxFxVersion": "DOCKER|" })), None);
         assert_eq!(image(json!({})), None);
@@ -636,12 +655,30 @@ mod tests {
 
     #[test]
     fn a_part_fails_as_azure_answered() {
-        assert_eq!(AppServiceSiteReadError::of_status(401), AppServiceSiteReadError::NoAccess);
-        assert_eq!(AppServiceSiteReadError::of_status(403), AppServiceSiteReadError::NoAccess);
-        assert_eq!(AppServiceSiteReadError::of_status(404), AppServiceSiteReadError::NotFound);
-        assert_eq!(AppServiceSiteReadError::of_status(429), AppServiceSiteReadError::Busy);
-        assert_eq!(AppServiceSiteReadError::of_status(500), AppServiceSiteReadError::Failed);
-        assert_eq!(AppServiceSiteReadError::of_status(400), AppServiceSiteReadError::Failed);
+        assert_eq!(
+            AppServiceSiteReadError::of_status(401),
+            AppServiceSiteReadError::NoAccess
+        );
+        assert_eq!(
+            AppServiceSiteReadError::of_status(403),
+            AppServiceSiteReadError::NoAccess
+        );
+        assert_eq!(
+            AppServiceSiteReadError::of_status(404),
+            AppServiceSiteReadError::NotFound
+        );
+        assert_eq!(
+            AppServiceSiteReadError::of_status(429),
+            AppServiceSiteReadError::Busy
+        );
+        assert_eq!(
+            AppServiceSiteReadError::of_status(500),
+            AppServiceSiteReadError::Failed
+        );
+        assert_eq!(
+            AppServiceSiteReadError::of_status(400),
+            AppServiceSiteReadError::Failed
+        );
     }
 
     #[test]
@@ -697,7 +734,10 @@ mod tests {
     #[test]
     fn texts_are_trimmed_and_capped_and_numbers_written_as_javascript_does() {
         let long = "x".repeat(300);
-        assert_eq!(read_text(Some(&json!(long))).len(), APP_SERVICE_MAX_TEXT_LENGTH);
+        assert_eq!(
+            read_text(Some(&json!(long))).len(),
+            APP_SERVICE_MAX_TEXT_LENGTH
+        );
         assert_eq!(read_text(Some(&json!(12))), "12");
         assert_eq!(read_text(Some(&json!(12.0))), "12");
         assert_eq!(read_text(Some(&json!(1.5))), "1.5");

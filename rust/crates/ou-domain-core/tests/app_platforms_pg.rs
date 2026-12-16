@@ -117,14 +117,17 @@ impl FakeAzure {
 
     /// Answers every request whose path ends with `suffix` so.
     fn answer(&self, suffix: &str, status: StatusCode, body: Value) {
-        self.answers
-            .lock()
-            .push((suffix.to_string(), status, body));
+        self.answers.lock().push((suffix.to_string(), status, body));
     }
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
-    (status, [("content-type", "application/json")], body.to_string()).into_response()
+    (
+        status,
+        [("content-type", "application/json")],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 async fn handle(
@@ -498,7 +501,12 @@ impl World {
     }
 
     /// A cloud resource of `project`.
-    async fn resource(&self, project: Uuid, name: &str, resource: Resource<'_>) -> Result<Uuid, AnyError> {
+    async fn resource(
+        &self,
+        project: Uuid,
+        name: &str,
+        resource: Resource<'_>,
+    ) -> Result<Uuid, AnyError> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug",
@@ -511,7 +519,11 @@ impl World {
         .bind(project)
         .bind(name)
         .bind(format!("{name}-{}", id.simple()))
-        .bind(if resource.kind.is_empty() { "environment" } else { resource.kind })
+        .bind(if resource.kind.is_empty() {
+            "environment"
+        } else {
+            resource.kind
+        })
         .bind(resource.provider)
         .bind(resource.status)
         .bind(resource.last_seen)
@@ -545,15 +557,22 @@ impl World {
     }
 
     async fn label(&self, resource: Uuid) -> TestResult {
-        sqlx::query(r#"INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId") VALUES ($1, $2)"#)
-            .bind(resource)
-            .bind(self.shop_label)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(resource)
+        .bind(self.shop_label)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
-    async fn instance(&self, project: Uuid, environment: Uuid, last_seen: DateTime<Utc>) -> TestResult {
+    async fn instance(
+        &self,
+        project: Uuid,
+        environment: Uuid,
+        last_seen: DateTime<Utc>,
+    ) -> TestResult {
         sqlx::query(
             r#"INSERT INTO "CloudResourceInstance" ("_id", "version", "projectId", "cloudResourceId",
                    "instanceName", "lastSeenAt")
@@ -569,7 +588,12 @@ impl World {
         Ok(())
     }
 
-    async fn app(&self, project: Uuid, environment: Uuid, last_seen: DateTime<Utc>) -> Result<Uuid, AnyError> {
+    async fn app(
+        &self,
+        project: Uuid,
+        environment: Uuid,
+        last_seen: DateTime<Utc>,
+    ) -> Result<Uuid, AnyError> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "CloudApp" ("_id", "version", "projectId", "cloudResourceId", "appKey",
@@ -613,7 +637,12 @@ impl World {
 
     /// An Azure connection of the project, on and signed in as the test's app, unless
     /// `config` says otherwise.
-    async fn azure_connection(&self, provider: &str, enabled: bool, config: Value) -> Result<Uuid, AnyError> {
+    async fn azure_connection(
+        &self,
+        provider: &str,
+        enabled: bool,
+        config: Value,
+    ) -> Result<Uuid, AnyError> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
@@ -649,7 +678,12 @@ impl World {
     }
 
     /// An App Service app's site (or slot) of the project, read through `connection`.
-    async fn site(&self, name: &str, provider_resource_id: String, connection: Option<Uuid>) -> Result<Uuid, AnyError> {
+    async fn site(
+        &self,
+        name: &str,
+        provider_resource_id: String,
+        connection: Option<Uuid>,
+    ) -> Result<Uuid, AnyError> {
         let resource_type = if provider_resource_id.contains("/slots/") {
             "Microsoft.Web/sites/slots"
         } else {
@@ -689,11 +723,17 @@ fn message_of(answer: &Value) -> &str {
 /// The "shop" label is on the quiet AWS environment and the new Google Cloud one.
 async fn app_platforms_world(pool: PgPool) -> Result<World, AnyError> {
     let w = world(pool).await?;
-    let aws_live = w.environment("aws-live", "aws", Some("connected"), Some(ago(1))).await?;
-    let aws_quiet = w.environment("aws-quiet", "aws", Some("disconnected"), Some(ago(120))).await?;
+    let aws_live = w
+        .environment("aws-live", "aws", Some("connected"), Some(ago(1)))
+        .await?;
+    let aws_quiet = w
+        .environment("aws-quiet", "aws", Some("disconnected"), Some(ago(120)))
+        .await?;
     let gcp_new = w.environment("gcp-new", "gcp", None, None).await?;
-    let azure_quiet = w.environment("azure-quiet", "azure", None, Some(ago(24 * 60))).await?;
-    w.environment("oracle-live", "oracle", Some("connected"), Some(ago(0))).await?;
+    w.environment("azure-quiet", "azure", None, Some(ago(24 * 60)))
+        .await?;
+    w.environment("oracle-live", "oracle", Some("connected"), Some(ago(0)))
+        .await?;
     for labelled in [aws_quiet, gcp_new] {
         w.label(labelled).await?;
     }
@@ -710,7 +750,9 @@ async fn app_platforms_world(pool: PgPool) -> Result<World, AnyError> {
             },
         )
         .await?;
-    let deleted = w.environment("aws-deleted", "aws", Some("connected"), Some(ago(1))).await?;
+    let deleted = w
+        .environment("aws-deleted", "aws", Some("connected"), Some(ago(1)))
+        .await?;
     sqlx::query(r#"UPDATE "CloudResource" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
         .bind(deleted)
         .execute(&w.pool)
@@ -767,10 +809,14 @@ async fn app_platforms_world(pool: PgPool) -> Result<World, AnyError> {
     // Revisions: a deploy replaced another in the deploys' window.
     w.revision(live_app, aws_live, ago(60), Some("v1")).await?;
     w.revision(live_app, aws_live, ago(60), None).await?;
-    w.revision(quiet_app, aws_quiet, ago(2 * 24 * 60), Some("v7")).await?;
-    w.revision(quiet_app, aws_quiet, ago(30), Some("v8")).await?;
-    w.revision(new_app, gcp_new, ago(10 * 60), Some("v2")).await?;
-    w.revision(archived_app, archived, ago(60), Some("x")).await?;
+    w.revision(quiet_app, aws_quiet, ago(2 * 24 * 60), Some("v7"))
+        .await?;
+    w.revision(quiet_app, aws_quiet, ago(30), Some("v8"))
+        .await?;
+    w.revision(new_app, gcp_new, ago(10 * 60), Some("v2"))
+        .await?;
+    w.revision(archived_app, archived, ago(60), Some("x"))
+        .await?;
     Ok(w)
 }
 
@@ -779,7 +825,12 @@ async fn the_strip_counts_the_projects_environments_instances_apps_and_deploys()
     let (_pg, pool) = or_skip!(fresh_pool().await?);
     let w = app_platforms_world(pool).await?;
 
-    let (status, answer) = w.summary(&w.people.owner, json!({ "liveWindowMinutes": 15, "deploysWindowHours": 24 })).await?;
+    let (status, answer) = w
+        .summary(
+            &w.people.owner,
+            json!({ "liveWindowMinutes": 15, "deploysWindowHours": 24 }),
+        )
+        .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
         answer,
@@ -805,7 +856,10 @@ async fn the_strip_counts_the_projects_environments_instances_apps_and_deploys()
 
     // Wider windows: more instances live, every app running, the older deploy too.
     let (status, wider) = w
-        .summary(&w.people.owner, json!({ "liveWindowMinutes": 240, "deploysWindowHours": 72 }))
+        .summary(
+            &w.people.owner,
+            json!({ "liveWindowMinutes": 240, "deploysWindowHours": 72 }),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{wider}");
     assert_eq!(wider["liveWindowMinutes"], 240);
@@ -853,7 +907,7 @@ async fn each_table_is_counted_as_the_caller_may_read_it() -> TestResult {
     let (status, cloud_viewer) = w.summary(&w.people.cloud_viewer, json!({})).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{cloud_viewer}");
     assert!(
-        message_of(&cloud_viewer).to_lowercase().contains("app"),
+        message_of(&cloud_viewer).starts_with("You do not have permission to read apps. "),
         "{cloud_viewer}"
     );
     assert!(cloud_viewer.get("environments").is_none(), "{cloud_viewer}");
@@ -861,6 +915,11 @@ async fn each_table_is_counted_as_the_caller_may_read_it() -> TestResult {
     // Someone who reads none of the tables, and someone of another project.
     let (status, incidents_only) = w.summary(&w.people.incident_reader, json!({})).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{incidents_only}");
+    assert!(
+        message_of(&incidents_only)
+            .starts_with("You do not have permission to read cloud resources. "),
+        "{incidents_only}"
+    );
     assert!(incidents_only.get("environments").is_none());
     let (status, outsider) = w.summary(&w.people.outsider, json!({})).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{outsider}");
@@ -895,7 +954,10 @@ async fn a_window_named_wrongly_is_refused_before_anything_is_read() -> TestResu
     let (status, empty) = w.summary(&w.people.owner, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{empty}");
     assert_eq!(empty["environments"], 0);
-    assert_eq!(empty["environmentsByProvider"], json!({ "aws": 0, "gcp": 0, "azure": 0 }));
+    assert_eq!(
+        empty["environmentsByProvider"],
+        json!({ "aws": 0, "gcp": 0, "azure": 0 })
+    );
     assert_eq!(empty["deploys"], 0);
     Ok(())
 }
@@ -957,10 +1019,22 @@ async fn an_app_service_apps_activity_is_asked_of_azure_as_the_connections_app()
     let tokens = w.fake.token_requests();
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].method, Method::POST);
-    assert_eq!(tokens[0].path, format!("/azure-login/{TENANT}/oauth2/v2.0/token"));
-    assert_eq!(tokens[0].form.get("grant_type").map(String::as_str), Some("client_credentials"));
-    assert_eq!(tokens[0].form.get("client_id").map(String::as_str), Some(CLIENT));
-    assert_eq!(tokens[0].form.get("client_secret").map(String::as_str), Some(CLIENT_SECRET));
+    assert_eq!(
+        tokens[0].path,
+        format!("/azure-login/{TENANT}/oauth2/v2.0/token")
+    );
+    assert_eq!(
+        tokens[0].form.get("grant_type").map(String::as_str),
+        Some("client_credentials")
+    );
+    assert_eq!(
+        tokens[0].form.get("client_id").map(String::as_str),
+        Some(CLIENT)
+    );
+    assert_eq!(
+        tokens[0].form.get("client_secret").map(String::as_str),
+        Some(CLIENT_SECRET)
+    );
     assert_eq!(
         tokens[0].form.get("scope").map(String::as_str),
         Some("https://management.azure.com/.default")
@@ -982,9 +1056,20 @@ async fn an_app_service_apps_activity_is_asked_of_azure_as_the_connections_app()
     );
     for seen in &arm {
         assert_eq!(seen.method, Method::GET, "{seen:?}");
-        assert_eq!(seen.query.get("api-version").map(String::as_str), Some("2023-12-01"), "{seen:?}");
-        assert_eq!(seen.authorization.as_deref(), Some("Bearer fake-arm-token"), "{seen:?}");
-        assert!(!seen.path.to_lowercase().contains("appsettings"), "{seen:?}");
+        assert_eq!(
+            seen.query.get("api-version").map(String::as_str),
+            Some("2023-12-01"),
+            "{seen:?}"
+        );
+        assert_eq!(
+            seen.authorization.as_deref(),
+            Some("Bearer fake-arm-token"),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.path.to_lowercase().contains("appsettings"),
+            "{seen:?}"
+        );
         assert!(!seen.path.to_lowercase().contains("/list"), "{seen:?}");
     }
     assert_eq!(
@@ -1026,12 +1111,20 @@ async fn each_part_azure_will_not_answer_says_why_and_the_others_are_shown() -> 
     );
     let (status, answer) = w.activity(&w.people.owner, site).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["instances"]["items"].as_array().map(Vec::len), Some(3));
-    assert_eq!(answer["deployments"], json!({ "items": null, "error": "no-access" }));
+    assert_eq!(
+        answer["instances"]["items"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(
+        answer["deployments"],
+        json!({ "items": null, "error": "no-access" })
+    );
     assert_eq!(answer["image"], Value::Null);
 
     // Azure throttling every try: asked again three times, then busy.
-    let throttled = w.site("throttled", site_id("throttled"), Some(connection)).await?;
+    let throttled = w
+        .site("throttled", site_id("throttled"), Some(connection))
+        .await?;
     w.fake.answer(
         "/throttled/instances",
         StatusCode::TOO_MANY_REQUESTS,
@@ -1039,7 +1132,10 @@ async fn each_part_azure_will_not_answer_says_why_and_the_others_are_shown() -> 
     );
     let (status, answer) = w.activity(&w.people.owner, throttled).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["instances"], json!({ "items": null, "error": "busy" }));
+    assert_eq!(
+        answer["instances"],
+        json!({ "items": null, "error": "busy" })
+    );
     assert_eq!(
         w.fake
             .arm_requests()
@@ -1050,10 +1146,17 @@ async fn each_part_azure_will_not_answer_says_why_and_the_others_are_shown() -> 
     );
     // A site gone from Azure.
     let gone = w.site("gone", site_id("gone"), Some(connection)).await?;
-    w.fake.answer("/gone/instances", StatusCode::NOT_FOUND, json!({ "error": { "code": "ResourceNotFound" } }));
+    w.fake.answer(
+        "/gone/instances",
+        StatusCode::NOT_FOUND,
+        json!({ "error": { "code": "ResourceNotFound" } }),
+    );
     let (status, answer) = w.activity(&w.people.owner, gone).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["instances"], json!({ "items": null, "error": "not-found" }));
+    assert_eq!(
+        answer["instances"],
+        json!({ "items": null, "error": "not-found" })
+    );
     Ok(())
 }
 
@@ -1063,11 +1166,18 @@ async fn a_deployment_slot_is_read_at_its_own_id() -> TestResult {
     let w = world(pool).await?;
     let connection = w.connection().await?;
     let slot_path = format!("{}/slots/staging", site_id("shop"));
-    let slot = w.site("shop-staging", slot_path.clone(), Some(connection)).await?;
+    let slot = w
+        .site("shop-staging", slot_path.clone(), Some(connection))
+        .await?;
     let (status, answer) = w.activity(&w.people.owner, slot).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["image"], "registry.example.com/shop:1.4.2");
-    let mut paths: Vec<String> = w.fake.arm_requests().into_iter().map(|seen| seen.path).collect();
+    let mut paths: Vec<String> = w
+        .fake
+        .arm_requests()
+        .into_iter()
+        .map(|seen| seen.path)
+        .collect();
     paths.sort();
     paths.dedup();
     assert_eq!(
@@ -1133,7 +1243,9 @@ async fn a_site_the_asker_may_not_read_or_cannot_be_asked_about_is_refused_befor
                 kind: "resource",
                 provider: Some("aws"),
                 resource_type: Some("AWS::EC2::Instance"),
-                provider_resource_id: Some("arn:aws:ec2:us-east-1:123456789012:instance/i-0abc".to_string()),
+                provider_resource_id: Some(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc".to_string(),
+                ),
                 ..Resource::default()
             },
         )
@@ -1147,7 +1259,9 @@ async fn a_site_the_asker_may_not_read_or_cannot_be_asked_about_is_refused_befor
     // A site no connection reads, read by another cloud's, or whose connection is off.
     let unread = w.site("unread", site_id("unread"), None).await?;
     let aws_connection = w.azure_connection("aws", true, json!({})).await?;
-    let read_by_aws = w.site("read-by-aws", site_id("read-by-aws"), Some(aws_connection)).await?;
+    let read_by_aws = w
+        .site("read-by-aws", site_id("read-by-aws"), Some(aws_connection))
+        .await?;
     for site in [unread, read_by_aws] {
         let (status, answer) = w.activity(&w.people.owner, site).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
@@ -1188,12 +1302,16 @@ async fn a_site_the_asker_may_not_read_or_cannot_be_asked_about_is_refused_befor
     w.label(site).await?;
     let (status, answer) = w.activity(&w.people.shop_reader, site).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["instances"]["items"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        answer["instances"]["items"].as_array().map(Vec::len),
+        Some(3)
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn a_connections_live_reads_are_counted_and_past_the_limit_azure_is_not_asked() -> TestResult {
+async fn a_connections_live_reads_are_counted_and_past_the_limit_azure_is_not_asked() -> TestResult
+{
     let (_pg, pool) = or_skip!(fresh_pool().await?);
     let w = world(pool).await?;
     let connection = w.connection().await?;

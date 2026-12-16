@@ -4,10 +4,10 @@
 //! Service reads an app's page asks Azure for (`app_platforms::app_service_activity`).
 
 use super::aws::{self, AwsCallerIdentity, AwsKeys, RoleVerdict};
-use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use super::cloud::{http_client, CloudError, ConnectionSettings, Endpoints, StepOutcome};
 use super::target::{is_aws_region, Target, AWS, AZURE, GCP};
 use super::{azure, gcp};
+use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_notifications::aws_sts::AwsStsClient;
