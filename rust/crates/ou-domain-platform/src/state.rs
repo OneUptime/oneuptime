@@ -31,6 +31,7 @@ use ou_db_pg::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
@@ -4473,6 +4474,11 @@ pub struct PlatformDomainState {
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
+    /// tags) in step, for the schedule page's card: the server's, with its
+    /// Microsoft Teams app and its locks in Valkey; where none is set, one
+    /// made from the store's database for each request.
+    pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4542,6 +4548,7 @@ impl PlatformDomainState {
             hooked_service: None,
             receiving_coverage,
             import_query_converter: None,
+            workspace_user_groups: None,
         }
     }
 
@@ -4713,6 +4720,12 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Keeps the on-call user groups in step through `engine`.
+    pub fn with_workspace_user_groups(mut self, engine: Arc<WorkspaceUserGroupSync>) -> Self {
+        self.workspace_user_groups = Some(engine);
         self
     }
 
