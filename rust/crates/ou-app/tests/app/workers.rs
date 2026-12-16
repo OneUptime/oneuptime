@@ -78,8 +78,8 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         "{info}"
     );
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
-    // expiry, the discovered devices' age-out, the telemetry retention sweeps and the monitor
-    // heartbeat sweep run here.
+    // expiry, the discovered devices' age-out, the telemetry retention sweeps, the monitor
+    // heartbeat sweep and the answers to GitHub threads run here.
     let check_heartbeat = ou_monitor::incoming_jobs::CHECK_HEARTBEAT;
     let mut ported = vec![
         ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
@@ -89,6 +89,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE,
         check_heartbeat,
         "TelemetryMonitor:MonitorTelemetryMonitor",
+        ou_ai::code_fix::github_run_outcome_sweep::JOB_NAME,
     ];
     ported.extend(
         ou_domain_core::infra_jobs::connection_tests::KINDS
