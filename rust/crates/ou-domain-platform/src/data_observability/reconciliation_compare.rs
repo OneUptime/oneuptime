@@ -201,26 +201,62 @@ pub async fn find_reconciliations_page(
     .bind(skip)
     .fetch_all(pool)
     .await?;
-    rows.iter()
-        .map(|row| {
-            let tolerance: String = row.try_get("tolerance")?;
-            Ok(ReconciliationRow {
-                id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-                name: row.try_get("name")?,
-                interval_in_minutes: row
-                    .try_get::<Option<i32>, _>("intervalInMinutes")?
-                    .map(i64::from),
-                tolerance_type: row.try_get("toleranceType")?,
-                tolerance: decimal_column_value(&tolerance),
-                source_data_check_id: row.try_get("sourceDataCheckId")?,
-                target_data_check_id: row.try_get("targetDataCheckId")?,
-                status: row.try_get("status")?,
-                status_message: row.try_get("statusMessage")?,
-                compared_at: opt_to_ms(row.try_get("comparedAt")?),
-            })
-        })
-        .collect()
+    rows.iter().map(reconciliation_row).collect()
+}
+
+/// The reconciliations of `ids` that are not deleted.
+pub async fn find_reconciliations_by_ids(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<Vec<ReconciliationRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "intervalInMinutes", "toleranceType",
+                  "tolerance"::text AS "tolerance", "sourceDataCheckId", "targetDataCheckId",
+                  "status", "statusMessage", "comparedAt"
+           FROM "DataReconciliation"
+           WHERE "deletedAt" IS NULL AND "_id" = ANY($1)
+           LIMIT $2"#,
+    )
+    .bind(ids)
+    .bind(i64::try_from(ids.len()).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await?;
+    rows.iter().map(reconciliation_row).collect()
+}
+
+fn reconciliation_row(row: &sqlx::postgres::PgRow) -> Result<ReconciliationRow, sqlx::Error> {
+    let tolerance: String = row.try_get("tolerance")?;
+    Ok(ReconciliationRow {
+        id: row.try_get("_id")?,
+        project_id: row.try_get("projectId")?,
+        name: row.try_get("name")?,
+        interval_in_minutes: row
+            .try_get::<Option<i32>, _>("intervalInMinutes")?
+            .map(i64::from),
+        tolerance_type: row.try_get("toleranceType")?,
+        tolerance: decimal_column_value(&tolerance),
+        source_data_check_id: row.try_get("sourceDataCheckId")?,
+        target_data_check_id: row.try_get("targetDataCheckId")?,
+        status: row.try_get("status")?,
+        status_message: row.try_get("statusMessage")?,
+        compared_at: opt_to_ms(row.try_get("comparedAt")?),
+    })
+}
+
+/// `compareForReconciliations`: the reconciliations whose sides a collection just read,
+/// compared at once.
+pub async fn compare_for_reconciliations(
+    pool: &PgPool,
+    writer: &dyn MetricRowsWriter,
+    retention: &MonitorMetricRetention,
+    ids: &[Uuid],
+    now: DateTime<Utc>,
+) -> Result<u64, CheckError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let reconciliations = find_reconciliations_by_ids(pool, ids).await?;
+    compare_many(pool, writer, retention, &reconciliations, now).await
 }
 
 /// The checks of `ids` that are not deleted.

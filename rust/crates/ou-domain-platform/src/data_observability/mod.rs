@@ -16,15 +16,29 @@
 //! Each writes its rows through a [`metric_rows::MetricRowsWriter`], with the
 //! days the server keeps OneUptime's own metric rows
 //! (`ou_db_pg::monitor_metric_retention`).
+//!
+//! And the collection of each store's tables, with the checks due on it, on
+//! OneUptime's own workers (`DataObservability:CollectDueStores`,
+//! `DataObservability:CollectStore`): [`collection`] claims, queues and
+//! collects, [`table_health`] reads the catalog, [`check_planner`] and
+//! [`check_sql`] build the checks, [`table_health_ingest`] and
+//! [`check_ingest`] write down what was found.
 
+pub mod asset_facts;
 pub mod bi_refresh;
 pub mod bi_refresh_check;
 pub mod check_alerts;
 pub mod check_apply;
+pub mod check_ingest;
 pub mod check_manifest;
+pub mod check_planner;
 pub mod check_rules;
+pub mod check_sql;
+pub mod collection;
+pub mod data_type_catalog;
 pub mod js;
 pub mod metric_rows;
+pub mod personal_data_columns;
 pub mod pipeline_schedule;
 pub mod pipeline_schedule_check;
 pub mod product_check;
@@ -32,6 +46,8 @@ pub mod product_freshness;
 pub mod reconciliation;
 pub mod reconciliation_compare;
 pub mod store_scanner;
+pub mod table_health;
+pub mod table_health_ingest;
 
 use crate::data_observability::metric_rows::MetricWriteError;
 

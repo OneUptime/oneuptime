@@ -1,8 +1,8 @@
 //! Live PostgreSQL + ClickHouse + Valkey integration tests for Wave 3E:
 //! - `#14477`: Real Data Security content scanning (live PG PII detection, finding &
 //!   issue creation, `Succeeded` status, skipping probe-owned stores & disabled settings,
-//!   honest `Failed` status for unsupported engines) and Data Observability table health
-//!   collection (real PG `DataAsset` rowCount/sizeInBytes, `Collected` status).
+//!   honest `Failed` status for unsupported engines). Data Observability's collection is
+//!   `tests/data_observability/collection.rs`.
 //! - `#14461`: Unified SLO evaluator across Monitor Uptime (with non-operational
 //!   Degraded downtime fallback), Request Success/Latency (`SpanItemV3` -> `SloHistory`),
 //!   Metric (`MetricItemV3`), Calendar Month timezone, multi-window burn-rate alert
@@ -24,9 +24,8 @@ use ou_db_ch::{
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::data_observability::store_scanner::{
-    classify_sensitive_value, collect_due_table_health_stores, collect_single_table_health_store,
-    scan_due_data_stores, scan_single_data_store, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED,
-    SCAN_STATUS_SUCCEEDED, TABLE_HEALTH_STATUS_COLLECTED, TABLE_HEALTH_STATUS_FAILED,
+    classify_sensitive_value, scan_due_data_stores, scan_single_data_store, SCAN_STATUS_FAILED,
+    SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
 };
 use ou_domain_platform::privacy_erasure::{
     process_rum_session_erasure_requests, process_security_user_erasure_requests,
@@ -291,29 +290,10 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     // 2. Probe-owned store MUST be skipped (never hijacked!)
     let probe_scan = scan_single_data_store(&deps, project_id, probe_store_id).await?;
     assert_eq!(probe_scan.status, SCAN_STATUS_SKIPPED);
-    let probe_health = collect_single_table_health_store(&deps, project_id, probe_store_id).await?;
-    assert_eq!(probe_health.status, SCAN_STATUS_SKIPPED);
 
     // 3. Unsupported store (S3 without connector) MUST mark `Failed` (never fake `Completed` / `Healthy`)!
     let s3_scan = scan_single_data_store(&deps, project_id, unsupported_store_id).await?;
     assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
-    let s3_health =
-        collect_single_table_health_store(&deps, project_id, unsupported_store_id).await?;
-    assert_eq!(s3_health.status, TABLE_HEALTH_STATUS_FAILED);
-
-    // 4. Live PG table health collection reads real `customer_records` into `DataAsset` and sets `Collected`!
-    let health_out = collect_single_table_health_store(&deps, project_id, live_store_id).await?;
-    assert_eq!(health_out.status, TABLE_HEALTH_STATUS_COLLECTED);
-    assert!(health_out.assets_collected >= 1);
-    let asset_row = sqlx::query(
-        r#"SELECT "columnCount", "sizeInBytes" FROM "DataAsset"
-           WHERE "dataStoreId" = $1 AND "name" = 'customer_records'"#,
-    )
-    .bind(live_store_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(asset_row.try_get::<i32, _>("columnCount")?, 4);
-    assert!(asset_row.try_get::<i64, _>("sizeInBytes")? > 0);
 
     // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
     sqlx::query(
@@ -331,7 +311,6 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
 
     // Verify due sweeps execute without error
     let _ = scan_due_data_stores(&deps).await?;
-    let _ = collect_due_table_health_stores(&deps).await?;
     Ok(())
 }
 
