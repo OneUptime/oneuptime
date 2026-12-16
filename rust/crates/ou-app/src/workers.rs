@@ -56,7 +56,7 @@ use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
 use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
 use ou_frontend_host::acme::{
-    AcmeOrderOptions, EnsureCertificateOutcome, PgAcmeStorage, DEFAULT_RENEWAL_LEAD_DAYS,
+    AcmeOrderOptions, EnsureCertificateOutcome, DEFAULT_RENEWAL_LEAD_DAYS,
 };
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
@@ -2627,7 +2627,7 @@ impl AcmeSslJobExecutor {
         };
         let executor =
             core_domain::build_acme_executor(&self.env, true).map_err(HandlerError::Failed)?;
-        let storage = PgAcmeStorage::new(self.pool.clone());
+        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
         let options = AcmeOrderOptions {
             is_primary_host: true,
             ..AcmeOrderOptions::default()
