@@ -1391,6 +1391,9 @@ fn not_served_yet(router: Router) -> Router {
     not_served::refuse_under(router, "/api", NOT_SERVED)
 }
 
+/// The Code product's routes' name in the report.
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
@@ -1413,13 +1416,30 @@ fn ai(
         Arc::clone(&resolver),
         ai_core.store.clone(),
         ai_core.store.clone(),
-        ai_core.usage,
+        ai_core.usage.clone(),
         ai_core.billing.clone(),
     );
     builder.mount(
         feature_set,
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
+    );
+    let code_state = ou_ai::code_task::CodeTaskApiState::new(
+        Arc::clone(&resolver),
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.usage.clone(),
+        ai_core.billing.clone(),
+    );
+    builder.mount(
+        feature_set,
+        CODE_TASK_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
         llm_type: ou_ai::LlmType::OpenAI,

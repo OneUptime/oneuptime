@@ -32,11 +32,13 @@ pub mod agentic;
 pub mod api;
 pub mod billing;
 pub mod code_fix;
+pub mod code_task;
 pub mod daily_limits;
 pub mod daily_usage;
 pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
+pub mod insights_api;
 pub mod investigation;
 pub mod llm;
 pub mod notifications;
@@ -181,9 +183,9 @@ pub use remediation::{
 };
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
-    AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
-    AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
-    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
+    AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
+    ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,

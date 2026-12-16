@@ -1295,7 +1295,7 @@ impl AiState {
     }
 }
 
-fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     body.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -1370,7 +1370,7 @@ const AI_PIPELINE_ADMIN_PERMISSIONS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PipelineAccess {
+pub(crate) enum PipelineAccess {
     Read,
     Write,
     Admin,
@@ -1378,7 +1378,11 @@ enum PipelineAccess {
     MasterAdmin,
 }
 
-fn holds_any_permission(props: &InteractionProps, project_id: &str, permissions: &[&str]) -> bool {
+pub(crate) fn holds_any_permission(
+    props: &InteractionProps,
+    project_id: &str,
+    permissions: &[&str],
+) -> bool {
     let Some(access) = props
         .tenant_access(project_id)
         .filter(|a| !a.is_sso_sign_in_awaited)
@@ -1398,7 +1402,7 @@ fn holds_any_permission(props: &InteractionProps, project_id: &str, permissions:
 /// Resolves and authenticates the user/API-key caller via `state.auth_resolver`,
 /// stripping spoofable identity/permission headers. Fails closed (`401`) whenever
 /// auth is required and credentials or `auth_resolver` are absent.
-async fn authenticate_user(
+pub(crate) async fn authenticate_user(
     state: &AiState,
     headers: &HeaderMap,
     body: Option<&Map<String, Value>>,
@@ -1496,7 +1500,7 @@ fn authorize_project(
 
 /// Resolves the required `projectId` (from JSON body and/or authenticated tenant context),
 /// rejects cross-tenant body/header mismatches, and enforces project RBAC.
-fn require_authorized_project_id(
+pub(crate) fn require_authorized_project_id(
     body: &Map<String, Value>,
     caller: Option<&InteractionProps>,
     access: PipelineAccess,
@@ -1554,7 +1558,7 @@ fn authorize_optional_project(
 }
 
 /// Enforces tenant isolation and RBAC against an existing resource's owning `project_id`.
-fn authorize_resource_project(
+pub(crate) fn authorize_resource_project(
     body: Option<&Map<String, Value>>,
     caller: Option<&InteractionProps>,
     resource_project_id: &str,
@@ -1933,7 +1937,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-insight/deploy-regression-revert",
-            post(ai_insight_deploy_regression_revert),
+            post(crate::insights_api::ai_insight_deploy_regression_revert),
+        )
+        .route(
+            "/ai-insight/highlights",
+            post(crate::insights_api::ai_insight_highlights),
         )
         .route(
             "/telemetry-exception/create-ai-agent-task/{id}",
@@ -2091,6 +2099,14 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai/daily-usage", post(ai_daily_usage))
         .route("/llm-provider/global-llms", post(llm_provider_global_llms))
         .route("/llm-provider/test", post(llm_provider_test))
+        .route(
+            "/llm-observability-connection/test",
+            post(crate::insights_api::llm_observability_connection_test),
+        )
+        .route(
+            "/llm-observability-connection/{id}/read-now",
+            post(crate::insights_api::llm_observability_connection_read_now),
+        )
         .route("/external-mcp-server/test", post(external_mcp_server_test))
         .route(
             "/external-mcp-server/discover",
@@ -2201,7 +2217,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-insight/deploy-regression-revert",
-            post(ai_insight_deploy_regression_revert),
+            post(crate::insights_api::ai_insight_deploy_regression_revert),
+        )
+        .route(
+            "/ai-insight/highlights",
+            post(crate::insights_api::ai_insight_highlights),
         )
         .route(
             "/telemetry-exception/create-ai-agent-task/{id}",
@@ -2256,6 +2276,14 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         // Code-Fix readiness & provider / external MCP tests
         .route("/ai-readiness/code-fix", post(code_fix_readiness))
         .route("/llm-provider/test", post(llm_provider_test))
+        .route(
+            "/llm-observability-connection/test",
+            post(crate::insights_api::llm_observability_connection_test),
+        )
+        .route(
+            "/llm-observability-connection/{id}/read-now",
+            post(crate::insights_api::llm_observability_connection_read_now),
+        )
         .route("/external-mcp-server/test", post(external_mcp_server_test))
         .route(
             "/external-mcp-server/discover",
@@ -3364,33 +3392,30 @@ async fn ai_insight_verdict(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let acting_user = effective_user_id(&body, caller.as_ref());
-    let insight_id = opt_str(&body, "insightId")
-        .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
-    if let Some(insight) = state.pipeline_store.get_insight(insight_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &insight.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "insight '{insight_id}' not found"
-        )));
-    }
-    let verdict = opt_str(&body, "verdict").unwrap_or("Confirmed").to_string();
-    state
+    let verdict = match opt_str(&body, "verdict") {
+        Some(verdict @ ("Confirmed" | "Dismissed")) => verdict.to_string(),
+        _ => {
+            return Err(AiError::BadData(
+                crate::insights_api::INVALID_VERDICT_MESSAGE.to_string(),
+            ))
+        }
+    };
+    let insight =
+        crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
+    let updated = state
         .pipeline_store
         .apply_insight_action(
-            insight_id,
+            &insight.id,
             AiInsightAction::Verdict {
-                verdict,
+                verdict: verdict.clone(),
                 user_id: acting_user,
             },
         )
         .await?;
-    Ok(Json(json!({ "insightId": insight_id, "updated": true })))
+    let status = updated.map(|insight| insight.status);
+    Ok(Json(
+        json!({ "insightId": insight.id, "verdict": verdict, "status": status }),
+    ))
 }
 
 async fn ai_insight_resolve(
@@ -3399,26 +3424,28 @@ async fn ai_insight_resolve(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let insight_id = opt_str(&body, "insightId")
-        .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
-    if let Some(insight) = state.pipeline_store.get_insight(insight_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &insight.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "insight '{insight_id}' not found"
-        )));
+    let insight =
+        crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
+    match insight.status.as_str() {
+        "Resolved" => {
+            return Err(AiError::BadData(
+                crate::insights_api::INSIGHT_ALREADY_RESOLVED_MESSAGE.to_string(),
+            ))
+        }
+        "Dismissed" => {
+            return Err(AiError::BadData(
+                crate::insights_api::INSIGHT_ALREADY_DISMISSED_MESSAGE.to_string(),
+            ))
+        }
+        _ => {}
     }
-    state
+    let user_id = effective_user_id(&body, caller.as_ref());
+    let updated = state
         .pipeline_store
-        .apply_insight_action(insight_id, AiInsightAction::Resolve)
+        .apply_insight_action(&insight.id, AiInsightAction::Resolve { user_id })
         .await?;
-    Ok(Json(json!({ "insightId": insight_id, "updated": true })))
+    let status = updated.map_or(insight.status, |insight| insight.status);
+    Ok(Json(json!({ "insightId": insight.id, "status": status })))
 }
 
 async fn ai_insight_reopen(
@@ -3427,103 +3454,14 @@ async fn ai_insight_reopen(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let insight_id = opt_str(&body, "insightId")
-        .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
-    if let Some(insight) = state.pipeline_store.get_insight(insight_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &insight.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "insight '{insight_id}' not found"
-        )));
-    }
-    state
+    let insight =
+        crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
+    let updated = state
         .pipeline_store
-        .apply_insight_action(insight_id, AiInsightAction::Reopen)
+        .apply_insight_action(&insight.id, AiInsightAction::Reopen)
         .await?;
-    Ok(Json(json!({ "insightId": insight_id, "updated": true })))
-}
-
-async fn ai_insight_deploy_regression_revert(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let insight_id = opt_str(&body, "insightId")
-        .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?
-        .to_string();
-    let mut resolved_project_id = opt_str(&body, "projectId").map(ToString::to_string);
-    if let Some(insight) = state.pipeline_store.get_insight(&insight_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &insight.project_id,
-            PipelineAccess::Write,
-        )?;
-        resolved_project_id = Some(insight.project_id);
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "insight '{insight_id}' not found"
-        )));
-    }
-    let service_id = opt_str(&body, "serviceId").map(ToString::to_string);
-    let service_name = opt_str(&body, "serviceName").map(ToString::to_string);
-    let code_repository_id = opt_str(&body, "codeRepositoryId").map(ToString::to_string);
-    let repository_full_name = opt_str(&body, "repositoryFullName").map(ToString::to_string);
-    let version = opt_str(&body, "version").map(ToString::to_string);
-    let commit_sha = opt_str(&body, "commitSha").map(ToString::to_string);
-    let is_private_record = body
-        .get("isPrivateRecord")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    state
-        .pipeline_store
-        .apply_insight_action(
-            &insight_id,
-            AiInsightAction::DeployRegressionRevert {
-                payload: Value::Object(body),
-            },
-        )
-        .await?;
-    if let Some(project_id) = resolved_project_id {
-        let mut details = Map::new();
-        details.insert("insightId".to_string(), Value::String(insight_id.clone()));
-        if let Some(ver) = &version {
-            details.insert("version".to_string(), Value::String(ver.clone()));
-        }
-        if let Some(sha) = &commit_sha {
-            details.insert("commitSha".to_string(), Value::String(sha.clone()));
-        }
-        let service_label = service_name.as_deref().unwrap_or("Service");
-        let summary = match version.as_deref() {
-            Some(ver) => format!("Deploy regression detected on {service_label} ({ver})"),
-            None => format!("Deploy regression detected on {service_label}"),
-        };
-        state
-            .emit_closed_loop_event(ClosedLoopEventNotification {
-                event_type: "deploy.regressed".to_string(),
-                project_id,
-                service_id,
-                service_name,
-                code_repository_id,
-                repository_full_name,
-                pull_request_number: None,
-                pull_request_url: None,
-                severity: Some("high".to_string()),
-                summary,
-                details,
-                is_private_record,
-            })
-            .await;
-    }
-    Ok(Json(json!({ "insightId": insight_id, "updated": true })))
+    let status = updated.map_or(insight.status, |insight| insight.status);
+    Ok(Json(json!({ "insightId": insight.id, "status": status })))
 }
 
 /// `AIInsightService.MAX_TRIAGE_RUN_EVENTS`: the newest steps of a triage the panel shows.
