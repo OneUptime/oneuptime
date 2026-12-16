@@ -1,7 +1,10 @@
 //! Enterprise Edition background worker job catalog and executors (`#13706`, `#13991`).
 //!
 //! Owns all **21** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
-//! registers real PostgreSQL / ClickHouse / Valkey / Stripe executors for each.
+//! registers PostgreSQL / ClickHouse / Valkey / Stripe executors for each.
+//! Several still do less than Node's `ee/Server/*/Jobs` did: the Community
+//! server's `ou_workers::not_ported` register names them with what is missing
+//! (#14512).
 
 use crate::billing::{BillingProvider, BillingService};
 use crate::license::LicenseProvider;

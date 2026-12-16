@@ -141,7 +141,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
-    "WorkspaceNotificationRule",
     "DetectionRule",
     "SecurityEventDestination",
     "ThreatIntelFeed",
@@ -236,10 +235,6 @@ pub fn register_wave4_hooks(
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
-    registry.register_additional(
-        "WorkspaceNotificationRule",
-        Arc::new(WorkspaceNotificationRuleResetHooks),
-    )?;
     registry.register_additional("DetectionRule", Arc::new(DetectionRuleHooks))?;
     registry.register_additional(
         "SecurityEventDestination",
@@ -1522,36 +1517,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct WorkspaceNotificationRuleResetHooks;
-
-#[async_trait]
-impl ModelHooks for WorkspaceNotificationRuleResetHooks {
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        if !update_by.props.is_root {
-            if ou_db_pg::find_column(ctx.table, "isBroken").is_some()
-                && !update_by.data.contains_key("isBroken")
-            {
-                update_by
-                    .data
-                    .insert("isBroken".to_string(), Value::Bool(false));
-            }
-            if ou_db_pg::find_column(ctx.table, "brokenReason").is_some()
-                && !update_by.data.contains_key("brokenReason")
-            {
-                update_by
-                    .data
-                    .insert("brokenReason".to_string(), Value::Null);
-            }
-        }
         Ok(OnUpdate::new(update_by))
     }
 }

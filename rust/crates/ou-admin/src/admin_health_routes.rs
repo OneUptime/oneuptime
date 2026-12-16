@@ -805,7 +805,7 @@ pub(crate) async fn handle_get_findings_history(
 async fn collect_fleet(state: &AdminState) -> Value {
     let now = Utc::now().to_rfc3339();
     let install_kind = install_kind_from_state(state);
-    let server_version = env!("CARGO_PKG_VERSION");
+    let server_version = state.app_version().to_string();
 
     let Some(pool) = state.postgres_pool() else {
         return json!({
@@ -978,7 +978,7 @@ pub(crate) async fn handle_get_probe_replicas(State(state): State<AdminState>) -
 
 async fn collect_versions(state: &AdminState) -> Value {
     let now = Utc::now().to_rfc3339();
-    let app_version = env!("CARGO_PKG_VERSION");
+    let app_version = state.app_version().to_string();
     let install_kind = install_kind_from_state(state);
     let sys = collect_system_metrics(state);
     let started_at = (Utc::now() - ChronoDuration::seconds(sys.uptime_seconds as i64)).to_rfc3339();
@@ -1071,7 +1071,7 @@ pub(crate) async fn handle_get_versions(State(state): State<AdminState>) -> Resp
 
 async fn collect_running_processes(state: &AdminState) -> Value {
     let now = Utc::now().to_rfc3339();
-    let app_version = env!("CARGO_PKG_VERSION");
+    let app_version = state.app_version().to_string();
     let sys = collect_system_metrics(state);
     let started_at = (Utc::now() - ChronoDuration::seconds(sys.uptime_seconds as i64)).to_rfc3339();
 
@@ -1138,7 +1138,7 @@ pub(crate) async fn handle_get_processes(State(state): State<AdminState>) -> Res
             "bootId": format!("pid-{}", sys.pid),
             "hostname": sys.host,
             "role": "all",
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": state.app_version(),
             "startedAt": started_at,
             "reportedAt": now,
             "heapUsedBytes": Value::Null,
@@ -2001,7 +2001,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
 
     json!({
         "generatedAt": Utc::now().to_rfc3339(),
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": state.app_version(),
         "runtime": "rust",
         "installKind": install_kind_from_state(state),
         "configuration": config,

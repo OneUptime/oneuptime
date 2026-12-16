@@ -1,7 +1,9 @@
-//! Real production executors for Platform, Custom-Domain Certificates,
-//! Messaging/Integrations, Instance Health/Server Alerts, and AI Autonomy/Insights
-//! jobs (`#14021`), replacing every count-only / return-0 placeholder arm in
-//! `ai_and_platform.rs`.
+//! Executors for Platform, Custom-Domain Certificates, Messaging/Integrations,
+//! Instance Health/Server Alerts, and AI Autonomy/Insights jobs (`#14021`),
+//! registered over the count-only arms of `ai_and_platform.rs`. Several still
+//! do less than Node's jobs did: `crate::not_ported` names them with what is
+//! missing, and the server neither schedules nor runs those it says are not
+//! run.
 
 use crate::cron::{HandlerError, WorkerJobContext, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY};
 use crate::execution::JobDeadline;

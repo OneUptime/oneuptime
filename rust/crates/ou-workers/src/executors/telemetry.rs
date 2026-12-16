@@ -4210,7 +4210,76 @@ async fn evaluate_llm_cost_budgets(
     Ok(res.rows_affected())
 }
 
-/// Advances due `LlmObservabilityConnection` pull schedules.
+/// How long a connection waits before the next read is tried, after one this server could not
+/// make (Node waits a day after a read its plan skipped).
+const LLM_CONNECTION_RETRY_AFTER_HOURS: i64 = 24;
+
+/// The title an AI connection's provider goes by (`LlmConnectionCatalog`).
+fn llm_connection_provider_title(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        "azure-openai" => "Azure OpenAI and Microsoft Foundry",
+        "aws-bedrock" => "Amazon Bedrock",
+        "google-vertex-ai" => "Google Vertex AI",
+        "cursor" => "Cursor",
+        "claude-enterprise" => "Claude Enterprise",
+        "microsoft-365-copilot" => "Microsoft 365 Copilot",
+        _ => "this provider",
+    }
+}
+
+/// What a connection's read says on this server: none of Node's nine provider connectors
+/// (`Utils/LlmObservability/Connectors`) runs here, so nothing can be read.
+pub fn llm_connection_not_read_message(provider: &str) -> String {
+    format!(
+        "Reading {} connections is not available on this server yet, so nothing was imported.",
+        llm_connection_provider_title(provider)
+    )
+}
+
+/// Records, on one enabled connection, the read this server could not make, as Node records a
+/// failed read (`LlmConnectionPullRunner`): the attempt (`lastPulledAt`), why it failed
+/// (`lastError`, which the connections table shows as "Not working"), a failed `lastPullResult`
+/// (kept on top of what earlier reads covered), and the next attempt a day later. It never
+/// stamps `lastSuccessfulPullAt`: nothing was read.
+async fn record_llm_connection_not_read(
+    deps: &ExecutorDeps,
+    connection_id: Uuid,
+    provider: &str,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let result = json!({
+        "status": "failed",
+        "failureKind": "other",
+        "durationMs": 0,
+        "finishedAt": now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+    });
+    let res = sqlx::query(
+        r#"UPDATE "LlmObservabilityConnection"
+           SET "lastPulledAt" = $2,
+               "lastError" = $3,
+               "lastPullResult" = COALESCE("lastPullResult", '{}'::jsonb) || $4::jsonb,
+               "nextPullAt" = $5,
+               "updatedAt" = $2
+           WHERE "_id" = $1
+             AND "deletedAt" IS NULL
+             AND "isEnabled" = TRUE"#,
+    )
+    .bind(connection_id)
+    .bind(now)
+    .bind(llm_connection_not_read_message(provider))
+    .bind(result)
+    .bind(now + ChronoDuration::hours(LLM_CONNECTION_RETRY_AFTER_HOURS))
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+    Ok(res.rows_affected())
+}
+
+/// `LlmObservability:PullDueConnections`: the enabled connections whose read is due. No AI
+/// provider connector runs on this server, so each is given the failed read it could not make
+/// ([`record_llm_connection_not_read`]) instead of being marked read.
 async fn pull_due_llm_connections(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -4219,31 +4288,32 @@ async fn pull_due_llm_connections(
         return Ok(0);
     }
     let now = Utc::now();
-    let next_pull = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "LlmObservabilityConnection"
-           SET "lastPulledAt" = $1,
-               "nextPullAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "LlmObservabilityConnection"
-               WHERE "deletedAt" IS NULL
-                 AND "isEnabled" = TRUE
-                 AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
+    let due: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT "_id", COALESCE("provider", '')
+           FROM "LlmObservabilityConnection"
+           WHERE "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+             AND ("nextPullAt" IS NULL OR "nextPullAt" <= $1)
+           ORDER BY "nextPullAt" ASC NULLS FIRST, "_id" ASC
+           LIMIT $2"#,
     )
     .bind(now)
-    .bind(next_pull)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+    let mut recorded = 0u64;
+    for (connection_id, provider) in due {
+        if deadline.has_passed() {
+            break;
+        }
+        recorded += record_llm_connection_not_read(deps, connection_id, &provider, now).await?;
+    }
+    Ok(recorded)
 }
 
+/// `LlmObservability:PullConnection`: a read of one connection, asked for now. Like the
+/// scheduled reads, it records the read this server could not make.
 async fn pull_single_llm_connection(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
@@ -4257,19 +4327,19 @@ async fn pull_single_llm_connection(
     let Some(id) = conn_id else {
         return Ok(0);
     };
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "LlmObservabilityConnection"
-           SET "lastPulledAt" = $2,
-               "updatedAt" = $2
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    let provider: Option<String> = sqlx::query_scalar(
+        r#"SELECT COALESCE("provider", '')
+           FROM "LlmObservabilityConnection"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE"#,
     )
     .bind(id)
-    .bind(now)
-    .execute(&deps.pool)
+    .fetch_optional(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+    let Some(provider) = provider else {
+        return Ok(0);
+    };
+    record_llm_connection_not_read(deps, id, &provider, Utc::now()).await
 }
 
 #[cfg(test)]
