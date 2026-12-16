@@ -60,6 +60,20 @@ struct Seen {
     method: String,
     path: String,
     fields: HashMap<String, String>,
+    /// The body as JSON, when it is (Azure's and Google's writes).
+    json: Value,
+}
+
+/// An EBS volume, as DescribeVolumes answers it.
+#[derive(Debug, Clone)]
+struct Volume {
+    status: String,
+    volume_type: String,
+    size: i64,
+    iops: i64,
+    throughput: i64,
+    zone: String,
+    tags: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -68,9 +82,28 @@ struct FakeCloud {
     /// The external id the role trusts; `None` trusts any.
     trusted_external_id: Mutex<Option<String>>,
     ec2: Mutex<HashMap<String, String>>,
+    /// An instance's type; "t3.micro" when not set.
+    ec2_types: Mutex<HashMap<String, String>>,
+    /// The instance type EC2 will not make: refused as InvalidParameterValue.
+    refused_type: Mutex<Option<String>>,
+    volumes: Mutex<HashMap<String, Volume>>,
+    /// A snapshot's state: "pending", "completed".
+    snapshots: Mutex<HashMap<String, String>>,
+    /// An Elastic IP's allocation id: its address, and the instance it is associated with.
+    addresses: Mutex<HashMap<String, (String, Option<String>)>>,
     rds: Mutex<HashMap<String, String>>,
+    /// A database's class; "db.t3.micro" when not set.
+    rds_classes: Mutex<HashMap<String, String>>,
     azure: Mutex<HashMap<String, String>>,
+    /// A VM's size, by its lowercased ARM id.
+    azure_sizes: Mutex<HashMap<String, String>>,
+    /// Disks, snapshots and public IPs, by lowercased ARM id: as Azure answers them.
+    arm: Mutex<HashMap<String, Value>>,
     gcp: Mutex<HashMap<String, String>>,
+    /// An instance's machine type, by its path; "e2-medium" when not set.
+    gcp_types: Mutex<HashMap<String, String>>,
+    /// Disks, snapshots, addresses and images, by path: as Compute Engine answers them.
+    compute: Mutex<HashMap<String, Value>>,
 }
 
 impl FakeCloud {
@@ -89,6 +122,19 @@ impl FakeCloud {
             .collect()
     }
 
+    /// What each AWS request of `action` asked, but `Action` and `Version`.
+    fn aws_asked(&self, action: &str) -> Vec<HashMap<String, String>> {
+        self.seen()
+            .into_iter()
+            .filter(|s| s.fields.get("Action").map(String::as_str) == Some(action))
+            .map(|mut s| {
+                s.fields.remove("Action");
+                s.fields.remove("Version");
+                s.fields
+            })
+            .collect()
+    }
+
     /// The Azure and Google calls that change something: "POST /azure/.../deallocate".
     fn writes(&self) -> Vec<String> {
         self.seen()
@@ -97,6 +143,17 @@ impl FakeCloud {
                 s.method == "POST" && (s.path.starts_with("/azure/") || s.path.starts_with("/gcp/"))
             })
             .map(|s| format!("{} {}", s.method, s.path))
+            .collect()
+    }
+
+    /// Every Azure and Google call but a read, with its body: ("PUT /azure/...", body).
+    fn changes_asked(&self) -> Vec<(String, Value)> {
+        self.seen()
+            .into_iter()
+            .filter(|s| {
+                s.method != "GET" && (s.path.starts_with("/azure/") || s.path.starts_with("/gcp/"))
+            })
+            .map(|s| (format!("{} {}", s.method, s.path), s.json))
             .collect()
     }
 }
@@ -116,6 +173,13 @@ fn json_response(status: StatusCode, body: Value) -> Response {
     (status, axum::Json(body)).into_response()
 }
 
+fn not_found_json() -> Response {
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({"error": {"code": "ResourceNotFound", "message": "not found"}}),
+    )
+}
+
 async fn handle(
     State(fake): State<Arc<FakeCloud>>,
     method: Method,
@@ -124,10 +188,12 @@ async fn handle(
 ) -> Response {
     let path = uri.path().to_string();
     let fields: HashMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let body_json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     fake.seen.lock().push(Seen {
         method: method.to_string(),
         path: path.clone(),
         fields: fields.clone(),
+        json: body_json.clone(),
     });
     let action = fields.get("Action").cloned().unwrap_or_default();
     if path.starts_with("/aws/sts/") {
@@ -146,55 +212,10 @@ async fn handle(
         );
     }
     if path.starts_with("/aws/ec2/") {
-        let id = fields.get("InstanceId.1").cloned().unwrap_or_default();
-        let mut ec2 = fake.ec2.lock();
-        let Some(state) = ec2.get(&id).cloned() else {
-            return aws_error(
-                StatusCode::BAD_REQUEST,
-                "InvalidInstanceID.NotFound",
-                "The instance ID does not exist",
-            );
-        };
-        return match action.as_str() {
-            "DescribeInstances" => xml(
-                StatusCode::OK,
-                format!("<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>{id}</instanceId><instanceState><code>16</code><name>{state}</name></instanceState><instanceType>t3.micro</instanceType></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"),
-            ),
-            "StopInstances" => {
-                ec2.insert(id, "stopped".to_string());
-                xml(StatusCode::OK, "<StopInstancesResponse/>".to_string())
-            }
-            "StartInstances" => {
-                ec2.insert(id, "running".to_string());
-                xml(StatusCode::OK, "<StartInstancesResponse/>".to_string())
-            }
-            _ => aws_error(StatusCode::BAD_REQUEST, "InvalidAction", "unknown"),
-        };
+        return ec2(&fake, &action, &fields);
     }
     if path.starts_with("/aws/rds/") {
-        let id = fields
-            .get("DBInstanceIdentifier")
-            .cloned()
-            .unwrap_or_default();
-        let mut rds = fake.rds.lock();
-        let Some(status) = rds.get(&id).cloned() else {
-            return aws_error(StatusCode::NOT_FOUND, "DBInstanceNotFound", "not found");
-        };
-        return match action.as_str() {
-            "DescribeDBInstances" => xml(
-                StatusCode::OK,
-                format!("<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>{id}</DBInstanceIdentifier><DBInstanceStatus>{status}</DBInstanceStatus><PendingModifiedValues><DBInstanceStatus>x</DBInstanceStatus></PendingModifiedValues></DBInstance></DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>"),
-            ),
-            "StopDBInstance" => {
-                rds.insert(id, "stopped".to_string());
-                xml(StatusCode::OK, "<StopDBInstanceResponse/>".to_string())
-            }
-            "StartDBInstance" => {
-                rds.insert(id, "available".to_string());
-                xml(StatusCode::OK, "<StartDBInstanceResponse/>".to_string())
-            }
-            _ => aws_error(StatusCode::BAD_REQUEST, "InvalidAction", "unknown"),
-        };
+        return rds(&fake, &action, &fields);
     }
     if path.starts_with("/azure-login/") || path == "/gcp-token" {
         return json_response(
@@ -203,62 +224,477 @@ async fn handle(
         );
     }
     if let Some(arm) = path.strip_prefix("/azure") {
-        let mut azure = fake.azure.lock();
-        let (vm, verb) = match arm.rsplit_once('/') {
-            Some((vm, verb)) if method == Method::POST => (vm.to_lowercase(), Some(verb)),
-            _ => (arm.to_lowercase(), None),
-        };
-        let Some(state) = azure.get(&vm).cloned() else {
-            return json_response(
-                StatusCode::NOT_FOUND,
-                json!({"error": {"code": "ResourceNotFound", "message": "not found"}}),
-            );
-        };
-        return match verb {
-            None => json_response(
-                StatusCode::OK,
-                json!({"properties": {"instanceView": {"statuses": [
-                    {"code": "ProvisioningState/succeeded"},
-                    {"code": format!("PowerState/{state}")}
-                ]}}}),
-            ),
-            Some("deallocate") => {
-                azure.insert(vm, "deallocated".to_string());
-                StatusCode::ACCEPTED.into_response()
-            }
-            Some("start") => {
-                azure.insert(vm, "running".to_string());
-                StatusCode::ACCEPTED.into_response()
-            }
-            Some(_) => StatusCode::BAD_REQUEST.into_response(),
-        };
+        return azure(&fake, &method, arm, &body_json);
     }
-    if let Some(instance) = path.strip_prefix("/gcp/") {
-        let mut gcp = fake.gcp.lock();
-        let (name, verb) = match instance.rsplit_once('/') {
-            Some((name, verb)) if method == Method::POST => (name.to_string(), Some(verb)),
-            _ => (instance.to_string(), None),
-        };
-        let Some(status) = gcp.get(&name).cloned() else {
-            return json_response(
-                StatusCode::NOT_FOUND,
-                json!({"error": {"code": 404, "message": "not found"}}),
-            );
-        };
-        return match verb {
-            None => json_response(StatusCode::OK, json!({ "status": status })),
-            Some("stop") => {
-                gcp.insert(name, "TERMINATED".to_string());
-                json_response(StatusCode::OK, json!({"kind": "compute#operation"}))
-            }
-            Some("start") => {
-                gcp.insert(name, "RUNNING".to_string());
-                json_response(StatusCode::OK, json!({"kind": "compute#operation"}))
-            }
-            Some(_) => StatusCode::BAD_REQUEST.into_response(),
-        };
+    if let Some(rest) = path.strip_prefix("/gcp/") {
+        return gcp(&fake, &method, rest, &body_json);
     }
     StatusCode::NOT_FOUND.into_response()
+}
+
+fn ec2(fake: &FakeCloud, action: &str, fields: &HashMap<String, String>) -> Response {
+    let field = |key: &str| fields.get(key).cloned().unwrap_or_default();
+    let instance_not_found = || {
+        aws_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidInstanceID.NotFound",
+            "The instance ID does not exist",
+        )
+    };
+    match action {
+        "DescribeInstances" | "StopInstances" | "StartInstances" => {
+            let id = field("InstanceId.1");
+            let mut ec2 = fake.ec2.lock();
+            let Some(state) = ec2.get(&id).cloned() else {
+                return instance_not_found();
+            };
+            match action {
+                "DescribeInstances" => {
+                    let instance_type = fake
+                        .ec2_types
+                        .lock()
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| "t3.micro".to_string());
+                    xml(
+                        StatusCode::OK,
+                        format!("<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>{id}</instanceId><instanceState><code>16</code><name>{state}</name></instanceState><instanceType>{instance_type}</instanceType></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"),
+                    )
+                }
+                "StopInstances" => {
+                    ec2.insert(id, "stopped".to_string());
+                    xml(StatusCode::OK, "<StopInstancesResponse/>".to_string())
+                }
+                _ => {
+                    ec2.insert(id, "running".to_string());
+                    xml(StatusCode::OK, "<StartInstancesResponse/>".to_string())
+                }
+            }
+        }
+        "ModifyInstanceAttribute" => {
+            let id = field("InstanceId");
+            let to = field("InstanceType.Value");
+            match fake.ec2.lock().get(&id).map(String::as_str) {
+                None => return instance_not_found(),
+                Some("stopped") => {}
+                Some(_) => {
+                    return aws_error(
+                        StatusCode::BAD_REQUEST,
+                        "IncorrectInstanceState",
+                        "The instance is not in the 'stopped' state.",
+                    )
+                }
+            }
+            if fake.refused_type.lock().as_deref() == Some(to.as_str()) {
+                return aws_error(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidParameterValue",
+                    &format!("The instance type '{to}' is not supported in your requested Availability Zone."),
+                );
+            }
+            fake.ec2_types.lock().insert(id, to);
+            xml(
+                StatusCode::OK,
+                "<ModifyInstanceAttributeResponse><return>true</return></ModifyInstanceAttributeResponse>".to_string(),
+            )
+        }
+        "DescribeVolumes" => {
+            let id = field("VolumeId.1");
+            let Some(volume) = fake.volumes.lock().get(&id).cloned() else {
+                return aws_error(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidVolume.NotFound",
+                    "The volume does not exist.",
+                );
+            };
+            let tags: String = volume
+                .tags
+                .iter()
+                .map(|(key, value)| format!("<item><key>{key}</key><value>{value}</value></item>"))
+                .collect();
+            xml(
+                StatusCode::OK,
+                format!(
+                    "<DescribeVolumesResponse><volumeSet><item><volumeId>{id}</volumeId><size>{}</size><availabilityZone>{}</availabilityZone><status>{}</status><attachmentSet/><volumeType>{}</volumeType><iops>{}</iops><throughput>{}</throughput><encrypted>false</encrypted><tagSet>{tags}</tagSet></item></volumeSet></DescribeVolumesResponse>",
+                    volume.size, volume.zone, volume.status, volume.volume_type, volume.iops, volume.throughput
+                ),
+            )
+        }
+        "ModifyVolume" => {
+            let id = field("VolumeId");
+            let mut volumes = fake.volumes.lock();
+            let Some(volume) = volumes.get_mut(&id) else {
+                return aws_error(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidVolume.NotFound",
+                    "The volume does not exist.",
+                );
+            };
+            volume.volume_type = field("VolumeType");
+            if let Ok(iops) = field("Iops").parse() {
+                volume.iops = iops;
+            }
+            if let Ok(throughput) = field("Throughput").parse() {
+                volume.throughput = throughput;
+            }
+            xml(
+                StatusCode::OK,
+                "<ModifyVolumeResponse><volumeModification><modificationState>modifying</modificationState></volumeModification></ModifyVolumeResponse>".to_string(),
+            )
+        }
+        "CreateSnapshot" => {
+            let id = "snap-0f1a2b3c4d5e6f701".to_string();
+            fake.snapshots
+                .lock()
+                .insert(id.clone(), "pending".to_string());
+            xml(
+                StatusCode::OK,
+                format!("<CreateSnapshotResponse><snapshotId>{id}</snapshotId><volumeId>{}</volumeId><status>pending</status></CreateSnapshotResponse>", field("VolumeId")),
+            )
+        }
+        "DescribeSnapshots" => {
+            let id = field("SnapshotId.1");
+            match fake.snapshots.lock().get(&id) {
+                Some(state) => xml(
+                    StatusCode::OK,
+                    format!("<DescribeSnapshotsResponse><snapshotSet><item><snapshotId>{id}</snapshotId><status>{state}</status></item></snapshotSet></DescribeSnapshotsResponse>"),
+                ),
+                None => aws_error(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidSnapshot.NotFound",
+                    "The snapshot does not exist.",
+                ),
+            }
+        }
+        "DeleteVolume" => match fake.volumes.lock().remove(&field("VolumeId")) {
+            Some(_) => xml(
+                StatusCode::OK,
+                "<DeleteVolumeResponse><return>true</return></DeleteVolumeResponse>".to_string(),
+            ),
+            None => aws_error(
+                StatusCode::BAD_REQUEST,
+                "InvalidVolume.NotFound",
+                "The volume does not exist.",
+            ),
+        },
+        "CreateVolume" => {
+            let id = "vol-0e1d2c3b4a5968701".to_string();
+            fake.volumes.lock().insert(
+                id.clone(),
+                Volume {
+                    status: "available".to_string(),
+                    volume_type: field("VolumeType"),
+                    size: 0,
+                    iops: field("Iops").parse().unwrap_or(0),
+                    throughput: field("Throughput").parse().unwrap_or(0),
+                    zone: field("AvailabilityZone"),
+                    tags: Vec::new(),
+                },
+            );
+            xml(
+                StatusCode::OK,
+                format!("<CreateVolumeResponse><volumeId>{id}</volumeId><status>creating</status></CreateVolumeResponse>"),
+            )
+        }
+        "DeleteSnapshot" => match fake.snapshots.lock().remove(&field("SnapshotId")) {
+            Some(_) => xml(
+                StatusCode::OK,
+                "<DeleteSnapshotResponse><return>true</return></DeleteSnapshotResponse>"
+                    .to_string(),
+            ),
+            None => aws_error(
+                StatusCode::BAD_REQUEST,
+                "InvalidSnapshot.NotFound",
+                "The snapshot does not exist.",
+            ),
+        },
+        "DescribeAddresses" => {
+            let id = field("AllocationId.1");
+            let Some((ip, instance)) = fake.addresses.lock().get(&id).cloned() else {
+                return aws_error(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidAllocationID.NotFound",
+                    "The allocation ID does not exist",
+                );
+            };
+            let association = instance
+                .map(|instance| {
+                    format!("<associationId>eipassoc-1</associationId><instanceId>{instance}</instanceId>")
+                })
+                .unwrap_or_default();
+            xml(
+                StatusCode::OK,
+                format!("<DescribeAddressesResponse><addressesSet><item><publicIp>{ip}</publicIp><allocationId>{id}</allocationId>{association}<domain>vpc</domain></item></addressesSet></DescribeAddressesResponse>"),
+            )
+        }
+        "ReleaseAddress" => match fake.addresses.lock().remove(&field("AllocationId")) {
+            Some(_) => xml(
+                StatusCode::OK,
+                "<ReleaseAddressResponse><return>true</return></ReleaseAddressResponse>"
+                    .to_string(),
+            ),
+            None => aws_error(
+                StatusCode::BAD_REQUEST,
+                "InvalidAllocationID.NotFound",
+                "The allocation ID does not exist",
+            ),
+        },
+        _ => aws_error(StatusCode::BAD_REQUEST, "InvalidAction", "unknown"),
+    }
+}
+
+fn rds(fake: &FakeCloud, action: &str, fields: &HashMap<String, String>) -> Response {
+    let id = fields
+        .get("DBInstanceIdentifier")
+        .cloned()
+        .unwrap_or_default();
+    let mut rds = fake.rds.lock();
+    let Some(status) = rds.get(&id).cloned() else {
+        return aws_error(StatusCode::NOT_FOUND, "DBInstanceNotFound", "not found");
+    };
+    match action {
+        "DescribeDBInstances" => {
+            let class = fake
+                .rds_classes
+                .lock()
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| "db.t3.micro".to_string());
+            xml(
+                StatusCode::OK,
+                format!("<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>{id}</DBInstanceIdentifier><DBInstanceStatus>{status}</DBInstanceStatus><PendingModifiedValues><DBInstanceStatus>x</DBInstanceStatus><DBInstanceClass>db.x</DBInstanceClass></PendingModifiedValues><DBInstanceClass>{class}</DBInstanceClass></DBInstance></DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>"),
+            )
+        }
+        "StopDBInstance" => {
+            rds.insert(id, "stopped".to_string());
+            xml(StatusCode::OK, "<StopDBInstanceResponse/>".to_string())
+        }
+        "StartDBInstance" => {
+            rds.insert(id, "available".to_string());
+            xml(StatusCode::OK, "<StartDBInstanceResponse/>".to_string())
+        }
+        "ModifyDBInstance" => {
+            let class = fields.get("DBInstanceClass").cloned().unwrap_or_default();
+            fake.rds_classes.lock().insert(id.clone(), class);
+            rds.insert(id, "modifying".to_string());
+            xml(StatusCode::OK, "<ModifyDBInstanceResponse/>".to_string())
+        }
+        _ => aws_error(StatusCode::BAD_REQUEST, "InvalidAction", "unknown"),
+    }
+}
+
+/// Azure: VMs by their power state and size; disks, snapshots and public IPs as kept.
+fn azure(fake: &FakeCloud, method: &Method, arm: &str, body: &Value) -> Response {
+    let key = arm.to_lowercase();
+    let kept = ["/disks/", "/snapshots/", "/publicipaddresses/"]
+        .iter()
+        .any(|kind| key.contains(kind));
+    if kept {
+        let mut resources = fake.arm.lock();
+        return match *method {
+            Method::GET => match resources.get(&key) {
+                Some(resource) => json_response(StatusCode::OK, resource.clone()),
+                None => not_found_json(),
+            },
+            Method::PUT => {
+                resources.insert(key, body.clone());
+                json_response(StatusCode::CREATED, body.clone())
+            }
+            Method::DELETE => match resources.remove(&key) {
+                Some(_) => StatusCode::OK.into_response(),
+                None => not_found_json(),
+            },
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        };
+    }
+    let mut azure = fake.azure.lock();
+    let (vm, verb) = match key.rsplit_once('/') {
+        Some((vm, verb)) if *method == Method::POST => (vm.to_string(), Some(verb)),
+        _ => (key.clone(), None),
+    };
+    let Some(state) = azure.get(&vm).cloned() else {
+        return not_found_json();
+    };
+    if *method == Method::PATCH {
+        let size = body
+            .pointer("/properties/hardwareProfile/vmSize")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        fake.azure_sizes.lock().insert(vm, size.clone());
+        return json_response(
+            StatusCode::OK,
+            json!({"properties": {"hardwareProfile": {"vmSize": size}}}),
+        );
+    }
+    match verb {
+        None => {
+            let size = fake
+                .azure_sizes
+                .lock()
+                .get(&vm)
+                .cloned()
+                .unwrap_or_else(|| "Standard_B2s".to_string());
+            json_response(
+                StatusCode::OK,
+                json!({"properties": {
+                    "hardwareProfile": {"vmSize": size},
+                    "instanceView": {"statuses": [
+                        {"code": "ProvisioningState/succeeded"},
+                        {"code": format!("PowerState/{state}")}
+                    ]}
+                }}),
+            )
+        }
+        Some("deallocate") => {
+            azure.insert(vm, "deallocated".to_string());
+            StatusCode::ACCEPTED.into_response()
+        }
+        Some("start") => {
+            azure.insert(vm, "running".to_string());
+            StatusCode::ACCEPTED.into_response()
+        }
+        Some(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+fn google_error(status: StatusCode, reason: &str, message: &str) -> Response {
+    json_response(
+        status,
+        json!({"error": {"code": status.as_u16(), "message": message, "errors": [{"reason": reason, "message": message}]}}),
+    )
+}
+
+fn operation() -> Response {
+    json_response(
+        StatusCode::OK,
+        json!({"kind": "compute#operation", "status": "RUNNING"}),
+    )
+}
+
+/// Compute Engine: instances by their status and machine type; disks, snapshots, addresses
+/// and images as kept.
+fn gcp(fake: &FakeCloud, method: &Method, path: &str, body: &Value) -> Response {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if let Some(disk) = path.strip_suffix("/createSnapshot") {
+        let mut compute = fake.compute.lock();
+        if !compute.contains_key(disk) {
+            return google_error(StatusCode::NOT_FOUND, "notFound", "The disk was not found");
+        }
+        let snapshot = format!("projects/{GCP_PROJECT}/global/snapshots/{name}");
+        if compute.contains_key(&snapshot) {
+            return google_error(
+                StatusCode::CONFLICT,
+                "alreadyExists",
+                &format!("The resource '{snapshot}' already exists"),
+            );
+        }
+        compute.insert(
+            snapshot,
+            json!({"name": name, "status": "CREATING", "labels": body.get("labels")}),
+        );
+        return operation();
+    }
+    if *method == Method::POST && path.ends_with("/disks") {
+        let mut compute = fake.compute.lock();
+        let disk = format!("{path}/{name}");
+        if compute.contains_key(&disk) {
+            return google_error(
+                StatusCode::CONFLICT,
+                "alreadyExists",
+                &format!("The resource '{disk}' already exists"),
+            );
+        }
+        let mut made = body.clone();
+        if let Some(made) = made.as_object_mut() {
+            made.insert("status".into(), json!("READY"));
+        }
+        compute.insert(disk, made);
+        return operation();
+    }
+    if let Some(instance) = path.strip_suffix("/setMachineType") {
+        if fake.gcp.lock().get(instance).map(String::as_str) != Some("TERMINATED") {
+            return google_error(
+                StatusCode::BAD_REQUEST,
+                "resourceNotReady",
+                "The instance must be stopped to set its machine type.",
+            );
+        }
+        let to = body
+            .get("machineType")
+            .and_then(Value::as_str)
+            .and_then(|machine_type| machine_type.rsplit('/').next())
+            .unwrap_or_default()
+            .to_string();
+        fake.gcp_types.lock().insert(instance.to_string(), to);
+        return operation();
+    }
+    let kept = ["/disks/", "/snapshots/", "/addresses/", "/images/"]
+        .iter()
+        .any(|kind| path.contains(kind));
+    if kept {
+        let mut compute = fake.compute.lock();
+        return match *method {
+            Method::GET => match compute.get(path) {
+                Some(resource) => json_response(StatusCode::OK, resource.clone()),
+                None => google_error(
+                    StatusCode::NOT_FOUND,
+                    "notFound",
+                    "The resource was not found",
+                ),
+            },
+            Method::DELETE => match compute.remove(path) {
+                Some(_) => operation(),
+                None => google_error(
+                    StatusCode::NOT_FOUND,
+                    "notFound",
+                    "The resource was not found",
+                ),
+            },
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        };
+    }
+    let mut gcp = fake.gcp.lock();
+    let (instance, verb) = match path.rsplit_once('/') {
+        Some((instance, verb)) if *method == Method::POST => (instance.to_string(), Some(verb)),
+        _ => (path.to_string(), None),
+    };
+    let Some(status) = gcp.get(&instance).cloned() else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({"error": {"code": 404, "message": "not found"}}),
+        );
+    };
+    match verb {
+        None => {
+            let machine_type = fake
+                .gcp_types
+                .lock()
+                .get(&instance)
+                .cloned()
+                .unwrap_or_else(|| "e2-medium".to_string());
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "status": status,
+                    "machineType": format!("https://www.googleapis.com/compute/v1/projects/{GCP_PROJECT}/zones/us-central1-a/machineTypes/{machine_type}"),
+                }),
+            )
+        }
+        Some("stop") => {
+            gcp.insert(instance, "TERMINATED".to_string());
+            operation()
+        }
+        Some("start") => {
+            gcp.insert(instance, "RUNNING".to_string());
+            operation()
+        }
+        Some(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
 async fn start_fake_cloud() -> Result<(Arc<FakeCloud>, String), AnyError> {
@@ -598,6 +1034,129 @@ impl World {
         .fetch_all(&self.pool)
         .await?)
     }
+
+    /// A change a person asked for and the owner approved, as the approval leaves it: to be
+    /// made by the step job from `now`.
+    async fn approved(&self, change: &Change<'_>, now: &str) -> Result<Uuid, AnyError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudSavingsAction" ("_id", "createdAt", "updatedAt", "version",
+                   "projectId", "cloudAccountId", "cloudConnectionId", "cloudResourceId",
+                   "provider", "kind", "status", "origin", "environment", "resourceId",
+                   "resourceName", "toConfiguration", "finalSnapshot", "undo",
+                   "monthlySavings", "currency", "target", "progress", "undoProgress",
+                   "nextStepAt", "requestedByUserId", "approvedByUserId", "approvedAt")
+               VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, $8, 'Applying', 'Person',
+                       'NonProduction', $9, (SELECT "name" FROM "CloudResource" WHERE "_id" = $6),
+                       $10, $11, $12, 25, 'USD', $13, '{}'::jsonb, '{}'::jsonb, $2, $14, $14,
+                       $2)"#,
+        )
+        .bind(id)
+        .bind(at(now))
+        .bind(self.project_id)
+        .bind(change.account)
+        .bind(change.connection)
+        .bind(change.resource)
+        .bind(change.provider)
+        .bind(change.kind)
+        .bind(change.resource_id)
+        .bind(change.to)
+        .bind(change.final_snapshot)
+        .bind(change.undo)
+        .bind(&change.target)
+        .bind(self.owner_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// The owner presses Undo: the change claimed as the route claims it, to be taken back
+    /// by the step job from `now`.
+    async fn undo_asked(&self, id: Uuid, now: &str) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "CloudSavingsAction"
+               SET "status" = 'Undoing', "undoneByUserId" = $2,
+                   "undoProgress" = jsonb_build_object('from', "status"), "nextStepAt" = $3
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(self.owner_id)
+        .bind(at(now))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// What the Dashboard reads of a change.
+    async fn change_row(&self, id: Uuid) -> Result<Value, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT jsonb_build_object('status', "status", 'summary', "summary",
+                   'failureMessage', "failureMessage", 'progress', "progress",
+                   'undoProgress', "undoProgress", 'measurement', "measurement")
+               FROM "CloudSavingsAction" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Lets the connection's role make every change, resizes too.
+    async fn grant_resizes(&self, connection: Uuid) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "config" = "config" || '{"savingsActions":"resize"}'::jsonb
+               WHERE "_id" = $1"#,
+        )
+        .bind(connection)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// A change to make, as a saving's plan has it.
+struct Change<'a> {
+    account: Uuid,
+    connection: Uuid,
+    resource: Uuid,
+    provider: &'a str,
+    kind: &'a str,
+    resource_id: &'a str,
+    to: Option<&'a str>,
+    final_snapshot: bool,
+    undo: &'a str,
+    target: Value,
+}
+
+/// A request's form fields, as AWS was asked.
+fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// A service account key's JSON, with a key of its own.
+fn service_account_json() -> Result<String, AnyError> {
+    let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let der: Pkcs8V1Der<'static> = key.as_der()?;
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        body.as_bytes()
+            .chunks(64)
+            .map(|c| String::from_utf8_lossy(c).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    Ok(json!({
+        "type": "service_account",
+        "project_id": GCP_PROJECT,
+        "client_email": "savings@office-dev-1.iam.gserviceaccount.com",
+        "private_key": pem,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    })
+    .to_string())
 }
 
 async fn aws_world(pool: PgPool) -> Result<(World, Uuid, Uuid), AnyError> {
@@ -922,28 +1481,11 @@ async fn stops_the_release_before_left_standing_are_started_again() -> TestResul
         .await?;
 
     // Google Cloud, for a deleted schedule and a switched-off one.
-    let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
-    let der: Pkcs8V1Der<'static> = key.as_der()?;
-    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
-    let pem = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        body.as_bytes()
-            .chunks(64)
-            .map(|c| String::from_utf8_lossy(c).to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
     let gcp_connection = w
         .connection(
             "gcp",
             json!({"projectIds": GCP_PROJECT, "savingsActions": "clean-up"}),
-            json!({"serviceAccountJson": json!({
-                "type": "service_account",
-                "project_id": GCP_PROJECT,
-                "client_email": "savings@office-dev-1.iam.gserviceaccount.com",
-                "private_key": pem,
-                "token_uri": "https://oauth2.googleapis.com/token",
-            }).to_string()}),
+            json!({"serviceAccountJson": service_account_json()?}),
         )
         .await?;
     let gcp_account = w
@@ -1221,10 +1763,9 @@ async fn a_role_without_the_external_id_condition_is_refused_and_production_is_h
 }
 
 /// A start that waits on its cloud is taken again a minute later, and finishes; one that
-/// waited an hour fails, saying to check the cloud's console; a change of a kind this
-/// server does not make yet fails saying so.
+/// waited an hour fails, saying to check the cloud's console.
 #[tokio::test]
-async fn steps_wait_on_the_cloud_and_unported_kinds_fail_honestly() -> TestResult {
+async fn steps_wait_on_the_cloud_and_give_up_after_an_hour() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (w, connection, account) = aws_world(pool).await?;
     let resource = w
@@ -1322,30 +1863,1258 @@ async fn steps_wait_on_the_cloud_and_unported_kinds_fail_honestly() -> TestResul
         failure.as_deref(),
         Some("Undo failed: Waiting for database dev-db to stop. It did not finish within an hour, so OneUptime stopped waiting; check it in your cloud's console.")
     );
+    Ok(())
+}
 
-    // A resize left half made by the release before: failed honestly, nothing asked.
-    let resize = Uuid::new_v4();
-    insert(resize, "ResizeDatabase", "Applying", json!({})).await?;
-    sqlx::query(
-        r#"UPDATE "CloudConnection" SET "config" = "config" || '{"savingsActions":"resize"}'::jsonb
-           WHERE "_id" = $1"#,
-    )
-    .bind(connection)
-    .execute(&w.pool)
-    .await?;
-    let asked = w.fake.seen().len();
-    w.engine.run_due(at("2026-12-16T11:01:00Z"), None).await?;
-    let (status, failure) = w.action_state(resize).await?;
-    assert_eq!(status, "Failed");
-    assert!(
-        failure
-            .as_deref()
-            .unwrap_or("")
-            .contains("does not make a change of this kind yet (ResizeDatabase)"),
-        "{failure:?}"
+/// A gp2 volume is moved to gp3 as fast as gp2 made it - its IOPS and throughput asked for
+/// with the type - and moved back to gp2 when the change is undone.
+#[tokio::test]
+async fn a_volume_is_moved_to_gp3_as_fast_as_it_was_and_back() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let id = "vol-0aaaaaaaaaaaaaaa1";
+    let resource = w
+        .resource(
+            "logs",
+            "aws",
+            "AWS::EC2::Volume",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake.volumes.lock().insert(
+        id.to_string(),
+        Volume {
+            status: "in-use".to_string(),
+            volume_type: "gp2".to_string(),
+            size: 500,
+            iops: 1500,
+            throughput: 250,
+            zone: "us-east-1a".to_string(),
+            tags: Vec::new(),
+        },
     );
-    // Refused before anything was asked of AWS.
-    assert_eq!(w.fake.seen().len(), asked);
+    let change = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource,
+                provider: "aws",
+                kind: "ChangeVolumeType",
+                resource_id: id,
+                to: Some("gp3"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: json!({"provider": "aws", "type": "Volume", "id": id,
+                               "location": "us-east-1", "account": AWS_ACCOUNT}),
+            },
+            "2026-12-16T10:00:00Z",
+        )
+        .await?;
+
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Changed volume vol-0aaaaaaaaaaaaaaa1 from gp2 to gp3 with 3000\u{a0}IOPS and 250\u{a0}MiB/s, as fast as it was. It stays in use while EBS changes it."
+    );
+    assert_eq!(row["progress"], json!({"previous": "gp2", "step": "done"}));
+    assert_eq!(row["measurement"], "Measuring");
+    assert_eq!(
+        w.fake.aws_asked("ModifyVolume"),
+        vec![fields(&[
+            ("VolumeId", id),
+            ("VolumeType", "gp3"),
+            ("Iops", "3000"),
+            ("Throughput", "250"),
+        ])]
+    );
+    assert_eq!(
+        w.fake
+            .volumes
+            .lock()
+            .get(id)
+            .map(|v| (v.volume_type.clone(), v.iops, v.throughput)),
+        Some(("gp3".to_string(), 3000, 250))
+    );
+    assert_eq!(w.feed_types(resource).await?, vec!["SavingsActionApplied"]);
+
+    // Undone: back to gp2, which takes its speed from its size, so none is asked for.
+    w.undo_asked(change, "2026-12-16T11:00:00Z").await?;
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Changed volume vol-0aaaaaaaaaaaaaaa1 from gp3 to gp2. It stays in use while EBS changes it."
+    );
+    assert_eq!(
+        row["undoProgress"],
+        json!({"from": "Applied", "previous": "gp3", "step": "done"})
+    );
+    assert_eq!(
+        w.fake.aws_asked("ModifyVolume").get(1),
+        Some(&fields(&[("VolumeId", id), ("VolumeType", "gp2")]))
+    );
+    assert_eq!(
+        w.feed_types(resource).await?,
+        vec!["SavingsActionApplied", "SavingsActionUndone"]
+    );
+    Ok(())
+}
+
+/// An unattached volume is deleted only after a final snapshot of it is complete, and Undo
+/// makes it again from that snapshot: in its zone, of its type and speed, with its tags.
+#[tokio::test]
+async fn a_volume_is_deleted_after_its_final_snapshot_and_made_again_from_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let id = "vol-0bbbbbbbbbbbbbbb1";
+    let snapshot = "snap-0f1a2b3c4d5e6f701";
+    let resource = w
+        .resource(
+            "data-old",
+            "aws",
+            "AWS::EC2::Volume",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake.volumes.lock().insert(
+        id.to_string(),
+        Volume {
+            status: "available".to_string(),
+            volume_type: "gp3".to_string(),
+            size: 100,
+            iops: 3000,
+            throughput: 125,
+            zone: "us-east-1a".to_string(),
+            tags: vec![
+                ("Name".to_string(), "data-old".to_string()),
+                (
+                    "aws:cloudformation:stack-name".to_string(),
+                    "data".to_string(),
+                ),
+                ("team".to_string(), "web".to_string()),
+            ],
+        },
+    );
+    let change = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource,
+                provider: "aws",
+                kind: "DeleteVolume",
+                resource_id: id,
+                to: None,
+                final_snapshot: true,
+                undo: "FromSnapshot",
+                target: json!({"provider": "aws", "type": "Volume", "id": id,
+                               "location": "us-east-1", "account": AWS_ACCOUNT}),
+            },
+            "2026-12-16T10:00:00Z",
+        )
+        .await?;
+    let change_text = change.to_string();
+    let snapshot_name = format!(
+        "oneuptime-final-vol-0bbbbbbbbbbbbbbb1-{}",
+        &change.simple().to_string()[..8]
+    );
+
+    // The final snapshot is asked for, named and tagged as the change's, and waited for.
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Applying", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Taking a final snapshot of volume vol-0bbbbbbbbbbbbbbb1 (snap-0f1a2b3c4d5e6f701) before deleting it."
+    );
+    assert_eq!(row["progress"]["step"], "wait-snapshot");
+    assert_eq!(row["progress"]["snapshotId"], snapshot);
+    assert_eq!(row["progress"]["waits"], 1);
+    assert_eq!(
+        row["progress"]["disk"],
+        json!({
+            "zone": "us-east-1a", "volumeType": "gp3", "size": 100, "iops": 3000,
+            "throughput": 125, "encrypted": false, "kmsKeyId": "",
+            "tags": ["[\"Name\",\"data-old\"]", "[\"team\",\"web\"]"],
+        })
+    );
+    assert_eq!(
+        w.fake.aws_asked("CreateSnapshot"),
+        vec![fields(&[
+            ("VolumeId", id),
+            (
+                "Description",
+                &format!(
+                    "Final snapshot OneUptime took before deleting {id} (savings action {change})."
+                )
+            ),
+            ("TagSpecification.1.ResourceType", "snapshot"),
+            ("TagSpecification.1.Tag.1.Key", "Name"),
+            ("TagSpecification.1.Tag.1.Value", &snapshot_name),
+            ("TagSpecification.1.Tag.2.Key", "oneuptime-savings-action"),
+            ("TagSpecification.1.Tag.2.Value", &change_text),
+        ])]
+    );
+
+    // Still pending a minute on: the volume is kept.
+    w.engine.run_due(at("2026-12-16T10:01:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Applying");
+    assert_eq!(row["progress"]["waits"], 2);
+    assert_eq!(
+        row["summary"],
+        "Waiting for the final snapshot of volume vol-0bbbbbbbbbbbbbbb1 (snap-0f1a2b3c4d5e6f701) to complete."
+    );
+    assert!(w.fake.aws_asked("DeleteVolume").is_empty());
+    assert!(w.fake.volumes.lock().contains_key(id));
+
+    // Complete: the volume is deleted.
+    w.fake
+        .snapshots
+        .lock()
+        .insert(snapshot.to_string(), "completed".to_string());
+    w.engine.run_due(at("2026-12-16T10:02:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Deleted volume vol-0bbbbbbbbbbbbbbb1, after a final snapshot (snap-0f1a2b3c4d5e6f701) it can be made again from."
+    );
+    assert_eq!(
+        w.fake.aws_asked("DeleteVolume"),
+        vec![fields(&[("VolumeId", id)])]
+    );
+    assert!(!w.fake.volumes.lock().contains_key(id));
+
+    // Undone: made again from the snapshot, once, as it was.
+    w.undo_asked(change, "2026-12-16T11:00:00Z").await?;
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Made volume vol-0bbbbbbbbbbbbbbb1 again from its final snapshot snap-0f1a2b3c4d5e6f701, as vol-0e1d2c3b4a5968701 in us-east-1a. Attach it where it was used."
+    );
+    assert_eq!(
+        row["undoProgress"],
+        json!({"from": "Applied", "restoredId": "vol-0e1d2c3b4a5968701", "step": "done"})
+    );
+    assert_eq!(
+        w.fake.aws_asked("CreateVolume"),
+        vec![fields(&[
+            ("AvailabilityZone", "us-east-1a"),
+            ("SnapshotId", snapshot),
+            ("VolumeType", "gp3"),
+            ("ClientToken", &format!("oneuptime-restore-{change}")),
+            ("Iops", "3000"),
+            ("Throughput", "125"),
+            ("TagSpecification.1.ResourceType", "volume"),
+            ("TagSpecification.1.Tag.1.Key", "Name"),
+            ("TagSpecification.1.Tag.1.Value", "data-old"),
+            ("TagSpecification.1.Tag.2.Key", "team"),
+            ("TagSpecification.1.Tag.2.Value", "web"),
+            ("TagSpecification.1.Tag.3.Key", "oneuptime-savings-action"),
+            ("TagSpecification.1.Tag.3.Value", &change_text),
+        ])]
+    );
+    assert_eq!(
+        w.feed_types(resource).await?,
+        vec!["SavingsActionApplied", "SavingsActionUndone"]
+    );
+    Ok(())
+}
+
+/// A snapshot is deleted and an Elastic IP released, for good: an address associated since
+/// it was found is kept, and an undo of a deletion fails saying why without AWS being
+/// asked to change anything.
+#[tokio::test]
+async fn snapshots_and_addresses_are_cleaned_up_for_good() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let snapshot = "snap-0ccccccccccccccc1";
+    let free = "eipalloc-0ddddddddddddddd1";
+    let held = "eipalloc-0ddddddddddddddd2";
+    w.fake
+        .snapshots
+        .lock()
+        .insert(snapshot.to_string(), "completed".to_string());
+    w.fake
+        .addresses
+        .lock()
+        .insert(free.to_string(), ("203.0.113.10".to_string(), None));
+    w.fake.addresses.lock().insert(
+        held.to_string(),
+        (
+            "203.0.113.11".to_string(),
+            Some("i-0eeeeeeeeeeeeeee1".to_string()),
+        ),
+    );
+    let mut changes = Vec::new();
+    for (name, resource_type, target_type, kind, id) in [
+        (
+            "old-backup",
+            "AWS::EC2::Snapshot",
+            "Snapshot",
+            "DeleteSnapshot",
+            snapshot,
+        ),
+        (
+            "spare-ip",
+            "AWS::EC2::EIP",
+            "Address",
+            "ReleaseAddress",
+            free,
+        ),
+        ("web-ip", "AWS::EC2::EIP", "Address", "ReleaseAddress", held),
+    ] {
+        let resource = w
+            .resource(
+                name,
+                "aws",
+                resource_type,
+                AWS_ACCOUNT,
+                "us-east-1",
+                id,
+                json!({}),
+            )
+            .await?;
+        let change = w
+            .approved(
+                &Change {
+                    account,
+                    connection,
+                    resource,
+                    provider: "aws",
+                    kind,
+                    resource_id: id,
+                    to: None,
+                    final_snapshot: false,
+                    undo: "Never",
+                    target: json!({"provider": "aws", "type": target_type, "id": id,
+                                   "location": "us-east-1", "account": AWS_ACCOUNT}),
+                },
+                "2026-12-16T10:00:00Z",
+            )
+            .await?;
+        changes.push((change, resource));
+    }
+    let [(deleted, _), (released, _), (kept, kept_resource)] = changes[..] else {
+        return Err("three changes were asked for".into());
+    };
+
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    let row = w.change_row(deleted).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(row["summary"], "Deleted snapshot snap-0ccccccccccccccc1.");
+    assert_eq!(
+        w.fake.aws_asked("DeleteSnapshot"),
+        vec![fields(&[("SnapshotId", snapshot)])]
+    );
+    assert!(w.fake.snapshots.lock().is_empty());
+    let row = w.change_row(released).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Released address 203.0.113.10 (eipalloc-0ddddddddddddddd1). It goes back to AWS and cannot be had again."
+    );
+    let row = w.change_row(kept).await?;
+    assert_eq!(row["status"], "Failed", "{row}");
+    assert_eq!(
+        row["failureMessage"],
+        "Address 203.0.113.11 is associated with i-0eeeeeeeeeeeeeee1 now, so it was not released."
+    );
+    assert_eq!(
+        w.fake.aws_asked("ReleaseAddress"),
+        vec![fields(&[("AllocationId", free)])]
+    );
+    assert!(w.fake.addresses.lock().contains_key(held));
+    assert!(!w.fake.addresses.lock().contains_key(free));
+    assert_eq!(
+        w.feed_types(kept_resource).await?,
+        vec!["SavingsActionFailed"]
+    );
+
+    // An undo of the deletion (the Dashboard offers none) fails, and nothing is changed.
+    w.undo_asked(deleted, "2026-12-16T11:00:00Z").await?;
+    let asked = w.fake.aws_actions().len();
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    let row = w.change_row(deleted).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["failureMessage"],
+        "Undo failed: This change cannot be undone: what it deleted or released is gone."
+    );
+    assert!(w.fake.aws_actions()[asked..]
+        .iter()
+        .all(|action| action.starts_with("sts:")));
+    Ok(())
+}
+
+/// A resize stops a running instance, changes its type and starts it again, and Undo sizes
+/// it back the same way; a type AWS will not make leaves the instance running as it was. A
+/// database's class is changed at once, and changed back once the database is available.
+#[tokio::test]
+async fn resizes_stop_change_and_start_again_and_are_sized_back() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    w.grant_resizes(connection).await?;
+    let id = "i-0fffffffffffffff1";
+    let resource = w
+        .resource(
+            "big-api",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake
+        .ec2
+        .lock()
+        .insert(id.to_string(), "running".to_string());
+    w.fake
+        .ec2_types
+        .lock()
+        .insert(id.to_string(), "m5.2xlarge".to_string());
+    let instance = |id: &str| {
+        json!({"provider": "aws", "type": "Instance", "id": id, "location": "us-east-1",
+               "account": AWS_ACCOUNT})
+    };
+    let change = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource,
+                provider: "aws",
+                kind: "ResizeInstance",
+                resource_id: id,
+                to: Some("m5.xlarge"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: instance(id),
+            },
+            "2026-12-16T10:00:00Z",
+        )
+        .await?;
+
+    // Stopped first...
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Applying", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Stopping instance i-0fffffffffffffff1 to resize it to m5.xlarge."
+    );
+    assert_eq!(
+        row["progress"],
+        json!({"previous": "m5.2xlarge", "wasRunning": true, "step": "wait-stopped", "waits": 1})
+    );
+    assert_eq!(
+        w.fake.aws_asked("StopInstances"),
+        vec![fields(&[("InstanceId.1", id)])]
+    );
+    assert!(w.fake.aws_asked("ModifyInstanceAttribute").is_empty());
+
+    // ...then, stopped, its type is changed and it is started again.
+    w.engine.run_due(at("2026-12-16T10:01:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resized instance i-0fffffffffffffff1 from m5.2xlarge to m5.xlarge, and started it again."
+    );
+    assert_eq!(
+        w.fake.aws_asked("ModifyInstanceAttribute"),
+        vec![fields(&[
+            ("InstanceId", id),
+            ("InstanceType.Value", "m5.xlarge")
+        ])]
+    );
+    assert_eq!(
+        w.fake.ec2_types.lock().get(id).map(String::as_str),
+        Some("m5.xlarge")
+    );
+    assert_eq!(
+        w.fake.ec2.lock().get(id).map(String::as_str),
+        Some("running")
+    );
+
+    // Undone: sized back the same way.
+    w.undo_asked(change, "2026-12-16T11:00:00Z").await?;
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    assert_eq!(w.change_row(change).await?["status"], "Undoing");
+    w.engine.run_due(at("2026-12-16T11:01:00Z"), None).await?;
+    let row = w.change_row(change).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resized instance i-0fffffffffffffff1 from m5.xlarge to m5.2xlarge, and started it again."
+    );
+    assert_eq!(
+        w.fake.aws_asked("ModifyInstanceAttribute").get(1),
+        Some(&fields(&[
+            ("InstanceId", id),
+            ("InstanceType.Value", "m5.2xlarge")
+        ]))
+    );
+    assert_eq!(
+        w.fake.ec2_types.lock().get(id).map(String::as_str),
+        Some("m5.2xlarge")
+    );
+    assert_eq!(
+        w.fake.ec2.lock().get(id).map(String::as_str),
+        Some("running")
+    );
+
+    // A type AWS will not make: the instance is started again, as it was.
+    let other = "i-0fffffffffffffff2";
+    let other_resource = w
+        .resource(
+            "other-api",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            other,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake
+        .ec2
+        .lock()
+        .insert(other.to_string(), "running".to_string());
+    w.fake
+        .ec2_types
+        .lock()
+        .insert(other.to_string(), "m5.large".to_string());
+    *w.fake.refused_type.lock() = Some("u-6tb1.metal".to_string());
+    let refused = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: other_resource,
+                provider: "aws",
+                kind: "ResizeInstance",
+                resource_id: other,
+                to: Some("u-6tb1.metal"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: instance(other),
+            },
+            "2026-12-16T12:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T12:00:00Z"), None).await?;
+    w.engine.run_due(at("2026-12-16T12:01:00Z"), None).await?;
+    let row = w.change_row(refused).await?;
+    assert_eq!(row["status"], "Failed", "{row}");
+    assert_eq!(
+        row["failureMessage"],
+        "AWS would not make instance i-0fffffffffffffff2 a u-6tb1.metal, so it was left a m5.large and started again. The instance type 'u-6tb1.metal' is not supported in your requested Availability Zone."
+    );
+    assert_eq!(
+        w.fake.ec2.lock().get(other).map(String::as_str),
+        Some("running")
+    );
+    assert_eq!(
+        w.fake.ec2_types.lock().get(other).map(String::as_str),
+        Some("m5.large")
+    );
+
+    // A database's class: changed at once.
+    let database = w
+        .resource(
+            "orders-db",
+            "aws",
+            "AWS::RDS::DBInstance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            &format!("arn:aws:rds:us-east-1:{AWS_ACCOUNT}:db:orders-db"),
+            json!({"env": "dev"}),
+        )
+        .await?;
+    w.fake
+        .rds
+        .lock()
+        .insert("orders-db".to_string(), "available".to_string());
+    w.fake
+        .rds_classes
+        .lock()
+        .insert("orders-db".to_string(), "db.m5.2xlarge".to_string());
+    let resize = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: database,
+                provider: "aws",
+                kind: "ResizeDatabase",
+                resource_id: "orders-db",
+                to: Some("db.m5.xlarge"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: json!({"provider": "aws", "type": "Database", "id": "orders-db",
+                               "location": "us-east-1", "account": AWS_ACCOUNT}),
+            },
+            "2026-12-16T13:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T13:00:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resizing database orders-db from db.m5.2xlarge to db.m5.xlarge: it restarts in the next few minutes."
+    );
+    assert_eq!(
+        row["progress"],
+        json!({"previous": "db.m5.2xlarge", "step": "done"})
+    );
+    let modify = |class: &str| {
+        fields(&[
+            ("DBInstanceIdentifier", "orders-db"),
+            ("DBInstanceClass", class),
+            ("ApplyImmediately", "true"),
+        ])
+    };
+    assert_eq!(
+        w.fake.aws_asked("ModifyDBInstance"),
+        vec![modify("db.m5.xlarge")]
+    );
+
+    // Undone while RDS still modifies it: refused saying so, and the change stands.
+    w.undo_asked(resize, "2026-12-16T13:01:00Z").await?;
+    w.engine.run_due(at("2026-12-16T13:01:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["failureMessage"],
+        "Undo failed: Database orders-db is modifying, so it cannot be resized now. Try again once it is available."
+    );
+    assert_eq!(w.fake.aws_asked("ModifyDBInstance").len(), 1);
+
+    // Available again: changed back.
+    w.fake
+        .rds
+        .lock()
+        .insert("orders-db".to_string(), "available".to_string());
+    w.undo_asked(resize, "2026-12-16T13:30:00Z").await?;
+    w.engine.run_due(at("2026-12-16T13:30:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        w.fake.aws_asked("ModifyDBInstance"),
+        vec![modify("db.m5.xlarge"), modify("db.m5.2xlarge")]
+    );
+    Ok(())
+}
+
+/// In Azure: a VM is resized, and sized back; an unattached disk is deleted once its final
+/// snapshot has been made, and made again from it; a snapshot is deleted and a public IP
+/// released, and one still associated is kept.
+#[tokio::test]
+async fn azure_changes_are_made_and_taken_back_through_resource_manager() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let connection = w
+        .connection(
+            "azure",
+            json!({
+                "tenantId": "contoso.onmicrosoft.com",
+                "clientId": "11111111-2222-3333-4444-555555555555",
+                "savingsActions": "resize",
+            }),
+            json!({"clientSecret": "app-secret"}),
+        )
+        .await?;
+    let account = w
+        .account("azure", SUBSCRIPTION, "NonProduction", Some(connection))
+        .await?;
+    let group = format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/dev-rg/providers");
+    let target = |target_type: &str, name: &str, arm: &str| {
+        json!({"provider": "azure", "type": target_type, "id": name, "location": "westeurope",
+               "account": SUBSCRIPTION, "resourceGroup": "dev-rg", "armId": arm})
+    };
+
+    // A VM resized, and sized back.
+    let vm = format!("{group}/Microsoft.Compute/virtualMachines/web-01");
+    let vm_resource = w
+        .resource(
+            "web-01",
+            "azure",
+            "Microsoft.Compute/virtualMachines",
+            SUBSCRIPTION,
+            "westeurope",
+            &vm,
+            json!({}),
+        )
+        .await?;
+    w.fake
+        .azure
+        .lock()
+        .insert(vm.to_lowercase(), "running".to_string());
+    w.fake
+        .azure_sizes
+        .lock()
+        .insert(vm.to_lowercase(), "Standard_D4s_v5".to_string());
+    let resize = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: vm_resource,
+                provider: "azure",
+                kind: "ResizeInstance",
+                resource_id: &vm,
+                to: Some("Standard_D2s_v5"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: target("Instance", "web-01", &vm),
+            },
+            "2026-12-16T10:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resized VM web-01 from Standard_D4s_v5 to Standard_D2s_v5. Azure restarts it to do so."
+    );
+    assert_eq!(
+        w.fake.changes_asked(),
+        vec![(
+            format!("PATCH /azure{vm}"),
+            json!({"properties": {"hardwareProfile": {"vmSize": "Standard_D2s_v5"}}})
+        )]
+    );
+    w.undo_asked(resize, "2026-12-16T10:30:00Z").await?;
+    w.engine.run_due(at("2026-12-16T10:30:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resized VM web-01 from Standard_D2s_v5 to Standard_D4s_v5. Azure restarts it to do so."
+    );
+    assert_eq!(
+        w.fake
+            .azure_sizes
+            .lock()
+            .get(&vm.to_lowercase())
+            .map(String::as_str),
+        Some("Standard_D4s_v5")
+    );
+
+    // A disk deleted after its final snapshot, and made again from it.
+    let disk = format!("{group}/Microsoft.Compute/disks/data-old");
+    let disk_resource = w
+        .resource(
+            "data-old",
+            "azure",
+            "Microsoft.Compute/disks",
+            SUBSCRIPTION,
+            "westeurope",
+            &disk,
+            json!({"team": "web"}),
+        )
+        .await?;
+    w.fake.arm.lock().insert(
+        disk.to_lowercase(),
+        json!({
+            "name": "data-old", "location": "westeurope", "sku": {"name": "Premium_LRS"},
+            "zones": ["1"], "tags": {"team": "web"}, "managedBy": null,
+            "properties": {"diskState": "Unattached", "diskSizeGB": 128},
+        }),
+    );
+    let delete = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: disk_resource,
+                provider: "azure",
+                kind: "DeleteVolume",
+                resource_id: &disk,
+                to: None,
+                final_snapshot: true,
+                undo: "FromSnapshot",
+                target: target("Volume", "data-old", &disk),
+            },
+            "2026-12-16T11:00:00Z",
+        )
+        .await?;
+    let final_name = format!(
+        "oneuptime-final-data-old-{}",
+        &delete.simple().to_string()[..8]
+    );
+    let final_arm = format!("{group}/Microsoft.Compute/snapshots/{final_name}");
+    let before = w.fake.changes_asked().len();
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    let row = w.change_row(delete).await?;
+    assert_eq!(row["status"], "Applying", "{row}");
+    assert_eq!(
+        row["summary"],
+        format!("Taking a final snapshot of disk data-old ({final_name}) before deleting it.")
+    );
+    assert_eq!(
+        row["progress"]["disk"],
+        json!({"location": "westeurope", "skuName": "Premium_LRS", "zones": ["1"],
+               "tags": {"team": "web"}, "diskSizeGB": 128})
+    );
+    assert_eq!(
+        w.fake.changes_asked()[before..],
+        [(
+            format!("PUT /azure{final_arm}"),
+            json!({
+                "location": "westeurope",
+                "sku": {"name": "Standard_LRS"},
+                "tags": {"oneuptime-savings-action": delete.to_string()},
+                "properties": {
+                    "creationData": {"createOption": "Copy", "sourceResourceId": disk},
+                    "incremental": true,
+                },
+            })
+        )]
+    );
+    // Azure is still making it: the disk is kept.
+    w.engine.run_due(at("2026-12-16T11:01:00Z"), None).await?;
+    assert_eq!(w.change_row(delete).await?["status"], "Applying");
+    assert!(w.fake.arm.lock().contains_key(&disk.to_lowercase()));
+    if let Some(made) = w.fake.arm.lock().get_mut(&final_arm.to_lowercase()) {
+        made["properties"]["provisioningState"] = json!("Succeeded");
+    }
+    w.engine.run_due(at("2026-12-16T11:02:00Z"), None).await?;
+    let row = w.change_row(delete).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        format!("Deleted disk data-old, after a final snapshot ({final_name}) it can be made again from.")
+    );
+    assert!(!w.fake.arm.lock().contains_key(&disk.to_lowercase()));
+    assert_eq!(
+        w.fake.changes_asked().last(),
+        Some(&(format!("DELETE /azure{disk}"), Value::Null))
+    );
+    w.undo_asked(delete, "2026-12-16T12:00:00Z").await?;
+    let before = w.fake.changes_asked().len();
+    w.engine.run_due(at("2026-12-16T12:00:00Z"), None).await?;
+    let row = w.change_row(delete).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        format!("Made disk data-old again from its final snapshot {final_name}, in westeurope. Attach it where it was used.")
+    );
+    assert_eq!(row["undoProgress"]["restoredId"], disk);
+    assert_eq!(
+        w.fake.changes_asked()[before..],
+        [(
+            format!("PUT /azure{disk}"),
+            json!({
+                "location": "westeurope",
+                "sku": {"name": "Premium_LRS"},
+                "zones": ["1"],
+                "tags": {"team": "web", "oneuptime-savings-action": delete.to_string()},
+                "properties": {
+                    "creationData": {"createOption": "Copy", "sourceResourceId": final_arm},
+                },
+            })
+        )]
+    );
+
+    // A snapshot deleted, a public IP released, and one still associated kept.
+    let snapshot = format!("{group}/Microsoft.Compute/snapshots/old-snap");
+    let free_ip = format!("{group}/Microsoft.Network/publicIPAddresses/spare-ip");
+    let held_ip = format!("{group}/Microsoft.Network/publicIPAddresses/web-ip");
+    w.fake.arm.lock().insert(
+        snapshot.to_lowercase(),
+        json!({"name": "old-snap", "properties": {"provisioningState": "Succeeded"}}),
+    );
+    w.fake.arm.lock().insert(
+        free_ip.to_lowercase(),
+        json!({"name": "spare-ip", "properties": {"ipAddress": "20.50.60.70"}}),
+    );
+    w.fake.arm.lock().insert(
+        held_ip.to_lowercase(),
+        json!({"name": "web-ip", "properties": {
+            "ipAddress": "20.50.60.71",
+            "ipConfiguration": {"id": format!("{group}/Microsoft.Network/networkInterfaces/web-nic/ipConfigurations/ipconfig1")},
+        }}),
+    );
+    let mut changes = Vec::new();
+    for (name, arm, target_type, kind) in [
+        ("old-snap", &snapshot, "Snapshot", "DeleteSnapshot"),
+        ("spare-ip", &free_ip, "Address", "ReleaseAddress"),
+        ("web-ip", &held_ip, "Address", "ReleaseAddress"),
+    ] {
+        let resource = w
+            .resource(
+                name,
+                "azure",
+                "Microsoft.Network/publicIPAddresses",
+                SUBSCRIPTION,
+                "westeurope",
+                arm,
+                json!({}),
+            )
+            .await?;
+        changes.push(
+            w.approved(
+                &Change {
+                    account,
+                    connection,
+                    resource,
+                    provider: "azure",
+                    kind,
+                    resource_id: arm,
+                    to: None,
+                    final_snapshot: false,
+                    undo: "Never",
+                    target: target(target_type, name, arm),
+                },
+                "2026-12-16T13:00:00Z",
+            )
+            .await?,
+        );
+    }
+    let before = w.fake.changes_asked().len();
+    w.engine.run_due(at("2026-12-16T13:00:00Z"), None).await?;
+    let row = w.change_row(changes[0]).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(row["summary"], "Deleted snapshot old-snap.");
+    let row = w.change_row(changes[1]).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Released public IP spare-ip (20.50.60.70): its address goes back to Azure and cannot be had again."
+    );
+    let row = w.change_row(changes[2]).await?;
+    assert_eq!(row["status"], "Failed", "{row}");
+    assert_eq!(
+        row["failureMessage"],
+        "Public IP web-ip (20.50.60.71) is associated with web-nic now, so it was not released."
+    );
+    let mut deleted: Vec<String> = w.fake.changes_asked()[before..]
+        .iter()
+        .map(|(asked, _)| asked.clone())
+        .collect();
+    deleted.sort();
+    let mut expected = vec![
+        format!("DELETE /azure{snapshot}"),
+        format!("DELETE /azure{free_ip}"),
+    ];
+    expected.sort();
+    assert_eq!(deleted, expected);
+    assert!(w.fake.arm.lock().contains_key(&held_ip.to_lowercase()));
+    Ok(())
+}
+
+/// In Google Cloud: an instance is resized - stopped, its machine type set, started again
+/// once it has it - and sized back; an unattached disk is deleted once its final snapshot
+/// is ready, and made again from it; an address is released and an image deleted.
+#[tokio::test]
+async fn google_cloud_changes_are_made_and_taken_back_through_compute_engine() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let connection = w
+        .connection(
+            "gcp",
+            json!({"projectIds": GCP_PROJECT, "savingsActions": "resize"}),
+            json!({"serviceAccountJson": service_account_json()?}),
+        )
+        .await?;
+    let account = w
+        .account("gcp", GCP_PROJECT, "NonProduction", Some(connection))
+        .await?;
+    let zone = format!("projects/{GCP_PROJECT}/zones/us-central1-a");
+    let target = |target_type: &str, name: &str, location: &str, scope: &str| {
+        json!({"provider": "gcp", "type": target_type, "id": name, "location": location,
+               "account": GCP_PROJECT, "gcpScope": scope})
+    };
+
+    // An instance resized, and sized back.
+    let instance = format!("{zone}/instances/web-1");
+    let instance_resource = w
+        .resource(
+            "web-1",
+            "gcp",
+            "gce_instance",
+            GCP_PROJECT,
+            "us-central1",
+            &format!("//compute.googleapis.com/{instance}"),
+            json!({}),
+        )
+        .await?;
+    w.fake
+        .gcp
+        .lock()
+        .insert(instance.clone(), "RUNNING".to_string());
+    w.fake
+        .gcp_types
+        .lock()
+        .insert(instance.clone(), "e2-standard-4".to_string());
+    let resize = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: instance_resource,
+                provider: "gcp",
+                kind: "ResizeInstance",
+                resource_id: "web-1",
+                to: Some("e2-standard-2"),
+                final_snapshot: false,
+                undo: "Undoable",
+                target: target("Instance", "web-1", "us-central1-a", "zone"),
+            },
+            "2026-12-16T10:00:00Z",
+        )
+        .await?;
+    w.engine.run_due(at("2026-12-16T10:00:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Applying", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Stopping instance web-1 to resize it to e2-standard-2."
+    );
+    assert_eq!(
+        row["progress"],
+        json!({"previous": "e2-standard-4", "wasRunning": true, "step": "wait-stopped", "waits": 1})
+    );
+    w.engine.run_due(at("2026-12-16T10:01:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resized instance web-1 from e2-standard-4 to e2-standard-2, and started it again."
+    );
+    assert_eq!(
+        w.fake.changes_asked(),
+        vec![
+            (format!("POST /gcp/{instance}/stop"), Value::Null),
+            (
+                format!("POST /gcp/{instance}/setMachineType"),
+                json!({"machineType": "zones/us-central1-a/machineTypes/e2-standard-2"})
+            ),
+            (format!("POST /gcp/{instance}/start"), Value::Null),
+        ]
+    );
+    w.undo_asked(resize, "2026-12-16T10:30:00Z").await?;
+    w.engine.run_due(at("2026-12-16T10:30:00Z"), None).await?;
+    w.engine.run_due(at("2026-12-16T10:31:00Z"), None).await?;
+    let row = w.change_row(resize).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Resized instance web-1 from e2-standard-2 to e2-standard-4, and started it again."
+    );
+    assert_eq!(
+        w.fake.gcp_types.lock().get(&instance).map(String::as_str),
+        Some("e2-standard-4")
+    );
+    assert_eq!(
+        w.fake.gcp.lock().get(&instance).map(String::as_str),
+        Some("RUNNING")
+    );
+
+    // A disk deleted after its final snapshot, and made again from it.
+    let disk = format!("{zone}/disks/data-old");
+    let disk_resource = w
+        .resource(
+            "data-old",
+            "gcp",
+            "gce_disk",
+            GCP_PROJECT,
+            "us-central1",
+            &format!("//compute.googleapis.com/{disk}"),
+            json!({}),
+        )
+        .await?;
+    w.fake.compute.lock().insert(
+        disk.clone(),
+        json!({
+            "name": "data-old", "status": "READY", "sizeGb": "100",
+            "type": format!("https://www.googleapis.com/compute/v1/{zone}/diskTypes/pd-ssd"),
+            "labels": {"team": "web"},
+        }),
+    );
+    let delete = w
+        .approved(
+            &Change {
+                account,
+                connection,
+                resource: disk_resource,
+                provider: "gcp",
+                kind: "DeleteVolume",
+                resource_id: "data-old",
+                to: None,
+                final_snapshot: true,
+                undo: "FromSnapshot",
+                target: target("Volume", "data-old", "us-central1-a", "zone"),
+            },
+            "2026-12-16T11:00:00Z",
+        )
+        .await?;
+    let final_name = format!(
+        "oneuptime-final-data-old-{}",
+        &delete.simple().to_string()[..8]
+    );
+    let final_path = format!("projects/{GCP_PROJECT}/global/snapshots/{final_name}");
+    let before = w.fake.changes_asked().len();
+    w.engine.run_due(at("2026-12-16T11:00:00Z"), None).await?;
+    let row = w.change_row(delete).await?;
+    assert_eq!(row["status"], "Applying", "{row}");
+    assert_eq!(
+        row["summary"],
+        format!("Taking a final snapshot of disk data-old ({final_name}) before deleting it.")
+    );
+    assert_eq!(
+        row["progress"]["disk"],
+        json!({"type": "pd-ssd", "sizeGb": 100, "labels": {"team": "web"}, "replicaZones": []})
+    );
+    assert_eq!(
+        w.fake.changes_asked()[before..],
+        [(
+            format!("POST /gcp/{disk}/createSnapshot"),
+            json!({
+                "name": final_name,
+                "description": format!("Final snapshot OneUptime took before deleting data-old (savings action {delete})."),
+                "labels": {"oneuptime-savings-action": delete.to_string()},
+            })
+        )]
+    );
+    // Google is still making it: the disk is kept.
+    w.engine.run_due(at("2026-12-16T11:01:00Z"), None).await?;
+    assert_eq!(w.change_row(delete).await?["progress"]["waits"], 2);
+    assert!(w.fake.compute.lock().contains_key(&disk));
+    if let Some(made) = w.fake.compute.lock().get_mut(&final_path) {
+        made["status"] = json!("READY");
+    }
+    w.engine.run_due(at("2026-12-16T11:02:00Z"), None).await?;
+    let row = w.change_row(delete).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        format!("Deleted disk data-old, after a final snapshot ({final_name}) it can be made again from.")
+    );
+    assert!(!w.fake.compute.lock().contains_key(&disk));
+    w.undo_asked(delete, "2026-12-16T12:00:00Z").await?;
+    let before = w.fake.changes_asked().len();
+    w.engine.run_due(at("2026-12-16T12:00:00Z"), None).await?;
+    let row = w.change_row(delete).await?;
+    assert_eq!(row["status"], "Undone", "{row}");
+    assert_eq!(
+        row["summary"],
+        format!("Made disk data-old again from its final snapshot {final_name}, in us-central1-a. Attach it where it was used.")
+    );
+    assert_eq!(row["undoProgress"]["restoredId"], "data-old");
+    assert_eq!(
+        w.fake.changes_asked()[before..],
+        [(
+            format!("POST /gcp/{zone}/disks"),
+            json!({
+                "name": "data-old",
+                "sourceSnapshot": format!("global/snapshots/{final_name}"),
+                "type": "zones/us-central1-a/diskTypes/pd-ssd",
+                "sizeGb": "100",
+                "labels": {"team": "web", "oneuptime-savings-action": delete.to_string()},
+            })
+        )]
+    );
+    assert!(w.fake.compute.lock().contains_key(&disk));
+
+    // An address released and an image deleted.
+    let address = format!("projects/{GCP_PROJECT}/regions/us-central1/addresses/spare-ip");
+    let image = format!("projects/{GCP_PROJECT}/global/images/old-image");
+    w.fake.compute.lock().insert(
+        address.clone(),
+        json!({"name": "spare-ip", "address": "34.120.1.2", "status": "RESERVED"}),
+    );
+    w.fake.compute.lock().insert(
+        image.clone(),
+        json!({"name": "old-image", "status": "READY"}),
+    );
+    let mut changes = Vec::new();
+    for (name, kind, made) in [
+        (
+            "spare-ip",
+            "ReleaseAddress",
+            target("Address", "spare-ip", "us-central1", "region"),
+        ),
+        (
+            "old-image",
+            "DeleteImage",
+            target("Image", "old-image", "", "global"),
+        ),
+    ] {
+        let resource = w
+            .resource(
+                name,
+                "gcp",
+                "compute.googleapis.com/Address",
+                GCP_PROJECT,
+                "us-central1",
+                name,
+                json!({}),
+            )
+            .await?;
+        changes.push(
+            w.approved(
+                &Change {
+                    account,
+                    connection,
+                    resource,
+                    provider: "gcp",
+                    kind,
+                    resource_id: name,
+                    to: None,
+                    final_snapshot: false,
+                    undo: "Never",
+                    target: made,
+                },
+                "2026-12-16T13:00:00Z",
+            )
+            .await?,
+        );
+    }
+    let before = w.fake.changes_asked().len();
+    w.engine.run_due(at("2026-12-16T13:00:00Z"), None).await?;
+    let row = w.change_row(changes[0]).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(
+        row["summary"],
+        "Released address spare-ip (34.120.1.2): it goes back to Google Cloud and cannot be had again."
+    );
+    let row = w.change_row(changes[1]).await?;
+    assert_eq!(row["status"], "Applied", "{row}");
+    assert_eq!(row["summary"], "Deleted image old-image.");
+    let mut deleted: Vec<String> = w.fake.changes_asked()[before..]
+        .iter()
+        .map(|(asked, _)| asked.clone())
+        .collect();
+    deleted.sort();
+    assert_eq!(
+        deleted,
+        vec![
+            format!("DELETE /gcp/{image}"),
+            format!("DELETE /gcp/{address}")
+        ]
+    );
+    assert!(!w.fake.compute.lock().contains_key(&address));
+    assert!(!w.fake.compute.lock().contains_key(&image));
     Ok(())
 }
 

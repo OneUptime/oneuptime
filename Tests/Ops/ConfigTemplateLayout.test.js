@@ -442,10 +442,9 @@ describe("every setting of config.example.env is read by something (#12877)", ()
       expect.arrayContaining([
         "SESSION_REPLAY_INGEST_ENABLED",
         "SESSION_REPLAY_ENABLED_BY_DEFAULT",
-        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
       ]),
     );
-    expect(replay.length).toBeGreaterThanOrEqual(9);
+    expect(replay.length).toBeGreaterThanOrEqual(6);
 
     for (const key of replay) {
       expect({ key, inApp: key in appEnvironment }).toEqual({
@@ -498,11 +497,22 @@ describe("a config.env made from an older copy keeps working", () => {
         inTemplate: false,
       });
     }
+    // Scripts/Settings/Config/NoLongerRead.ts: the fixture's settings nothing reads any more (#14400).
     expect(
       mergeEnvTemplate(TEMPLATE, FIXTURE).noLongerRead.map((entry) => {
         return entry.name;
       }),
-    ).toEqual(["FLUENT_LOGS_CONCURRENCY"]);
+    ).toEqual([
+      "DISABLE_TELEMETRY_FOR_TEST_SERVER",
+      "ENABLE_PROFILING_FOR_TEST_SERVER",
+      "FLUENT_LOGS_CONCURRENCY",
+      "INBOUND_EMAIL_PROVIDER",
+      "SESSION_REPLAY_INLINE_STAGING_MAX_BYTES",
+      "SESSION_REPLAY_WORKER_CONCURRENCY",
+      "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+      "TELEMETRY_FANIN_MAX_PENDING_ROWS",
+      "TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS",
+    ]);
   });
 
   test("over the fixture and the template itself, npm start and npm run doctor find no name OneUptime does not read", () => {

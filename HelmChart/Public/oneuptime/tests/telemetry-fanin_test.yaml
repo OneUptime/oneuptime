@@ -1,10 +1,11 @@
 # Fan-in telemetry writer settings (#13037): app.*, worker.* and
-# telemetryWriter.* hold the batch row caps (including the session replay
-# per-table cap), byte caps, wait window, concurrency, pending limits and
-# retry budget. All four workloads that run the fan-in writer (app, worker,
-# critical-worker and telemetry-writer) receive them through one partial,
-# oneuptime.env.telemetryFanIn, with int64 formatting so large counts and byte
-# caps never render in scientific notation.
+# telemetryWriter.* hold the batch row cap, byte caps, wait window,
+# concurrency and retry backoff. All four workloads that run the fan-in writer
+# (app, worker, critical-worker and telemetry-writer) receive them through one
+# partial, oneuptime.env.telemetryFanIn, with int64 formatting so large counts
+# and byte caps never render in scientific notation. The session replay row
+# cap, the pending row cap and the retry attempts are retired: nothing reads
+# them (#14400), so no pod gets them, and the schema keeps them, deprecated.
 suite: Telemetry fan-in writer settings
 release:
   name: oneuptime
@@ -33,11 +34,6 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
-            value: "2000"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
             name: TELEMETRY_FANIN_MAX_WAIT_MS
             value: "5000"
       - contains:
@@ -45,11 +41,6 @@ tests:
           content:
             name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
             value: "4"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: TELEMETRY_FANIN_MAX_PENDING_ROWS
-            value: "200000"
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -63,11 +54,6 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
-            value: "6"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
             name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
             value: "250"
       - contains:
@@ -75,13 +61,27 @@ tests:
           content:
             name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
             value: "10000"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_ROWS
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
+          any: true
 
   - it: passes custom app fan-in settings through, including large values without scientific notation
     templates:
       - templates/app.yaml
     set:
       app.telemetryFanInMaxBatchRows: 1000000
-      app.telemetryFanInMaxBatchRowsSessionReplay: 500
       app.telemetryFanInMaxBatchBytes: 67108864
       app.telemetryFanInMaxPendingBytes: 268435456
     documentSelector:
@@ -93,11 +93,6 @@ tests:
           content:
             name: TELEMETRY_FANIN_MAX_BATCH_ROWS
             value: "1000000"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
-            value: "500"
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -116,7 +111,7 @@ tests:
     set:
       worker.enabled: true
       criticalWorker.enabled: true
-      worker.telemetryFanInMaxBatchRowsSessionReplay: 750
+      worker.telemetryFanInMaxBatchRows: 750
       worker.telemetryFanInMaxBatchBytes: 16777216
       worker.telemetryFanInMaxPendingBytes: 67108864
     documentSelector:
@@ -127,7 +122,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS
             value: "750"
       - contains:
           path: spec.template.spec.containers[0].env
@@ -145,9 +140,9 @@ tests:
       - templates/telemetry-writer.yaml
     set:
       telemetryWriter.enabled: true
-      app.telemetryFanInMaxBatchRowsSessionReplay: 400
-      worker.telemetryFanInMaxBatchRowsSessionReplay: 600
-      telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay: 1200
+      app.telemetryFanInMaxBatchRows: 400
+      worker.telemetryFanInMaxBatchRows: 600
+      telemetryWriter.telemetryFanInMaxBatchRows: 1200
       telemetryWriter.telemetryFanInMaxBatchBytes: 50331648
       telemetryWriter.telemetryFanInMaxPendingBytes: 201326592
     documentSelector:
@@ -157,7 +152,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS
             value: "1200"
       - contains:
           path: spec.template.spec.containers[0].env
@@ -170,43 +165,51 @@ tests:
             name: TELEMETRY_FANIN_MAX_PENDING_BYTES
             value: "201326592"
 
-  - it: refuses app.telemetryFanInMaxBatchRowsSessionReplay below one
+  # values.schema.json keeps the retired values, deprecated, so an older values file still validates (#14400).
+  - it: still renders a values file that sets the retired values, and gives no pod any of them
     templates:
       - templates/app.yaml
+      - templates/worker.yaml
+      - templates/telemetry-writer.yaml
     set:
-      app.telemetryFanInMaxBatchRowsSessionReplay: 0
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      app.telemetryFanInMaxBatchRowsSessionReplay: 500
+      worker.telemetryFanInMaxPendingRows: 400000
+      telemetryWriter.telemetryFanInRetryMaxAttempts: 9
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
     asserts:
-      - failedTemplate:
-          errorMessage: |
-            values don't meet the specifications of the schema(s) in the following chart(s):
-            oneuptime:
-            - at '/app/telemetryFanInMaxBatchRowsSessionReplay': minimum: got 0, want 1
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_MAX_PENDING_ROWS
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
+          any: true
 
-  - it: refuses worker.telemetryFanInMaxBatchRowsSessionReplay as a string
+  - it: still refuses a retired value that is not a whole number
     templates:
       - templates/worker.yaml
     set:
       worker.enabled: true
-      worker.telemetryFanInMaxBatchRowsSessionReplay: "2000"
+      worker.telemetryFanInMaxPendingRows: "200000"
     asserts:
       - failedTemplate:
           errorMessage: |
             values don't meet the specifications of the schema(s) in the following chart(s):
             oneuptime:
-            - at '/worker/telemetryFanInMaxBatchRowsSessionReplay': got string, want integer
-
-  - it: refuses telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay below one
-    templates:
-      - templates/telemetry-writer.yaml
-    set:
-      telemetryWriter.enabled: true
-      telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay: -1
-    asserts:
-      - failedTemplate:
-          errorMessage: |
-            values don't meet the specifications of the schema(s) in the following chart(s):
-            oneuptime:
-            - at '/telemetryWriter/telemetryFanInMaxBatchRowsSessionReplay': minimum: got -1, want 1
+            - at '/worker/telemetryFanInMaxPendingRows': got string, want integer
 
   - it: refuses telemetryFanInMaxBatchBytes below one
     templates:
