@@ -7,7 +7,10 @@
 //! writes truthful `lastPulledAt` / `lastSuccessfulPullAt` / `lastError` / `lastPullResult`
 //! outcomes — never falsely showing a connection as "Working".
 
+use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_parity::normalize_cloud_provider;
+use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::clouds::Clouds;
 use crate::live_clients::{
     test_device_management_connection, LiveCloudConnectionClient, LiveControllerProber,
     CLOUD_CONNECTION_READ_QUEUE, DEVICE_MANAGEMENT_READ_QUEUE, NETWORK_CONTROLLER_READ_QUEUE,
@@ -19,9 +22,10 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::executors::finding_alerts::server_url;
 use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -184,18 +188,164 @@ pub async fn enqueue_due_connection_reads(
     Ok(queued)
 }
 
-/// Reads a single `CloudConnection` using the live provider client and records truthful
-/// `lastPulledAt`, `lastSuccessfulPullAt` (only on success), `lastError`, `lastPullResult`,
-/// and `nextPullAt`.
+/// What a cloud connection's read reads its accounts' costs with (Node's `runCosts` lane of
+/// `CloudConnectionPullRunner`): the stores the costs are kept in, the clouds' clients - or
+/// why there are none - and this server's address, for a new account's link.
+#[derive(Debug, Clone)]
+pub struct CostReading {
+    /// The stores, and the budgets checked once the costs are kept.
+    pub deps: ExecutorDeps,
+    /// The clouds' clients, or why they could not be made.
+    pub clouds: Result<Clouds, String>,
+    /// This server's address (`HTTP_PROTOCOL` and `HOST`).
+    pub base_url: String,
+}
+
+impl CostReading {
+    /// The real clouds, as this server reaches them.
+    pub fn of(deps: &ExecutorDeps) -> Self {
+        Self {
+            deps: deps.clone(),
+            clouds: Clouds::new(Arc::clone(&deps.env)),
+            base_url: server_url(deps, ""),
+        }
+    }
+}
+
+/// How a failure is sorted on the connection's list (`CloudConnectionFailureKind`).
+fn failure_kind_word(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::Authentication => "authentication",
+        FailureKind::Permission => "permission",
+        FailureKind::Settings => "settings",
+        FailureKind::RateLimited => "rate-limited",
+        FailureKind::Unavailable => "unavailable",
+        FailureKind::Other => "other",
+    }
+}
+
+/// The text items of a JSON array.
+fn strings_of(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The most warnings a read's summary keeps (`warnings.slice(0, 10)`).
+const SUMMARY_WARNINGS: usize = 10;
+
+/// What a read's costs lane did: its warnings, the read state it leaves, or the refused
+/// credential that fails the read.
+enum CostsOutcome {
+    /// The costs were read (or were not due); the warnings, and the state to keep.
+    Read {
+        warnings: Vec<String>,
+        state: Map<String, Value>,
+    },
+    /// A credential the billing refused: the read fails.
+    Refused(CloudError),
+}
+
+/// The connection's costs lane (`CloudConnectionLanes.runCosts`), once its sign-in passed.
+#[allow(clippy::too_many_arguments)]
+async fn read_costs(
+    costs: &CostReading,
+    row: &sqlx::postgres::PgRow,
+    connection_id: Uuid,
+    project_id: Uuid,
+    provider: &str,
+    config: Option<&Value>,
+    encryption_secret: &str,
+    accounts: &[String],
+    interval_min: i64,
+    now: DateTime<Utc>,
+) -> CostsOutcome {
+    let mut state: Map<String, Value> = row
+        .try_get::<Option<Value>, _>("pullState")
+        .ok()
+        .flatten()
+        .and_then(|state| state.as_object().cloned())
+        .unwrap_or_default();
+    let clouds = match &costs.clouds {
+        Ok(clouds) => clouds,
+        Err(error) => {
+            return CostsOutcome::Read {
+                warnings: vec![format!("The accounts' costs were not read: {error}")],
+                state,
+            }
+        }
+    };
+    let secrets_text: Option<String> = row.try_get("secretsText").unwrap_or(None);
+    let previous_secret = costs.deps.env.previous_encryption_secret();
+    let settings = match ConnectionSettings::from_row(
+        project_id,
+        connection_id,
+        provider,
+        config,
+        secrets_text.as_deref().unwrap_or(""),
+        encryption_secret,
+        previous_secret.as_deref(),
+    ) {
+        Ok(settings) => settings,
+        Err(error) => {
+            return CostsOutcome::Read {
+                warnings: vec![format!("The accounts' costs were not read: {error}")],
+                state,
+            }
+        }
+    };
+    let name: String = row
+        .try_get::<Option<String>, _>("name")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    // The accounts the read reached, as Node's read kept them for its lanes.
+    if !accounts.is_empty() {
+        state.insert("accounts".to_string(), json!(accounts));
+    }
+    let lane = CostLane {
+        deps: &costs.deps,
+        clouds,
+        settings: &settings,
+        connection_name: &name,
+        base_url: &costs.base_url,
+        accounts,
+        read_interval: ChronoDuration::minutes(interval_min.max(1)),
+        evaluate_budgets: true,
+    };
+    match run_costs(&lane, &mut state, now).await {
+        Ok(outcome) => CostsOutcome::Read {
+            warnings: outcome.warnings,
+            state,
+        },
+        Err(error) => CostsOutcome::Refused(error),
+    }
+}
+
+/// Reads a single `CloudConnection` (Node's `CloudConnectionPullRunner.read`): signs in with
+/// the live provider client and, when it may, reads what its accounts cost (`costs`, kept in
+/// `CloudCostV1` and on each account, its budgets checked after). It records truthful
+/// `lastPulledAt`, `lastSuccessfulPullAt` (only on success), `lastError`, `lastPullResult`
+/// (the summary the connection's list reads), `pullState` and `nextPullAt`.
 pub async fn read_single_cloud_connection(
     pool: &PgPool,
     connection_id: Uuid,
     encryption_secret: &str,
     probe_override_url: Option<&str>,
+    costs: Option<&CostReading>,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT "_id", "projectId", "provider", "config", "isEnabled"
+        r#"SELECT "_id", "projectId", "name", "provider", "config", "isEnabled",
+                  "secrets"::text AS "secretsText", "pullState", "lastPullResult"
            FROM "CloudConnection"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -213,6 +363,7 @@ pub async fn read_single_cloud_connection(
     let project_id: Uuid = row.try_get("projectId")?;
     let provider: String = row.try_get("provider").unwrap_or_default();
     let config: Option<Value> = row.try_get("config").unwrap_or(None);
+    let previous: Option<Value> = row.try_get("lastPullResult").unwrap_or(None);
     let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 10);
 
     let mut client = LiveCloudConnectionClient::new(pool.clone())
@@ -238,33 +389,80 @@ pub async fn read_single_cloud_connection(
         }),
     };
 
-    let status = outcome
+    let mut status = outcome
         .get("status")
         .and_then(Value::as_str)
-        .unwrap_or("fail");
-    let failure_kind = outcome.get("failureKind").and_then(Value::as_str);
-    let message = outcome
+        .unwrap_or("fail")
+        .to_string();
+    let mut failure_kind = outcome
+        .get("failureKind")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut message = outcome
         .get("message")
         .and_then(Value::as_str)
-        .unwrap_or("Cloud connection read failed.");
+        .unwrap_or("Cloud connection read failed.")
+        .to_string();
     let duration_ms = outcome
         .get("durationMs")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let resource_count = outcome
-        .get("resourceCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let next_pull = next_pull_after_outcome(now, interval_min, status, failure_kind);
+    let accounts = strings_of(outcome.get("accounts"));
 
-    if matches!(status, "pass" | "warn") {
+    // What the accounts cost, on its own slower beat, once the sign-in passed.
+    let mut warnings: Vec<String> = if status == "warn" {
+        vec![message.clone()]
+    } else {
+        Vec::new()
+    };
+    let mut state: Option<Map<String, Value>> = None;
+    if let (Some(costs), "pass" | "warn") = (costs, status.as_str()) {
+        match read_costs(
+            costs,
+            &row,
+            connection_id,
+            project_id,
+            &provider,
+            config.as_ref(),
+            encryption_secret,
+            &accounts,
+            interval_min,
+            now,
+        )
+        .await
+        {
+            CostsOutcome::Read {
+                warnings: lane_warnings,
+                state: kept,
+            } => {
+                warnings.extend(lane_warnings);
+                state = Some(kept);
+            }
+            CostsOutcome::Refused(error) => {
+                status = "fail".to_string();
+                failure_kind = Some(failure_kind_word(error.kind).to_string());
+                message = error.message;
+            }
+        }
+    }
+    let next_pull = next_pull_after_outcome(now, interval_min, &status, failure_kind.as_deref());
+
+    if matches!(status.as_str(), "pass" | "warn") {
+        warnings.truncate(SUMMARY_WARNINGS);
         let summary = json!({
-            "status": if status == "warn" { "partial" } else { "ok" },
-            "finishedAt": iso(now),
+            "status": if status == "warn" { "partial" } else { "success" },
+            "accounts": accounts,
+            "resourceCount": outcome.get("resourceCount").and_then(Value::as_u64).unwrap_or(0),
+            "resourceTypes": outcome.get("resourceTypes").cloned().unwrap_or_else(|| json!([])),
+            "regions": outcome.get("regions").cloned().unwrap_or_else(|| json!([])),
+            "newResources": 0,
+            "archivedResources": 0,
+            "pointsWritten": 0,
+            "changesRecorded": 0,
+            "requestCount": 0,
+            "warnings": warnings,
             "durationMs": duration_ms,
-            "resourcesFound": resource_count,
-            "accounts": outcome.get("accounts").cloned().unwrap_or_else(|| json!([])),
-            "warnings": if status == "warn" { json!([message]) } else { json!([]) },
+            "finishedAt": iso(now),
         });
         sqlx::query(
             r#"UPDATE "CloudConnection"
@@ -273,6 +471,7 @@ pub async fn read_single_cloud_connection(
                    "lastError" = NULL,
                    "lastPullResult" = $3,
                    "nextPullAt" = $4,
+                   "pullState" = COALESCE($5, "pullState"),
                    "updatedAt" = $2
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -280,16 +479,32 @@ pub async fn read_single_cloud_connection(
         .bind(now)
         .bind(summary)
         .bind(next_pull)
+        .bind(state.map(Value::Object))
         .execute(pool)
         .await?;
     } else {
+        // What the connection held before stays on the list; the status says it failed.
+        let held = |key: &str| {
+            previous
+                .as_ref()
+                .and_then(|summary| summary.get(key))
+                .cloned()
+        };
         let summary = json!({
             "status": "failed",
-            "failureKind": failure_kind.unwrap_or("unavailable"),
-            "message": message,
-            "finishedAt": iso(now),
-            "durationMs": duration_ms,
+            "accounts": held("accounts").filter(Value::is_array).unwrap_or_else(|| json!([])),
+            "resourceCount": held("resourceCount").filter(Value::is_u64).unwrap_or_else(|| json!(0)),
+            "resourceTypes": held("resourceTypes").filter(Value::is_array).unwrap_or_else(|| json!([])),
+            "regions": held("regions").filter(Value::is_array).unwrap_or_else(|| json!([])),
+            "newResources": 0,
+            "archivedResources": 0,
+            "pointsWritten": 0,
+            "changesRecorded": 0,
+            "requestCount": 0,
             "warnings": [],
+            "failureKind": failure_kind.as_deref().unwrap_or("unavailable"),
+            "durationMs": duration_ms,
+            "finishedAt": iso(now),
         });
         sqlx::query(
             r#"UPDATE "CloudConnection"
@@ -302,7 +517,7 @@ pub async fn read_single_cloud_connection(
         )
         .bind(connection_id)
         .bind(now)
-        .bind(message)
+        .bind(&message)
         .bind(summary)
         .bind(next_pull)
         .execute(pool)
@@ -667,6 +882,8 @@ fn payload_connection_id(payload: &Value, alt_key: &str) -> Option<Uuid> {
 #[derive(Debug)]
 struct ConnectionReadsExecutor {
     deps: ExecutorDeps,
+    /// What a cloud connection's read reads its accounts' costs with.
+    costs: CostReading,
 }
 
 #[async_trait]
@@ -704,9 +921,16 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                             .to_string(),
                     });
                 };
-                let ran = read_single_cloud_connection(&self.deps.pool, cid, enc_secret, None, now)
-                    .await
-                    .map_err(failed)?;
+                let ran = read_single_cloud_connection(
+                    &self.deps.pool,
+                    cid,
+                    enc_secret,
+                    None,
+                    Some(&self.costs),
+                    now,
+                )
+                .await
+                .map_err(failed)?;
                 Ok(JobExecutionResult {
                     records_processed: u64::from(ran),
                     summary: format!("Processed CloudConnection:Read for {cid}."),
@@ -815,7 +1039,10 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
 
 /// Registers all Cloud, Meraki, MDM, and Azure Event Hubs job executors onto `registry`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    let exec: Arc<dyn DomainJobExecutor> = Arc::new(ConnectionReadsExecutor { deps: deps.clone() });
+    let exec: Arc<dyn DomainJobExecutor> = Arc::new(ConnectionReadsExecutor {
+        deps: deps.clone(),
+        costs: CostReading::of(deps),
+    });
     for job_name in [
         CLOUD_READ_DUE_JOB,
         CLOUD_READ_ONE_JOB,

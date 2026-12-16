@@ -1821,7 +1821,9 @@ async fn test_azure_connection(
         }
     }
 
-    let accounts: Vec<String> = subs.iter().map(|(_, name)| name.clone()).collect();
+    // The subscriptions by id, as Node's read named the accounts it reached: what the
+    // connection's accounts and their costs are kept by.
+    let accounts: Vec<String> = subs.iter().map(|(id, _)| id.clone()).collect();
     let status = if resource_count > 0 { "pass" } else { "warn" };
     let message = if resource_count > 0 {
         format!(
