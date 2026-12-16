@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -743,15 +744,20 @@ impl KubectlExecutor {
 
         let setup_res: std::io::Result<()> = (|| {
             let mut db = fs::DirBuilder::new();
-            db.recursive(true).mode(0o700);
+            db.recursive(true);
+            // Only the agent's own user may read the job's kubeconfig. The
+            // agent runs in a Linux pod; elsewhere the directory's own access
+            // rules apply.
+            #[cfg(unix)]
+            db.mode(0o700);
             db.create(&parent)?;
             db.create(&home_dir)?;
             db.create(&cache_dir)?;
-            let mut f = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&kubeconfig_path)?;
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut f = options.open(&kubeconfig_path)?;
             let kc = build_in_cluster_kubeconfig(
                 api_host,
                 api_port,
@@ -2606,7 +2612,7 @@ mod tests {
             !staging_refusal.contains("this Runner") && !staging_refusal.contains("This Runner"),
             "agent scope refusal should be reworded from Runner: {staging_refusal}"
         );
-        // Probe SSRF via httpGet.host and wholesale --type=merge containers patch are refused by shared ou-runbook policy.
+        // Probe SSRF via httpGet.host and wholesale --type=merge containers patch are refused by shared ou-kubectl-policy policy.
         let ssrf_refusal = exec
             .validate_job(&make(
                 "AiRemediation",
