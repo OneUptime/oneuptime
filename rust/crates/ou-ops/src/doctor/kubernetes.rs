@@ -18,13 +18,19 @@
 //!   prints the answer, never the key;
 //! - whether the address people open reaches this OneUptime from this
 //!   computer, with a certificate it trusts;
+//! - whether the gateway Service's OTLP over gRPC port (`nginx.ports.otlpGrpc`)
+//!   answers with a grpc-status from inside the app pod (`oneuptime
+//!   in-container otlp-grpc`, as `diagnose.sh` asks it), and from this
+//!   computer when the Service has an external address (#13104);
 //! - with `--logs`, the errors each component logged.
 //!
 //! It exits 0 when nothing is to fix, 1 when something is, and 2 when a
 //! check could not run, or none could, as `diagnose.sh` does.
 //!
-//! The gateway Service's OTLP over gRPC check (#13104) is `diagnose.sh`'s
-//! alone here: it is not ported.
+//! Each kubectl call gives up after a minute, and one that runs a command in
+//! the app pod after 40 seconds (`KUBECTL_TIMEOUT_MS`, `EXEC_TIMEOUT_MS`):
+//! a kubectl that hangs, on a cluster that stopped answering or an auth
+//! plugin that waits, is said as one that did not finish in time.
 
 use std::time::Duration;
 
@@ -41,6 +47,9 @@ use super::server::{
 use crate::console::Console;
 use crate::http::{Answer, Asked};
 use crate::in_container::APP_ANSWER_MARK;
+use crate::in_container_diagnose::{
+    ask_otlp_grpc, otlp_grpc_finding_of, OtlpGrpcAnswer, OtlpGrpcArgs, OtlpGrpcFinding,
+};
 use crate::runner::{Command, Finished, Runner};
 
 /// The command that runs this doctor again, in its fixes.
@@ -52,6 +61,13 @@ pub const KUBERNETES_DOCS_URL: &str =
 pub const NOTHING_CHECKED: &str = "Nothing could be checked.";
 /// How long the address may take to answer this computer.
 const ADDRESS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one kubectl call may take (`KUBECTL_TIMEOUT_MS`).
+pub const KUBECTL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one command in the app pod may take, whose own requests give up
+/// at 20 seconds (`EXEC_TIMEOUT_MS`).
+pub const EXEC_TIMEOUT: Duration = Duration::from_secs(40);
+/// The name of the gateway Service's OTLP over gRPC port (`KUBERNETES_PORT_NAME`).
+const OTLP_GRPC_PORT_NAME: &str = "otlp-grpc";
 /// From this many restarts, a container that restarts is worth a look.
 const RESTARTS_WORTH_A_LOOK: i64 = 5;
 /// A restart in the last hour is worth a look, a kill for memory in the last day.
@@ -128,6 +144,10 @@ pub struct KubernetesDoctorArgs {
     /// Why the run cannot go on as asked, from [`options_of`]: an option
     /// it does not take, or one with no value.
     pub problem: Option<OptionProblem>,
+    /// How long one kubectl call may take: [`KUBECTL_TIMEOUT`].
+    pub kubectl_timeout: Duration,
+    /// How long one command in the app pod may take: [`EXEC_TIMEOUT`].
+    pub exec_timeout: Duration,
 }
 
 /// An option a run does not take, or one given no value (`optionsOf`'s
@@ -153,6 +173,8 @@ impl Default for KubernetesDoctorArgs {
             logs: false,
             since: DEFAULT_SINCE.to_string(),
             problem: None,
+            kubectl_timeout: KUBECTL_TIMEOUT,
+            exec_timeout: EXEC_TIMEOUT,
         }
     }
 }
@@ -621,6 +643,9 @@ fn with_details(mut entry: Finding, details: Vec<String>) -> Finding {
 /// line that is not its notice of the container it chose, a warning, or a
 /// log line of its own.
 fn why_of(result: &Finished) -> String {
+    if result.did_time_out() {
+        return "kubectl did not finish in time".to_string();
+    }
     if let Some(error) = &result.error {
         return if error == "not-found" {
             "kubectl is not on PATH".to_string()
@@ -2208,36 +2233,57 @@ enum CanI {
     Unknown,
 }
 
-/// kubectl, with the context and the namespace the run uses.
+/// kubectl, with the context and the namespace the run uses, and how long
+/// a call may take.
 struct Kubectl<'a> {
     runner: &'a dyn Runner,
     context: Option<String>,
     namespace: String,
+    /// A call's limit: [`KUBECTL_TIMEOUT`].
+    limit: Duration,
+    /// The limit of a command in the app pod: [`EXEC_TIMEOUT`].
+    exec_limit: Duration,
 }
 
 impl Kubectl<'_> {
     /// kubectl as it is, with no context.
     fn bare(&self, args: &[&str]) -> Finished {
         self.runner
-            .run(&Command::new("kubectl", args.iter().copied()))
+            .run(&Command::new("kubectl", args.iter().copied()).timeout(self.limit))
     }
 
     /// `kube`: with the context.
     fn kube(&self, args: &[&str]) -> Finished {
+        self.kube_within(args, self.limit)
+    }
+
+    /// `kube`, given at most `limit`.
+    fn kube_within(&self, args: &[&str], limit: Duration) -> Finished {
         let mut full: Vec<String> = Vec::new();
         if let Some(context) = &self.context {
             full.push("--context".to_string());
             full.push(context.clone());
         }
         full.extend(args.iter().map(|arg| (*arg).to_string()));
-        self.runner.run(&Command::new("kubectl", full))
+        self.runner
+            .run(&Command::new("kubectl", full).timeout(limit))
     }
 
     /// `kc`: with the context, in the namespace.
     fn kc(&self, args: &[&str]) -> Finished {
+        self.kc_within(args, self.limit)
+    }
+
+    /// `kc` of a command run in a pod (`kubectl exec`), given at most the
+    /// exec limit.
+    fn kc_exec(&self, args: &[&str]) -> Finished {
+        self.kc_within(args, self.exec_limit)
+    }
+
+    fn kc_within(&self, args: &[&str], limit: Duration) -> Finished {
         let mut full: Vec<&str> = vec!["-n", &self.namespace];
         full.extend_from_slice(args);
-        self.kube(&full)
+        self.kube_within(&full, limit)
     }
 
     /// `canI`.
@@ -2301,6 +2347,12 @@ const AUTOSCALERS_REFUSAL: Refusal<'static> = Refusal {
     asked: "list horizontalpodautoscalers.autoscaling",
     checks: "the HorizontalPodAutoscalers",
 };
+const SERVICES_REFUSAL: Refusal<'static> = Refusal {
+    id: "access-services-refused",
+    what: "get Services",
+    asked: "get services",
+    checks: "the gateway Service's OTLP over gRPC port",
+};
 
 /// `refusedFinding`.
 fn refused_finding(
@@ -2352,6 +2404,170 @@ fn unread(id: &str, component: &str, what: String) -> Finding {
         what,
         format!("Run {DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it."),
     )
+}
+
+/// Where the gateway Service publishes OTLP over gRPC
+/// (`kubernetesOtlpGrpcServiceOf`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtlpGrpcService {
+    /// The Service's `otlp-grpc` port.
+    pub port: u16,
+    /// Its first LoadBalancer IP or hostname, or external IP, when it has one.
+    pub external_address: Option<String>,
+}
+
+/// `kubernetesOtlpGrpcServiceOf`: where a `<release>-nginx` Service object
+/// publishes OTLP over gRPC; `None` when it has no `otlp-grpc` port
+/// (`nginx.ports.otlpGrpc: null`) or the port is no port number.
+pub fn otlp_grpc_service_of(service: Option<&Value>) -> Option<OtlpGrpcService> {
+    let service = service?;
+    let spec = service.get("spec").filter(|spec| spec.is_object())?;
+    let entry = spec
+        .get("ports")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|item| item.get("name").and_then(Value::as_str) == Some(OTLP_GRPC_PORT_NAME))?;
+    let port_text = match entry.get("port") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(other) => other.to_string(),
+    };
+    if port_text.is_empty()
+        || port_text.len() > 5
+        || !port_text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let port = port_text.parse::<u16>().ok().filter(|port| *port != 0)?;
+    let mut candidates: Vec<String> = Vec::new();
+    for item in at(service, &["status", "loadBalancer", "ingress"])
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        for key in ["ip", "hostname"] {
+            if let Some(text) = item.get(key).and_then(Value::as_str).map(str::trim) {
+                if !text.is_empty() {
+                    candidates.push(text.to_string());
+                }
+            }
+        }
+    }
+    for ip in spec
+        .get("externalIPs")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        if let Some(text) = ip.as_str().map(str::trim).filter(|text| !text.is_empty()) {
+            candidates.push(text.to_string());
+        }
+    }
+    Some(OtlpGrpcService {
+        port,
+        external_address: candidates
+            .into_iter()
+            .find(|candidate| is_external_host(candidate)),
+    })
+}
+
+/// `^([0-9A-Fa-f:]+|[A-Za-z0-9.-]+)$`: an address the doctor asks from here.
+fn is_external_host(text: &str) -> bool {
+    !text.is_empty()
+        && (text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b':')
+            || text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'))
+}
+
+/// How the gateway takes OTLP over gRPC (`kubernetesOtlpGrpcEnvOf`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GatewayEnv {
+    /// `NGINX_PROXY_PROTOCOL=true`: a connection opens with the PROXY protocol.
+    pub proxy_protocol: bool,
+    /// `NGINX_HTTP2` off: no HTTP/2, so no gRPC.
+    pub http2_off: bool,
+}
+
+/// `kubernetesOtlpGrpcEnvOf`: `NGINX_PROXY_PROTOCOL` and `NGINX_HTTP2` of a
+/// gateway Pod or Deployment object; Kubernetes keeps the last entry of a
+/// variable given twice (`extraEnv`).
+pub fn otlp_grpc_env_of(workload: &Value) -> GatewayEnv {
+    let containers = at(workload, &["spec", "template", "spec", "containers"])
+        .and_then(Value::as_array)
+        .or_else(|| at(workload, &["spec", "containers"]).and_then(Value::as_array))
+        .map_or(&[][..], Vec::as_slice);
+    let mut proxy_protocol: Option<&str> = None;
+    let mut http2: Option<&str> = None;
+    for variable in containers.iter().flat_map(|container| {
+        container
+            .get("env")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    }) {
+        let Some(value) = variable.get("value").and_then(Value::as_str) else {
+            continue;
+        };
+        match variable.get("name").and_then(Value::as_str) {
+            Some("NGINX_PROXY_PROTOCOL") => proxy_protocol = Some(value),
+            Some("NGINX_HTTP2") => http2 = Some(value),
+            _ => {}
+        }
+    }
+    let http2: String = http2
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    GatewayEnv {
+        proxy_protocol: proxy_protocol.unwrap_or_default().trim() == "true",
+        http2_off: ["off", "false", "no", "0"].contains(&http2.as_str()),
+    }
+}
+
+/// A finding of the OTLP over gRPC check, as the doctor lists it.
+fn finding_of_otlp_grpc(said: OtlpGrpcFinding) -> Finding {
+    let entry = match said.level {
+        "ok" => Finding::ok(said.id, said.message),
+        "fix" => Finding::fix(said.id, said.message, said.fix),
+        _ => Finding::warn(said.id, said.message, said.fix),
+    };
+    with_component(entry, "nginx")
+}
+
+/// The finding `oneuptime in-container otlp-grpc` printed in the app pod,
+/// on its `LEVEL|ID|COMPONENT|MESSAGE|FIX` line; `None` when it printed
+/// none, so it could not run there.
+fn otlp_grpc_finding_said(result: &Finished) -> Option<Finding> {
+    if result.error.is_some() {
+        return None;
+    }
+    result.stdout.lines().rev().find_map(|line| {
+        let mut parts = line.trim().splitn(5, '|');
+        let level = parts.next()?;
+        let id = parts.next()?;
+        let component = parts.next()?;
+        let message = parts.next()?;
+        let fix = parts.next().unwrap_or_default();
+        if !id.starts_with("otlp-grpc-") || message.is_empty() {
+            return None;
+        }
+        let entry = match level {
+            "ok" => Finding::ok(id, message),
+            "warn" => Finding::warn(id, message, fix),
+            "fix" => Finding::fix(id, message, fix),
+            _ => return None,
+        };
+        Some(with_component(
+            entry,
+            if component.is_empty() {
+                "nginx"
+            } else {
+                component
+            },
+        ))
+    })
 }
 
 /// Runs the doctor of the Helm release kubectl reaches, and prints what it
@@ -2416,6 +2632,8 @@ pub async fn run(
         runner,
         context: None,
         namespace: String::new(),
+        limit: args.kubectl_timeout,
+        exec_limit: args.exec_timeout,
     };
 
     // kubectl, and whether it runs.
@@ -2581,7 +2799,7 @@ pub async fn run(
         );
     }
     let mut found = Found::default();
-    let can_exec = kubectl.can_i(&["create", "pods", "--subresource=exec"]) != CanI::No;
+    let mut can_exec = kubectl.can_i(&["create", "pods", "--subresource=exec"]) != CanI::No;
     let mut can_read_logs = kubectl.can_i(&["get", "pods", "--subresource=log"]) != CanI::No;
     let can_list_events = kubectl.can_i(&["list", "events"]) != CanI::No;
     let can_list_claims = kubectl.can_i(&["list", "persistentvolumeclaims"]) != CanI::No;
@@ -2886,6 +3104,8 @@ pub async fn run(
         }
     }
     let mut server_answer: Option<Value> = None;
+    // A pod that could not run oneuptime is not asked again for the OTLP over gRPC check.
+    let mut app_exec_failed = false;
     if pods_read.succeeded() && app_pod.is_none() {
         found.add([with_component(
             Finding::fix(
@@ -2897,7 +3117,7 @@ pub async fn run(
         )]);
     } else if let Some(pod) = app_pod.filter(|_| can_exec) {
         let pod_name = name_of(pod);
-        let asked = kubectl.kc(&[
+        let asked = kubectl.kc_exec(&[
             "exec",
             pod_name,
             "--",
@@ -2905,8 +3125,18 @@ pub async fn run(
             "in-container",
             "doctor",
         ]);
-        match app_answer_of(&asked) {
+        // A command that did not finish in time is OneUptime not answering in time.
+        let answer = if asked.did_time_out() {
+            Some(AppAnswer::Failed {
+                code: "ETIMEDOUT".to_string(),
+                key_file: None,
+            })
+        } else {
+            app_answer_of(&asked)
+        };
+        match answer {
             None if is_refused(&asked) => {
+                can_exec = false;
                 refused_once(
                     &mut found,
                     &EXEC_REFUSAL,
@@ -2916,6 +3146,7 @@ pub async fn run(
                 );
             }
             None => {
+                app_exec_failed = true;
                 let (cause, fix) = app_exec_failure_of(pod, &release, &namespace, &asked);
                 found.skip(skipped_finding(
                     "server-unchecked",
@@ -2969,6 +3200,127 @@ pub async fn run(
             proof.as_deref(),
             &answer,
         ));
+    }
+
+    // The gateway Service's OTLP over gRPC port (nginx.ports.otlpGrpc, #13104).
+    let gateway = format!("{release}-nginx");
+    let service_read = kubectl.kc(&["get", "service", &gateway, "-o", "json"]);
+    if !service_read.succeeded() {
+        let why = why_of(&service_read);
+        // No such Service: the chart's gateway is off, so there is no port to check.
+        if !(why.contains("NotFound") || why.contains("not found")) {
+            if is_refused(&service_read) {
+                refused_once(
+                    &mut found,
+                    &SERVICES_REFUSAL,
+                    &namespace,
+                    &kubectl_words,
+                    &service_read,
+                );
+            } else {
+                found.skip(unread(
+                    "otlp-grpc-unchecked",
+                    "nginx",
+                    format!("Could not read the Service {gateway} ({why}), so its OTLP over gRPC port was not checked"),
+                ));
+            }
+        }
+    } else if let Some(otlp) = otlp_grpc_service_of(json_of(&service_read).as_ref()) {
+        let gateway_pod = ready_pod_of(pods, &release, "nginx").or_else(|| {
+            ours.iter()
+                .copied()
+                .find(|pod| component_of(pod, &release) == "nginx")
+        });
+        let gateway_env = match gateway_pod {
+            Some(pod) => otlp_grpc_env_of(pod),
+            None => json_of(&kubectl.kc(&["get", "deployment", &gateway, "-o", "json"]))
+                .map(|deployment| otlp_grpc_env_of(&deployment))
+                .unwrap_or_default(),
+        };
+        let asked_at = |mode: &str, address: &str| OtlpGrpcArgs {
+            mode: mode.to_string(),
+            address: address.to_string(),
+            port: otlp.port,
+            release: release.clone(),
+            namespace: namespace.clone(),
+            kubectl: kubectl_words.clone(),
+            proxy_protocol: gateway_env.proxy_protocol,
+            http2_off: gateway_env.http2_off,
+        };
+        let mut http2_off_reported = false;
+        if let Some(pod) = app_pod.filter(|_| can_exec && !app_exec_failed) {
+            let pod_name = name_of(pod);
+            let port = otlp.port.to_string();
+            let asked = kubectl.kc_exec(&[
+                "exec",
+                pod_name,
+                "--",
+                "oneuptime",
+                "in-container",
+                "otlp-grpc",
+                "cluster",
+                &gateway,
+                &port,
+                &release,
+                &namespace,
+                &kubectl_words,
+                if gateway_env.proxy_protocol {
+                    "true"
+                } else {
+                    "false"
+                },
+                if gateway_env.http2_off {
+                    "true"
+                } else {
+                    "false"
+                },
+            ]);
+            // One that did not finish in time is said as no answer in time, as diagnose.sh says it.
+            let said = if asked.did_time_out() {
+                otlp_grpc_finding_of(
+                    &asked_at("cluster", &gateway),
+                    &OtlpGrpcAnswer::failed("ETIMEDOUT"),
+                )
+                .map(finding_of_otlp_grpc)
+            } else {
+                otlp_grpc_finding_said(&asked)
+            };
+            match said {
+                Some(entry) => {
+                    http2_off_reported = entry.id.as_deref() == Some("otlp-grpc-http2-off");
+                    found.add([entry]);
+                }
+                None if is_refused(&asked) => {
+                    refused_once(
+                        &mut found,
+                        &EXEC_REFUSAL,
+                        &namespace,
+                        &kubectl_words,
+                        &asked,
+                    );
+                }
+                None => {
+                    let (cause, fix) = app_exec_failure_of(pod, &release, &namespace, &asked);
+                    found.skip(skipped_finding(
+                        "otlp-grpc-unchecked",
+                        "nginx",
+                        format!("Could not run oneuptime in the app pod {pod_name}{cause}, so the gateway's OTLP over gRPC port ({gateway}:{}) was not checked", otlp.port),
+                        fix,
+                    ));
+                }
+            }
+        }
+        if let Some(external) = otlp
+            .external_address
+            .as_deref()
+            .filter(|_| !http2_off_reported)
+        {
+            let answer = ask_otlp_grpc(external, otlp.port, false).await;
+            found.add(
+                otlp_grpc_finding_of(&asked_at("from-here", external), &answer)
+                    .map(finding_of_otlp_grpc),
+            );
+        }
     }
 
     // With --logs, the errors each component logged in the window.
