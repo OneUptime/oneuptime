@@ -2,9 +2,9 @@
 //! endpoints (real, or a test's fake cloud), the AWS identity OneUptime signs in to roles
 //! with, and the role checks and sessions this process keeps.
 
-use super::aws::{self, AwsKeys, RoleVerdict};
+use super::aws::{self, AwsCallerIdentity, AwsKeys, RoleVerdict};
 use super::cloud::{http_client, CloudError, ConnectionSettings, Endpoints, StepOutcome};
-use super::target::{Target, AWS, AZURE, GCP};
+use super::target::{is_aws_region, Target, AWS, AZURE, GCP};
 use super::{azure, gcp};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
@@ -22,6 +22,14 @@ pub const KIND_STOP_DATABASE: &str = "StopDatabase";
 
 /// The tracking issue named when a change of a kind this server does not make yet is met.
 pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
+
+/// How long the AWS identity read from STS is kept (Node's `IDENTITY_CACHE_MS`).
+pub const AWS_IDENTITY_KEPT: Duration = Duration::from_secs(60 * 60);
+/// After the identity could not be read, when it is asked again (`FAILURE_CACHE_MS`).
+pub const AWS_IDENTITY_FAILURE_KEPT: Duration = Duration::from_secs(5 * 60);
+
+/// The variable the log names when it says where OneUptime's key would be.
+const CLOUD_CONNECT_AWS_ACCESS_KEY_ID: &str = "CLOUD_CONNECT_AWS_ACCESS_KEY_ID";
 
 /// A change of a kind this server does not make yet: failed as such, nothing changed.
 pub fn not_ported(kind: &str) -> CloudError {
@@ -62,6 +70,31 @@ impl std::fmt::Debug for AwsIdentity {
 
 type RoleChecks = Arc<Mutex<HashMap<String, (RoleVerdict, Instant)>>>;
 type Sessions = Arc<Mutex<HashMap<String, (AwsKeys, DateTime<Utc>)>>>;
+/// The identity read last (or that none could be), when, and for how long it holds.
+type KeptIdentity = Arc<Mutex<Option<(Option<AwsCallerIdentity>, Instant, Duration)>>>;
+
+/// The home Region of the partition `region` is in: where STS is asked who a key is.
+fn sts_home_region(region: &str) -> &'static str {
+    if region.starts_with("cn-") {
+        "cn-north-1"
+    } else if region.starts_with("us-gov-") {
+        "us-gov-west-1"
+    } else {
+        "us-east-1"
+    }
+}
+
+/// The home Region of the partition the server runs in (`AWS_REGION`, else
+/// `AWS_DEFAULT_REGION`), or us-east-1 (Node's `getServerStsRegion`).
+fn server_sts_region(env: &EnvSource) -> &'static str {
+    let region = ["AWS_REGION", "AWS_DEFAULT_REGION"]
+        .iter()
+        .filter_map(|name| env.get_non_empty(name))
+        .map(|value| value.trim().to_lowercase())
+        .find(|value| is_aws_region(value))
+        .unwrap_or_default();
+    sts_home_region(&region)
+}
 
 /// The clouds, reached as one.
 #[derive(Clone, Debug)]
@@ -77,6 +110,8 @@ pub struct Clouds {
     pub(crate) aws_sessions: Sessions,
     /// The Google token and the Entra token, kept until a minute before they end.
     pub(crate) tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
+    /// Who this OneUptime is on AWS, as STS last said.
+    aws_server_identity: KeptIdentity,
 }
 
 impl Clouds {
@@ -93,10 +128,16 @@ impl Clouds {
     /// Every cloud answered at `base` (a test's fake cloud), AWS roles signed in to with
     /// `aws_keys`, and calls sent again after 10 ms.
     pub fn local(base: &str, aws_keys: AwsKeys) -> Result<Self, String> {
+        Self::local_as(base, AwsIdentity::Fixed(aws_keys))
+    }
+
+    /// Every cloud answered at `base` (a test's fake cloud), signing in to AWS roles as
+    /// `aws_identity` says, and calls sent again after 10 ms.
+    pub fn local_as(base: &str, aws_identity: AwsIdentity) -> Result<Self, String> {
         Ok(Self::with(
             http_client()?,
             Endpoints::local(base),
-            AwsIdentity::Fixed(aws_keys),
+            aws_identity,
             Duration::from_millis(10),
         ))
     }
@@ -116,6 +157,91 @@ impl Clouds {
             aws_role_checks: Arc::default(),
             aws_sessions: Arc::default(),
             tokens: Arc::default(),
+            aws_server_identity: Arc::default(),
+        }
+    }
+
+    /// Who this OneUptime is on AWS - the identity customers' IAM roles trust - or `None`
+    /// when it has none or AWS refused it (Node's `AwsServerIdentity.getIdentity`). What
+    /// STS says is kept an hour; that it could not be read, five minutes.
+    pub async fn aws_server_identity(&self) -> Option<AwsCallerIdentity> {
+        if let Some((identity, at, holds_for)) = self.aws_server_identity.lock().clone() {
+            if at.elapsed() < holds_for {
+                return identity;
+            }
+        }
+        let identity = self.read_aws_server_identity().await;
+        let holds_for = if identity.is_some() {
+            AWS_IDENTITY_KEPT
+        } else {
+            AWS_IDENTITY_FAILURE_KEPT
+        };
+        *self.aws_server_identity.lock() = Some((identity.clone(), Instant::now(), holds_for));
+        identity
+    }
+
+    /// Asks STS who this OneUptime's AWS identity is: the Cloud Connect key (asked in
+    /// us-east-1), else the server's own credentials (asked in the home Region of the
+    /// partition the server runs in).
+    async fn read_aws_server_identity(&self) -> Option<AwsCallerIdentity> {
+        let (keys, region, source) = match &self.aws_identity {
+            AwsIdentity::Fixed(keys) => (keys.clone(), "us-east-1", "a fixed key"),
+            AwsIdentity::Server(env, sts) => {
+                let read = |name: &str| {
+                    env.get_non_empty(name)
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                };
+                if let (Some(access_key_id), Some(secret_access_key)) = (
+                    read(CLOUD_CONNECT_AWS_ACCESS_KEY_ID),
+                    read("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY"),
+                ) {
+                    (
+                        AwsKeys {
+                            access_key_id,
+                            secret_access_key,
+                            session_token: None,
+                        },
+                        "us-east-1",
+                        CLOUD_CONNECT_AWS_ACCESS_KEY_ID,
+                    )
+                } else {
+                    let region = server_sts_region(env);
+                    match sts.resolve_server_credentials(region).await {
+                        Ok(found) => (
+                            AwsKeys {
+                                access_key_id: found.access_key_id,
+                                secret_access_key: found.secret_access_key,
+                                session_token: found.session_token,
+                            },
+                            region,
+                            "the server's own AWS credentials",
+                        ),
+                        Err(error) => {
+                            let words = format!(
+                                "Cloud connections: this OneUptime has no Cloud Connect access key ({CLOUD_CONNECT_AWS_ACCESS_KEY_ID}) and no AWS credentials of its own, so the IAM role way of connecting AWS is not offered. {error}"
+                            );
+                            // No AWS here at all is how most installations run: said quietly.
+                            if error.starts_with("No AWS credentials") {
+                                tracing::debug!("{words}");
+                            } else {
+                                tracing::warn!("{words}");
+                            }
+                            return None;
+                        }
+                    }
+                }
+            }
+        };
+        match aws::caller_identity(self, &keys, region).await {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                tracing::error!(
+                    "Cloud connections: AWS refused this OneUptime's own identity ({source}), so the IAM role way of connecting AWS is not offered. {}",
+                    error.message
+                );
+                None
+            }
         }
     }
 
