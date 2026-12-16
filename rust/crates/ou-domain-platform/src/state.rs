@@ -736,6 +736,12 @@ pub struct StatusPageMasterPageLink {
     pub title: String,
     /// Link target URL string.
     pub link: String,
+    /// Internal destination for a custom status page tab; absent for external links.
+    #[serde(default)]
+    pub navigation_path: Option<String>,
+    /// Hidden links are kept for editing but never sent to visitors.
+    #[serde(default)]
+    pub is_hidden: bool,
     /// Sort order (`order ASC`).
     pub order: Option<i32>,
 }

@@ -175,7 +175,15 @@ struct Run<'a> {
 /// migration advisory lock. Append new migrations here in ascending
 /// millisecond-timestamp order; see `Docs/migrations/README.md`.
 pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    Vec::new()
+    vec![SqlMigration {
+        timestamp: 1_809_353_779_101,
+        name: "AddStatusPageNavigationViews".to_string(),
+        sql: include_str!(
+            "../../../crates/ou-db-pg/migrations/1809353779101-AddStatusPageNavigationViews.sql"
+        )
+        .to_string(),
+        non_transactional: true,
+    }]
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
