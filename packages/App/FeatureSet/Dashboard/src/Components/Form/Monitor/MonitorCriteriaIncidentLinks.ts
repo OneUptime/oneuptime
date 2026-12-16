@@ -119,9 +119,9 @@ export function getLinkedIncidentActionOptions(
         ? describeAction(selectedAction)
         : translator.translateText("Linked incident action is unavailable") ||
           "Linked incident action is unavailable",
-      description: translator.translateText(
+      description:
+        translator.translateText("Clear this selection to remove the link.") ||
         "Clear this selection to remove the link.",
-      ),
       isDescriptionUserContent: true,
       isUserContent: true,
       isInPageDirection: true,
