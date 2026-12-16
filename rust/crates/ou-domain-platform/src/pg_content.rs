@@ -40,48 +40,6 @@ impl PgPlatformStore {
     }
 }
 
-#[cfg(test)]
-mod category_tests {
-    use super::*;
-    use uuid::Uuid;
-
-    #[test]
-    fn monitorless_reach_requires_explicit_scope_and_no_monitors() {
-        let mut query = QueryBuilder::<Postgres>::new("SELECT 1 WHERE TRUE");
-        push_filter(
-            &mut query,
-            &Filter::IncidentReach {
-                status_page_id: Uuid::nil(),
-                monitor_ids: Vec::new(),
-            },
-        );
-        let sql = query.sql();
-        assert!(sql.contains("ANY($1)"));
-        assert!(sql.contains("t0.\"isScopedToStatusPages\" = TRUE AND NOT EXISTS"));
-        assert!(sql.contains("sp.\"statusPageId\" = $2"));
-    }
-
-    #[test]
-    fn category_and_uncategorized_queries_are_page_and_project_scoped() {
-        for selected in [None, Some(Uuid::from_u128(1))] {
-            let mut query = QueryBuilder::<Postgres>::new("SELECT 1 WHERE TRUE");
-            push_filter(
-                &mut query,
-                &Filter::IncidentCategory {
-                    status_page_id: Uuid::nil(),
-                    category_id: selected,
-                },
-            );
-            let sql = query.sql();
-            assert!(sql.contains("c.\"deletedAt\" IS NULL"));
-            assert!(sql.contains("c.\"projectId\" = t0.\"projectId\""));
-            assert!(sql.contains("c.\"statusPageId\" = $1"));
-            assert_eq!(sql.contains("AND NOT EXISTS"), selected.is_none());
-            assert_eq!(sql.contains("c.\"_id\" = $2"), selected.is_some());
-        }
-    }
-}
-
 /// A quoted identifier.
 fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -265,6 +223,50 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
                 query.push_bind(*status_page_id);
                 query.push("))");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn monitorless_reach_requires_explicit_scope_and_no_monitors() {
+        let mut query = QueryBuilder::<Postgres>::new("SELECT 1 WHERE TRUE");
+        push_filter(
+            &mut query,
+            &Filter::IncidentReach {
+                status_page_id: Uuid::nil(),
+                monitor_ids: Vec::new(),
+            },
+        );
+        let sql = query.sql();
+        let sql = sql.as_str();
+        assert!(sql.contains("ANY($1)"));
+        assert!(sql.contains("t0.\"isScopedToStatusPages\" = TRUE AND NOT EXISTS"));
+        assert!(sql.contains("sp.\"statusPageId\" = $2"));
+    }
+
+    #[test]
+    fn category_and_uncategorized_queries_are_page_and_project_scoped() {
+        for selected in [None, Some(Uuid::from_u128(1))] {
+            let mut query = QueryBuilder::<Postgres>::new("SELECT 1 WHERE TRUE");
+            push_filter(
+                &mut query,
+                &Filter::IncidentCategory {
+                    status_page_id: Uuid::nil(),
+                    category_id: selected,
+                },
+            );
+            let sql = query.sql();
+            let sql = sql.as_str();
+            assert!(sql.contains("c.\"deletedAt\" IS NULL"));
+            assert!(sql.contains("c.\"projectId\" = t0.\"projectId\""));
+            assert!(sql.contains("c.\"statusPageId\" = $1"));
+            assert_eq!(sql.contains("AND NOT EXISTS"), selected.is_none());
+            assert_eq!(sql.contains("c.\"_id\" = $2"), selected.is_some());
         }
     }
 }
