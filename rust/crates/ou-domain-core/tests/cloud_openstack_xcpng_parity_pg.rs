@@ -2,7 +2,8 @@
 //! - Finding 1: Cloud / Meraki / MDM / Azure Event Hubs scheduled reads & truthful errors
 //! - Finding 3: Preserving omitted config keys & sibling secrets on connection updates
 //! - Finding 4: ProjectCallSMSConfig defaults + repair, HostCredentialProfile is*Set flags + in-use delete block,
-//!   ExternalMcpServer auth switch secret wipe, ProjectSMTPConfig health reset, CustomNotificationChannel auto-secret + rule delete
+//!   ProjectSMTPConfig health reset, CustomNotificationChannel auto-secret + rule delete
+//!   (an ExternalMcpServer's sign-in rules are `ou-ai`'s hooks, tested there)
 //! - Finding 5: OpenStack RefreshCapacity full snapshot shape, RefreshUsage CAS accounting, SendProjectNotices closing & armed delivery
 //! - Finding 6: Real PG-backed OpenStack routes (inventory-summary, needs-attention, blast-radius, storage-pool-ceph-confirm,
 //!   status-page-plan, make-status-page, notice preview + previewToken turn-on)
@@ -267,26 +268,6 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
         del_res.is_err(),
         "deleting in-use HostCredentialProfile must fail"
     );
-
-    // 5. ExternalMcpServer switching authType from Bearer to None wipes bearerToken!
-    let mcp_tbl = find_table("ExternalMcpServer").ok_or("table missing")?;
-    let mut mcp = Map::new();
-    mcp.insert("projectId".into(), json!(project_id.to_string()));
-    mcp.insert("name".into(), json!("Ops MCP"));
-    mcp.insert("url".into(), json!("https://mcp.example.com/sse"));
-    mcp.insert("authType".into(), json!("Bearer"));
-    mcp.insert("bearerToken".into(), json!("secret-mcp-token"));
-    let created_mcp = svc.create(mcp_tbl, mcp, &root, Vec::new()).await?.record;
-    let mcp_id = Uuid::parse_str(created_mcp["_id"].as_str().ok_or("no _id")?)?;
-    let mut mcp_upd = Map::new();
-    mcp_upd.insert("authType".into(), json!("None"));
-    svc.update_one_by_id(mcp_tbl, mcp_id, mcp_upd, None, &root)
-        .await?;
-    let reloaded_mcp = svc
-        .find_one_by_id(mcp_tbl, mcp_id, None, &root)
-        .await?
-        .ok_or("missing mcp")?;
-    assert!(reloaded_mcp["bearerToken"].is_null());
 
     // 6. CustomNotificationChannel auto-generates signing secret on create!
     let cnc_tbl = find_table("CustomNotificationChannel").ok_or("table missing")?;
