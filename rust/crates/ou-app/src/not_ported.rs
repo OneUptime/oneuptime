@@ -299,13 +299,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/scheduled-maintenance/generate-note-from-ai/:scheduledMaintenanceId",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/status-page/listing-monitors",
