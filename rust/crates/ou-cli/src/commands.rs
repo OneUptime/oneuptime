@@ -43,6 +43,7 @@ use chrono::Utc;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -426,9 +427,9 @@ pub struct LogsArgs {
     /// Follow new logs continuously.
     #[arg(short = 'f', long)]
     pub follow: bool,
-    /// Poll interval in seconds for `--follow`.
-    #[arg(long, default_value_t = 2)]
-    pub interval: u64,
+    /// Poll interval in seconds for `--follow`, such as 2 or 0.5.
+    #[arg(long, default_value = "2")]
+    pub interval: String,
 }
 
 /// Arguments for `oneuptime deploy`.
@@ -1331,6 +1332,7 @@ async fn cmd_login(
             name: args.context_name.clone(),
             api_url: api_url.clone(),
             api_key,
+            other: Default::default(),
         })
         .map_err(CliError::new)?;
     runtime
@@ -1984,22 +1986,27 @@ async fn cmd_logs(
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let since_dt = parse_since(&args.since, Utc::now())?;
-    let severity_text = match args.severity.as_deref() {
-        Some(raw) => Some(normalize_log_severity(raw)?),
-        None => None,
-    };
-
+    // In Node's order: the credentials, `--since`, `--interval`, then `--severity`.
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let since_dt = parse_since(&args.since, Utc::now())?;
+    let interval_sec = follow_interval_seconds(&args.interval)?;
+    let severity_text = match args.severity.as_deref() {
+        Some(raw) => Some(normalize_log_severity(raw)?),
+        None => None,
+    };
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
-    let primary_entity_id = match args.service.as_deref() {
+    // `resolveServiceFilter`: an ID as it is, else the service of that name, in any case.
+    let service = match args.service.as_deref() {
         None => None,
-        Some(svc) if uuid::Uuid::parse_str(svc.trim()).is_ok() => Some(svc.trim().to_string()),
+        Some(svc) if uuid::Uuid::parse_str(svc.trim()).is_ok() => {
+            Some((svc.trim().to_string(), svc.trim().to_string()))
+        }
         Some(svc_name) => {
+            let trimmed = ou_config::js::trim(svc_name);
             let resp = client
                 .list(
                     "/service",
@@ -2010,24 +2017,35 @@ async fn cmd_logs(
                     json!({}),
                 )
                 .await?;
-            let found = resp
+            let rows = resp
                 .body
                 .get("data")
                 .and_then(Value::as_array)
-                .and_then(|rows| {
-                    rows.iter().find_map(|r| {
-                        let name = r.get("name").and_then(Value::as_str)?;
-                        if name.eq_ignore_ascii_case(svc_name.trim()) {
-                            r.get("_id").and_then(Value::as_str).map(ToOwned::to_owned)
-                        } else {
-                            None
-                        }
-                    })
+                .cloned()
+                .unwrap_or_default();
+            let exact = rows
+                .iter()
+                .find(|row| {
+                    read_string_field(row, "name").to_lowercase() == trimmed.to_lowercase()
                 })
-                .ok_or_else(|| CliError::api(404, format!("Service \"{svc_name}\" not found.")))?;
-            Some(found)
+                .ok_or_else(|| {
+                    CliError::new(format!(
+                        "Service \"{svc_name}\" not found. Run `oneuptime service list` to see available services."
+                    ))
+                })?;
+            let name = read_string_field(exact, "name");
+            Some((
+                read_string_field(exact, "_id"),
+                if name.is_empty() {
+                    trimmed.to_string()
+                } else {
+                    name
+                },
+            ))
         }
     };
+    let primary_entity_id = service.as_ref().map(|(id, _)| id.clone());
+    let service_names: BTreeMap<String, String> = service.into_iter().collect();
 
     let mut query = Map::new();
     query.insert(
@@ -2086,19 +2104,21 @@ async fn cmd_logs(
 
         if rows.is_empty() {
             return Ok((
-                "No logs found matching the filter.".to_string(),
+                crate::color::info("No logs found matching the filter.", display.use_color),
                 CliExitCode::Success,
             ));
         }
 
-        let lines: Vec<String> = rows.iter().map(format_human_log_row).collect();
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| format_log_line(row, &service_names, display.use_color))
+            .collect();
         return Ok((lines.join("\n"), CliExitCode::Success));
     }
 
     // Streaming `--follow` loop with bounded FIFO deduplication, server-clock cursor
     // advancement (30s overlap), idle backoff, HTTP 429 Retry-After handling, and
     // clean Ctrl-C / SIGTERM exit.
-    let interval_sec = args.interval.max(1);
     let mut wait_seconds = interval_sec;
     let mut cursor = since_dt;
     let mut deduper = LogFollowDeduper::new(FOLLOW_SEEN_LIMIT);
@@ -2147,7 +2167,7 @@ async fn cmd_logs(
                             newest_line_time = Some(ts);
                         }
                     }
-                    let formatted = format_follow_log_row(row, display);
+                    let formatted = format_follow_log_row(row, &service_names, display);
                     runtime.live_stdout.print(&formatted);
                     if !runtime.live_stdout.is_streaming() {
                         collected.push(formatted);
@@ -2162,7 +2182,7 @@ async fn cmd_logs(
             Err(err) if err.resolved_status() == Some(429) => {
                 let retry_wait = parse_retry_after_seconds(err.retry_after.as_deref(), Utc::now())
                     .unwrap_or(FOLLOW_MAX_IDLE_INTERVAL_SECONDS);
-                wait_seconds = interval_sec.max(retry_wait);
+                wait_seconds = interval_sec.max(retry_wait as f64);
             }
             Err(err) => return Err(err),
         }
@@ -2174,9 +2194,10 @@ async fn cmd_logs(
             break;
         }
 
+        // `Math.round(waitSeconds * 1000)` milliseconds, of the runtime's unit of a second.
         let sleep_dur = runtime
             .retry_wait_unit
-            .saturating_mul(u32::try_from(wait_seconds).unwrap_or(u32::MAX));
+            .mul_f64(((wait_seconds * 1000.0).round() / 1000.0).min(f64::from(u32::MAX)));
         if wait_for_follow_interval_or_stop(sleep_dur, &mut stop_rx).await {
             break;
         }
@@ -2189,26 +2210,68 @@ async fn cmd_logs(
     }
 }
 
-fn format_human_log_row(row: &Value) -> String {
-    let ts = row.get("time").and_then(Value::as_str).unwrap_or("-");
-    let sev = row
-        .get("severityText")
-        .and_then(Value::as_str)
-        .unwrap_or("INFO")
-        .to_ascii_uppercase();
-    let svc = row
-        .get("primaryEntityId")
-        .and_then(Value::as_str)
-        .unwrap_or("-");
-    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
-    format!("{ts} [{sev}] [{svc}] {body}")
+/// `readStringField`: a field as text, the `value` of a `{ _type, value }` object, and nothing
+/// for a missing or null one.
+fn read_string_field(row: &Value, key: &str) -> String {
+    match row.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Object(object)) if object.contains_key("value") => match object.get("value") {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => js_to_string(value),
+        },
+        Some(value) => js_to_string(value),
+    }
 }
 
-fn format_follow_log_row(row: &Value, display: DisplayOptions) -> String {
+/// chalk's gray and cyan, which `formatLogLine` paints a log line's time and service in.
+const GRAY: &str = "\x1b[90m";
+const CYAN: &str = "\x1b[36m";
+
+/// `formatLogLine`: the time, the severity, the service (its name when `--service` named it)
+/// and the body; painted, the severity in red, yellow, gray or blue by how severe it is.
+fn format_log_line(
+    row: &Value,
+    service_names: &BTreeMap<String, String>,
+    use_color: bool,
+) -> String {
+    let time = read_string_field(row, "time");
+    let severity = match read_string_field(row, "severityText") {
+        text if text.is_empty() => "INFO".to_string(),
+        text => text.to_uppercase(),
+    };
+    let service_id = read_string_field(row, "primaryEntityId");
+    let service_label = match service_names.get(&service_id) {
+        Some(name) if !service_id.is_empty() && !name.is_empty() => name.clone(),
+        _ if !service_id.is_empty() => service_id,
+        _ => "-".to_string(),
+    };
+    let body = read_string_field(row, "body");
+    if !use_color {
+        return format!("{time} [{severity}] [{service_label}] {body}");
+    }
+    let severity_color = match severity.as_str() {
+        "ERROR" | "FATAL" => crate::error::RED,
+        "WARNING" | "WARN" => crate::error::YELLOW,
+        "DEBUG" | "TRACE" => GRAY,
+        _ => crate::error::BLUE,
+    };
+    format!(
+        "{} [{}] [{}] {body}",
+        crate::error::chalk_foreground(GRAY, &time),
+        crate::error::chalk_foreground(severity_color, &severity),
+        crate::error::chalk_foreground(CYAN, &service_label),
+    )
+}
+
+fn format_follow_log_row(
+    row: &Value,
+    service_names: &BTreeMap<String, String>,
+    display: DisplayOptions,
+) -> String {
     match display.format {
         OutputFormat::Json => serde_json::to_string(row).unwrap_or_default(),
         OutputFormat::Yaml => format_value(row, display),
-        _ => format_human_log_row(row),
+        _ => format_log_line(row, service_names, display.use_color),
     }
 }
 
@@ -2902,6 +2965,40 @@ async fn cmd_cloud_cost(
             }
             Ok((csv_text.to_string(), CliExitCode::Success))
         }
+    }
+}
+
+/// `Number.parseFloat(options.interval)`, refused when it is not a number above zero.
+fn follow_interval_seconds(raw: &str) -> Result<f64, CliError> {
+    let trimmed = ou_config::js::trim(raw);
+    // `parseFloat` reads the longest number at the start and ignores the rest.
+    let numeric_prefix: String = {
+        let mut end = 0;
+        let bytes = trimmed.as_bytes();
+        let mut seen_dot = false;
+        let mut seen_digit = false;
+        if end < bytes.len() && (bytes[end] == b'+' || bytes[end] == b'-') {
+            end += 1;
+        }
+        while end < bytes.len() {
+            match bytes[end] {
+                b'0'..=b'9' => seen_digit = true,
+                b'.' if !seen_dot => seen_dot = true,
+                _ => break,
+            }
+            end += 1;
+        }
+        if seen_digit {
+            trimmed[..end].to_string()
+        } else {
+            String::new()
+        }
+    };
+    match numeric_prefix.parse::<f64>() {
+        Ok(seconds) if seconds > 0.0 && seconds.is_finite() => Ok(seconds),
+        _ => Err(CliError::new(format!(
+            "Invalid --interval value \"{raw}\". Provide a positive number of seconds."
+        ))),
     }
 }
 
@@ -6708,6 +6805,7 @@ mod tests {
                 name: name.to_string(),
                 api_url: format!("https://{name}.example"),
                 api_key: format!("{name}-key-123456"),
+                other: Default::default(),
             })?;
         }
         rt.config.set_current_context("staging")?;
@@ -9231,6 +9329,97 @@ mod tests {
         assert_eq!(krep["target"]["kind"], "kubernetes");
         assert_eq!(krep["target"]["namespace"], "ou");
         assert_eq!(krep["exitCode"], 0);
+        Ok(())
+    }
+
+    /// REGRESSION (#14472, finding 12): a log line named its service by ID and was never
+    /// painted, a service name no service has exited 3 with "API error (404)", and
+    /// `--interval 0.5` was refused.
+    #[tokio::test]
+    async fn logs_name_the_service_paint_the_line_and_take_a_fractional_interval(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/api/service/get-list",
+                post(|| async {
+                    Json(json!({ "data": [{ "_id": "svc-1", "name": "Checkout" }] }))
+                }),
+            )
+            .route(
+                "/api/logs/get-list",
+                post(|| async {
+                    Json(json!({ "data": [
+                        { "time": { "_type": "DateTime", "value": "2026-12-12T12:04:55.000Z" }, "severityText": "error", "primaryEntityId": "svc-1", "body": "card declined" },
+                        { "time": "2026-12-12T12:04:50.000Z", "primaryEntityId": "svc-2", "body": "started" }
+                    ] }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        let plain = run_cli(
+            &args(&["oneuptime", "logs", "--service", "checkout", "-o", "table"]),
+            &rt,
+        )
+        .await;
+        assert_eq!(plain.exit_code, CliExitCode::Success, "{}", plain.stderr);
+        assert_eq!(
+            plain.stdout,
+            "2026-12-12T12:04:50.000Z [INFO] [svc-2] started\n2026-12-12T12:04:55.000Z [ERROR] [Checkout] card declined"
+        );
+
+        let mut painted_rt = env_runtime(dir.path(), &base_url)?;
+        painted_rt.env = EnvSource::from_pairs([
+            ("HOME", dir.path().to_str().ok_or("utf8")?),
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("ONEUPTIME_API_KEY", "test-key-123456"),
+            ("FORCE_COLOR", "1"),
+        ]);
+        let painted = run_cli(
+            &args(&["oneuptime", "logs", "--service", "checkout", "-o", "table"]),
+            &painted_rt,
+        )
+        .await;
+        assert!(
+            painted.stdout.ends_with(
+                "\x1b[90m2026-12-12T12:04:55.000Z\x1b[39m [\x1b[31mERROR\x1b[39m] [\x1b[36mCheckout\x1b[39m] card declined"
+            ),
+            "{:?}",
+            painted.stdout
+        );
+
+        let unknown = run_cli(&args(&["oneuptime", "logs", "--service", "billing"]), &rt).await;
+        assert_eq!(unknown.exit_code, CliExitCode::NotFound);
+        assert!(
+            unknown.stderr.starts_with(
+                "Not found: Service \"billing\" not found. Run `oneuptime service list` to see available services."
+            ),
+            "{}",
+            unknown.stderr
+        );
+
+        let fraction = run_cli(
+            &args(&["oneuptime", "logs", "--follow", "--interval", "0.5", "-o", "json"]),
+            &{
+                let mut follow_rt = env_runtime(dir.path(), &base_url)?;
+                follow_rt.follow_max_polls = Some(1);
+                follow_rt
+            },
+        )
+        .await;
+        assert_eq!(fraction.exit_code, CliExitCode::Success, "{}", fraction.stderr);
+        let refused = run_cli(&args(&["oneuptime", "logs", "--follow", "--interval", "0"]), &rt).await;
+        assert_eq!(refused.exit_code, CliExitCode::GeneralError);
+        assert!(
+            refused.stderr.contains("Invalid --interval value \"0\". Provide a positive number of seconds."),
+            "{}",
+            refused.stderr
+        );
         Ok(())
     }
 
