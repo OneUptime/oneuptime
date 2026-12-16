@@ -17,12 +17,13 @@ use std::time::Instant;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
-use ou_config::setup::InstallKind;
+use ou_config::setup::{EncryptionSettings, InstallKind};
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{
     PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use url::Url;
 use uuid::Uuid;
@@ -30,6 +31,10 @@ use uuid::Uuid;
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, HealthAction, HealthFinding,
     HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+};
+use crate::runtime_config::{
+    read_key_check, runtime_config_findings, RuntimeConfigContext, RuntimeConfigFacts,
+    RuntimeConfigRead, RUNTIME_CONFIG_CHECK,
 };
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
@@ -70,6 +75,7 @@ pub const CHECKS_MADE: &[&str] = &[
     "queue-job-failures",
     "self-heartbeat",
     "global-probes",
+    "runtime-config",
     "version",
 ];
 
@@ -97,6 +103,21 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("scheduled-jobs-overdue", "queue-workers"),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("global-probe-disconnected", "global-probes"),
+    ("shipped-encryption-secret", "runtime-config"),
+    // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
+    ("insecure-tls-bypass", "runtime-config"),
+    ("trusted-ca-certificate-expiry", "runtime-config"),
+    ("trusted-ca-certificates-unreadable", "runtime-config"),
+    ("shipped-probe-key", "runtime-config"),
+    ("shipped-cluster-key", "runtime-config"),
+    ("shipped-datastore-password", "runtime-config"),
+    ("inbound-email-secret-missing", "runtime-config"),
+    ("database-tls-unverified", "runtime-config"),
+    ("telemetry-fire-and-forget", "runtime-config"),
+    ("encryption-secret-mismatch", "runtime-config"),
+    ("encryption-secret-unchecked", "runtime-config"),
+    ("invalid-environment-config", "runtime-config"),
+    ("chart-configuration", "runtime-config"),
     ("update-available", "version"),
 ];
 
@@ -452,6 +473,7 @@ pub struct PgInstallationHealthFindings {
     applies_migrations: bool,
     app_version: String,
     is_enterprise_edition: Option<bool>,
+    runtime_config: Option<(RuntimeConfigFacts, EncryptionSettings)>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -483,7 +505,20 @@ impl PgInstallationHealthFindings {
             applies_migrations: false,
             app_version: ou_config::BUILD_VERSION.to_string(),
             is_enterprise_edition: None,
+            runtime_config: None,
         }
+    }
+
+    /// What this process says of its own settings, and the keys it encrypts
+    /// with: the Environment configuration check (`runtime-config`) reads
+    /// them. Without them that check is not made.
+    pub fn with_runtime_config(
+        mut self,
+        facts: RuntimeConfigFacts,
+        encryption: EncryptionSettings,
+    ) -> Self {
+        self.runtime_config = Some((facts, encryption));
+        self
     }
 
     /// Attaches a ClickHouse client for live connectivity and `system.disks` checks.
@@ -640,6 +675,8 @@ impl PgInstallationHealthFindings {
         };
 
         let self_heartbeat = self.check_self_heartbeat(&mut checks).await;
+        self.check_runtime_config(&mut checks, postgres.reachable, probes.global_connected)
+            .await;
 
         let Checks { findings, not_run } = checks;
         let mut checked = Vec::new();
@@ -1082,6 +1119,59 @@ impl PgInstallationHealthFindings {
             findings.push(built.build());
         }
         findings
+    }
+
+    /// This process's own settings (`runtimeConfigFindings`): the key check
+    /// read while PostgreSQL answers, the files its settings name read now.
+    async fn check_runtime_config(
+        &self,
+        checks: &mut Checks,
+        is_postgres_connected: bool,
+        global_probes_reporting: u64,
+    ) {
+        let Some((facts, encryption)) = &self.runtime_config else {
+            checks.not_run(
+                RUNTIME_CONFIG_CHECK,
+                UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+            );
+            return;
+        };
+        let key_check = if is_postgres_connected {
+            read_key_check(&self.pool, encryption).await
+        } else {
+            "unknown"
+        };
+        let is_probes_step_skipped = is_postgres_connected
+            && global_probes_reporting == 0
+            && self.is_probes_step_skipped().await;
+        let read = RuntimeConfigRead::read_files(facts.clone(), key_check, Utc::now());
+        for found in runtime_config_findings(
+            &read,
+            &RuntimeConfigContext {
+                install_kind: self.install_kind,
+                is_postgres_connected,
+                is_probes_step_skipped,
+                is_encryption_secret_rotating: encryption.previous.is_some(),
+            },
+        ) {
+            checks.push(found);
+        }
+    }
+
+    /// Whether an admin chose to do without global probes: the setup
+    /// checklist's Probes step marked not needed (`isProbesStepSkipped`).
+    async fn is_probes_step_skipped(&self) -> bool {
+        let choices: Option<Option<Value>> = sqlx::query_scalar(
+            r#"SELECT "serverSetupChoices" FROM "GlobalConfig"
+               WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        choices
+            .flatten()
+            .is_some_and(|choices| choices["choices"]["probes"]["kind"] == "skipped")
     }
 
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),

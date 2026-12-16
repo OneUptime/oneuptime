@@ -348,7 +348,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/status-page/listing-monitors",
-            refusing(MethodFilter::POST, &LISTING_MONITORS),
+            post(crate::status_page_listing_monitors::post_status_pages_listing_monitors),
         )
         .route(
             "/status-page/test-email-report",
@@ -4652,13 +4652,6 @@ fn extract_string_array(body: &Value, key: &str) -> Vec<String> {
 // ============================================================================
 // Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
 // ============================================================================
-
-/// `StatusPageAPI`'s `/listing-monitors`: which of the project's status
-/// pages list a monitor.
-static LISTING_MONITORS: Unserved = Unserved::thrown(
-    &[Check::SignedIn, Check::Principal],
-    "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
-);
 
 /// `StatusPageAPI`'s `/test-email-report` (`TestSendAccess.assertMaySendTestOfSetting`:
 /// checks `StatusPages` product switch, signed-in member, writable credential,

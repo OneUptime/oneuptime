@@ -218,6 +218,10 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/tables/lineage/answer",
             "POST /api/data-observability/tables/sensitivity",
             "POST /api/data-observability/watched-tables",
+            "POST /host-ai-agent-ingest/data-observability/result",
+            "POST /host-ai-agent-ingest/data-observability/work",
+            "POST /resource-ai-agent-ingest/data-observability/result",
+            "POST /resource-ai-agent-ingest/data-observability/work",
         ],
         issue: 14516,
     },
@@ -301,13 +305,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/scheduled-maintenance/generate-note-from-ai/:scheduledMaintenanceId",
         ],
         issue: 14462,
-    },
-    NotPortedRoute {
-        answer: "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/status-page/listing-monitors",
-        ],
-        issue: 14518,
     },
     NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",

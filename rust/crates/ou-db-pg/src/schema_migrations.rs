@@ -12,6 +12,9 @@ use crate::baseline::{
     DEFAULT_CHUNK_STATEMENTS,
 };
 use crate::migration_lock::{acquire_advisory_lock, release_advisory_lock, AdvisoryLockPolicy};
+use crate::migration_progress::{
+    MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, SCHEMA_MIGRATION,
+};
 use crate::sql_script::split_statements;
 use crate::{baseline::preview, validate_online_ddl, PgError, SCHEMA_MIGRATION_ADVISORY_LOCK_ID};
 use serde::{Deserialize, Serialize};
@@ -320,15 +323,21 @@ async fn migrate_locked(
         }
     }
 
-    for migration in migrations {
-        if applied.contains(&migration.name) {
-            continue;
-        }
-        apply_migration(conn, migration).await?;
-        tracing::info!(
-            migration = migration.name.as_str(),
-            "schema migration applied"
+    // Each says when it starts and when it is done, as the doctor reads it.
+    let pending: Vec<&SqlMigration> = migrations
+        .iter()
+        .filter(|migration| !applied.contains(&migration.name))
+        .collect();
+    for (index, migration) in pending.iter().enumerate() {
+        let progress = MigrationProgress::start(
+            SCHEMA_MIGRATION,
+            &migration.name,
+            index + 1,
+            pending.len(),
+            MIGRATION_HEARTBEAT_INTERVAL,
         );
+        apply_migration(conn, migration).await?;
+        progress.finished();
         report.applied.push(migration.name.clone());
     }
     Ok(report)
