@@ -241,7 +241,7 @@ tests:
       logs.api.image.repository: registry.internal/oneuptime/kubernetes-log-tailer
     asserts:
       - failedTemplate:
-          errorPattern: "removed Node kubernetes-log-tailer image.*oneuptime/agent.*--reset-then-reuse-values"
+          errorMessage: "logs.api.image.repository (registry.internal/oneuptime/kubernetes-log-tailer) names the removed Node kubernetes-log-tailer image, which crashes when passed --collector=k8s-logs. Switch logs.api.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`."
 
   - it: refuses removed kubernetes-cost-agent image repository so --reuse-values or mirrors cannot CrashLoopBackOff
     template: templates/deployment-cost-agent.yaml
@@ -250,7 +250,7 @@ tests:
       cost.agent.image.repository: oneuptime/kubernetes-cost-agent
     asserts:
       - failedTemplate:
-          errorPattern: "removed Node kubernetes-cost-agent image.*oneuptime/agent.*--reset-then-reuse-values"
+          errorMessage: "cost.agent.image.repository (oneuptime/kubernetes-cost-agent) names the removed Node kubernetes-cost-agent image, which crashes when passed --collector=k8s-cost. Switch cost.agent.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`."
 
   - it: refuses removed kubernetes-ai-agent image repository so --reuse-values or mirrors cannot CrashLoopBackOff
     template: templates/ai-agent.yaml
@@ -259,4 +259,4 @@ tests:
       aiAgent.image.repository: mirror.example.com/oneuptime/kubernetes-ai-agent
     asserts:
       - failedTemplate:
-          errorPattern: "removed Node kubernetes-ai-agent image.*oneuptime/agent.*--reset-then-reuse-values"
+          errorMessage: "aiAgent.image.repository (mirror.example.com/oneuptime/kubernetes-ai-agent) names the removed Node kubernetes-ai-agent image, which crashes when passed --collector=k8s-ai. Switch aiAgent.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`."
