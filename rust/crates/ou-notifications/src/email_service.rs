@@ -659,6 +659,83 @@ struct CachedBranding {
     support_email: Option<String>,
 }
 
+/// The template the server's test email is rendered with (`SMTPTest.hbs`).
+pub const SERVER_TEST_EMAIL_TEMPLATE: &str = "SMTPTest.hbs";
+
+/// What the server's test email says when no mail server is set up.
+pub const SERVER_TEST_EMAIL_NOT_SET_UP: &str =
+    "No mail server is configured on this OneUptime server.";
+
+/// How a test send went, as the server's test sends answer it
+/// (`ServerTestSendAnswer`): its channel, its result (`accepted`, `refused`,
+/// `not-set-up`), whom it went to, what sent it and what was said.
+pub fn server_test_send_answer(
+    channel: &str,
+    result: &str,
+    to: &str,
+    sent_through: Option<&str>,
+    message: Option<&str>,
+) -> Value {
+    serde_json::json!({
+        "channel": channel,
+        "result": result,
+        "to": to,
+        "sentThrough": sent_through,
+        "message": message,
+    })
+}
+
+/// The server's test email to `to`, through the server's email settings
+/// (`ServerTestSendService.sendEmail`), as Settings > Emails and OneUptime
+/// Health send it: not sent when no mail server is set up, else taken or
+/// refused by it within 10 seconds.
+pub async fn send_server_test_email(mail_service: &MailService, to: &str) -> Value {
+    let configured = mail_service
+        .is_server_email_configured()
+        .await
+        .unwrap_or(false);
+    if !configured {
+        return server_test_send_answer(
+            "Email",
+            "not-set-up",
+            to,
+            None,
+            Some(SERVER_TEST_EMAIL_NOT_SET_UP),
+        );
+    }
+    let outgoing = OutgoingEmail {
+        to_email: to.to_owned(),
+        envelope: EmailEnvelope {
+            subject: "Test Email from OneUptime".to_owned(),
+            is_subject_literal: true,
+            template_type: Some(SERVER_TEST_EMAIL_TEMPLATE.to_owned()),
+            vars: Map::new(),
+            body: Some(String::new()),
+            language: None,
+        },
+        ..OutgoingEmail::default()
+    };
+    match mail_service
+        .send(
+            &outgoing,
+            &EmailSendOptions {
+                timeout: Some(Duration::from_secs(10)),
+                ..EmailSendOptions::default()
+            },
+        )
+        .await
+    {
+        Ok(()) => server_test_send_answer("Email", "accepted", to, Some("Server Mail"), None),
+        Err(err) => server_test_send_answer(
+            "Email",
+            "refused",
+            to,
+            Some("Server Mail"),
+            Some(&err.to_string()),
+        ),
+    }
+}
+
 /// Node's `MailService`: sends an email and keeps what Node keeps of it.
 #[derive(Debug, Clone)]
 pub struct MailService {
