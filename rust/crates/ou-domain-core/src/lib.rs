@@ -9,6 +9,7 @@ pub mod file_uploads;
 pub mod files_settings;
 pub mod github;
 pub mod hooks;
+pub mod infra_inventory;
 pub mod infra_jobs;
 pub mod live_clients;
 pub mod monitors_parity;
