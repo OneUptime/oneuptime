@@ -668,7 +668,7 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     assert!(tool_message.contains("Checkout API down"), "{tool_message}");
     assert_eq!(
         f.tools.seen.lock().clone(),
-        vec![(f.project.to_string(), TOOL.to_string())]
+        [(f.project.to_string(), TOOL.to_string())]
     );
 
     let titles = f.llm.calls_of(CHAT_TITLE_FEATURE);
