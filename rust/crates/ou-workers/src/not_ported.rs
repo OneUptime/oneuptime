@@ -757,25 +757,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14510,
         "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
     ),
-    not_run(
-        "Monitor:ClearStoredLogScreenshots",
-        14514,
-        "Stripped Synthetic monitor screenshots from the stored check logs of timelines, incidents and alerts; the job here deleted old monitor tests instead.",
-    ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    not_run(
-        "Monitor:TrimAgedStoredChecks",
-        14514,
-        "Trimmed stored check logs past their retention to a summary; the job here only counted rows.",
-    ),
-    not_run(
-        "Monitor:TrimOversizedStoredChecks",
-        14514,
-        "Trimmed stored checks of 256 KB or more to a summary and marked each table done; the job here only counted monitors.",
     ),
     partial(
         "MonitorGroupOwner:SendOwnerAddedNotification",
