@@ -1468,7 +1468,12 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
     let debug = format!("{domain:?}");
     assert!(debug.starts_with("IncidentsDomainState { clock: ManualClock"));
     assert!(debug.contains("Twilio account AC…cdef"));
-    assert!(debug.ends_with("public_base_url: Some(\"https://oneuptime.example.com\"), .. }"));
+    // It also says which shared parts it was built with: here neither the server's
+    // audit log nor Valkey.
+    assert!(debug.ends_with(
+        "public_base_url: Some(\"https://oneuptime.example.com\"), \
+         has_audit_emitter: false, cache_in_valkey: false, .. }"
+    ));
     assert!(!debug.contains("a-very-secret-key"));
     assert!(!debug.contains("a-very-secret-auth-token"));
     assert!(!debug.contains("0123456789abcdef0123456789abcdef"));
