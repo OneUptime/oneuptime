@@ -1,0 +1,336 @@
+[
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "_id": "id-1",
+    "createdAt": {
+     "_type": "DateTime",
+     "value": "2026-12-11T10:20:30.000Z"
+    },
+    "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
+    "labels": [
+     {
+      "_id": "l1",
+      "name": "prod"
+     },
+     {
+      "_id": "l2",
+      "title": "p1"
+     }
+    ],
+    "name": "API Down",
+    "status": {
+     "_id": "s1",
+     "name": "Investigating"
+    },
+    "title": "Critical outage",
+    "updatedAt": "2026-12-11T11:00:00Z"
+   }
+  ],
+  "text": "┌──────┬──────────┬─────────────────┬───────────────┬─────────────────────────┬─────────────────────────┐\n│ _id  │ name     │ title           │ status        │ createdAt               │ updatedAt               │\n├──────┼──────────┼─────────────────┼───────────────┼─────────────────────────┼─────────────────────────┤\n│ id-1 │ API Down │ Critical outage │ Investigating │ 2026-12-11 10:20:30 UTC │ 2026-12-11 11:00:00 UTC │\n└──────┴──────────┴─────────────────┴───────────────┴─────────────────────────┴─────────────────────────┘"
+ },
+ {
+  "format": "wide",
+  "color": false,
+  "data": [
+   {
+    "_id": "id-1",
+    "createdAt": {
+     "_type": "DateTime",
+     "value": "2026-12-11T10:20:30.000Z"
+    },
+    "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
+    "labels": [
+     {
+      "_id": "l1",
+      "name": "prod"
+     },
+     {
+      "_id": "l2",
+      "title": "p1"
+     }
+    ],
+    "name": "API Down",
+    "status": {
+     "_id": "s1",
+     "name": "Investigating"
+    },
+    "title": "Critical outage",
+    "updatedAt": "2026-12-11T11:00:00Z"
+   }
+  ],
+  "text": "┌──────┬─────────────────────────┬──────────────────────────────────────────────────────────────┬──────────┬──────────┬───────────────┬─────────────────┬─────────────────────────┐\n│ _id  │ createdAt               │ extraCol                                                     │ labels   │ name     │ status        │ title           │ updatedAt               │\n├──────┼─────────────────────────┼──────────────────────────────────────────────────────────────┼──────────┼──────────┼───────────────┼─────────────────┼─────────────────────────┤\n│ id-1 │ 2026-12-11 10:20:30 UTC │ this-is-a-very-long-description-exceeding-sixty-character... │ prod, p1 │ API Down │ Investigating │ Critical outage │ 2026-12-11 11:00:00 UTC │\n└──────┴─────────────────────────┴──────────────────────────────────────────────────────────────┴──────────┴──────────┴───────────────┴─────────────────┴─────────────────────────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": {
+   "_id": "id-1",
+   "createdAt": {
+    "_type": "DateTime",
+    "value": "2026-12-11T10:20:30.000Z"
+   },
+   "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
+   "labels": [
+    {
+     "_id": "l1",
+     "name": "prod"
+    },
+    {
+     "_id": "l2",
+     "title": "p1"
+    }
+   ],
+   "name": "API Down",
+   "status": {
+    "_id": "s1",
+    "name": "Investigating"
+   },
+   "title": "Critical outage",
+   "updatedAt": "2026-12-11T11:00:00Z"
+  },
+  "text": "┌───────────┬─────────────────────────────────────────────────────────────────────────────┐\n│ _id       │ id-1                                                                        │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ createdAt │ 2026-12-11 10:20:30 UTC                                                     │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ extraCol  │ this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ labels    │ prod, p1                                                                    │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ name      │ API Down                                                                    │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ status    │ Investigating                                                               │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ title     │ Critical outage                                                             │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ updatedAt │ 2026-12-11 11:00:00 UTC                                                     │\n└───────────┴─────────────────────────────────────────────────────────────────────────────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": null,
+  "text": "No data returned."
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": "",
+  "text": "No data returned."
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": {},
+  "text": ""
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [],
+  "text": "No results found."
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": 42,
+  "text": "42"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": true,
+  "text": "true"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": "hello",
+  "text": "hello"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   1,
+   {
+    "a": 2
+   }
+  ],
+  "text": "[\n  1,\n  {\n    \"a\": 2\n  }\n]"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "_id": "i1",
+    "a": "a1",
+    "b": "b1",
+    "c": "c1",
+    "d": "d1",
+    "e": "e1",
+    "name": "n1"
+   },
+   {
+    "_id": "i2",
+    "a": "a2",
+    "b": "b2",
+    "c": "c2",
+    "d": "d2",
+    "e": "e2",
+    "name": "n2"
+   }
+  ],
+  "text": "┌─────┬──────┬────┬────┬────┬────┐\n│ _id │ name │ a  │ b  │ c  │ d  │\n├─────┼──────┼────┼────┼────┼────┤\n│ i1  │ n1   │ a1 │ b1 │ c1 │ d1 │\n├─────┼──────┼────┼────┼────┼────┤\n│ i2  │ n2   │ a2 │ b2 │ c2 │ d2 │\n└─────┴──────┴────┴────┴────┴────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "_id": "x",
+    "done": true,
+    "note": null
+   }
+  ],
+  "text": "┌─────┬──────┬──────┐\n│ _id │ done │ note │\n├─────┼──────┼──────┤\n│ x   │ true │      │\n└─────┴──────┴──────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "rel": {
+     "_id": "r1",
+     "name": "",
+     "title": "Fallback"
+    }
+   },
+   {
+    "rel": {
+     "_id": "r1",
+     "name": ""
+    }
+   }
+  ],
+  "text": "┌──────────┐\n│ rel      │\n├──────────┤\n│ Fallback │\n├──────────┤\n│ r1       │\n└──────────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "o": {
+     "k": 1
+    }
+   },
+   {
+    "o": {
+     "_type": "ObjectID"
+    }
+   }
+  ],
+  "text": "┌──────────────────────┐\n│ o                    │\n├──────────────────────┤\n│ {\"k\":1}              │\n├──────────────────────┤\n│ {\"_type\":\"ObjectID\"} │\n└──────────────────────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "_id": "a",
+    "note": "line one\nline two"
+   },
+   {
+    "_id": "b",
+    "note": "日本語テキスト"
+   }
+  ],
+  "text": "┌─────┬────────────────┐\n│ _id │ note           │\n├─────┼────────────────┤\n│ a   │ line one       │\n│     │ line two       │\n├─────┼────────────────┤\n│ b   │ 日本語テキスト │\n└─────┴────────────────┘"
+ },
+ {
+  "format": "table",
+  "color": false,
+  "data": [
+   {
+    "_id": "a",
+    "arr": [
+     1,
+     "x",
+     null,
+     {
+      "_id": "q",
+      "name": "Q"
+     }
+    ],
+    "n": 1.5
+   },
+   {
+    "_id": "b",
+    "missing": "not shown"
+   }
+  ],
+  "text": "┌─────┬─────────┬─────┐\n│ _id │ arr     │ n   │\n├─────┼─────────┼─────┤\n│ a   │ 1, x, Q │ 1.5 │\n├─────┼─────────┼─────┤\n│ b   │         │     │\n└─────┴─────────┴─────┘"
+ },
+ {
+  "format": "table",
+  "color": true,
+  "data": [
+   {
+    "_id": "id-1",
+    "createdAt": {
+     "_type": "DateTime",
+     "value": "2026-12-11T10:20:30.000Z"
+    },
+    "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
+    "labels": [
+     {
+      "_id": "l1",
+      "name": "prod"
+     },
+     {
+      "_id": "l2",
+      "title": "p1"
+     }
+    ],
+    "name": "API Down",
+    "status": {
+     "_id": "s1",
+     "name": "Investigating"
+    },
+    "title": "Critical outage",
+    "updatedAt": "2026-12-11T11:00:00Z"
+   }
+  ],
+  "text": "┌──────┬──────────┬─────────────────┬───────────────┬─────────────────────────┬─────────────────────────┐\n│ \u001b[36m_id\u001b[39m  │ \u001b[36mname\u001b[39m     │ \u001b[36mtitle\u001b[39m           │ \u001b[36mstatus\u001b[39m        │ \u001b[36mcreatedAt\u001b[39m               │ \u001b[36mupdatedAt\u001b[39m               │\n├──────┼──────────┼─────────────────┼───────────────┼─────────────────────────┼─────────────────────────┤\n│ id-1 │ API Down │ Critical outage │ Investigating │ 2026-12-11 10:20:30 UTC │ 2026-12-11 11:00:00 UTC │\n└──────┴──────────┴─────────────────┴───────────────┴─────────────────────────┴─────────────────────────┘"
+ },
+ {
+  "format": "table",
+  "color": true,
+  "data": {
+   "_id": "id-1",
+   "createdAt": {
+    "_type": "DateTime",
+    "value": "2026-12-11T10:20:30.000Z"
+   },
+   "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
+   "labels": [
+    {
+     "_id": "l1",
+     "name": "prod"
+    },
+    {
+     "_id": "l2",
+     "title": "p1"
+    }
+   ],
+   "name": "API Down",
+   "status": {
+    "_id": "s1",
+    "name": "Investigating"
+   },
+   "title": "Critical outage",
+   "updatedAt": "2026-12-11T11:00:00Z"
+  },
+  "text": "┌───────────┬─────────────────────────────────────────────────────────────────────────────┐\n│ \u001b[36m_id\u001b[39m       │ id-1                                                                        │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mcreatedAt\u001b[39m │ 2026-12-11 10:20:30 UTC                                                     │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mextraCol\u001b[39m  │ this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mlabels\u001b[39m    │ prod, p1                                                                    │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mname\u001b[39m      │ API Down                                                                    │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mstatus\u001b[39m    │ Investigating                                                               │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mtitle\u001b[39m     │ Critical outage                                                             │\n├───────────┼─────────────────────────────────────────────────────────────────────────────┤\n│ \u001b[36mupdatedAt\u001b[39m │ 2026-12-11 11:00:00 UTC                                                     │\n└───────────┴─────────────────────────────────────────────────────────────────────────────┘"
+ },
+ {
+  "format": "table",
+  "color": true,
+  "data": [
+   {
+    "_id": "x",
+    "done": true,
+    "note": null
+   }
+  ],
+  "text": "┌─────┬──────┬──────┐\n│ \u001b[36m_id\u001b[39m │ \u001b[36mdone\u001b[39m │ \u001b[36mnote\u001b[39m │\n├─────┼──────┼──────┤\n│ x   │ true │      │\n└─────┴──────┴──────┘"
+ }
+]
