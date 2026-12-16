@@ -1346,6 +1346,7 @@ pub const SCHEMA_COLUMN_BILLING_GATES: &[(&str, &str, ColumnBillingPlanGate)] = 
     col_gate("Service", "telemetryRetentionConfig", S, F, S),
     col_gate("StatusPage", "allowedSubscriberEmailDomains", S, F, S),
     col_gate("StatusPage", "allowSubscribersToChooseEventTypes", S, F, S),
+    col_gate("StatusPage", "allowSubscribersToChooseIncidentCategories", S, F, S),
     col_gate("StatusPage", "allowSubscribersToChooseResources", S, F, S),
     col_gate("StatusPage", "customCSS", G, F, G),
     col_gate("StatusPage", "customJavaScript", G, F, G),
