@@ -268,7 +268,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what AWS accounts (Cost Explorer) and Google Cloud projects (the BigQuery billing export) cost; Node also read resources, metrics and inventory, Azure subscriptions' costs from Cost Management and AWS costs per resource.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",

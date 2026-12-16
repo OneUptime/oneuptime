@@ -118,7 +118,9 @@ fn explain_expired_secret(error: CloudError) -> CloudError {
     error
 }
 
-async fn sign_in(
+/// Signs the connection's app in to Resource Manager (Microsoft Entra ID's client credentials):
+/// a token kept until shortly before it ends. Also what a read of costs signs in with.
+pub(crate) async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     us_government: bool,
@@ -136,7 +138,7 @@ async fn sign_in(
     let url = format!(
         "{}/{}/oauth2/v2.0/token",
         clouds.endpoints.azure_login(us_government),
-        utf8_percent_encode(&tenant, NON_ALPHANUMERIC)
+        utf8_percent_encode(&tenant, super::cloud::URI_COMPONENT)
     );
     let form = format!(
         "grant_type=client_credentials&client_id={}&client_secret={}&scope={}",
