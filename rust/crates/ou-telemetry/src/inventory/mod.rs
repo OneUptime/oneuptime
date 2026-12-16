@@ -10,6 +10,9 @@
 //! writes it once the request's rows are stored. Writing an inventory never fails the
 //! ingest request: a failure is logged, and the next snapshot writes it again.
 
+pub mod js;
+pub mod snapshot_throttle;
+
 use crate::otlp_codec::ResourceMetrics;
 use crate::service_resolution::NonServiceResourceKind;
 use chrono::{DateTime, Utc};

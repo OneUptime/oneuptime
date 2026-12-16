@@ -20,6 +20,10 @@ use crate::billing_admission::PgBillingProjectAdmission;
 use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
 use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
+use crate::inventory::snapshot_throttle::{
+    self, throttle_ms_from_setting, DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+    INGEST_SNAPSHOT_THROTTLE_ENV,
+};
 use crate::otlp_grpc::{spawn_otlp_grpc_server, OtlpGrpcServerHandle};
 use crate::otlp_http::{
     build_otlp_http_router, set_log_exception_extraction_enabled, OtlpIngestService,
@@ -75,6 +79,9 @@ pub struct ProductionOtlpConfig {
     pub max_decompressed_bytes: usize,
     /// Whether error logs extract exception rows (`TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
     pub log_exception_extraction_enabled: bool,
+    /// How long the inventories' metric mirrors leave a row whose identity did not
+    /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
+    pub snapshot_throttle_ms: u64,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -115,12 +122,15 @@ impl ProductionOtlpConfig {
             max_wire_bytes: MAX_OTLP_REQUEST_BYTES,
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
+            snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
         }
     }
 
     /// Applies registered telemetry environment settings from `env`
-    /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`).
+    /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`,
+    /// `INGEST_SNAPSHOT_THROTTLE_MS`).
     pub fn apply_env(&mut self, env: &EnvSource) {
+        self.snapshot_throttle_ms = throttle_ms_from_setting(env.get(INGEST_SNAPSHOT_THROTTLE_ENV));
         let dir = env
             .get_non_empty("TELEMETRY_WAL_DIR")
             .map(std::path::PathBuf::from)
@@ -273,6 +283,7 @@ pub fn build_production_otlp_router(
     let wal_writer = Arc::new(wal_writer);
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
+    snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
 
     let service = Arc::new(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),
