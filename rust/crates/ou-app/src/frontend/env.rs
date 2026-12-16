@@ -68,8 +68,8 @@ impl FrontendEnvironment {
             postgres,
             env_vapid_public_key: env.get_non_empty("VAPID_PUBLIC_KEY"),
             env_vapid_private_key: env.get_non_empty("VAPID_PRIVATE_KEY"),
-            encryption_secret: env.get_non_empty("ENCRYPTION_SECRET").unwrap_or_default(),
-            previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            encryption_secret: env.encryption_secret().unwrap_or_default(),
+            previous_encryption_secret: env.previous_encryption_secret(),
             enterprise: None,
         }
     }

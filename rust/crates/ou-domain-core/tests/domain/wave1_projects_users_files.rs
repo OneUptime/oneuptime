@@ -811,18 +811,19 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
     )
     .await?;
     assert_eq!(st_throttle, StatusCode::TOO_MANY_REQUESTS);
-    // Checking for updates is not served yet.
-    for (path, message) in [(
+    // Whether to upgrade: OneUptime Cloud is not told to upgrade itself.
+    let (st, reply) = send_req(
+        &fx.app,
+        Method::GET,
         "/api/global-config/update-status",
-        "Checking for updates is not served by this OneUptime server yet.",
-    )] {
-        let (st, reply) = send_req(&fx.app, Method::GET, path, admin, None).await?;
-        assert_eq!(
-            (st, reply["message"].as_str()),
-            (StatusCode::BAD_REQUEST, Some(message)),
-            "{path}"
-        );
-    }
+        admin,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        (st, reply["state"].as_str()),
+        (StatusCode::OK, Some("unknown"))
+    );
 
     // Signed GitHub webhook HMAC-SHA256 verification
     let payload = br#"{"action":"opened","repository":{"full_name":"acme/app"}}"#;

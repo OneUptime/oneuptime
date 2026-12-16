@@ -60,7 +60,7 @@ pub fn auth_config(
     };
     let mut auth = AuthConfig::new(config.host.clone(), protocol, encryption_secret(env));
     auth.token_signing_key = signing_key.clone();
-    auth.previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    auth.previous_encryption_secret = env.previous_encryption_secret();
     let mut warnings = Vec::new();
     auth.is_billing_enabled = crate::billing_enabled(env);
     auth.exposes_verification_code_for_e2e = exposes_verification_code_for_e2e(env, &mut warnings);

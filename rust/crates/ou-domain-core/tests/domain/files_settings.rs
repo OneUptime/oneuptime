@@ -13,7 +13,7 @@ use ou_domain_core::files_settings::{
 };
 use ou_domain_core::files_settings::{
     GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
-    SUBSCRIPTION_UNPAID_MESSAGE, UPDATE_STATUS_NOT_SERVED_MESSAGE,
+    SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_domain_core::not_served::{
     CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
@@ -1503,25 +1503,145 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
     Ok(())
 }
 
-/// A master admin is told this server does not check for updates yet,
-/// not that it is up to date. The licence is not answered here: ou-app
-/// answers it as Node does, from the Enterprise module's licensing hook,
-/// in both editions.
+/// The update status as nothing was checked: Node's `UpdateStatus` with
+/// `state` and `isUpdateCheckDisabled` as given.
+fn unchecked_status(state: &str, is_update_check_disabled: bool) -> Value {
+    json!({
+        "state": state,
+        "currentVersion": "18.7.0",
+        "isVersionComparable": true,
+        "isUpdateCheckDisabled": is_update_check_disabled,
+        "latestVersion": null,
+        "latestVersionPublishedAt": null,
+        "isUpdateAvailable": false,
+        "isMajorUpgrade": false,
+        "breakingChanges": [],
+        "breakingChangeCount": 0,
+        "areBreakingChangesKnown": false,
+        "newerReleaseSince": null,
+        "recommendedVersion": null,
+        "advisories": [],
+        "latestVersionCheckedAt": null,
+        "advisoriesCheckedAt": null,
+        "lastCheckAttemptedAt": null,
+        "lastCheckFailure": null,
+    })
+}
+
+/// A master admin hears whether to upgrade (Node's `UpdateStatus`), from
+/// what the daily update check stored and the version the server runs: on
+/// OneUptime Cloud nothing, before a check `unknown`, and after one the
+/// release to take and the advisories that affect this version. Nobody else
+/// is told. The licence is not answered here: ou-app answers it as Node
+/// does, from the Enterprise module's licensing hook, in both editions.
 #[tokio::test]
-async fn a_master_admin_is_told_updates_are_not_checked_yet() -> TestResult {
-    let fx = Fixture::new()?;
-    let reply = fx
+async fn a_master_admin_hears_whether_to_upgrade() -> TestResult {
+    let cloud = Fixture::new()?;
+    let reply = cloud
         .get("/api/global-config/update-status")
         .by_master()
         .send()
         .await?;
-    reply.assert_error(StatusCode::BAD_REQUEST, UPDATE_STATUS_NOT_SERVED_MESSAGE);
-    let reply = fx
+    reply.assert_ok();
+    assert_eq!(reply.json, unchecked_status("unknown", false));
+    let reply = cloud
+        .get("/api/global-config/update-status")
+        .by_member()
+        .send()
+        .await?;
+    // Node's NotAuthorizedException.
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let reply = cloud
         .get("/api/global-config/license")
         .by_master()
         .send()
         .await?;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    let disabled = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            update_check_disabled: true,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let reply = disabled
+        .get("/api/global-config/update-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(reply.json, unchecked_status("unknown", true));
+
+    let fx = self_hosted()?;
+    let reply = fx
+        .get("/api/global-config/update-status")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(reply.json, unchecked_status("unknown", false));
+    // What the check stores is in PostgreSQL alone.
+    let Some(pool) = fx.store.postgres_pool().await? else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(uuid::Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "latestReleaseVersion" = '18.9.0',
+               "latestReleasePublishedAt" = '2026-12-01T10:00:00Z',
+               "latestReleaseCheckedAt" = '2026-12-15T08:00:00Z',
+               "securityAdvisories" = $2,
+               "securityAdvisoriesCheckedAt" = '2026-12-15T08:00:00Z',
+               "updateCheckLastAttemptAt" = '2026-12-15T08:00:00Z',
+               "updateCheckLastFailure" = 'rate-limited'
+           WHERE "_id" = $1"#,
+    )
+    .bind(uuid::Uuid::nil())
+    .bind(json!([{
+        "ghsaId": "GHSA-aaaa-bbbb-cccc",
+        "cveId": null,
+        "summary": "A flaw fixed in 18.8.0",
+        "severity": "high",
+        "url": "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-aaaa-bbbb-cccc",
+        "publishedAt": "2026-12-10T00:00:00.000Z",
+        "vulnerabilities": [
+            {"vulnerableVersionRange": "< 18.8.0", "patchedVersions": "18.8.0"}
+        ],
+    }]))
+    .execute(&pool)
+    .await?;
+    let reply = fx
+        .get("/api/global-config/update-status")
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["state"], json!("security-update"));
+    assert_eq!(reply.json["currentVersion"], json!("18.7.0"));
+    assert_eq!(reply.json["latestVersion"], json!("18.9.0"));
+    assert_eq!(
+        reply.json["latestVersionPublishedAt"],
+        json!("2026-12-01T10:00:00.000Z")
+    );
+    assert_eq!(reply.json["isUpdateAvailable"], json!(true));
+    assert_eq!(reply.json["recommendedVersion"], json!("18.9.0"));
+    assert_eq!(
+        reply.json["advisories"][0]["ghsaId"],
+        json!("GHSA-aaaa-bbbb-cccc")
+    );
+    assert_eq!(reply.json["advisories"][0]["fixedIn"], json!("18.8.0"));
+    assert_eq!(
+        reply.json["latestVersionCheckedAt"],
+        json!("2026-12-15T08:00:00.000Z")
+    );
+    assert_eq!(reply.json["lastCheckFailure"], json!("rate-limited"));
     Ok(())
 }
 

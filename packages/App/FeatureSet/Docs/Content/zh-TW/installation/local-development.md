@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### 建置 Rust 伺服器
+
+伺服器以 Rust 撰寫：它的 crate 位於 `rust/`，Enterprise Edition 的 crate 位於 `ee/Rust/`。開發環境會在 Linux 容器（`rust/Dockerfile.app`）中用您簽出的程式碼建置它，在 macOS 上也一樣。
+
+若要在容器之外用 `cargo` 建置它，請使用 Linux。在 Debian 或 Ubuntu 上，安裝 `build-essential`、`pkg-config` 和 `libssl-dev`，並用 rustup 安裝 Rust，rustup 會從 `rust/rust-toolchain.toml` 讀取版本。在 macOS 上，請在 Linux 虛擬機器或 Linux 容器中執行 `cargo`：在 macOS 上原生執行 `cargo build` 目前還無法運作（[#14564](https://github.com/OneUptime/oneuptime/issues/14564)）。
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### 資料庫遷移
 
 | 資料庫 | 如何新增遷移 |
