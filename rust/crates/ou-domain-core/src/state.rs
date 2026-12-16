@@ -6967,6 +6967,9 @@ pub struct CoreDomainState {
     pub identity_rate_limit: Arc<IdentityRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
+    /// The clouds a savings change is made in, and this OneUptime's own AWS identity
+    /// (the IAM role way of connecting AWS). `None` on a server that reaches none.
+    pub clouds: Option<crate::cloud_savings::clouds::Clouds>,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7088,6 +7091,7 @@ impl CoreDomainState {
                 IdentityRateLimitConfig::default(),
             )),
             client_ip: ClientIpResolver::default(),
+            clouds: None,
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7174,6 +7178,15 @@ impl CoreDomainState {
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let clouds = match crate::cloud_savings::clouds::Clouds::new(Arc::new(env.clone())) {
+            Ok(clouds) => Some(clouds),
+            Err(error) => {
+                tracing::error!(
+                    "Cloud savings: no client for the clouds could be built, so no change is made in one and the IAM role way of connecting AWS is not offered: {error}"
+                );
+                None
+            }
+        };
         let (controller_prober, cloud_client): (
             Arc<dyn ControllerProber>,
             Arc<dyn CloudConnectionClient>,
@@ -7227,6 +7240,7 @@ impl CoreDomainState {
             )),
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
+            clouds,
         }
     }
 

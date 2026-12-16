@@ -286,6 +286,7 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes());
     Router::new()
         .nest("/api", api)
@@ -300,6 +301,7 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(cloud_savings::api::routes())
         .merge(welcome_checklist::routes())
 }
 

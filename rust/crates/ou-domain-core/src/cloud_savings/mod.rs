@@ -12,7 +12,14 @@
 //! The clouds' calls ([`aws`], [`azure`], [`gcp`]) stop and start instances (and, on AWS,
 //! RDS databases), the two kinds a schedule makes. A change of another kind (a resize, a
 //! clean-up) that is met half made fails, saying that this server does not make it yet.
+//!
+//! The Dashboard's savings routes ([`api`]) offer a saving's change, ask for it, approve,
+//! dismiss and undo it ([`actions`], decided by the resource's [`owners`] on the change
+//! [`plan`] reads off the saving), and read the Savings page's strip and a schedule's
+//! preview ([`summary`]).
 
+pub mod actions;
+pub mod api;
 pub mod aws;
 pub mod azure;
 pub mod cloud;
@@ -22,8 +29,11 @@ pub mod feed;
 pub mod gcp;
 pub mod hours;
 pub mod notify;
+pub mod owners;
+pub mod plan;
 pub mod runner;
 pub mod scheduler;
+pub mod summary;
 pub mod target;
 pub mod xml;
 
