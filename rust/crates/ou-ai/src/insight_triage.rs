@@ -545,7 +545,7 @@ fn verdict_of(report: &str) -> &'static str {
                 })
             })
         })
-        .last()
+        .next_back()
         .unwrap_or("unknown")
 }
 
