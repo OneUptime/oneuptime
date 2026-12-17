@@ -1332,7 +1332,10 @@ describe("what it says once OneUptime is up", () => {
       "utf8",
     );
 
-    expect(logged).toContain("This OneUptime server has no accounts yet");
+    // The line the status check tells people to grep the app's log for.
+    expect(logged).toContain(
+      '"Create the admin account at {} - this OneUptime server has no accounts yet',
+    );
     expect(logged).toContain("ONEUPTIME_FIRST_ADMIN_EMAIL");
   });
 
