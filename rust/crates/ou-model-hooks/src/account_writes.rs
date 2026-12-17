@@ -181,17 +181,20 @@ impl AccountWriteHooks {
             Some(caller) if !props.is_root && !caller.is_empty() => caller,
             _ => return Ok(()),
         };
-        let mut changing = rows
-            .iter()
-            .filter(|row| changes_password || changes_email(row, new_email))
-            .peekable();
-        if changing.peek().is_none() {
-            return Ok(());
-        }
-        let purpose = if changing.any(|row| !is_row_of(row, caller)) {
-            ReauthenticationPurpose::AdminChange
-        } else {
-            ReauthenticationPurpose::OwnSignIn
+        // Decided before the wait, so the future holds none of the iterator's closures.
+        let purpose = {
+            let mut changing = rows
+                .iter()
+                .filter(|row| changes_password || changes_email(row, new_email))
+                .peekable();
+            if changing.peek().is_none() {
+                return Ok(());
+            }
+            if changing.any(|row| !is_row_of(row, caller)) {
+                ReauthenticationPurpose::AdminChange
+            } else {
+                ReauthenticationPurpose::OwnSignIn
+            }
         };
         self.confirmed(props, purpose).await
     }
