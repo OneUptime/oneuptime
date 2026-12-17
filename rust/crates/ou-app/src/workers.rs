@@ -20,38 +20,38 @@
 //! as long as the process lives.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::scheduled_jobs::ScheduledJobsSource;
+use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
 use ou_ai::{
-    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ClickHouseQueryClient, ProjectLlm,
+    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ProjectLlm, QueuedRunServices,
 };
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
-use ou_domain_core::network_parity::{
-    process_auto_import_rules, process_queued_discovery_imports,
-    recompute_due_network_site_rollups, reconcile_network_alert_policies,
-    requeue_recurring_discovery_scans,
-};
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
     CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
 };
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
-    MetricDefinition, MetricRowsWriter, MetricWriteError,
+    ClickHouseMetricRowsWriter, MetricCatalog,
 };
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
@@ -106,11 +106,12 @@ use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
+use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
-    DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
-    PgQueueBackend, RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError,
-    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
+    DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
+    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
@@ -119,6 +120,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::{auth, core_domain, health};
@@ -364,10 +366,11 @@ pub async fn start_with_auth(
         pg_runbook.store(),
     ));
 
-    // The jobs that queue an automatic investigation ask the project's AI service first.
-    let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
-        AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
-    ));
+    let deps = executor_deps_watching(
+        composition,
+        announces,
+        scheduled_job_records(&runtime, &composition.datastores),
+    );
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -392,13 +395,52 @@ pub async fn start_with_auth(
             cache: Arc::clone(&cache),
         }),
     );
+    // The queue of OneUptime AI's runs, and what waits for its turn in it.
+    let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
+        pool: pool.clone(),
+        project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+        server_products: server_products.clone(),
+        drafter: Arc::new(PostmortemDrafter::new(
+            pool.clone(),
+            composition.database.service(),
+            Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            crate::keys::encryption_secret(env),
+        )),
+        is_drafting: Arc::default(),
+    });
+    for job in AI_RUN_QUEUE_JOBS {
+        executors.register_job(job, Arc::clone(&run_queue));
+    }
+    executors.register_job(
+        AI_INSIGHT_SCAN_JOB_NAME,
+        Arc::new(AiInsightScanExecutor {
+            scanner: ou_ai::insight_scan::InsightScanner::new(
+                pool.clone(),
+                Some(composition.datastores.clickhouse.clone()),
+                server_products.clone(),
+                Some(Arc::clone(&cache)),
+            )
+            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
+        }),
+    );
     executors.register_job(
         SYNC_PULL_REQUEST_STATES_JOB_NAME,
         Arc::new(SyncPullRequestStatesExecutor {
             sync: pull_request_sync(composition),
         }),
     );
-    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
+    // GitLab, Forgejo and Gitea are reached through each repository's connection and the
+    // egress guard, private addresses kept out where the server keeps them out.
+    let mut egress_warnings = Vec::new();
+    let block_private =
+        crate::features::code_hosts_block_private_addresses(env, &mut egress_warnings);
+    for warning in &egress_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
+    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
+    // started on another host, in its conversation, as the connection's account.
+    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
     executors.register_job(
         github_run_outcome_sweep::JOB_NAME,
         Arc::new(GitHubRunOutcomesExecutor {
@@ -410,32 +452,20 @@ pub async fn start_with_auth(
                     env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
                 )
                 .map(Arc::new),
-                format!("{}/dashboard", composition.config.base_url()),
+                dashboard_url.clone(),
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                pool.clone(),
+                code_hosts.clone(),
+                dashboard_url,
             ),
         }),
     );
     // The short-lived GitLab tokens code fixes push with are revoked on GitLab once their
-    // run no longer needs them, through the repository's connection and the egress guard,
-    // as the server reaches GitLab (private addresses kept out where it keeps them out).
-    let mut egress_warnings = Vec::new();
-    let block_private = crate::billing_enabled(env)
-        || env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            false,
-            false,
-            &mut egress_warnings,
-        );
-    for warning in &egress_warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
+    // run no longer needs them.
     executors.register_job(
         ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
-        Arc::new(RevokeMintedTokensExecutor {
-            code_hosts: ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-                composition.database.service(),
-                block_private,
-            ),
-        }),
+        Arc::new(RevokeMintedTokensExecutor { code_hosts }),
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
@@ -464,7 +494,7 @@ pub async fn start_with_auth(
     );
     register_data_observability_executors(
         &mut executors,
-        pool.clone(),
+        &deps,
         composition.datastores.clickhouse.clone(),
         server_products.clone(),
     );
@@ -501,16 +531,25 @@ pub async fn start_with_auth(
     register_queue_consumers(&runtime, &deps);
     register_live_ai_investigation_consumer(
         &runtime,
-        pool.clone(),
-        crate::features::ai_clickhouse_query_client(
-            env,
-            composition.datastores.clickhouse.database(),
-        ),
-        ai_service as Arc<dyn ProjectLlm>,
-        Arc::new(
-            ou_ai::PgAiRunLimitsReader::new(pool.clone())
-                .with_dashboard_url(Some(format!("{}/dashboard", composition.config.base_url()))),
-        ),
+        QueuedRunServices {
+            pool: pool.clone(),
+            clickhouse: crate::features::ai_clickhouse_query_client(
+                env,
+                composition.datastores.clickhouse.database(),
+            ),
+            project_llm: ai_service as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(
+                ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
+                    "{}/dashboard",
+                    composition.config.base_url()
+                ))),
+            ),
+            external_mcp: Some(crate::features::external_mcp_access(
+                env,
+                &composition.datastores,
+                &composition.database,
+            )),
+        },
         Some(server_products),
     );
 
@@ -572,6 +611,20 @@ pub async fn start_with_auth(
     Ok(BackgroundJobs { runtime, driver })
 }
 
+/// The scheduled jobs `runtime` registers, with the records their runs leave
+/// in Valkey, for OneUptime Health; none where the server has no Valkey,
+/// which keeps no record.
+pub fn scheduled_job_records(
+    runtime: &WorkerRuntime,
+    datastores: &Datastores,
+) -> Option<Arc<dyn ScheduledJobsSource>> {
+    let valkey = datastores.cache.as_ref()?;
+    Some(Arc::new(RegisteredJobRecords::new(
+        Arc::clone(runtime.dictionary()),
+        Arc::clone(valkey),
+    )))
+}
+
 /// What the ported jobs' executors read and write through: `composition`'s
 /// PostgreSQL, records' service, ClickHouse, active cache backend (plus the
 /// concrete Valkey handle when running in HA mode), the name the product goes
@@ -579,6 +632,16 @@ pub async fn start_with_auth(
 /// workspace engine that posts to records' channels. Cache generations are
 /// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
+    executor_deps_watching(composition, announces, None)
+}
+
+/// [`executor_deps`] of a process whose worker's scheduled jobs OneUptime
+/// Health looks at (`scheduled_jobs`), in what its record of findings checks.
+fn executor_deps_watching(
+    composition: &Composition,
+    announces: bool,
+    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
@@ -592,13 +655,23 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     ));
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
-    let installation_health = Arc::new(ou_admin::server_health_evaluator(
-        composition.datastores.postgres.clone(),
-        &composition.env,
-        composition.edition.is_enterprise(),
-        Some(Arc::new(composition.datastores.clickhouse.clone())),
-        Some(Arc::clone(&cache)),
-    ));
+    let installation_health = Arc::new(
+        ou_admin::server_health_evaluator(
+            composition.datastores.postgres.clone(),
+            &composition.env,
+            composition.edition.is_enterprise(),
+            Some(Arc::new(composition.datastores.clickhouse.clone())),
+            Some(Arc::clone(&cache)),
+        )
+        .with_scheduled_jobs(scheduled_jobs)
+        .with_update_source(Some(Arc::new(
+            ou_workers::update_check::HealthUpdates::new(
+                composition.datastores.postgres.clone(),
+                &composition.env,
+                crate::billing_enabled(&composition.env),
+            ),
+        ))),
+    );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -622,25 +695,6 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
         deps
-    }
-}
-
-/// Answers the worker jobs' question before they queue an automatic investigation (the cost
-/// gates of Node's `InvestigationQueue.enqueue`) through the project's AI service.
-struct AiInvestigationAdmission(Arc<dyn ou_ai::ProjectLlm>);
-
-#[async_trait]
-impl InvestigationAdmission for AiInvestigationAdmission {
-    async fn queueing_must_skip(
-        &self,
-        project_id: Uuid,
-        incident_id: Option<Uuid>,
-        alert_id: Option<Uuid>,
-    ) -> Option<(String, String)> {
-        self.0
-            .queueing_must_skip(project_id, incident_id, alert_id)
-            .await
-            .map(|skip| (skip.code.to_string(), skip.reason))
     }
 }
 
@@ -755,32 +809,6 @@ pub async fn shutting_down(gate: StartupGate) {
 }
 
 #[derive(Debug, Clone)]
-struct ClickHouseMetricRowsWriter {
-    clickhouse: ClickHouseClient,
-}
-
-#[async_trait]
-impl MetricRowsWriter for ClickHouseMetricRowsWriter {
-    async fn insert_rows(&self, rows: &[serde_json::Value]) -> Result<(), MetricWriteError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut buf = Vec::with_capacity(rows.len() * 192);
-        for row in rows {
-            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        self.clickhouse
-            .insert_json_each_row_bytes("MetricItemV3", &buf)
-            .await
-            .map_err(|e| MetricWriteError(e.to_string()))
-    }
-
-    async fn index_metrics(&self, _project_id: uuid::Uuid, _metrics: &[MetricDefinition]) {}
-}
-
-#[derive(Debug, Clone)]
 struct DataObservabilityCheckExecutor {
     pool: PgPool,
     writer: ClickHouseMetricRowsWriter,
@@ -839,13 +867,21 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
 
 fn register_data_observability_executors(
     executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
+    deps: &ExecutorDeps,
     clickhouse: ClickHouseClient,
     server_products: ServerProducts,
 ) {
+    // The checks' metric names are listed in each project's metric catalog, as Node's are.
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(DataObservabilityCheckExecutor {
-        pool,
-        writer: ClickHouseMetricRowsWriter { clickhouse },
+        pool: deps.pool.clone(),
+        writer: ClickHouseMetricRowsWriter::new(
+            clickhouse,
+            Some(MetricCatalog {
+                pool: deps.pool.clone(),
+                service: Arc::clone(&deps.service),
+                valkey: deps.valkey.clone(),
+            }),
+        ),
         server_products,
     });
     for job in [
@@ -971,11 +1007,14 @@ pub async fn run_adaptive_autonomy_evaluation(
 }
 
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
-/// thread (`ou_ai::code_fix::github_run_outcome_sweep`). A run it could not answer is
-/// counted as a failure of the tick and left to the next one.
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
+/// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
+/// answer is counted as a failure of the tick and left to the next one.
 #[derive(Debug)]
 struct GitHubRunOutcomesExecutor {
     sweep: GitHubRunOutcomeSweep,
+    /// The runs started on GitLab, Forgejo and Gitea, answered the same way.
+    code_hosts: CodeHostRunOutcomeSweep,
 }
 
 #[async_trait]
@@ -1004,9 +1043,31 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
                 report.first_error.clone(),
             );
         }
+        let on_code_hosts = self
+            .code_hosts
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if on_code_hosts.failed > 0 {
+            ctx.report.partial(
+                "GitLab, Forgejo and Gitea runs",
+                on_code_hosts.failed,
+                on_code_hosts.handled() - on_code_hosts.failed,
+                on_code_hosts.first_error.clone(),
+            );
+        }
         Ok(JobExecutionResult {
-            records_processed: report.handled(),
-            summary: format!("{}: {}", spec.name, report.summary()),
+            records_processed: report.handled() + on_code_hosts.handled(),
+            summary: format!(
+                "{}: {}; {}",
+                spec.name,
+                report.summary(),
+                on_code_hosts.summary()
+            ),
         })
     }
 }
@@ -1018,7 +1079,7 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
 /// few minutes later.
 #[derive(Debug)]
 struct RevokeMintedTokensExecutor {
-    code_hosts: ou_ai::code_fix::pull_request_opener::CodeHosts,
+    code_hosts: CodeHosts,
 }
 
 #[async_trait]
@@ -1079,6 +1140,155 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
     }
 }
 
+/// The jobs of the queue of OneUptime AI's runs (#14466).
+const AI_RUN_QUEUE_JOBS: [&str; 4] = [
+    "AIChat:InvestigateAfterDailyLimitReset",
+    "AIChat:InvestigateAfterRuleWait",
+    "AIChat:ProcessQueuedInvestigations",
+    "AIChat:TimeoutStuckRuns",
+];
+
+/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
+/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
+/// records that waited - for an AI rule's wait, or for the project's daily limit - are
+/// investigated after the checks a new one gets (`ou_ai::run_queue`,
+/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
+/// written beside it.
+#[derive(Debug)]
+struct AiRunQueueExecutor {
+    pool: PgPool,
+    project_llm: Arc<dyn ProjectLlm>,
+    server_products: ServerProducts,
+    drafter: Arc<PostmortemDrafter>,
+    /// Whether this server is writing drafts now.
+    is_drafting: Arc<AtomicBool>,
+}
+
+impl AiRunQueueExecutor {
+    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
+    /// model: one batch at a time on this server, and each draft by one server.
+    async fn write_postmortem_drafts(&self) {
+        let is_off = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::Incidents)
+            .await
+            .is_some();
+        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let drafter = Arc::clone(&self.drafter);
+        let is_drafting = Arc::clone(&self.is_drafting);
+        tokio::spawn(async move {
+            if let Err(error) = drafter.write_wanted().await {
+                tracing::error!("AI: could not write the postmortem drafts: {error}");
+            }
+            is_drafting.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiRunQueueExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let starter = ou_ai::InvestigationStarter {
+            pool: &self.pool,
+            project_llm: Some(self.project_llm.as_ref()),
+            server_products: Some(&self.server_products),
+        };
+        let done = match spec.name {
+            "AIChat:TimeoutStuckRuns" => {
+                let now = Utc::now();
+                let silent_since =
+                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
+                // A code fix's Runner settles on its own terms: a branch may be pushed.
+                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
+                    &self.pool,
+                    now,
+                    silent_since,
+                )
+                .await?;
+                ou_ai::settle_stale_runs(&self.pool)
+                    .await
+                    .map(|settled| settled + code_fixes)
+            }
+            "AIChat:ProcessQueuedInvestigations" => {
+                self.write_postmortem_drafts().await;
+                ou_ai::process_queued_runs(&self.pool).await
+            }
+            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
+            "AIChat:InvestigateAfterDailyLimitReset" => {
+                ou_ai::catch_up_after_daily_limit(&starter).await
+            }
+            other => Err(format!("{other} is no job of the AI run queue.")),
+        }
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: done,
+            summary: format!("{}: {done} record(s)", spec.name),
+        })
+    }
+}
+
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.triages,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
+        Ok(JobExecutionResult {
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
+        })
+    }
+}
+
 /// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
 /// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
 /// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
@@ -1097,6 +1307,10 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     .with_code_hosts(CodeHosts::guarded(
         composition.database.service(),
         block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
     ));
     if let Some(github_app) = ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),
@@ -1139,10 +1353,7 @@ impl DomainJobExecutor for SyncPullRequestStatesExecutor {
 /// graceful shutdown hand-back, and `securityCaseId` dispatch (`#14463` Finding 1).
 pub fn register_live_ai_investigation_consumer(
     runtime: &WorkerRuntime,
-    pool: PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    project_llm: Arc<dyn ProjectLlm>,
-    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    services: QueuedRunServices,
     server_products: Option<ServerProducts>,
 ) {
     let ai_timeout = u64::try_from(
@@ -1153,10 +1364,8 @@ pub fn register_live_ai_investigation_consumer(
     )
     .ok();
     let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
-        pool,
-        clickhouse,
-        project_llm,
-        run_limits,
+        pool: services.pool.clone(),
+        services,
         server_products,
         shutdown_begun: runtime.shutdown_begun(),
     });
@@ -1172,11 +1381,9 @@ pub fn register_live_ai_investigation_consumer(
 
 struct LiveAiInvestigationConsumer {
     pool: PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    /// Every model call of a queued run goes through the project's AI service (#14462).
-    project_llm: Arc<dyn ProjectLlm>,
-    /// Each run keeps to its project's limits per run (#14466).
-    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    /// What a run works with: every model call through the project's AI service (#14462), its
+    /// project's limits per run and its own MCP servers (#14466).
+    services: QueuedRunServices,
     /// The products switched off on this server: a run that works on one waits.
     server_products: Option<ServerProducts>,
     shutdown_begun: watch::Receiver<bool>,
@@ -1185,7 +1392,7 @@ struct LiveAiInvestigationConsumer {
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveAiInvestigationConsumer")
-            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field("has_clickhouse", &self.services.clickhouse.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1303,7 +1510,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             match ou_ai::queued_run_must_wait(
                 &self.pool,
                 self.server_products.as_ref(),
-                self.project_llm.as_ref(),
+                self.services.project_llm.as_ref(),
                 &queued,
             )
             .await
@@ -1386,10 +1593,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 };
                 let interrupted_by_shutdown = tokio::select! {
                     res = execute_queued_ai_run(
-                        &self.pool,
-                        self.clickhouse.clone(),
-                        Arc::clone(&self.project_llm),
-                        Arc::clone(&self.run_limits),
+                        &self.services,
                         Some(rid),
                         security_case_id,
                         project_id_hint,
@@ -1404,16 +1608,9 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 if interrupted_by_shutdown {
                     let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
                 }
-            } else if let Err(err) = execute_queued_ai_run(
-                &self.pool,
-                self.clickhouse.clone(),
-                Arc::clone(&self.project_llm),
-                Arc::clone(&self.run_limits),
-                Some(rid),
-                security_case_id,
-                project_id_hint,
-            )
-            .await
+            } else if let Err(err) =
+                execute_queued_ai_run(&self.services, Some(rid), security_case_id, project_id_hint)
+                    .await
             {
                 tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
             }
@@ -1438,16 +1635,8 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 );
                 return Ok(());
             }
-            if let Err(err) = execute_queued_ai_run(
-                &self.pool,
-                self.clickhouse.clone(),
-                Arc::clone(&self.project_llm),
-                Arc::clone(&self.run_limits),
-                None,
-                Some(sc_id),
-                project_id_hint,
-            )
-            .await
+            if let Err(err) =
+                execute_queued_ai_run(&self.services, None, Some(sc_id), project_id_hint).await
             {
                 tracing::warn!(%sc_id, error = %err, "SecurityCaseResponse AIInvestigation execution failed");
             }
@@ -2259,7 +2448,7 @@ pub async fn requeue_waiting_workflows_on_boot(
 }
 
 /// Registers Wave 4 live domain job executors overriding base placeholders on
-/// `executors` (network parity sweeps, workspace messaging summaries/groups/reactions,
+/// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
@@ -2267,18 +2456,8 @@ fn register_wave4_executors(
     service: Arc<PgService>,
     env: EnvSource,
 ) {
-    // 1. Network parity jobs (#14429)
-    let network_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(NetworkParityJobExecutor { pool: pool.clone() });
-    for job_name in [
-        "NetworkAlertPolicy:ReconcilePolicies",
-        "NetworkSite:RecomputeDueRollups",
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        "NetworkDeviceDiscovery:RunDiscoveryImports",
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-    ] {
-        executors.register_job(job_name, Arc::clone(&network_executor));
-    }
+    // 1. The network jobs - alert policies, site rollups, discovery - are
+    // `ou_domain_core::infra_jobs`'s.
 
     // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
     let teams_cloud =
@@ -2314,59 +2493,6 @@ fn register_wave4_executors(
     // `crate::custom_domain_certificates`' (#14509).
     let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
     executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
-}
-
-#[derive(Debug, Clone)]
-struct NetworkParityJobExecutor {
-    pool: PgPool,
-}
-
-#[async_trait]
-impl DomainJobExecutor for NetworkParityJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "NetworkAlertPolicy:ReconcilePolicies" => reconcile_network_alert_policies(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkSite:RecomputeDueRollups" => recompute_due_network_site_rollups(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:RunDiscoveryImports" => {
-                process_queued_discovery_imports(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:ProcessAutoImportRules" => {
-                process_auto_import_rules(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected network parity job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
 }
 
 struct WorkspaceMessagingJobExecutor {

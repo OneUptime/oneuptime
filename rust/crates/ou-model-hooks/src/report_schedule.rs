@@ -390,7 +390,7 @@ fn add_to_wall_clock(
 ) -> Option<NaiveDateTime> {
     let date = clock.date();
     let moved = match unit {
-        IntervalType::Hour => return clock.checked_add_signed(Duration::hours(count)),
+        IntervalType::Hour => return clock.checked_add_signed(Duration::try_hours(count)?),
         IntervalType::Day => add_days(date, count)?,
         IntervalType::Week => add_days(date, count.checked_mul(7)?)?,
         IntervalType::Month => add_months(date, count)?,
@@ -425,7 +425,7 @@ pub fn add_calendar_units(
     zone: Tz,
 ) -> DateTime<Utc> {
     if unit == IntervalType::Hour {
-        return at + Duration::hours(count);
+        return ou_tz::later(at, Duration::try_hours(count));
     }
     add_to_wall_clock(at.with_timezone(&zone).naive_local(), unit, count)
         .map_or(at, |clock| resolve_local(clock, zone))
@@ -506,7 +506,7 @@ pub fn occurrence(
     }
     let count = index.saturating_mul(recurring.count());
     if recurring.interval_type == IntervalType::Hour {
-        return start + Duration::hours(count);
+        return ou_tz::later(start, Duration::try_hours(count));
     }
     add_to_wall_clock(wall_clock(start, zone), recurring.interval_type, count)
         .map_or(start, |clock| resolve_local(clock, zone))
@@ -1661,5 +1661,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_interval_of_any_count_makes_a_time() {
+        let start = at("2026-12-17T10:00:00.000Z");
+        for unit in ["Hour", "Day", "Week", "Month", "Year"] {
+            for count in [2_147_483_647.0, 9_007_199_254_740_991.0] {
+                let recurring = every(unit, count);
+                for index in [1, 2_000, i64::MAX] {
+                    assert!(
+                        occurrence(start, &recurring, index, Tz::UTC) >= start,
+                        "{unit}"
+                    );
+                }
+            }
+            let kind = IntervalType::from_name(unit).unwrap_or(IntervalType::Day);
+            for count in [i64::MAX, i64::MIN + 1] {
+                let moved = add_calendar_units(start, kind, count, Tz::UTC);
+                assert!(
+                    (ou_tz::EARLIEST..=ou_tz::latest()).contains(&moved),
+                    "{unit} {count}"
+                );
+            }
+        }
     }
 }

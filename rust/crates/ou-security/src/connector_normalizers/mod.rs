@@ -8,6 +8,9 @@
 //! (`SecurityEventConnectorCatalog`): they are what the check for records stored before asks for,
 //! so a test there holds each module's to the catalog's.
 
+pub mod crowdstrike_falcon;
+pub mod microsoft_defender_xdr;
+pub mod microsoft_sentinel;
 pub mod okta;
 
 use crate::log_parsers::ocsf::{ocsf_category_for_class_uid, OcsfSeverity};

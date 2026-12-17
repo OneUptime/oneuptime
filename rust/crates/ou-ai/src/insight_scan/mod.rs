@@ -1,0 +1,152 @@
+//! AI Insights' scan (Node's `Utils/AI/SRE/Insights`): the `AIInsight:ScanForInsights` job.
+//!
+//! Every 15 minutes the scan goes through the projects with AI Insights
+//! (`enableAiInsights`) or a telemetry lane's insights switch on, runs the detectors each one
+//! has on, files what they find through the store (one row per finding, refreshed while it
+//! stays open, quiet for a while after a person resolves or dismisses it, at most
+//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and moves each
+//! new row from `Detected` to `ActionRequired`. What waits for a triage then gets one
+//! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
+//!
+//! The detectors that run here are [`PORTED_INSIGHT_TYPES`]. Every other detector of Node's
+//! ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI Insights and
+//! telemetry AI settings pages say so. Neither does what Node did with a new finding after
+//! filing it: its fix pull request, the priority ranking before the cap, the correlation of
+//! findings into one episode and the detector tuning learnt from verdicts.
+
+pub mod error_logs;
+pub mod exception_text;
+pub mod exceptions;
+pub mod scanner;
+pub mod store;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_ch::ClickHouseClient;
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub use scanner::{InsightScanSummary, InsightScanner, ScannedProject};
+pub use store::{UpsertCandidatesResult, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN};
+
+/// `AIInsightType.NewException`.
+pub const NEW_EXCEPTION: &str = "NewException";
+/// `AIInsightType.ExceptionSpike`.
+pub const EXCEPTION_SPIKE: &str = "ExceptionSpike";
+/// `AIInsightType.ErrorLogSpike`.
+pub const ERROR_LOG_SPIKE: &str = "ErrorLogSpike";
+
+/// The insight types whose detectors run on this server.
+pub const PORTED_INSIGHT_TYPES: [&str; 3] = [NEW_EXCEPTION, EXCEPTION_SPIKE, ERROR_LOG_SPIKE];
+
+/// Node's detectors that do not run on this server, by the insight type each files: AI
+/// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
+/// (`getTelemetryAiDetectors`).
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 23] = [
+    "TraceLatencyRegression",
+    "DeployRegression",
+    "LlmBadAnswerSpike",
+    "LlmToolLoop",
+    "LlmCostRegression",
+    "RumFrustrationSpike",
+    "RumWebVitalsRegression",
+    "ProductFunnelDrop",
+    "MetricDrift",
+    "DataDrift",
+    "FeatureFlagRegression",
+    "ProfileHotspot",
+    "TraceFailingOperation",
+    "TraceSlowOperation",
+    "TraceMissingTracing",
+    "ExceptionMissingStackTrace",
+    "LogErrorPattern",
+    "LogMissingLogging",
+    "LogNoisyPattern",
+    "MetricHighCardinality",
+    "MetricHistogramBuckets",
+    "MetricMissingMetrics",
+    "MetricMissingRequestMetrics",
+];
+
+/// `AIInsightSeverity.High`.
+pub const SEVERITY_HIGH: &str = "High";
+/// `AIInsightSeverity.Medium`.
+pub const SEVERITY_MEDIUM: &str = "Medium";
+
+/// One finding a detector hands the store (Node's `InsightCandidate`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsightCandidate {
+    /// `AIInsightType`.
+    pub insight_type: &'static str,
+    /// The finding's identity in its project: the row it refreshes while open.
+    pub fingerprint: String,
+    /// The row's title (plain text).
+    pub title: String,
+    /// The finding's evidence as a person reads it (Markdown).
+    pub detail_markdown: String,
+    /// `High`, `Medium` or `Low`.
+    pub severity: &'static str,
+    /// The evidence JSON the Dashboard and the triage read.
+    pub evidence: Value,
+    /// The service it was found in, by name.
+    pub service_name: Option<String>,
+    /// The service it was found in, when the id is a `Service`'s.
+    pub telemetry_service_id: Option<Uuid>,
+    /// The exception group it is about.
+    pub telemetry_exception_id: Option<Uuid>,
+    /// A trace showing it.
+    pub trace_id: Option<String>,
+    /// The metric it is about.
+    pub metric_name: Option<String>,
+}
+
+/// What a detector reads a project's telemetry with, for one scan (Node's
+/// `InsightScanContext`).
+#[derive(Debug, Clone, Copy)]
+pub struct DetectorContext<'a> {
+    /// The server's database.
+    pub pool: &'a PgPool,
+    /// The telemetry database; the detectors that read it find nothing without one.
+    pub clickhouse: Option<&'a ClickHouseClient>,
+    /// The project scanned.
+    pub project_id: Uuid,
+    /// The scan's one clock: every window is measured from it.
+    pub now: DateTime<Utc>,
+}
+
+/// A deterministic sensor over one project's telemetry (Node's `InsightDetector`).
+#[async_trait]
+pub trait InsightDetector: Send + Sync + std::fmt::Debug {
+    /// The `AIInsightType` it files.
+    fn insight_type(&self) -> &'static str;
+
+    /// What it finds in the project now.
+    async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String>;
+}
+
+/// The name of the project's service `primary_entity_id`, when it is one (an exception's or
+/// a log line's entity can be a host or a cluster too).
+pub(crate) async fn service_name_of(pool: &PgPool, primary_entity_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(primary_entity_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .filter(|name| !name.is_empty())
+}
+
+/// A time as ClickHouse reads a `DateTime64(9)` parameter (UTC).
+pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
+    ou_db_ch::format_clickhouse_datetime64(at)
+}
+
+/// JavaScript's `toFixed`: `digits` decimals.
+pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
+    let value = if value.is_finite() { value } else { 0.0 };
+    format!("{value:.digits$}")
+}

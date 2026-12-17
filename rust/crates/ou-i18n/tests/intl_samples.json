@@ -1,0 +1,3188 @@
+{
+ "ar": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "‏4,120 US$"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "‏12.40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "‏‎-1,234,568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "‏0.01 JP¥"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "‏98,765,432.10 ₹"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "‏1,000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "‏‎-80.50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0‎%‎"
+   },
+   {
+    "percent": 12,
+    "text": "12‎%‎"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234‎%‎"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 يناير 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 فبراير 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 مارس 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 أبريل 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 مايو 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 يونيو 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 يوليو 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 أغسطس 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 سبتمبر 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 أكتوبر 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 نوفمبر 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 ديسمبر 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "يناير 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "فبراير 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "مارس 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "أبريل 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "مايو 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "يونيو 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "يوليو 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "أغسطس 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "سبتمبر 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "أكتوبر 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "نوفمبر 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "ديسمبر 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 نوفمبر 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 نوفمبر – 6 ديسمبر 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 ديسمبر 2026 – 3 يناير 2027"
+   }
+  ]
+ },
+ "da": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4.120 US$"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-1.234.568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 JP¥"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98.765.432,10 ₹"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1.000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1.234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9. jan. 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9. feb. 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9. mar. 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9. apr. 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9. maj 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9. jun. 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9. jul. 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9. aug. 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9. sep. 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9. okt. 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9. nov. 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9. dec. 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "januar 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "februar 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "marts 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "april 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "maj 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "juni 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "juli 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "august 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "september 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "oktober 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "november 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "december 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16.–22. nov. 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30. nov.–6. dec. 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28. dec. 2026–3. jan. 2027"
+   }
+  ]
+ },
+ "de": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4.120 $"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-1.234.568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 ¥"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98.765.432,10 ₹"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1.000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1.234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9. Jan. 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9. Feb. 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9. März 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9. Apr. 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9. Mai 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9. Juni 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9. Juli 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9. Aug. 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9. Sept. 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9. Okt. 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9. Nov. 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9. Dez. 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "Januar 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "Februar 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "März 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "April 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "Mai 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "Juni 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "Juli 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "August 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "September 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "Oktober 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "November 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "Dezember 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16.–22. Nov. 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30. Nov. – 6. Dez. 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28. Dez. 2026 – 3. Jan. 2027"
+   }
+  ]
+ },
+ "en": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "$4,120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€12.40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€1,234,568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "¥0.01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹98,765,432.10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1,000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80.50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "Jan 9, 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "Feb 9, 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "Mar 9, 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "Apr 9, 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "May 9, 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "Jun 9, 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "Jul 9, 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "Aug 9, 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "Sep 9, 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "Oct 9, 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "Nov 9, 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "Dec 9, 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "January 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "February 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "March 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "April 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "May 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "June 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "July 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "August 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "September 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "October 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "November 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "December 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "Nov 16 – 22, 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "Nov 30 – Dec 6, 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "Dec 28, 2026 – Jan 3, 2027"
+   }
+  ]
+ },
+ "es": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4120 US$"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-1.234.568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 JPY"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98.765.432,10 INR"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 ene 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 feb 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 mar 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 abr 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 may 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 jun 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 jul 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 ago 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 sept 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 oct 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 nov 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 dic 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "enero de 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "febrero de 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "marzo de 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "abril de 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "mayo de 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "junio de 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "julio de 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "agosto de 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "septiembre de 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "octubre de 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "noviembre de 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "diciembre de 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 nov 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 nov – 6 dic 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 dic 2026 – 3 ene 2027"
+   }
+  ]
+ },
+ "fa": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "‎$۴٬۱۲۰"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "‎€۱۲٫۴۰"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "‎−‎€۱٬۲۳۴٬۵۶۸"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "‎¥۰٫۰۱"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "‎₹۹۸٬۷۶۵٬۴۳۲٫۱۰"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "‎CHF ۱٬۰۰۰"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "‎−‎SEK ۸۰٫۵۰"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "۰٪"
+   },
+   {
+    "percent": 12,
+    "text": "۱۲٪"
+   },
+   {
+    "percent": 1234,
+    "text": "۱٬۲۳۴٪"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "۹ ژانویه ۲۰۲۶"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "۹ فوریه ۲۰۲۶"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "۹ مارس ۲۰۲۶"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "۹ آوریل ۲۰۲۶"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "۹ مه ۲۰۲۶"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "۹ ژوئن ۲۰۲۶"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "۹ ژوئیه ۲۰۲۶"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "۹ اوت ۲۰۲۶"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "۹ سپتامبر ۲۰۲۶"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "۹ اکتبر ۲۰۲۶"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "۹ نوامبر ۲۰۲۶"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "۹ دسامبر ۲۰۲۶"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "ژانویهٔ ۲۰۲۶"
+   },
+   {
+    "month": "2026-02",
+    "text": "فوریهٔ ۲۰۲۶"
+   },
+   {
+    "month": "2026-03",
+    "text": "مارس ۲۰۲۶"
+   },
+   {
+    "month": "2026-04",
+    "text": "آوریل ۲۰۲۶"
+   },
+   {
+    "month": "2026-05",
+    "text": "مهٔ ۲۰۲۶"
+   },
+   {
+    "month": "2026-06",
+    "text": "ژوئن ۲۰۲۶"
+   },
+   {
+    "month": "2026-07",
+    "text": "ژوئیهٔ ۲۰۲۶"
+   },
+   {
+    "month": "2026-08",
+    "text": "اوت ۲۰۲۶"
+   },
+   {
+    "month": "2026-09",
+    "text": "سپتامبر ۲۰۲۶"
+   },
+   {
+    "month": "2026-10",
+    "text": "اکتبر ۲۰۲۶"
+   },
+   {
+    "month": "2026-11",
+    "text": "نوامبر ۲۰۲۶"
+   },
+   {
+    "month": "2026-12",
+    "text": "دسامبر ۲۰۲۶"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "۱۶ تا ۲۲ نوامبر ۲۰۲۶"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "۳۰ نوامبر تا ۶ دسامبر ۲۰۲۶"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "۲۸ دسامبر ۲۰۲۶ تا ۳ ژانویه ۲۰۲۷"
+   }
+  ]
+ },
+ "fr": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4 120 $US"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-1 234 568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 JPY"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98 765 432,10 ₹"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1 000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1 234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 janv. 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 févr. 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 mars 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 avr. 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 mai 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 juin 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 juil. 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 août 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 sept. 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 oct. 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 nov. 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 déc. 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "janvier 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "février 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "mars 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "avril 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "mai 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "juin 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "juillet 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "août 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "septembre 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "octobre 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "novembre 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "décembre 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 nov. 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 nov. – 6 déc. 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 déc. 2026 – 3 janv. 2027"
+   }
+  ]
+ },
+ "hi": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "$4,120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€12.40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€12,34,568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "JP¥0.01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹9,87,65,432.10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1,000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80.50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 जन॰ 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 फ़र॰ 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 मार्च 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 अप्रैल 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 मई 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 जून 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 जुल॰ 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 अग॰ 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 सित॰ 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 अक्टू॰ 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 नव॰ 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 दिस॰ 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "जनवरी 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "फ़रवरी 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "मार्च 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "अप्रैल 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "मई 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "जून 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "जुलाई 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "अगस्त 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "सितंबर 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "अक्टूबर 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "नवंबर 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "दिसंबर 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 नव॰ 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 नव॰ – 6 दिस॰ 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 दिस॰ 2026 – 3 जन॰ 2027"
+   }
+  ]
+ },
+ "it": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4120 USD"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-1.234.568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 JPY"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98.765.432,10 INR"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 gen 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 feb 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 mar 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 apr 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 mag 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 giu 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 lug 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 ago 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 set 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 ott 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 nov 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 dic 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "gennaio 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "febbraio 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "marzo 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "aprile 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "maggio 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "giugno 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "luglio 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "agosto 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "settembre 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "ottobre 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "novembre 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "dicembre 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 nov 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 nov – 06 dic 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 dic 2026 – 03 gen 2027"
+   }
+  ]
+ },
+ "ja": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "$4,120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€12.40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€1,234,568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "￥0.01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹98,765,432.10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1,000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80.50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "2026年1月9日"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "2026年2月9日"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "2026年3月9日"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "2026年4月9日"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "2026年5月9日"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "2026年6月9日"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "2026年7月9日"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "2026年8月9日"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "2026年9月9日"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "2026年10月9日"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "2026年11月9日"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "2026年12月9日"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "2026年1月"
+   },
+   {
+    "month": "2026-02",
+    "text": "2026年2月"
+   },
+   {
+    "month": "2026-03",
+    "text": "2026年3月"
+   },
+   {
+    "month": "2026-04",
+    "text": "2026年4月"
+   },
+   {
+    "month": "2026-05",
+    "text": "2026年5月"
+   },
+   {
+    "month": "2026-06",
+    "text": "2026年6月"
+   },
+   {
+    "month": "2026-07",
+    "text": "2026年7月"
+   },
+   {
+    "month": "2026-08",
+    "text": "2026年8月"
+   },
+   {
+    "month": "2026-09",
+    "text": "2026年9月"
+   },
+   {
+    "month": "2026-10",
+    "text": "2026年10月"
+   },
+   {
+    "month": "2026-11",
+    "text": "2026年11月"
+   },
+   {
+    "month": "2026-12",
+    "text": "2026年12月"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "2026/11/16～2026/11/22"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "2026/11/30～2026/12/06"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "2026/12/28～2027/01/03"
+   }
+  ]
+ },
+ "ko": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "US$4,120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€12.40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€1,234,568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "JP¥0.01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹98,765,432.10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1,000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80.50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "2026년 1월 9일"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "2026년 2월 9일"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "2026년 3월 9일"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "2026년 4월 9일"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "2026년 5월 9일"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "2026년 6월 9일"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "2026년 7월 9일"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "2026년 8월 9일"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "2026년 9월 9일"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "2026년 10월 9일"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "2026년 11월 9일"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "2026년 12월 9일"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "2026년 1월"
+   },
+   {
+    "month": "2026-02",
+    "text": "2026년 2월"
+   },
+   {
+    "month": "2026-03",
+    "text": "2026년 3월"
+   },
+   {
+    "month": "2026-04",
+    "text": "2026년 4월"
+   },
+   {
+    "month": "2026-05",
+    "text": "2026년 5월"
+   },
+   {
+    "month": "2026-06",
+    "text": "2026년 6월"
+   },
+   {
+    "month": "2026-07",
+    "text": "2026년 7월"
+   },
+   {
+    "month": "2026-08",
+    "text": "2026년 8월"
+   },
+   {
+    "month": "2026-09",
+    "text": "2026년 9월"
+   },
+   {
+    "month": "2026-10",
+    "text": "2026년 10월"
+   },
+   {
+    "month": "2026-11",
+    "text": "2026년 11월"
+   },
+   {
+    "month": "2026-12",
+    "text": "2026년 12월"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "2026년 11월 16일~22일"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "2026년 11월 30일~12월 6일"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "2026년 12월 28일~2027년 1월 3일"
+   }
+  ]
+ },
+ "nl": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "US$ 4.120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€ 12,40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "€ -1.234.568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "JP¥ 0,01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹ 98.765.432,10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1.000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "SEK -80,50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1.234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 jan 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 feb 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 mrt 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 apr 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 mei 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 jun 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 jul 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 aug 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 sep 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 okt 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 nov 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 dec 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "januari 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "februari 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "maart 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "april 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "mei 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "juni 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "juli 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "augustus 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "september 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "oktober 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "november 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "december 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 nov 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 nov – 6 dec 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 dec 2026 – 3 jan 2027"
+   }
+  ]
+ },
+ "no": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4 120 USD"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "−1 234 568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 JPY"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98 765 432,10 INR"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1 000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "−80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1 234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9. jan. 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9. feb. 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9. mars 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9. apr. 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9. mai 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9. juni 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9. juli 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9. aug. 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9. sep. 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9. okt. 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9. nov. 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9. des. 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "januar 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "februar 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "mars 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "april 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "mai 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "juni 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "juli 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "august 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "september 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "oktober 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "november 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "desember 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16.–22. nov. 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30. nov.–6. des. 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28. des. 2026–3. jan. 2027"
+   }
+  ]
+ },
+ "pt": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "US$ 4.120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€ 12,40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€ 1.234.568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "JP¥ 0,01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹ 98.765.432,10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1.000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80,50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1.234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 de jan. de 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 de fev. de 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 de mar. de 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 de abr. de 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 de mai. de 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 de jun. de 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 de jul. de 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 de ago. de 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 de set. de 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 de out. de 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 de nov. de 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 de dez. de 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "janeiro de 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "fevereiro de 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "março de 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "abril de 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "maio de 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "junho de 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "julho de 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "agosto de 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "setembro de 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "outubro de 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "novembro de 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "dezembro de 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16 – 22 de nov. de 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 de nov. – 6 de dez. de 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 de dez. de 2026 – 3 de jan. de 2027"
+   }
+  ]
+ },
+ "ru": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4 120 $"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-1 234 568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 ¥"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98 765 432,10 ₹"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1 000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-80,50 SEK"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1 234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 янв. 2026 г."
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 февр. 2026 г."
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 мар. 2026 г."
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 апр. 2026 г."
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 мая 2026 г."
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 июн. 2026 г."
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 июл. 2026 г."
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 авг. 2026 г."
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 сент. 2026 г."
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 окт. 2026 г."
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 нояб. 2026 г."
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 дек. 2026 г."
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "январь 2026 г."
+   },
+   {
+    "month": "2026-02",
+    "text": "февраль 2026 г."
+   },
+   {
+    "month": "2026-03",
+    "text": "март 2026 г."
+   },
+   {
+    "month": "2026-04",
+    "text": "апрель 2026 г."
+   },
+   {
+    "month": "2026-05",
+    "text": "май 2026 г."
+   },
+   {
+    "month": "2026-06",
+    "text": "июнь 2026 г."
+   },
+   {
+    "month": "2026-07",
+    "text": "июль 2026 г."
+   },
+   {
+    "month": "2026-08",
+    "text": "август 2026 г."
+   },
+   {
+    "month": "2026-09",
+    "text": "сентябрь 2026 г."
+   },
+   {
+    "month": "2026-10",
+    "text": "октябрь 2026 г."
+   },
+   {
+    "month": "2026-11",
+    "text": "ноябрь 2026 г."
+   },
+   {
+    "month": "2026-12",
+    "text": "декабрь 2026 г."
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 нояб. 2026 г."
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 нояб. – 6 дек. 2026 г."
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 дек. 2026 г. – 3 янв. 2027 г."
+   }
+  ]
+ },
+ "sv": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "4 120 US$"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "12,40 €"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "−1 234 568 €"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "0,01 JPY"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "98 765 432,10 INR"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "1 000 CHF"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "−80,50 kr"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0 %"
+   },
+   {
+    "percent": 12,
+    "text": "12 %"
+   },
+   {
+    "percent": 1234,
+    "text": "1 234 %"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "9 jan. 2026"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "9 feb. 2026"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "9 mars 2026"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "9 apr. 2026"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "9 maj 2026"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "9 juni 2026"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "9 juli 2026"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "9 aug. 2026"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "9 sep. 2026"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "9 okt. 2026"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "9 nov. 2026"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "9 dec. 2026"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "januari 2026"
+   },
+   {
+    "month": "2026-02",
+    "text": "februari 2026"
+   },
+   {
+    "month": "2026-03",
+    "text": "mars 2026"
+   },
+   {
+    "month": "2026-04",
+    "text": "april 2026"
+   },
+   {
+    "month": "2026-05",
+    "text": "maj 2026"
+   },
+   {
+    "month": "2026-06",
+    "text": "juni 2026"
+   },
+   {
+    "month": "2026-07",
+    "text": "juli 2026"
+   },
+   {
+    "month": "2026-08",
+    "text": "augusti 2026"
+   },
+   {
+    "month": "2026-09",
+    "text": "september 2026"
+   },
+   {
+    "month": "2026-10",
+    "text": "oktober 2026"
+   },
+   {
+    "month": "2026-11",
+    "text": "november 2026"
+   },
+   {
+    "month": "2026-12",
+    "text": "december 2026"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "16–22 nov. 2026"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "30 nov.–6 dec. 2026"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "28 dec. 2026–3 jan. 2027"
+   }
+  ]
+ },
+ "zh-CN": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "US$4,120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€12.40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€1,234,568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "JP¥0.01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹98,765,432.10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1,000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80.50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "2026年1月9日"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "2026年2月9日"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "2026年3月9日"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "2026年4月9日"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "2026年5月9日"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "2026年6月9日"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "2026年7月9日"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "2026年8月9日"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "2026年9月9日"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "2026年10月9日"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "2026年11月9日"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "2026年12月9日"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "2026年1月"
+   },
+   {
+    "month": "2026-02",
+    "text": "2026年2月"
+   },
+   {
+    "month": "2026-03",
+    "text": "2026年3月"
+   },
+   {
+    "month": "2026-04",
+    "text": "2026年4月"
+   },
+   {
+    "month": "2026-05",
+    "text": "2026年5月"
+   },
+   {
+    "month": "2026-06",
+    "text": "2026年6月"
+   },
+   {
+    "month": "2026-07",
+    "text": "2026年7月"
+   },
+   {
+    "month": "2026-08",
+    "text": "2026年8月"
+   },
+   {
+    "month": "2026-09",
+    "text": "2026年9月"
+   },
+   {
+    "month": "2026-10",
+    "text": "2026年10月"
+   },
+   {
+    "month": "2026-11",
+    "text": "2026年11月"
+   },
+   {
+    "month": "2026-12",
+    "text": "2026年12月"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "2026/11/16 – 2026/11/22"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "2026/11/30 – 2026/12/6"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "2026/12/28 – 2027/1/3"
+   }
+  ]
+ },
+ "zh-TW": {
+  "money": [
+   {
+    "amount": 4120,
+    "currency": "USD",
+    "decimals": 0,
+    "text": "US$4,120"
+   },
+   {
+    "amount": 12.4,
+    "currency": "EUR",
+    "decimals": 2,
+    "text": "€12.40"
+   },
+   {
+    "amount": -1234567.891,
+    "currency": "EUR",
+    "decimals": 0,
+    "text": "-€1,234,568"
+   },
+   {
+    "amount": 0.005,
+    "currency": "JPY",
+    "decimals": 2,
+    "text": "¥0.01"
+   },
+   {
+    "amount": 98765432.1,
+    "currency": "INR",
+    "decimals": 2,
+    "text": "₹98,765,432.10"
+   },
+   {
+    "amount": 1000,
+    "currency": "CHF",
+    "decimals": 0,
+    "text": "CHF 1,000"
+   },
+   {
+    "amount": -80.5,
+    "currency": "SEK",
+    "decimals": 2,
+    "text": "-SEK 80.50"
+   }
+  ],
+  "percents": [
+   {
+    "percent": 0,
+    "text": "0%"
+   },
+   {
+    "percent": 12,
+    "text": "12%"
+   },
+   {
+    "percent": 1234,
+    "text": "1,234%"
+   }
+  ],
+  "days": [
+   {
+    "day": "2026-01-09",
+    "text": "2026年1月9日"
+   },
+   {
+    "day": "2026-02-09",
+    "text": "2026年2月9日"
+   },
+   {
+    "day": "2026-03-09",
+    "text": "2026年3月9日"
+   },
+   {
+    "day": "2026-04-09",
+    "text": "2026年4月9日"
+   },
+   {
+    "day": "2026-05-09",
+    "text": "2026年5月9日"
+   },
+   {
+    "day": "2026-06-09",
+    "text": "2026年6月9日"
+   },
+   {
+    "day": "2026-07-09",
+    "text": "2026年7月9日"
+   },
+   {
+    "day": "2026-08-09",
+    "text": "2026年8月9日"
+   },
+   {
+    "day": "2026-09-09",
+    "text": "2026年9月9日"
+   },
+   {
+    "day": "2026-10-09",
+    "text": "2026年10月9日"
+   },
+   {
+    "day": "2026-11-09",
+    "text": "2026年11月9日"
+   },
+   {
+    "day": "2026-12-09",
+    "text": "2026年12月9日"
+   }
+  ],
+  "months": [
+   {
+    "month": "2026-01",
+    "text": "2026年1月"
+   },
+   {
+    "month": "2026-02",
+    "text": "2026年2月"
+   },
+   {
+    "month": "2026-03",
+    "text": "2026年3月"
+   },
+   {
+    "month": "2026-04",
+    "text": "2026年4月"
+   },
+   {
+    "month": "2026-05",
+    "text": "2026年5月"
+   },
+   {
+    "month": "2026-06",
+    "text": "2026年6月"
+   },
+   {
+    "month": "2026-07",
+    "text": "2026年7月"
+   },
+   {
+    "month": "2026-08",
+    "text": "2026年8月"
+   },
+   {
+    "month": "2026-09",
+    "text": "2026年9月"
+   },
+   {
+    "month": "2026-10",
+    "text": "2026年10月"
+   },
+   {
+    "month": "2026-11",
+    "text": "2026年11月"
+   },
+   {
+    "month": "2026-12",
+    "text": "2026年12月"
+   }
+  ],
+  "ranges": [
+   {
+    "start": "2026-11-16",
+    "end": "2026-11-22",
+    "text": "2026/11/16至2026/11/22"
+   },
+   {
+    "start": "2026-11-30",
+    "end": "2026-12-06",
+    "text": "2026/11/30至2026/12/6"
+   },
+   {
+    "start": "2026-12-28",
+    "end": "2027-01-03",
+    "text": "2026/12/28至2027/1/3"
+   }
+  ]
+ }
+}

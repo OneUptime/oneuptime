@@ -1384,6 +1384,55 @@ test.describe("a honeycomb tile's tooltip", () => {
   });
 
   /*
+   * A new width cuts the tiles into rows anew, and the tile the keyboard is
+   * on keeps the focus, its ring and its tooltip, wherever it goes. The
+   * full-page screenshot above is such a resize too: Chromium makes the page
+   * 1px wide for a moment to take it, which took the focus off the tile
+   * whenever a frame was drawn then.
+   */
+  test("a narrower window cuts the tiles into rows anew, and leaves the focus and its ring on the tile", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    atDesktopOnly();
+    await openHoneycomb(page);
+
+    const rowCount: () => Promise<number> = async (): Promise<number> => {
+      return await tiles(page).evaluateAll(
+        (elements: Array<Element>): number => {
+          return new Set(
+            elements.map((element: Element): number => {
+              return Math.round(element.getBoundingClientRect().top);
+            }),
+          ).size;
+        },
+      );
+    };
+
+    const gray: Locator = await grayTile(page);
+    await tiles(page)
+      .nth(MONITORS_BY_NAME.indexOf("legacy-api") - 1)
+      .focus();
+    await page.keyboard.press("Tab");
+    await expect(gray).toBeFocused();
+    expect(await rowCount()).toBe(1);
+
+    const ring: Locator = page.getByTestId("dashboard-honeycomb-focus-ring");
+
+    // At 1024 four tiles fit a row, and legacy-api's goes to the second one.
+    for (const [width, rows] of [
+      [1024, 2],
+      [1280, 1],
+    ] as Array<[number, number]>) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(rowCount).toBe(rows);
+      await expect(gray).toBeFocused();
+      await expect(ring).toHaveCount(1);
+    }
+  });
+
+  /*
    * What each colour means, under the tiles (#7344): a board on a wall
    * screen, where nobody hovers, said Disabled only in a tooltip. Worst
    * first, as Status sorts the list, Disabled last and gray. At 1280 and on

@@ -150,7 +150,8 @@ fn accepts_csv_only(headers: &HeaderMap) -> bool {
     accept.contains("text/csv") && !accept.contains("json")
 }
 
-fn body_object(raw_body: &Value) -> Map<String, Value> {
+/// A request's body as an object: nothing for any other.
+pub(crate) fn body_object(raw_body: &Value) -> Map<String, Value> {
     copy_safe_json_value(raw_body)
         .as_object()
         .cloned()

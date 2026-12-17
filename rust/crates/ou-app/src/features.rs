@@ -37,6 +37,9 @@ use ou_admin::{
     AdminState, HealthSettings,
 };
 use ou_ai::code_task::readiness::{build_ai_readiness_router, CodeFixReadiness};
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::PgExternalMcpServerStore;
+use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -57,10 +60,15 @@ use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_budgets::routes::{routes as cloud_budget_routes, BudgetRoutesState};
+use ou_domain_core::cloud_cost_groups::routes::{
+    routes as cloud_cost_group_routes, CostGroupRoutesState,
+};
 use ou_domain_core::cloud_cost_reports::routes::{
     routes as cloud_cost_report_routes, ReportRoutesState,
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
+use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -607,6 +615,12 @@ impl Routes {
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
                 composition.say_it_runs();
+                crate::receiving::start(
+                    &composition.config,
+                    &composition.env,
+                    &composition.datastores,
+                    &composition.gate,
+                );
                 Ok(report)
             }
         })
@@ -1340,6 +1354,20 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Some(runner) => state.with_migrations_runner(runner.clone()),
         None => state,
     };
+    // The scheduled jobs, where this process runs the background jobs' code.
+    let jobs = context
+        .workers
+        .and_then(|runtime| crate::workers::scheduled_job_records(runtime, context.datastores));
+    let state = match jobs {
+        Some(jobs) => state.with_scheduled_jobs(jobs),
+        None => state,
+    };
+    // What the update check stored, for what lies between this release and a newer one.
+    let state = state.with_update_source(Arc::new(ou_workers::update_check::HealthUpdates::new(
+        context.datastores.postgres.clone(),
+        context.env,
+        crate::billing_enabled(context.env),
+    )));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -1702,6 +1730,9 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
+    cloud_budgets(context, builder, Arc::clone(&resolver));
+    cloud_cost_groups(context, builder, Arc::clone(&resolver));
+    cloud_tags(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver, exception_ai);
 }
 
@@ -1744,7 +1775,7 @@ const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
 /// The AI pipeline routes' name in the report.
-const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI chat, investigations, insights, auto remediation, security AI, code-fix server APIs, external MCP and LLM provider tests; under /api) on PgAiPipelinesStore";
+const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI chat, investigations, insights, auto remediation, security AI, code-fix server APIs, external MCP and LLM provider tests; under /api) on PgAiPipelinesStore and ServerProducts";
 
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
@@ -1809,29 +1840,31 @@ fn ai(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let code_state = ou_ai::code_task::CodeTaskApiState::new(
-        Arc::clone(&resolver),
-        context.database.service(),
-        context.datastores.postgres.clone(),
-        ai_core.store.clone(),
-        ai_core.store.clone(),
-        ai_core.usage.clone(),
-        ai_core.billing.clone(),
-    )
-    .with_server_products(server_products)
-    .with_try_again_counters(context.datastores.atomic_cache())
-    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
-        context.datastores.cache.as_deref(),
-    ))
-    .with_connection_tokens_kept_off_global_runners(
-        keeps_connection_tokens_off_global_runners(context),
+    let code_state = Arc::new(
+        ou_ai::code_task::CodeTaskApiState::new(
+            Arc::clone(&resolver),
+            context.database.service(),
+            context.datastores.postgres.clone(),
+            ai_core.store.clone(),
+            ai_core.store.clone(),
+            ai_core.usage.clone(),
+            ai_core.billing.clone(),
+        )
+        .with_server_products(server_products)
+        .with_try_again_counters(context.datastores.atomic_cache())
+        .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+            context.datastores.cache.as_deref(),
+        ))
+        .with_connection_tokens_kept_off_global_runners(
+            keeps_connection_tokens_off_global_runners(context),
+        ),
     );
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
         not_served_yet(Router::new().nest(
             "/api",
-            ou_ai::code_task::build_code_task_router(Arc::new(code_state)).merge(
+            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state)).merge(
                 build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
             ),
         )),
@@ -1853,7 +1886,7 @@ fn ai(
         Arc::clone(&resolver),
         context.database.service(),
         block_private,
-        products,
+        products.clone(),
         billing_enabled,
     );
     builder.mount(
@@ -1888,6 +1921,7 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
+    let external_mcp = external_mcp_access(context.env, context.datastores, context.database);
     let mut state_builder = ou_ai::AiState::with_pipeline_store(
         default_provider,
         pipeline_billing,
@@ -1908,6 +1942,9 @@ fn ai(
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
     )))
+    // Test connection and Ask AI reach the projects' own MCP servers, directly or through
+    // their Runners (#14466).
+    .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
@@ -1923,6 +1960,10 @@ fn ai(
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
         )),
     );
+    // Ask AI's routes and the investigation card's buttons refuse while their product is
+    // switched off on this server (Admin Dashboard > Settings > Products), as Node's
+    // `ServerProductRoutes` refuse them (#14462).
+    state_builder = state_builder.with_server_products(products);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
@@ -1952,10 +1993,42 @@ fn ai(
         keeps_connection_tokens_off_global_runners(context),
     );
     let pipeline_state = Arc::new(state_builder);
+    // The approval inbox, each kind of approval decided through its own engine (#14411).
+    let inbox_parts = approval_inbox_parts(context);
+    let products = inbox_parts.products.clone();
+    let approvals = Arc::new(crate::approval_inbox::approval_inbox_state(
+        Arc::clone(&pipeline_state),
+        inbox_parts,
+    ));
+    let approval_inbox =
+        ou_ai::unified_approval::build_unified_approval_router(Arc::clone(&approvals));
+    // The closed loop's overview on AI Insights, its approvals the inbox's own (#14411).
+    let closed_loop = ou_ai::closed_loop::build_closed_loop_router(Arc::new(
+        ou_ai::closed_loop::ClosedLoopState::new(
+            Arc::clone(&pipeline_state),
+            approvals,
+            code_state,
+            context.database.service(),
+            context.datastores.cache_backend(),
+        )
+        .with_server_products(products),
+    ));
+    // How the project's Ask AI answers were rated (#14462).
+    let ask_ai_ratings = ou_ai::ask_ai_ratings::build_ask_ai_ratings_router(Arc::new(
+        ou_ai::ask_ai_ratings::AskAiRatingsState::new(
+            Arc::clone(&pipeline_state),
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(
         feature_set,
         AI_PIPELINES_ROUTER,
-        not_served_yet(ou_ai::build_app_pipelines_router(pipeline_state)),
+        not_served_yet(
+            ou_ai::build_app_pipelines_router(pipeline_state)
+                .merge(approval_inbox)
+                .merge(ask_ai_ratings)
+                .merge(closed_loop),
+        ),
     );
     if !ai_core.has_charger {
         builder.lacks(
@@ -1963,6 +2036,72 @@ fn ai(
             "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
             AI_CHARGES_LACK,
         );
+    }
+}
+
+/// What the approval inbox reads and decides with: the runbook engine on the runbook store,
+/// queuing a run to go on as the runbook routes do, the workflow engine on the approval
+/// requests the workflow routes keep, and the products switched off on this server.
+fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::ApprovalInboxParts {
+    let runbook_store = Arc::new(
+        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(context.env),
+                context.env.previous_encryption_secret(),
+            ),
+    );
+    let runbook = PgRunbookServerState::with_store(
+        Arc::clone(&runbook_store),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook:",
+        context.datastores.cache_backend(),
+    );
+    let mut warnings = Vec::new();
+    let products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    crate::approval_inbox::ApprovalInboxParts {
+        service: context.database.service(),
+        pool: context.datastores.postgres.clone(),
+        runbook_store,
+        runbook_engine: runbook.engine(),
+        workflow_engine: crate::workflow::engine_with_env(
+            context.datastores,
+            context.database,
+            context.env,
+        ),
+        products,
+    }
+}
+
+/// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
+/// this deployment's key, under its timeouts and its rules for outgoing requests.
+pub(crate) fn external_mcp_access(
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+) -> ExternalMcpAccess {
+    let mut warnings = Vec::new();
+    let settings = ExternalMcpSettings::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    ExternalMcpAccess {
+        store: Arc::new(PgExternalMcpServerStore::new(
+            datastores.postgres.clone(),
+            database.service(),
+            keys::encryption_secret(env),
+            env.previous_encryption_secret(),
+        )),
+        settings,
     }
 }
 
@@ -2028,10 +2167,26 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
     }
 }
 
-/// The ClickHouse models' API, its aggregates cached in Valkey (HA mode) or
-/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`. Under /api,
-/// where Node's BaseAPI mounts TelemetryAPI, the analytics models, PrometheusAPI
-/// and LokiAPI.
+/// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
+/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
+/// tells apart.
+fn analytics_state(
+    context: &Context<'_>,
+    resolver: Arc<dyn AuthResolver>,
+) -> Arc<AnalyticsApiState> {
+    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
+    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    Arc::new(
+        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
+            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
+            .with_pg_pool(context.datastores.postgres.clone())
+            .with_encryption_secret(keys::encryption_secret(context.env))
+            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
+    )
+}
+
+/// The ClickHouse models' API. Under /api, where Node's BaseAPI mounts TelemetryAPI, the
+/// analytics models, PrometheusAPI and LokiAPI.
 fn analytics(
     context: &Context<'_>,
     builder: &mut Builder,
@@ -2039,15 +2194,7 @@ fn analytics(
     exception_ai: ExceptionAi,
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
-    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
-    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
-    let state = Arc::new(
-        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
-            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
-            .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env))
-            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
-    );
+    let state = analytics_state(context, resolver);
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     for warning in &warnings {
@@ -2055,6 +2202,7 @@ fn analytics(
     }
     let exception_ai = TelemetryExceptionAiState::new(
         Arc::clone(&state),
+        context.database.service(),
         exception_ai.llm,
         products,
         exception_ai.readiness,
@@ -2104,6 +2252,73 @@ fn cloud_cost_reports(
     );
 }
 
+const CLOUD_BUDGET_ROUTER: &str = "ou_domain_core::cloud_budgets::routes (a budget's spend month by month and a scope's forecast; under /api) on ClickHouse and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudBudgetAPI`'s spend and forecast: a budget's figures and a scope's forecast, read from
+/// ClickHouse as the person asking may read them.
+fn cloud_budgets(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(BudgetRoutesState {
+        auth: resolver,
+        pool: context.datastores.postgres.clone(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_BUDGET_ROUTER,
+        Router::new().nest("/api", cloud_budget_routes(state)),
+    );
+}
+
+const CLOUD_COST_GROUP_ROUTER: &str = "ou_domain_core::cloud_cost_groups::routes (the groups of a cost view made per tag value or owner team, made now; under /api) on PgService, ClickHouse and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostViewAPI`'s make-groups: the groups a view is missing, made now rather than at the
+/// hourly job, from the costs in ClickHouse and written with the records' hooks. What a view
+/// allocates is the analytics API's.
+fn cloud_cost_groups(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(CostGroupRoutesState {
+        auth: resolver,
+        service: context.database.service(),
+        pool: context.datastores.postgres.clone(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_GROUP_ROUTER,
+        Router::new().nest("/api", cloud_cost_group_routes(state)),
+    );
+}
+
+/// The required tags' coverage route's name in the report.
+const CLOUD_TAG_ROUTER: &str = "ou_domain_core::cloud_tags::routes (how much of the clouds' spend and resources carry their required tags; under /api) on PostgreSQL and ClickHouse, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudRequiredTagAPI`'s coverage read: the accounts' spend and resources that carry their
+/// required tags, read as the caller may read the accounts and the resources.
+fn cloud_tags(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    let state = Arc::new(CoverageRoutesState {
+        auth: resolver,
+        pool: context.datastores.postgres.clone(),
+        service: context.database.service(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_TAG_ROUTER,
+        Router::new().nest("/api", cloud_tag_routes(state)),
+    );
+}
+
 /// The MCP router's name in the report.
 const MCP_ROUTER: &str = "ou_mcp::build_router (/mcp, /mcp/events, /mcp/webhooks, /mcp/tools, /mcp/health and OAuth 2.1 discovery/consent/token routes) on PgMcpBackend, PgApiKeyVerifier, PgLiveAccessChecker, PgProjectDirectory, PgMcpOAuthStore, PgMcpAuditStore and McpRateLimiter";
 
@@ -2129,6 +2344,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         read_only: env.parse_switch("MCP_READ_ONLY", false, false, &mut warnings),
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
+    let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -2151,8 +2367,12 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     let mut backend =
         PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
             .with_api_client(Arc::new(builder.app.clone()))
-            // What record_deployment links what it recorded to (`DashboardClientUrl`).
-            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()));
+            // What the tools link what they read or recorded to (`DashboardClientUrl`).
+            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()))
+            // A tool of a product switched off on this server is refused.
+            .with_server_products(server_products)
+            // What is normal for a metric is read where no route answers it.
+            .with_analytics(analytics_state(context, Arc::clone(&resolver)));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
@@ -2926,10 +3146,25 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         "runbook:",
         context.datastores.cache_backend(),
     );
-    let wiring = vec![(
-        "answers_raised_log_levels",
-        pg_runbook.server_state().has_raised_log_levels(),
-    )];
+    // A Database Agent's databases, handed out and their collections recorded (#11148).
+    pg_runbook.server_state().set_data_observability(Arc::new(
+        crate::data_observability_desk::DataObservabilityDesk::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            context.datastores.clickhouse.clone(),
+            context.datastores.cache.clone(),
+        ),
+    ));
+    let wiring = vec![
+        (
+            "answers_raised_log_levels",
+            pg_runbook.server_state().has_raised_log_levels(),
+        ),
+        (
+            "serves_data_observability",
+            pg_runbook.server_state().serves_data_observability(),
+        ),
+    ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);
 }

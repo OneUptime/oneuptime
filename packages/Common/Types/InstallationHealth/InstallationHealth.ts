@@ -1128,7 +1128,7 @@ export const INSTALLATION_HEALTH_ADMIN_PATHS: {
 };
 
 // Where each check is looked into, for its finding when it could not run (#12759).
-const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
+export const INSTALLATION_HEALTH_CHECK_ADMIN_PATHS: Readonly<
   Partial<Record<InstallationHealthCheck, string>>
 > = {
   [InstallationHealthCheck.ValkeyHealth]: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
@@ -1568,10 +1568,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey eviction policy"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictionPolicy,
     words: translationKey(
-      "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so it silently evicts BullMQ job state and cron locks.",
+      "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so when its memory fills it silently evicts OneUptime's locks, counts and caches.",
     ),
     fix: translationKey(
-      "Set maxmemory-policy noeviction in your Valkey configuration so background jobs and locks are never evicted.",
+      "Set maxmemory-policy noeviction in your Valkey configuration so locks and counts are never evicted.",
     ),
   },
   [InstallationHealthFindingId.ValkeyMemory]: {
@@ -1580,15 +1580,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     words: translationKey(
       "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
     ),
-    fix: translationKey(
-      "Raise Valkey maxmemory, or isolate background queues onto a dedicated VALKEY_QUEUE_HOST instance.",
-    ),
+    fix: translationKey("Give Valkey more memory: raise its maxmemory."),
   },
   [InstallationHealthFindingId.ValkeyEvictions]: {
     title: translationKey("Valkey key evictions"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyEvictions,
     words: translationKey(
-      "{{instance}} has evicted {{count}} keys, dropping BullMQ jobs, rate-limit counters or distributed locks.",
+      "{{instance}} has evicted {{count}} keys, dropping rate-limit counters, distributed locks or cached data.",
     ),
     fix: translationKey(
       "Set maxmemory-policy noeviction and raise Valkey maxmemory so keys are never evicted.",

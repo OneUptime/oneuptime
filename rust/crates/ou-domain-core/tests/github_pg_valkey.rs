@@ -1,8 +1,10 @@
 //! Live PostgreSQL + live Valkey integration tests for GitHub App OAuth
 //! browser-bound state & redirects (#13945), installation/repository lifecycle
-//! webhooks, interactive mention/issue/PR/check_suite/deployment/release
-//! webhook handling (#14164), and Node webhook status codes (#13889).
+//! webhooks, the fence every other GitHub delivery is read once through (#14164), and Node
+//! webhook status codes (#13889). What Code does with a delivery is `ou-ai`'s
+//! (`tests/code_webhooks_github.rs`).
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
@@ -15,13 +17,14 @@ use ou_domain_core::github::{
     compute_code_host_hmac_sha256, sha256_hex, DELIVERY_DEDUPE_PREFIX, WORKSPACE_OAUTH_STATE_PREFIX,
 };
 use ou_domain_core::{
-    build_router, CoreDomainConfig, CoreDomainState, GitHubAppConfig, InMemoryGitHubClient,
-    PgCoreStore, BROWSER_BINDING_COOKIE_NAME,
+    build_router, CodeWebhookHandler, CoreDomainConfig, CoreDomainState, DomainError,
+    GitHubAppConfig, GitHubWebhookHandlingResult, InMemoryGitHubClient, PgCoreStore,
+    VerifiedCodeHostDelivery, BROWSER_BINDING_COOKIE_NAME,
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -30,6 +33,75 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const JWT_SECRET: &str = "github-pg-valkey-jwt-secret";
 const ENCRYPTION_SECRET: &str = "github-pg-valkey-enc-secret";
 const WEBHOOK_SECRET: &str = "github-pg-valkey-webhook-secret";
+
+/// One event Code was handed: its name, its delivery and its payload.
+type HandedEvent = (String, Option<String>, Value);
+
+/// What Code is handed: every event, kept; one whose payload says `fails` fails.
+#[derive(Default)]
+struct RecordingCode {
+    seen: Mutex<Vec<HandedEvent>>,
+}
+
+impl RecordingCode {
+    fn seen(&self) -> Vec<HandedEvent> {
+        self.seen
+            .lock()
+            .map(|seen| seen.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl CodeWebhookHandler for RecordingCode {
+    async fn github_app_slug(&self) -> Option<String> {
+        Some("oneuptime-live".to_string())
+    }
+
+    async fn handle_github_event(
+        &self,
+        event: &str,
+        delivery_id: Option<&str>,
+        payload: &Value,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push((
+                event.to_string(),
+                delivery_id.map(str::to_string),
+                payload.clone(),
+            ));
+        }
+        if payload.get("fails").is_some() {
+            return Err(DomainError::Internal("GitHub is down".to_string()));
+        }
+        Ok(GitHubWebhookHandlingResult::handled(
+            "queued",
+            Some(Uuid::new_v4().to_string()),
+        ))
+    }
+
+    async fn handle_code_host_event(
+        &self,
+        delivery: VerifiedCodeHostDelivery<'_>,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push((
+                format!(
+                    "{}:{}:{}",
+                    delivery.provider.label(),
+                    delivery.code_repository_id,
+                    delivery.event
+                ),
+                delivery.delivery_id.map(str::to_string),
+                delivery.payload.clone(),
+            ));
+        }
+        if delivery.payload.get("fails").is_some() {
+            return Err(DomainError::Internal("GitLab is down".to_string()));
+        }
+        Ok(GitHubWebhookHandlingResult::handled("queued", None))
+    }
+}
 
 fn extract_cookie_pair(headers: &HeaderMap, name: &str) -> Option<String> {
     for val in headers.get_all("set-cookie") {
@@ -201,6 +273,8 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     state.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
     state.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
     state.github_client = Arc::new(InMemoryGitHubClient);
+    let code = Arc::new(RecordingCode::default());
+    state.code_webhooks = Some(Arc::clone(&code) as Arc<dyn CodeWebhookHandler>);
     state.github_app = GitHubAppConfig {
         app_id: Some("10001".to_string()),
         app_name: Some("OneUptime".to_string()),
@@ -353,6 +427,26 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     .await?;
     assert_eq!(other_count, 0);
 
+    // The install link names the App by the slug GitHub says it has, not its configured name's.
+    let (st_install, _, body_install) = send_get(
+        &app,
+        "/api/github/install-url",
+        Some(&member_token),
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st_install, StatusCode::OK, "body={body_install}");
+    let install_url = body_install["installUrl"].as_str().unwrap_or_default();
+    assert!(
+        install_url.starts_with("https://github.com/apps/oneuptime-live/installations/new?state="),
+        "{install_url}"
+    );
+    valkey_keys_to_clean.push(format!(
+        "{WORKSPACE_OAUTH_STATE_PREFIX}{}",
+        sha256_hex(&extract_query_param(install_url, "state").unwrap_or_default())
+    ));
+
     // 2. installation_repositories added/removed syncs Postgres CodeRepository rows.
     let d_add = format!("dlv-add-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_add}"));
@@ -385,7 +479,8 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     .fetch_one(&pool)
     .await?;
 
-    // 3. Interactive issue_comment mention creates an AIRun on Postgres and dedupes retries via Valkey.
+    // 3. A verified event about a conversation, a pull request or its CI is handed to Code
+    //    once, with its delivery, and answered as Code answers it; a redelivery is not.
     let d_mention = format!("dlv-mention-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_mention}"));
     let mention_payload = json!({
@@ -405,223 +500,49 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
             "success": true,
             "message": "Webhook received",
             "handled": true,
-            "outcome": "run-started",
+            "outcome": "queued",
         })
     );
-
-    let ai_runs_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIRun"
-           WHERE "projectId" = $1 AND "codeRepositoryId" = $2 AND "status" = 'Queued'"#,
-    )
-    .bind(project_id)
-    .bind(api_repo_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(ai_runs_count, 1);
-    // The run carries the recipe a Runner takes it by, and what was asked where.
-    let (task_type, task_context): (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
-        r#"SELECT "codeFixTaskType", "taskContext" FROM "AIRun"
-           WHERE "projectId" = $1 AND "codeRepositoryId" = $2"#,
-    )
-    .bind(project_id)
-    .bind(api_repo_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(task_type.as_deref(), Some("GitHubIssueFix"));
-    let github = task_context
-        .as_ref()
-        .and_then(|context| context.get("github"))
-        .ok_or("the run names its GitHub conversation")?;
-    assert_eq!(github["codeRepositoryId"], json!(api_repo_id.to_string()));
-    assert_eq!(github["installationId"], json!("10043"));
-    assert_eq!(github["organizationName"], json!("beta-org"));
-    assert_eq!(github["repositoryName"], json!("api-server"));
-    assert_eq!(github["commandType"], json!("Implement"));
-    assert_eq!(github["issueNumber"], json!(42));
-    assert!(github.get("pullRequestNumber").is_none());
-    assert!(github["instruction"]
-        .as_str()
-        .is_some_and(|instruction| instruction.contains("race condition")));
-
-    // Same delivery ID replayed -> duplicate-delivery (no second AIRun).
     let (st_m2, body_m2) =
         post_webhook(&app, "issue_comment", &d_mention, &mention_payload).await?;
     assert_eq!(st_m2, StatusCode::OK);
     assert_eq!(body_m2["handled"], json!(false));
     assert_eq!(body_m2["outcome"], json!("duplicate-delivery"));
+    assert_eq!(
+        code.seen(),
+        vec![(
+            "issue_comment".to_string(),
+            Some(d_mention.clone()),
+            mention_payload
+        )]
+    );
 
-    // Read-only collaborator is rejected cleanly.
-    let d_ro = format!("dlv-ro-{run_tag}");
-    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_ro}"));
-    let (st_ro, body_ro) = post_webhook(
-        &app,
-        "issue_comment",
-        &d_ro,
-        &json!({
-            "action": "created",
-            "installation": { "id": 10043 },
-            "repository": { "full_name": "beta-org/api-server" },
-            "issue": { "number": 42 },
-            "comment": { "id": 778, "body": "@oneuptime fix this" },
-            "sender": { "login": "readonly-user", "type": "User" }
-        }),
-    )
-    .await?;
-    assert_eq!(st_ro, StatusCode::OK);
-    assert_eq!(body_ro["handled"], json!(false));
-    assert_eq!(body_ro["outcome"], json!("unresolvable-context"));
-
-    // 4. issues labeled with default trigger label "oneuptime" starts an AIRun.
-    let d_label = format!("dlv-label-{run_tag}");
-    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_label}"));
-    let (st_lbl, body_lbl) = post_webhook(
-        &app,
-        "issues",
-        &d_label,
-        &json!({
-            "action": "labeled",
-            "installation": { "id": 10043 },
-            "repository": { "full_name": "beta-org/api-server" },
-            "issue": { "number": 55 },
-            "label": { "name": "oneuptime" },
-            "sender": { "login": "alice-dev", "type": "User" }
-        }),
-    )
-    .await?;
-    assert_eq!(st_lbl, StatusCode::OK, "body={body_lbl}");
-    assert_eq!(body_lbl["handled"], json!(true));
-    assert_eq!(body_lbl["outcome"], json!("run-started"));
-
-    let ai_runs_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1 AND "codeRepositoryId" = $2"#,
-    )
-    .bind(project_id)
-    .bind(api_repo_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(ai_runs_count, 2);
-
-    // 5. Seed an open AIAgentTaskPullRequest; test pull_request synchronize, check_suite completed,
-    //    and pull_request closed+merged updating Postgres rows!
-    let fix_pr_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AIAgentTaskPullRequest"
-           ("_id", "projectId", "codeRepositoryId", "pullRequestNumber", "pullRequestState", "title", "version")
-           VALUES ($1, $2, $3, 99, 'open', 'Fix crash', 1)"#,
-    )
-    .bind(fix_pr_id)
-    .bind(project_id)
-    .bind(api_repo_id)
-    .execute(&pool)
-    .await?;
-
-    let d_sync = format!("dlv-sync-{run_tag}");
-    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_sync}"));
-    let (st_sync, body_sync) = post_webhook(
-        &app,
-        "pull_request",
-        &d_sync,
-        &json!({
-            "action": "synchronize",
-            "installation": { "id": 10043 },
-            "repository": { "full_name": "beta-org/api-server" },
-            "pull_request": { "number": 99 }
-        }),
-    )
-    .await?;
-    assert_eq!(st_sync, StatusCode::OK, "body={body_sync}");
-    assert_eq!(body_sync["handled"], json!(true));
-    assert_eq!(body_sync["outcome"], json!("fix-pull-request-due-for-read"));
-
-    let next_sync: Option<DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "nextSyncAt" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#)
-            .bind(fix_pr_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(next_sync.is_some());
-
-    let d_cs = format!("dlv-cs-{run_tag}");
-    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_cs}"));
-    let (st_cs, body_cs) = post_webhook(
-        &app,
-        "check_suite",
-        &d_cs,
-        &json!({
-            "action": "completed",
-            "installation": { "id": 10043 },
-            "repository": { "full_name": "beta-org/api-server" },
-            "check_suite": { "pull_requests": [{ "number": 99 }] }
-        }),
-    )
-    .await?;
-    assert_eq!(st_cs, StatusCode::OK, "body={body_cs}");
-    assert_eq!(body_cs["handled"], json!(true));
-    assert_eq!(body_cs["outcome"], json!("fix-pull-request-due-for-read"));
-
-    let d_merge = format!("dlv-merge-{run_tag}");
-    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_merge}"));
-    let (st_merge, body_merge) = post_webhook(
-        &app,
-        "pull_request",
-        &d_merge,
-        &json!({
-            "action": "closed",
-            "installation": { "id": 10043 },
-            "repository": { "full_name": "beta-org/api-server" },
-            "pull_request": {
-                "number": 99,
-                "merged": true,
-                "merge_commit_sha": "deadbeef1234",
-                "merged_at": "2026-04-01T12:30:00Z"
-            }
-        }),
-    )
-    .await?;
-    assert_eq!(st_merge, StatusCode::OK, "body={body_merge}");
-    assert_eq!(body_merge["handled"], json!(true));
-    assert_eq!(body_merge["outcome"], json!("fix-pull-request-closed"));
-
-    let (pr_state, pr_sha, pr_merged_at): (String, Option<String>, Option<DateTime<Utc>>) =
-        sqlx::query_as(
-            r#"SELECT "pullRequestState", "mergeCommitSha", "mergedAt"
-               FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    // 4. One Code could not deal with is answered as an error, and the same delivery, sent
+    //    again, is read again.
+    let d_fails = format!("dlv-fails-{run_tag}");
+    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_fails}"));
+    for _ in 0..2 {
+        let (status, body) = post_webhook(
+            &app,
+            "issues",
+            &d_fails,
+            &json!({ "action": "labeled", "fails": true }),
         )
-        .bind(fix_pr_id)
-        .fetch_one(&pool)
         .await?;
-    assert_eq!(pr_state, "merged");
-    assert_eq!(pr_sha.as_deref(), Some("deadbeef1234"));
-    assert!(pr_merged_at.is_some());
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert_eq!(body["handled"], json!(false));
+        assert_eq!(body["outcome"], json!("error"));
+    }
+    assert_eq!(code.seen().len(), 3);
 
-    // 6. Disabling GitHub commands on the repo returns commands-disabled.
-    sqlx::query(
-        r#"UPDATE "CodeRepository" SET "isGitHubCommandsEnabled" = false WHERE "_id" = $1"#,
-    )
-    .bind(api_repo_id)
-    .execute(&pool)
-    .await?;
+    // 5. An event OneUptime does not read is not handed on, and is kept as delivered.
+    let d_push = format!("dlv-push-{run_tag}");
+    let (_, body_push) =
+        post_webhook(&app, "push", &d_push, &json!({ "ref": "refs/heads/main" })).await?;
+    assert_eq!(body_push["outcome"], json!("event-not-interactive"));
+    assert_eq!(code.seen().len(), 3);
 
-    let d_off = format!("dlv-off-{run_tag}");
-    valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_off}"));
-    let (st_off, body_off) = post_webhook(
-        &app,
-        "issue_comment",
-        &d_off,
-        &json!({
-            "action": "created",
-            "installation": { "id": 10043 },
-            "repository": { "full_name": "beta-org/api-server" },
-            "issue": { "number": 42 },
-            "comment": { "id": 779, "body": "@oneuptime explain this" },
-            "sender": { "login": "alice-dev", "type": "User" }
-        }),
-    )
-    .await?;
-    assert_eq!(st_off, StatusCode::OK);
-    assert_eq!(body_off["handled"], json!(true));
-    assert_eq!(body_off["outcome"], json!("commands-disabled"));
-
-    // 7. installation_repositories removed soft-deletes the removed repo;
+    // 6. installation_repositories removed soft-deletes the removed repo;
     //    installation deleted clears Project & remaining CodeRepository bindings.
     let d_rem = format!("dlv-rem-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_rem}"));
@@ -756,6 +677,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     );
     state.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
     state.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
+    let code = Arc::new(RecordingCode::default());
+    state.code_webhooks = Some(Arc::clone(&code) as Arc<dyn CodeWebhookHandler>);
     let app = build_router(Arc::new(state));
 
     // 1. GitLab missing token -> 400.
@@ -781,7 +704,7 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_missing.status(), StatusCode::BAD_REQUEST);
 
-    // 2. GitLab valid token -> 200 and parses @oneuptime command.
+    // 2. GitLab valid token -> 200, and handed to Code for the repository it is of.
     let gl_dlv = format!("gl-uuid-{run_tag}");
     let resp_gl = app
         .clone()
@@ -799,9 +722,20 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     assert_eq!(resp_gl.status(), StatusCode::OK);
     let gl_json: Value = serde_json::from_slice(&resp_gl.into_body().collect().await?.to_bytes())?;
     assert_eq!(gl_json["success"], json!(true));
-    // The command is read, and not acted on: never said to be handled (#14464).
-    assert_eq!(gl_json["handled"], json!(false));
-    assert_eq!(gl_json["outcome"], json!("command-not-acted-on"));
+    assert_eq!(gl_json["handled"], json!(true));
+    assert_eq!(gl_json["outcome"], json!("queued"));
+    assert_eq!(
+        gl_json["codeRepositoryId"],
+        json!(gitlab_repo_id.to_string())
+    );
+    let seen = code.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, format!("GitLab:{gitlab_repo_id}:Note Hook"));
+    assert_eq!(seen[0].1.as_deref(), Some(gl_dlv.as_str()));
+    assert_eq!(
+        seen[0].2["object_attributes"]["note"],
+        json!("@oneuptime explain the retry logic")
+    );
 
     // Duplicate delivery deduplicated.
     let resp_gl_dup = app
@@ -822,65 +756,58 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         serde_json::from_slice(&resp_gl_dup.into_body().collect().await?.to_bytes())?;
     assert_eq!(gl_dup_json["outcome"], json!("duplicate-delivery"));
 
-    // A merge request's new state is handled once written on a fix merge request OneUptime
-    // tracks; one it does not track is not handled, and nothing is written.
-    let tracked_mr_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AIAgentTaskPullRequest"
-           ("_id", "projectId", "codeRepositoryId", "pullRequestNumber", "pullRequestState", "title", "version")
-           VALUES ($1, $2, $3, 12, 'open', 'Fix the retry', 1)"#,
-    )
-    .bind(tracked_mr_id)
-    .bind(project_id)
-    .bind(gitlab_repo_id)
-    .execute(&pool)
-    .await?;
-    let mut mr_answers = Vec::new();
-    for (iid, delivery) in [(12, "gl-mr-tracked"), (13, "gl-mr-untracked")] {
-        let mr_body = serde_json::to_vec(&json!({
-            "object_kind": "merge_request",
-            "project": { "id": 7742, "path_with_namespace": "acme-group/payments" },
-            "user": { "username": "dev-alice", "bot": false },
-            "object_attributes": { "iid": iid, "action": "merge" }
-        }))?;
+    assert_eq!(code.seen().len(), 1, "a redelivery is not handed on");
+
+    // One Code could not deal with is answered as an error, and read again when it is sent
+    // again.
+    let failing = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "fails": true,
+        "project": { "id": 7742, "path_with_namespace": "acme-group/payments" },
+    }))?;
+    for _ in 0..2 {
         let answer = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/gitlab/webhook/{gitlab_repo_id}"))
+                    .uri("/api/gitlab/webhook")
                     .header("content-type", "application/json")
                     .header("x-gitlab-token", gitlab_secret)
-                    .header("x-gitlab-event", "Merge Request Hook")
-                    .header("x-gitlab-event-uuid", format!("{delivery}-{run_tag}"))
-                    .body(Body::from(mr_body))?,
+                    .header("x-gitlab-event-uuid", format!("gl-fails-{run_tag}"))
+                    .body(Body::from(failing.clone()))?,
             )
             .await?;
         assert_eq!(answer.status(), StatusCode::OK);
         let answer: Value =
             serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
-        mr_answers.push((answer["handled"].clone(), answer["outcome"].clone()));
+        assert_eq!(answer["outcome"], json!("error"));
     }
-    assert_eq!(
-        mr_answers,
-        vec![
-            (json!(true), json!("merge-request-merge")),
-            (json!(false), json!("pull-request-not-tracked")),
-        ]
-    );
-    let tracked_state: String = sqlx::query_scalar(
-        r#"SELECT "pullRequestState" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
-    )
-    .bind(tracked_mr_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(tracked_state, "merged");
-    let untracked_rows: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "pullRequestNumber" = 13"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(untracked_rows, 0);
+    assert_eq!(code.seen().len(), 3);
+    // The secret of one project's repository verifies no delivery of another's.
+    let another = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": { "id": 9, "path_with_namespace": "acme-group/other" },
+    }))?;
+    for uri in [
+        "/api/gitlab/webhook".to_string(),
+        format!("/api/gitlab/webhook/{gitlab_repo_id}"),
+        "/api/gitlab/webhook/not-an-id".to_string(),
+    ] {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("content-type", "application/json")
+                    .header("x-gitlab-token", gitlab_secret)
+                    .body(Body::from(another.clone()))?,
+            )
+            .await?;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{uri}");
+    }
+    assert_eq!(code.seen().len(), 3);
 
     // 3. Forgejo & Gitea valid HMAC-SHA256 -> 200; wrong signature -> 400.
     let fj_body = serde_json::to_vec(&json!({
@@ -914,6 +841,23 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_fj_bad.status(), StatusCode::BAD_REQUEST);
 
+    // Every signature a delivery carries must be its body's: a forged one is not passed by
+    // for another that verifies.
+    let resp_fj_forged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/forgejo/webhook")
+                .header("content-type", "application/json")
+                .header("x-forgejo-signature", "0".repeat(64))
+                .header("x-gitea-signature", &fj_sig)
+                .header("x-forgejo-event", "issue_comment")
+                .body(Body::from(fj_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(resp_fj_forged.status(), StatusCode::BAD_REQUEST);
+
     let resp_fj = app
         .clone()
         .oneshot(
@@ -929,8 +873,7 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_fj.status(), StatusCode::OK);
     let fj_json: Value = serde_json::from_slice(&resp_fj.into_body().collect().await?.to_bytes())?;
-    assert_eq!(fj_json["handled"], json!(false));
-    assert_eq!(fj_json["outcome"], json!("command-not-acted-on"));
+    assert_eq!(fj_json["outcome"], json!("queued"));
 
     let resp_gt = app
         .clone()
@@ -948,14 +891,24 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     assert_eq!(resp_gt.status(), StatusCode::OK);
     let gt_json: Value = serde_json::from_slice(&resp_gt.into_body().collect().await?.to_bytes())?;
     assert_eq!(gt_json["provider"], json!("Gitea"));
-    assert_eq!(gt_json["handled"], json!(false));
-    assert_eq!(gt_json["outcome"], json!("command-not-acted-on"));
+    assert_eq!(gt_json["outcome"], json!("queued"));
+    let seen: Vec<String> = code
+        .seen()
+        .into_iter()
+        .skip(3)
+        .map(|(event, _, _)| event)
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            format!("Forgejo:{forgejo_repo_id}:issue_comment"),
+            format!("Gitea:{forgejo_repo_id}:issue_comment"),
+        ]
+    );
 
     // Clean up dedupe keys.
     for key in [
         format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:{gl_dlv}"),
-        format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:gl-mr-tracked-{run_tag}"),
-        format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:gl-mr-untracked-{run_tag}"),
         format!("code-host-webhook-delivery-forgejo:{forgejo_repo_id}:fj-dlv-{run_tag}"),
         format!("code-host-webhook-delivery-gitea:{forgejo_repo_id}:gt-dlv-{run_tag}"),
     ] {
@@ -966,7 +919,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
 
 /// A GitHub of the test's own, on a local port, for `LiveGitHubClient`: the OAuth code
 /// `good-code` administers installation 777, which reaches 150 repositories (two pages);
-/// `bad-code` administers 888, whose second page of repositories answers HTTP 502.
+/// `bad-code` administers 888, whose second page of repositories answers HTTP 502;
+/// `reader-code` may read one repository of 777.
 mod mock_github {
     use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, StatusCode};
@@ -1012,6 +966,7 @@ mod mock_github {
                 let token = match code {
                     "good-code" => "user-good",
                     "bad-code" => "user-bad",
+                    "reader-code" => "user-reader",
                     _ => return Json(json!({ "error": "bad_verification_code" })).into_response(),
                 };
                 Json(json!({ "access_token": token })).into_response()
@@ -1027,7 +982,7 @@ mod mock_github {
                     query.get("page").map(String::as_str).unwrap_or("-")
                 ));
                 let id = match auth.as_str() {
-                    "Bearer user-good" => 777,
+                    "Bearer user-good" | "Bearer user-reader" => 777,
                     "Bearer user-bad" => 888,
                     _ => return StatusCode::UNAUTHORIZED.into_response(),
                 };
@@ -1038,6 +993,34 @@ mod mock_github {
                     ]
                 }))
                 .into_response()
+            }
+            async fn user() -> Response {
+                Json(json!({ "id": 42, "login": "person" })).into_response()
+            }
+            async fn seen_repositories(
+                State(mock): State<MockGitHub>,
+                Path(installation_id): Path<String>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                let auth = bearer(&headers);
+                let page: usize = query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+                mock.record(format!(
+                    "GET /user/installations/{installation_id}/repositories page={page} {auth}"
+                ));
+                let (total, admin) = match auth.as_str() {
+                    "Bearer user-reader" => (1, false),
+                    _ => (150, true),
+                };
+                let repositories: Vec<Value> = ((page - 1) * 100..(page * 100).min(total))
+                    .map(|n| {
+                        json!({
+                            "full_name": format!("acme/service-{}", n + 1),
+                            "permissions": { "admin": admin, "pull": true },
+                        })
+                    })
+                    .collect();
+                Json(json!({ "total_count": total, "repositories": repositories })).into_response()
             }
             async fn token(
                 State(mock): State<MockGitHub>,
@@ -1082,7 +1065,12 @@ mod mock_github {
 
             let router = Router::new()
                 .route("/login/oauth/access_token", post(oauth_token))
+                .route("/user", get(user))
                 .route("/user/installations", get(installations))
+                .route(
+                    "/user/installations/{installation_id}/repositories",
+                    get(seen_repositories),
+                )
                 .route(
                     "/app/installations/{installation_id}/access_tokens",
                     post(token),
@@ -1325,5 +1313,17 @@ async fn connecting_github_imports_every_page_of_repositories_and_a_github_error
         .seen()
         .iter()
         .any(|line| line == "GET /installation/repositories per_page=100 page=2 Bearer inst-888"));
+
+    // 3. Somebody who may read one of its repositories does not administer the installation:
+    //    it is not theirs to connect, and the project learns nothing of its repositories.
+    let location = connect(bad_project, "reader-code").await?;
+    assert_eq!(
+        location,
+        format!(
+            "http://oneuptime.test/dashboard/{bad_project}/code?error=github-no-installation-to-connect"
+        )
+    );
+    assert_eq!(bound_installation(bad_project).await?, None);
+    assert_eq!(repository_count(bad_project).await?, 0);
     Ok(())
 }

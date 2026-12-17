@@ -20,9 +20,12 @@ pub mod cloud_cost;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
+pub mod metric_baseline;
+pub(crate) mod network_traffic;
 pub mod network_traffic_api;
 pub mod pprof;
 pub mod product_analytics_api;
+pub mod profile_frames;
 pub mod profiles_api;
 pub mod promql_check;
 pub mod promql_loki;
@@ -46,7 +49,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
-use scope::{ScopeError, SnappedWindowCache};
+use scope::{ScopeError, SnappedWindowCache, TelemetryReadScope};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -170,6 +173,23 @@ impl AnalyticsApiState {
     pub fn with_source_map_max_bytes(mut self, max_bytes: usize) -> Self {
         self.source_map_max_bytes = max_bytes.max(1);
         self
+    }
+
+    /// The project a request with `headers` reads, and whose rows of `table` it may read there,
+    /// refused as a route of that telemetry refuses it: for a read made in process that no route
+    /// makes, which holds itself to it.
+    pub async fn read_scope_of(
+        &self,
+        headers: HeaderMap,
+        table: &str,
+    ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+        telemetry_api::authorize_guarded_read(
+            &caller::RequestCaller::of_headers(headers, self),
+            None,
+            table,
+            "The credential names no project to read.",
+        )
+        .await
     }
 
     /// Returns the PostgreSQL pool attached to this state or its caller resolver.
