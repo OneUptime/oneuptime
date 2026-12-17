@@ -13,6 +13,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
 pub mod monitor_destination;
 pub mod not_ported;
 pub mod owner_dispatch;

@@ -439,7 +439,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/scheduled-maintenance-external-calendar/{id}/read-now",
-            refusing(MethodFilter::POST, &EXTERNAL_CALENDAR_READ_NOW),
+            post(crate::external_calendar_read_now::post_external_calendar_read_now),
         )
         .route(
             "/scheduled-maintenance-public-note/attachment/{projectId}/{noteId}/{fileId}",
@@ -4646,14 +4646,4 @@ static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(
         ),
     ],
     "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-);
-
-/// `ScheduledMaintenanceExternalCalendarAPI`'s `/:id/read-now`. The read of
-/// the calendar it then makes with the caller's props is not.
-static EXTERNAL_CALENDAR_READ_NOW: Unserved = Unserved::thrown(
-    &[
-        Check::ProductOn(ProductKey::ScheduledMaintenance),
-        Check::Principal,
-    ],
-    "Reading an external calendar now is not served by this OneUptime server yet.",
 );

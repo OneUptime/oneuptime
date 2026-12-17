@@ -1244,48 +1244,26 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `ScheduledMaintenanceAPI`'s and `ScheduledMaintenanceExternalCalendarAPI`'s routes.
+/// `ScheduledMaintenanceAPI`'s route.
 #[tokio::test]
-async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
+async fn the_maintenance_route_refuses_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
     let router = common::router(state);
     let who = callers();
 
-    let routes = vec![
-        Route::post(format!(
-            "/api/scheduled-maintenance/generate-note-from-ai/{}",
-            Uuid::new_v4()
-        ))
-        .answers(
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-            ),
-            sign_in_required(),
-            thrown(
-                StatusCode::BAD_REQUEST,
-                "You do not have permission to generate notes for this scheduled maintenance.",
-            ),
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-            ),
+    let routes = vec![Route::post(format!(
+        "/api/scheduled-maintenance/generate-note-from-ai/{}",
+        Uuid::new_v4()
+    ))
+    .answers(
+        not_served("Drafting a note with OneUptime AI is not served by this OneUptime server yet."),
+        sign_in_required(),
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "You do not have permission to generate notes for this scheduled maintenance.",
         ),
-        Route::post(format!(
-            "/api/scheduled-maintenance-external-calendar/{}/read-now",
-            Uuid::new_v4()
-        ))
-        .answers(
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-            credentials_required(),
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-        ),
-    ];
+        not_served("Drafting a note with OneUptime AI is not served by this OneUptime server yet."),
+    )];
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());

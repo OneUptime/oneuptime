@@ -761,11 +761,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
-        "ScheduledMaintenance:RefreshExternalCalendars",
-        14514,
-        "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
-    ),
-    partial(
         "ScheduledMaintenanceOwner:SendCreatedResourceEmail",
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED,

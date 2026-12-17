@@ -30,6 +30,7 @@ use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+pub use ou_http_kit::outbound_user_agent;
 use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
 use ou_notifications::email_words::{replace_html_markup_as, HtmlMarkupReading};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -735,25 +736,6 @@ pub async fn request_token(
         now,
         &secrets,
     )
-}
-
-/// The `User-Agent` OneUptime sends to the servers it calls (`OutboundUserAgent.build`):
-/// `OneUptime/<version> (+https://oneuptime.com)`, the version kept to the characters a
-/// product token may hold; no version for none, or `unknown`.
-pub fn outbound_user_agent(version: &str) -> String {
-    let trimmed = version.trim();
-    let sanitized: String = match trimmed.eq_ignore_ascii_case("unknown") {
-        true => String::new(),
-        false => trimmed
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-            .take(64)
-            .collect(),
-    };
-    match sanitized.is_empty() {
-        true => "OneUptime (+https://oneuptime.com)".to_string(),
-        false => format!("OneUptime/{sanitized} (+https://oneuptime.com)"),
-    }
 }
 
 /// The production transport (`sendThroughEgressGuard`): the token URL checked against
