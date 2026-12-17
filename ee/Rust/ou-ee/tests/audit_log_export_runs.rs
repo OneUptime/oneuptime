@@ -87,6 +87,9 @@ const MOVE_CURSOR: &str = r#"UPDATE "AuditLogExport" SET "cursorCreatedAt" = now
 /// Switches an export off.
 const SWITCH_OFF: &str = r#"UPDATE "AuditLogExport" SET "isEnabled" = false WHERE _id = $1"#;
 
+/// Deletes an export, as the Dashboard does.
+const DELETE: &str = r#"UPDATE "AuditLogExport" SET "deletedAt" = now() WHERE _id = $1"#;
+
 /// A webhook receiver: keeps the entry count of each batch it is sent, answers `status` after
 /// `delay`, and on the first batch after `on_batch` is set runs its statement on its export.
 #[derive(Clone)]
@@ -465,11 +468,14 @@ async fn nothing_is_exported_without_a_license_or_off_the_enterprise_plan() -> T
         "nothing was exported: the license does not cover audit logs"
     );
     assert!(receiver.batches().is_empty());
-    // OneUptime Cloud, the project off the Enterprise plan: each export says why it waits.
+    // OneUptime Cloud, the project off the Enterprise plan: each export says why it waits. The
+    // instance's own export belongs to no project, so no plan is asked of it: it is sent.
+    let instance = insert_export(&pool, Uuid::new_v4(), None, webhook(&url), hour_ago).await?;
     let cloud_env = EnvSource::from_pairs([("BILLING_ENABLED", "true")]);
     let cloud = executor(&pool, &ch, cloud_env, lapsed, Arc::default());
     run_job(&cloud).await?;
-    assert!(receiver.batches().is_empty());
+    assert_eq!(receiver.batches(), vec![3]);
+    assert_eq!(state_of(&pool, instance).await?, (3, None, 0));
     for id in [export, second] {
         assert_eq!(
             state_of(&pool, id).await?.1.as_deref(),
@@ -477,14 +483,14 @@ async fn nothing_is_exported_without_a_license_or_off_the_enterprise_plan() -> T
         );
     }
     run_job(&cloud).await?;
-    assert!(receiver.batches().is_empty());
+    assert_eq!(receiver.batches(), vec![3]);
     // Back on the Enterprise plan: they resume from where they stopped.
     sqlx::query(r#"UPDATE "Project" SET "planName" = 'Enterprise' WHERE _id = $1"#)
         .bind(project)
         .execute(&pool)
         .await?;
     run_job(&cloud).await?;
-    assert_eq!(receiver.batches(), vec![3, 3]);
+    assert_eq!(receiver.batches(), vec![3, 3, 3]);
     assert_eq!(state_of(&pool, export).await?, (3, None, 0));
     assert_eq!(state_of(&pool, second).await?, (3, None, 0));
     Ok(())
@@ -626,6 +632,28 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
         state_of(&pool, export).await?.1.as_deref(),
         Some("Failed to decrypt stored secrets")
     );
+
+    // With nothing waiting to be sent, it is failing, and no entry is about to be lost.
+    sqlx::query(r#"UPDATE "AuditLogExport" SET "startsAt" = $2 WHERE _id = $1"#)
+        .bind(export)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+    failing(
+        &pool,
+        export,
+        now - ChronoDuration::minutes(40),
+        now - ChronoDuration::minutes(35),
+    )
+    .await?;
+    run_job(&job).await?;
+    let sent = mailbox.take();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].1, "The audit log export \"SIEM\" is failing");
+    assert_eq!(sent[0].3["badgeType"], json!("warning"));
+    assert!(sent[0].3["remediation"].as_str().is_some_and(
+        |r| r.contains("Nothing is lost yet: the audit log keeps each entry for 30 days.")
+    ));
 
     // Its owners cannot be read: nobody is told, and the export goes on failing.
     sqlx::query(r#"ALTER TABLE "TeamPermission" RENAME TO "TeamPermissionGone""#)
@@ -891,6 +919,22 @@ async fn one_worker_at_a_time_sends_an_export_and_stops_when_it_is_no_longer_its
         .run_pending_audit_exports(options(semaphore), now)
         .await?;
     assert_eq!(waited.exports, 4);
+    assert_eq!(state_of(&pool, ids[4]).await?.0, 0);
+
+    // So is one deleted meanwhile.
+    for id in &ids[..4] {
+        sqlx::query(SWITCH_OFF).bind(*id).execute(&pool).await?;
+    }
+    let mut ids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
+    ids.sort();
+    for id in &ids {
+        insert_export(&pool, *id, Some(project), webhook(&url), hour_ago).await?;
+    }
+    *receiver.on_batch.lock() = Some((pool.clone(), DELETE, ids[4]));
+    let deleted = store
+        .run_pending_audit_exports(options(semaphore), now)
+        .await?;
+    assert_eq!(deleted.exports, 4);
     assert_eq!(state_of(&pool, ids[4]).await?.0, 0);
     Ok(())
 }

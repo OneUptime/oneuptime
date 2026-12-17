@@ -2750,11 +2750,12 @@ impl PgGovernanceStore {
         );
         let rows = self.clickhouse.query_json_rows::<Value>(&sql).await.ok()?;
         let row = rows.first()?;
-        // Nothing waits: no entry to lose, so no stamp to read.
-        if row["waiting"].as_u64()? == 0 {
-            return None;
-        }
-        row["soonest"].as_str().and_then(parse_ch_datetime)
+        // Nothing waits (the entries went since the run read them): no entry to lose, and the
+        // `min` of no row is ClickHouse's zero date, not a stamp.
+        let waiting = row["waiting"].as_u64()?;
+        (waiting > 0)
+            .then(|| row["soonest"].as_str().and_then(parse_ch_datetime))
+            .flatten()
     }
 
     /// The audit log retention an export's entries are kept for, as it is now: its project's,
@@ -2934,7 +2935,9 @@ impl PgGovernanceStore {
                     "reasonText".to_string(),
                     Value::String(format!(
                         "You are receiving this email because you are an owner of the project {}, which exports its audit log.",
-                        project_name.unwrap_or_else(|| project_id.to_string())
+                        // Its row goes with it (`ON DELETE CASCADE`): its id only if the
+                        // database did not answer.
+                        project_name.unwrap_or(project_id.to_string())
                     )),
                 );
                 // The people who hold Project Owner (Node's `ProjectService.getOwners`).
