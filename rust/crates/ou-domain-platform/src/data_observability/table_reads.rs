@@ -47,7 +47,10 @@ const UNUSED_AFTER_DAYS: i64 = 90;
 
 /// `LIKE`'s pattern of a text that holds `text` as it is.
 fn holding(text: &str) -> String {
-    let escaped = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
     format!("%{escaped}%")
 }
 
@@ -83,12 +86,15 @@ fn finding_column(location: &str, schema: Option<&str>, table: &str) -> Option<S
             .map(|schema| format!("{schema}.{table}.")),
         Some(format!("{table}.")),
     ];
-    prefixes.into_iter().flatten().find_map(|prefix| {
-        location
-            .strip_prefix(&prefix.to_lowercase())
-            .map(|rest| rest.split('.').next().unwrap_or_default().to_string())
-    })
-    .filter(|column| !column.is_empty())
+    prefixes
+        .into_iter()
+        .flatten()
+        .find_map(|prefix| {
+            location
+                .strip_prefix(&prefix.to_lowercase())
+                .map(|rest| rest.split('.').next().unwrap_or_default().to_string())
+        })
+        .filter(|column| !column.is_empty())
 }
 
 /// What each column holds (`readColumnSensitivities`): as Data Security's scans found it, the most
@@ -181,8 +187,12 @@ pub async fn table_sensitivity(
     .iter()
     .map(|row| {
         Ok(ColumnFinding {
-            location: row.try_get::<Option<String>, _>("location")?.unwrap_or_default(),
-            data_type_id: row.try_get::<Option<String>, _>("dataTypeId")?.unwrap_or_default(),
+            location: row
+                .try_get::<Option<String>, _>("location")?
+                .unwrap_or_default(),
+            data_type_id: row
+                .try_get::<Option<String>, _>("dataTypeId")?
+                .unwrap_or_default(),
             data_type_name: row.try_get("dataTypeName")?,
             sensitivity: row.try_get("sensitivity")?,
         })
@@ -193,7 +203,12 @@ pub async fn table_sensitivity(
         .into_iter()
         .map(|column| column.name)
         .collect();
-    Ok(column_sensitivities(schema.as_deref(), &name, &columns, &findings))
+    Ok(column_sensitivities(
+        schema.as_deref(),
+        &name,
+        &columns,
+        &findings,
+    ))
 }
 
 // ---- The writers' errors ----------------------------------------------------
@@ -302,7 +317,9 @@ pub async fn table_errors(
     .collect::<Result<Vec<Value>, sqlx::Error>>()
     .map_err(db)?;
     let Some(clickhouse) = clickhouse else {
-        return Err(DbError::Database("ClickHouse is not connected.".to_string()));
+        return Err(DbError::Database(
+            "ClickHouse is not connected.".to_string(),
+        ));
     };
     let statement = error_logs_statement(
         clickhouse.database(),
@@ -393,7 +410,9 @@ pub async fn table_dashboards(
         for (id, key, name) in edges {
             let is_left_out = via.contains_key(&id)
                 || via.len() >= MAX_DOWNSTREAM_TABLES
-                || readable.as_ref().is_some_and(|readable| !readable.contains(&id));
+                || readable
+                    .as_ref()
+                    .is_some_and(|readable| !readable.contains(&id));
             if is_left_out {
                 continue;
             }
@@ -582,7 +601,11 @@ pub async fn spend_summary(
         };
         let (credits, bytes_billed) = (amount("credits")?, amount("bytesBilled")?);
         total.add(credits, bytes_billed);
-        if job.try_get::<Option<i32>, _>("failedRunCount")?.unwrap_or(0) > 0 {
+        if job
+            .try_get::<Option<i32>, _>("failedRunCount")?
+            .unwrap_or(0)
+            > 0
+        {
             failing += 1;
         }
         if job.try_get::<Option<bool>, _>("writesOnlyUnusedTables")? == Some(true) {
@@ -707,8 +730,14 @@ mod tests {
     #[test]
     fn the_last_refreshs_error_is_the_tools_own() {
         let history = json!({ "last": { "status": "Failed", "error": " Login failed " } });
-        assert_eq!(last_refresh_error(Some(&history)).as_deref(), Some("Login failed"));
-        assert_eq!(last_refresh_error(Some(&json!({ "last": { "error": "x" } }))), None);
+        assert_eq!(
+            last_refresh_error(Some(&history)).as_deref(),
+            Some("Login failed")
+        );
+        assert_eq!(
+            last_refresh_error(Some(&json!({ "last": { "error": "x" } }))),
+            None
+        );
         assert_eq!(last_refresh_error(None), None);
     }
 

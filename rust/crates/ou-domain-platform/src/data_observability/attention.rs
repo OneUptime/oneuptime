@@ -437,7 +437,8 @@ async fn open_alerts_by_monitor(
     )
     .await?;
     for alert in &alerts {
-        if let (Some(monitor), Some(told)) = (row::id(alert, "monitorId"), AttentionAlert::of(alert))
+        if let (Some(monitor), Some(told)) =
+            (row::id(alert, "monitorId"), AttentionAlert::of(alert))
         {
             by_monitor.entry(monitor).or_insert(told);
         }
@@ -468,7 +469,9 @@ async fn check_health_as_far_as_known(
     let open = open_alerts_by_monitor(service, project_id, checks, reader)
         .await
         .unwrap_or_else(|error| {
-            tracing::error!("Data Observability: could not read the open alerts of checks: {error}");
+            tracing::error!(
+                "Data Observability: could not read the open alerts of checks: {error}"
+            );
             HashMap::new()
         });
     health_given(checks, &open)
@@ -482,7 +485,9 @@ fn health_given(
         .iter()
         .filter_map(|check| {
             let monitor = row::id(check, "monitorId");
-            let alert = monitor.and_then(|monitor| open_by_monitor.get(&monitor)).cloned();
+            let alert = monitor
+                .and_then(|monitor| open_by_monitor.get(&monitor))
+                .cloned();
             let health = data_check_health(DataCheckHealthFacts {
                 is_enabled: check.get("isEnabled").and_then(Value::as_bool),
                 has_run: row::text(check, "lastRunAt").is_some(),
@@ -722,10 +727,15 @@ async fn read_pipelines(
         .collect();
     let named: Vec<Uuid> = named.into_iter().collect();
     // A read that fails names no table: never one the reader may not read.
-    let readable = scope.readable_tables(service, &named).await.unwrap_or_else(|error| {
-        tracing::error!("Data Observability: could not read the tables of stopped pipelines: {error}");
-        HashSet::new()
-    });
+    let readable = scope
+        .readable_tables(service, &named)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(
+                "Data Observability: could not read the tables of stopped pipelines: {error}"
+            );
+            HashSet::new()
+        });
     (pipelines, Some(readable))
 }
 
@@ -756,7 +766,12 @@ async fn read_checks(service: &PgService, scope: &ReadScope<'_>) -> (Vec<PgRow>,
         json!({ "_type": "NotEqual", "value": DBT_TEST_CHECK_TYPE }),
     );
     let mut select = columns(&CHECK_HEALTH_COLUMNS);
-    select.extend(columns(&["name", "dataAssetId", "dataStoreId", "lastRunMessage"]));
+    select.extend(columns(&[
+        "name",
+        "dataAssetId",
+        "dataStoreId",
+        "lastRunMessage",
+    ]));
     select.insert("dataAsset".to_string(), json!({ "assetKey": true }));
     let checks = match table("DataCheck") {
         Ok(checks) => checks,
@@ -1010,7 +1025,10 @@ mod tests {
             ],
         }));
         let item = pipeline_item(&stopped, None, now);
-        assert_eq!(item.as_ref().map(|item| item.kind), Some(AttentionKind::PipelineStopped));
+        assert_eq!(
+            item.as_ref().map(|item| item.kind),
+            Some(AttentionKind::PipelineStopped)
+        );
         assert_eq!(
             item.and_then(|item| item.message).as_deref(),
             Some("The check orders_not_null is failing on public.orders (Shop). 1 more reason.")
@@ -1024,8 +1042,14 @@ mod tests {
             "lastErrorMessage": "relation does not exist",
         }));
         let item = pipeline_item(&failed, None, now);
-        assert_eq!(item.as_ref().map(|item| item.kind), Some(AttentionKind::PipelineFailed));
-        assert_eq!(item.and_then(|item| item.since), Some(at("2026-12-17T11:00:00Z")));
+        assert_eq!(
+            item.as_ref().map(|item| item.kind),
+            Some(AttentionKind::PipelineFailed)
+        );
+        assert_eq!(
+            item.and_then(|item| item.since),
+            Some(at("2026-12-17T11:00:00Z"))
+        );
 
         let late = pipeline(json!({
             "lastRunState": "COMPLETE", "lastRunStartedAt": "2026-12-17T08:00:00Z",
@@ -1033,7 +1057,10 @@ mod tests {
         }));
         let item = pipeline_item(&late, None, now);
         // An hour and its quarter after 08:00.
-        assert_eq!(item.as_ref().map(|item| item.since), Some(Some(at("2026-12-17T09:15:00Z"))));
+        assert_eq!(
+            item.as_ref().map(|item| item.since),
+            Some(Some(at("2026-12-17T09:15:00Z")))
+        );
         assert_eq!(item.map(|item| item.overdue_by_seconds), Some(9_900));
 
         let on_time = pipeline(json!({
@@ -1051,9 +1078,18 @@ mod tests {
     fn a_table_is_late_past_twice_its_interval() {
         let now = at(NOW);
         let changed = Some(at("2026-12-17T09:00:00Z"));
-        assert_eq!(late_by_seconds(Some("Table"), changed, Some(3_600), now), Some(3_600));
-        assert_eq!(late_by_seconds(Some("View"), changed, Some(3_600), now), None);
-        assert_eq!(late_by_seconds(Some("Table"), changed, Some(7_200), now), None);
+        assert_eq!(
+            late_by_seconds(Some("Table"), changed, Some(3_600), now),
+            Some(3_600)
+        );
+        assert_eq!(
+            late_by_seconds(Some("View"), changed, Some(3_600), now),
+            None
+        );
+        assert_eq!(
+            late_by_seconds(Some("Table"), changed, Some(7_200), now),
+            None
+        );
         assert_eq!(late_by_seconds(Some("Table"), changed, None, now), None);
         // A table that changes every minute has a quarter of an hour.
         let just = Some(at("2026-12-17T11:50:00Z"));
@@ -1070,8 +1106,18 @@ mod tests {
         let mut items = vec![
             of(AttentionKind::TableLate, "a", 10, None),
             of(AttentionKind::TableLate, "b", 20, None),
-            of(AttentionKind::CheckFailing, "d", 0, Some("2026-12-17T11:00:00Z")),
-            of(AttentionKind::CheckFailing, "c", 0, Some("2026-12-17T10:00:00Z")),
+            of(
+                AttentionKind::CheckFailing,
+                "d",
+                0,
+                Some("2026-12-17T11:00:00Z"),
+            ),
+            of(
+                AttentionKind::CheckFailing,
+                "c",
+                0,
+                Some("2026-12-17T10:00:00Z"),
+            ),
             of(AttentionKind::CheckFailing, "b", 0, None),
             of(AttentionKind::CheckFailing, "a", 0, None),
             of(AttentionKind::CollectionFailed, "z", 0, None),

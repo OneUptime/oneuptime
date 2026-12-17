@@ -47,7 +47,12 @@ async fn a_check_runs_at_its_stores_next_collection_which_is_now() -> TestResult
         .ask(&ada, &format!("/checks/{check}/run-now"), json!({}))
         .await?;
     let due = vec![json!({ "isDue": true })];
-    assert_eq!(platform.read(&is_due("DataCheck", check, "nextRunAt")).await?, due);
+    assert_eq!(
+        platform
+            .read(&is_due("DataCheck", check, "nextRunAt"))
+            .await?,
+        due
+    );
     assert_eq!(
         platform
             .read(&is_due("DataStore", store, "nextTableHealthCollectionAt"))
@@ -62,9 +67,16 @@ async fn a_check_runs_at_its_stores_next_collection_which_is_now() -> TestResult
         json!({ "count": 1 })
     );
     let (status, answer) = platform
-        .post(&ada, &format!("/checks/{}/run-now", Uuid::new_v4()), json!({}))
+        .post(
+            &ada,
+            &format!("/checks/{}/run-now", Uuid::new_v4()),
+            json!({}),
+        )
         .await?;
-    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused("Data check not found.")));
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Data check not found."))
+    );
 
     // A probe's store is picked up at its next poll.
     let probe = Uuid::new_v4();
@@ -120,7 +132,9 @@ async fn a_reconciliation_runs_both_of_its_checks() -> TestResult {
     platform.ask(&ada, &path, json!({})).await?;
     for check in [source, target] {
         assert_eq!(
-            platform.read(&is_due("DataCheck", check, "nextRunAt")).await?,
+            platform
+                .read(&is_due("DataCheck", check, "nextRunAt"))
+                .await?,
             vec![json!({ "isDue": true })]
         );
     }
@@ -150,22 +164,40 @@ async fn a_badge_is_shown_to_whoever_has_its_link_until_it_is_reset() -> TestRes
     assert_eq!(shown.status, StatusCode::OK);
     assert_eq!(shown.header("content-type"), Some("image/svg+xml"));
     assert_eq!(shown.header("x-content-type-options"), Some("nosniff"));
-    assert!(shown.text()?.contains("data as of: Nov 3, 07:12 UTC - late"));
+    assert!(shown
+        .text()?
+        .contains("data as of: Nov 3, 07:12 UTC - late"));
     for uri in [
         badge.clone(),
         format!("{badge}?token=second"),
-        format!("/api/data-observability/data-products/{}/badge?token=first", Uuid::new_v4()),
+        format!(
+            "/api/data-observability/data-products/{}/badge?token=first",
+            Uuid::new_v4()
+        ),
     ] {
         let refused = platform.get(&uri).await?;
-        assert_eq!((refused.status, refused.text()?), (StatusCode::NOT_FOUND, "Not Found".to_string()));
+        assert_eq!(
+            (refused.status, refused.text()?),
+            (StatusCode::NOT_FOUND, "Not Found".to_string())
+        );
     }
     let reset = platform
-        .ask(&ada, &format!("/data-products/{product}/badge/reset"), json!({}))
+        .ask(
+            &ada,
+            &format!("/data-products/{product}/badge/reset"),
+            json!({}),
+        )
         .await?;
     let token = reset["badgeToken"].as_str().unwrap_or_default().to_string();
-    assert_eq!(platform.get(&format!("{badge}?token=first")).await?.status, StatusCode::NOT_FOUND);
     assert_eq!(
-        platform.get(&format!("{badge}?token={token}")).await?.status,
+        platform.get(&format!("{badge}?token=first")).await?.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        platform
+            .get(&format!("{badge}?token={token}"))
+            .await?
+            .status,
         StatusCode::OK
     );
     Ok(())

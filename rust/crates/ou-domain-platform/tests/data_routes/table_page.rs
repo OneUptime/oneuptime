@@ -16,8 +16,12 @@ async fn a_tables_page_says_what_it_holds_who_breaks_it_and_what_reads_it() -> T
         return Ok(());
     };
     let ada = platform.member("ProjectMember").await?;
-    let (store, orders, revenue, service) =
-        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (store, orders, revenue, service) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
     let (connection, direct, built) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     platform
         .run(&[
@@ -80,7 +84,9 @@ async fn a_tables_page_says_what_it_holds_who_breaks_it_and_what_reads_it() -> T
         .await?;
     let table = json!({ "dataAssetId": orders });
     assert_eq!(
-        platform.ask(&ada, "/tables/sensitivity", table.clone()).await?,
+        platform
+            .ask(&ada, "/tables/sensitivity", table.clone())
+            .await?,
         json!({ "columns": [
             { "column": "contact", "dataTypeId": "phone-number", "dataTypeName": "Phone number",
               "sensitivity": "Confidential", "isFromName": false },
@@ -107,15 +113,25 @@ async fn a_tables_page_says_what_it_holds_who_breaks_it_and_what_reads_it() -> T
     assert_eq!(late["tables"][0]["table"], "public.orders");
     let spend = platform.ask(&ada, "/spend/summary", json!({})).await?;
     assert_eq!(spend["credits"], 12.5);
-    assert_eq!((&spend["jobCount"], &spend["failingJobCount"]), (&json!(2), &json!(1)));
-    assert_eq!((&spend["unusedJobCount"], &spend["unusedCredits"]), (&json!(1), &json!(2.5)));
+    assert_eq!(
+        (&spend["jobCount"], &spend["failingJobCount"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(
+        (&spend["unusedJobCount"], &spend["unusedCredits"]),
+        (&json!(1), &json!(2.5))
+    );
     assert_eq!(spend["byTeam"][0]["team"], "Finance");
     assert_eq!(spend["byTeam"][1]["team"], "Unassigned");
     assert_eq!(spend["topTables"][0]["table"], "public.orders");
 
     // Told in words too, as the MCP server's tool answers.
     let fresh = platform
-        .ask(&ada, "/tables/freshness", json!({ "table": " Public.Orders " }))
+        .ask(
+            &ada,
+            "/tables/freshness",
+            json!({ "table": " Public.Orders " }),
+        )
         .await?;
     assert_eq!(fresh["tables"][0]["freshness"], "Late");
     assert_eq!(fresh["tables"][0]["dashboards"][1]["via"], "public.revenue");

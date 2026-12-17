@@ -152,7 +152,9 @@ impl Call {
     /// as they would be at a collection, not left to go late.
     async fn call_tables_dropped(&self, bucket: &IngestStore) -> Result<(), DbError> {
         let Some(writer) = self.writer() else {
-            return Err(DbError::Database("ClickHouse is not connected.".to_string()));
+            return Err(DbError::Database(
+                "ClickHouse is not connected.".to_string(),
+            ));
         };
         let mut nothing = TableHealthSnapshot {
             engine: "storage".to_string(),
@@ -186,7 +188,9 @@ fn pages_of(stores: Vec<StoreSummary>) -> Vec<Value> {
 
 route!(
     /// `POST /data-observability/stores`.
-    list_stores, DO_READ, |call| {
+    list_stores,
+    DO_READ,
+    |call| {
         let stores =
             store_summaries(&call.service, &call.pool, &call.scope()?, None, call.now).await?;
         Ok(json!({ "stores": pages_of(stores) }))
@@ -195,26 +199,39 @@ route!(
 
 route!(
     /// `POST /data-observability/stores/of-database-server`.
-    list_stores_of_server, DO_READ, |call| {
+    list_stores_of_server,
+    DO_READ,
+    |call| {
         let server = call.body_id("databaseServerId", "Name the database server by its ID.")?;
-        let stores =
-            store_summaries(&call.service, &call.pool, &call.scope()?, Some(server), call.now)
-                .await?;
+        let stores = store_summaries(
+            &call.service,
+            &call.pool,
+            &call.scope()?,
+            Some(server),
+            call.now,
+        )
+        .await?;
         Ok(json!({ "stores": pages_of(stores) }))
     }
 );
 
 route!(
     /// `POST /data-observability/stores/suggestions`.
-    suggest_stores, DO_READ, |call| {
-        let suggestions = source_suggestions(&call.pool, call.project_id).await.map_err(db)?;
+    suggest_stores,
+    DO_READ,
+    |call| {
+        let suggestions = source_suggestions(&call.pool, call.project_id)
+            .await
+            .map_err(db)?;
         Ok(json!({ "suggestions": suggestions }))
     }
 );
 
 route!(
     /// `POST /data-observability/stores/connect`.
-    connect_store, DO_CONNECT, |call| {
+    connect_store,
+    DO_CONNECT,
+    |call| {
         let id = call.desk().connect(&call.body).await?;
         Ok(json!({ "dataStoreId": id.to_string() }))
     }
@@ -222,14 +239,20 @@ route!(
 
 route!(
     /// `POST /data-observability/stores/:id/settings`.
-    store_settings, DO_READ, |call| {
-        call.desk().settings(call.path_id(DATABASE_NOT_FOUND)?).await
+    store_settings,
+    DO_READ,
+    |call| {
+        call.desk()
+            .settings(call.path_id(DATABASE_NOT_FOUND)?)
+            .await
     }
 );
 
 route!(
     /// `POST /data-observability/stores/:id/update`.
-    update_store, DO_CONNECT, |call| {
+    update_store,
+    DO_CONNECT,
+    |call| {
         call.desk()
             .update(call.path_id(DATABASE_NOT_FOUND)?, &call.body)
             .await?;
@@ -239,28 +262,41 @@ route!(
 
 route!(
     /// `POST /data-observability/stores/:id/remove`.
-    remove_store, DO_CONNECT, |call| {
-        call.desk().remove(call.path_id(DATABASE_NOT_FOUND)?).await?;
+    remove_store,
+    DO_CONNECT,
+    |call| {
+        call.desk()
+            .remove(call.path_id(DATABASE_NOT_FOUND)?)
+            .await?;
         Ok(json!({}))
     }
 );
 
 route!(
     /// `POST /data-observability/stores/:id/delete`.
-    delete_store, DO_CONNECT, |call| {
-        call.desk().delete(call.path_id(DATABASE_NOT_FOUND)?).await?;
+    delete_store,
+    DO_CONNECT,
+    |call| {
+        call.desk()
+            .delete(call.path_id(DATABASE_NOT_FOUND)?)
+            .await?;
         Ok(json!({}))
     }
 );
 
 route!(
     /// `POST /data-observability/stores/:id/watch`: its tables watched, or not.
-    watch_store, DO_OPERATE, |call| {
+    watch_store,
+    DO_OPERATE,
+    |call| {
         let (id, _) = call.store().await?;
         let is_watched = call.body.get("isWatched") == Some(&Value::Bool(true));
         let mut data = query([("isTableHealthEnabled", json!(is_watched))]);
         if is_watched {
-            data.insert("nextTableHealthCollectionAt".to_string(), json!(iso(call.now)));
+            data.insert(
+                "nextTableHealthCollectionAt".to_string(),
+                json!(iso(call.now)),
+            );
         }
         call.service
             .update_columns_by_id_without_hooks(table("DataStore")?, id, data)
@@ -273,7 +309,9 @@ route!(
 route!(
     /// `POST /data-observability/stores/:id/collect-now`. The page waits for the store's
     /// `attemptedAt` to pass `requestedAt`: the collection asked for has ended.
-    collect_store_now, DO_OPERATE, |call| {
+    collect_store_now,
+    DO_OPERATE,
+    |call| {
         let (id, _) = call.store().await?;
         // Asked for by hand: every table the database refused is asked again at once.
         sqlx::query(r#"UPDATE "DataStore" SET "tableHealthSkippedTables" = NULL WHERE "_id" = $1"#)
@@ -288,7 +326,9 @@ route!(
 
 route!(
     /// `POST /data-observability/database-agents`.
-    database_agents, DO_READ, |call| {
+    database_agents,
+    DO_READ,
+    |call| {
         let agents = list_database_agents(&call.pool, call.project_id, call.now)
             .await
             .map_err(db)?;
@@ -298,18 +338,23 @@ route!(
 
 route!(
     /// `POST /data-observability/storage-paths`.
-    list_storage_paths, DO_READ, |call| {
-        let stores = storage_paths(&call.pool, call.project_id).await.map_err(db)?;
+    list_storage_paths,
+    DO_READ,
+    |call| {
+        let stores = storage_paths(&call.pool, call.project_id)
+            .await
+            .map_err(db)?;
         Ok(json!({ "stores": stores }))
     }
 );
 
 route!(
     /// `POST /data-observability/storage-paths/:id`: which paths of a bucket are watched.
-    save_storage_paths, DO_CONNECT, |call| {
+    save_storage_paths,
+    DO_CONNECT,
+    |call| {
         let id = call.path_id("Not found.")?;
-        let paths =
-            normalized_watched_paths(call.body.get("watchedPaths").unwrap_or(&Value::Null));
+        let paths = normalized_watched_paths(call.body.get("watchedPaths").unwrap_or(&Value::Null));
         let no_longer_watched = call.desk().watch_paths(id, &paths).await?;
         if let Some((name, kind)) = no_longer_watched {
             let bucket = IngestStore {
@@ -326,7 +371,9 @@ route!(
 
 route!(
     /// `POST /data-observability/bi-connections`.
-    list_bi_connections, DO_READ, |call| {
+    list_bi_connections,
+    DO_READ,
+    |call| {
         let found: Vec<(Uuid, Option<String>, Option<String>, Option<i32>)> = sqlx::query_as(
             r#"SELECT "_id", "name", "tool", "dashboardCount" FROM "DataBiConnection"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -339,12 +386,14 @@ route!(
         .map_err(db)?;
         let connections: Vec<Value> = found
             .into_iter()
-            .map(|(id, name, tool, dashboards)| json!({
-                "dataBiConnectionId": id.to_string(),
-                "name": name.unwrap_or_default(),
-                "tool": tool.filter(|tool| !tool.is_empty()),
-                "dashboardCount": dashboards.unwrap_or(0),
-            }))
+            .map(|(id, name, tool, dashboards)| {
+                json!({
+                    "dataBiConnectionId": id.to_string(),
+                    "name": name.unwrap_or_default(),
+                    "tool": tool.filter(|tool| !tool.is_empty()),
+                    "dashboardCount": dashboards.unwrap_or(0),
+                })
+            })
             .collect();
         Ok(json!({ "biConnections": connections }))
     }
@@ -352,7 +401,9 @@ route!(
 
 route!(
     /// `POST /data-observability/attention/count`: how many things need someone now.
-    attention_count, DO_READ, |call| {
+    attention_count,
+    DO_READ,
+    |call| {
         // Refused for a caller who may not read one of the three at all.
         call.scope()?;
         let count = count_data_observability_attention(
@@ -369,33 +420,46 @@ route!(
 
 route!(
     /// `POST /data-observability/overview`.
-    read_overview, DO_READ, |call| {
-        overview(&call.service, &call.pool, &call.scope()?, call.now).await
-    }
+    read_overview,
+    DO_READ,
+    |call| { overview(&call.service, &call.pool, &call.scope()?, call.now).await }
 );
 
 route!(
     /// `POST /data-observability/issues`: a page of what needs someone, worst first, filtered.
-    list_issues, DO_READ, |call| {
+    list_issues,
+    DO_READ,
+    |call| {
         // A filter it cannot read is refused before anything is read.
         let request = IssuesRequest::read(&call.body)?;
-        issues(&call.service, &call.pool, &call.scope()?, &request, call.now).await
+        issues(
+            &call.service,
+            &call.pool,
+            &call.scope()?,
+            &request,
+            call.now,
+        )
+        .await
     }
 );
 
 route!(
     /// `POST /data-observability/quality`: how the project's data alerts did.
-    read_quality, DO_READ, |call| {
-        quality(&call.pool, call.project_id, call.now).await
-    }
+    read_quality,
+    DO_READ,
+    |call| { quality(&call.pool, call.project_id, call.now).await }
 );
 
 route!(
     /// `POST /data-observability/checks/health`: how each of some checks stands now, for a list
     /// of them.
-    read_check_health, DO_READ, |call| {
+    read_check_health,
+    DO_READ,
+    |call| {
         let Some(given) = call.body.get("dataCheckIds").and_then(Value::as_array) else {
-            return Err(DbError::BadData("Name the checks: dataCheckIds.".to_string()));
+            return Err(DbError::BadData(
+                "Name the checks: dataCheckIds.".to_string(),
+            ));
         };
         let ids: BTreeSet<Uuid> = given
             .iter()
@@ -419,7 +483,9 @@ route!(
 
 route!(
     /// `POST /data-observability/checks/:id/run-now`.
-    run_check_now, DO_OPERATE, |call| {
+    run_check_now,
+    DO_OPERATE,
+    |call| {
         let id = call.path_id("Not found.")?;
         assert_can_change_check(&call.service, call.project_id, id, &call.props).await?;
         let store: Option<Uuid> = sqlx::query_scalar(
@@ -444,7 +510,9 @@ route!(
 route!(
     /// `POST /data-observability/checks/:id/alert`: the check's alert, made, changed or removed
     /// as the check says.
-    sync_check_alert, DO_OPERATE, |call| {
+    sync_check_alert,
+    DO_OPERATE,
+    |call| {
         let id = call.path_id("Not found.")?;
         assert_can_change_check(&call.service, call.project_id, id, &call.props).await?;
         let monitor =
@@ -457,7 +525,9 @@ route!(
 route!(
     /// `POST /data-observability/reconciliations/:id/run-now`: both of its checks, at their
     /// stores' next collection, which is now.
-    run_reconciliation_now, DO_OPERATE, |call| {
+    run_reconciliation_now,
+    DO_OPERATE,
+    |call| {
         let id = call.path_id("Not found.")?;
         let sides: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             r#"SELECT "sourceDataCheckId", "targetDataCheckId" FROM "DataReconciliation"
@@ -489,7 +559,8 @@ route!(
         .await
         .map_err(db)?;
         let stores: BTreeSet<Uuid> = stores.into_iter().collect();
-        call.collect_stores(&stores.into_iter().collect::<Vec<_>>()).await?;
+        call.collect_stores(&stores.into_iter().collect::<Vec<_>>())
+            .await?;
         Ok(json!({}))
     }
 );
@@ -497,7 +568,9 @@ route!(
 route!(
     /// `POST /data-observability/data-products/:id/badge/reset`: a new secret in the badge's
     /// link, so the old link stops showing it.
-    reset_product_badge, DO_OPERATE, |call| {
+    reset_product_badge,
+    DO_OPERATE,
+    |call| {
         let id = call.path_id("Not found.")?;
         let token = Uuid::new_v4().to_string();
         let reset = sqlx::query(
@@ -523,8 +596,14 @@ route!(
     /// `POST /data-observability/tables/freshness`: is a table fresh, named by its `schema.table`
     /// key, its name or its ID? Read-only, so the MCP server's tool answers an agent signed in
     /// with a project API key too.
-    read_table_freshness, DO_READ_BY_KEY, |call| {
-        let reference = call.body.get("table").and_then(Value::as_str).map(str::trim);
+    read_table_freshness,
+    DO_READ_BY_KEY,
+    |call| {
+        let reference = call
+            .body
+            .get("table")
+            .and_then(Value::as_str)
+            .map(str::trim);
         let Some(reference) = reference.filter(|reference| !reference.is_empty()) else {
             return Err(DbError::BadData(
                 "Name the table: its schema.table key, its name, or its ID.".to_string(),
@@ -539,9 +618,13 @@ route!(
 
 route!(
     /// `POST /data-observability/tables/sensitivity`: what a table's columns hold.
-    read_table_sensitivity, DO_READ, |call| {
+    read_table_sensitivity,
+    DO_READ,
+    |call| {
         let id = call.named_table().await?;
-        let columns = table_sensitivity(&call.pool, call.project_id, id).await.map_err(db)?;
+        let columns = table_sensitivity(&call.pool, call.project_id, id)
+            .await
+            .map_err(db)?;
         Ok(json!({ "columns": columns }))
     }
 );
@@ -549,25 +632,37 @@ route!(
 route!(
     /// `POST /data-observability/tables/errors`: the errors in the services that write a table,
     /// that name it.
-    read_table_errors, DO_READ, |call| {
+    read_table_errors,
+    DO_READ,
+    |call| {
         let id = call.named_table().await?;
-        table_errors(&call.pool, call.clickhouse.as_ref(), call.project_id, id, call.now).await
+        table_errors(
+            &call.pool,
+            call.clickhouse.as_ref(),
+            call.project_id,
+            id,
+            call.now,
+        )
+        .await
     }
 );
 
 route!(
     /// `POST /data-observability/tables/dashboards`: the dashboards that read a table.
-    read_table_dashboards, DO_READ, |call| {
+    read_table_dashboards,
+    DO_READ,
+    |call| {
         let id = call.named_table().await?;
-        let dashboards =
-            table_dashboards(&call.service, &call.pool, &call.scope()?, id).await?;
+        let dashboards = table_dashboards(&call.service, &call.pool, &call.scope()?, id).await?;
         Ok(json!({ "dashboards": dashboards }))
     }
 );
 
 route!(
     /// `POST /data-observability/tables/ai-apps`: the late tables an AI app reads.
-    read_ai_app_tables, DO_READ, |call| {
+    read_ai_app_tables,
+    DO_READ,
+    |call| {
         let tables =
             late_tables_of_ai_apps(&call.service, &call.pool, &call.scope()?, call.now).await?;
         Ok(json!({ "tables": tables }))
@@ -576,8 +671,12 @@ route!(
 
 route!(
     /// `POST /data-observability/spend/summary`: what the project's warehouse spends.
-    read_spend, DO_READ, |call| {
-        spend_summary(&call.pool, call.project_id, call.now).await.map_err(db)
+    read_spend,
+    DO_READ,
+    |call| {
+        spend_summary(&call.pool, call.project_id, call.now)
+            .await
+            .map_err(db)
     }
 );
 
@@ -609,7 +708,9 @@ async fn ask_circuit_breaker(
             service: &call.service,
             pool: &call.pool,
             scope: &scope,
-            writer: writer.as_ref().map(|writer| writer as &dyn MetricRowsWriter),
+            writer: writer
+                .as_ref()
+                .map(|writer| writer as &dyn MetricRowsWriter),
             now: call.now,
         };
         Ok((breaker.ask(&request).await?, request))
@@ -627,7 +728,9 @@ async fn ask_circuit_breaker(
 route!(
     /// `POST /data-observability/pipelines/:id/circuit-breaker`: how a pipeline's circuit breaker
     /// stands.
-    read_circuit_breaker, DO_READ_BY_KEY, |call| {
+    read_circuit_breaker,
+    DO_READ_BY_KEY,
+    |call| {
         let id = call.path_id("Not found.")?;
         let scope = call.scope()?;
         let breaker = CircuitBreaker {
@@ -679,9 +782,8 @@ async fn product_badge(
         }
     };
     let shown = product.filter(|(kept, ..)| {
-        kept.as_deref().is_some_and(|kept| {
-            !kept.is_empty() && timing_safe_equal(kept, token)
-        })
+        kept.as_deref()
+            .is_some_and(|kept| !kept.is_empty() && timing_safe_equal(kept, token))
     });
     let Some((_, status, data_as_of)) = shown else {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
@@ -708,7 +810,10 @@ pub fn routes() -> Router<SharedState> {
     Router::new()
         .route("/data-observability/stores", post(list_stores))
         .route("/data-observability/stores/connect", post(connect_store))
-        .route("/data-observability/stores/suggestions", post(suggest_stores))
+        .route(
+            "/data-observability/stores/suggestions",
+            post(suggest_stores),
+        )
         .route(
             "/data-observability/stores/of-database-server",
             post(list_stores_of_server),
@@ -718,19 +823,31 @@ pub fn routes() -> Router<SharedState> {
             "/data-observability/stores/{id}/collect-now",
             post(collect_store_now),
         )
-        .route("/data-observability/stores/{id}/settings", post(store_settings))
+        .route(
+            "/data-observability/stores/{id}/settings",
+            post(store_settings),
+        )
         .route("/data-observability/stores/{id}/update", post(update_store))
         .route("/data-observability/stores/{id}/remove", post(remove_store))
         .route("/data-observability/stores/{id}/delete", post(delete_store))
         .route("/data-observability/database-agents", post(database_agents))
-        .route("/data-observability/storage-paths", post(list_storage_paths))
+        .route(
+            "/data-observability/storage-paths",
+            post(list_storage_paths),
+        )
         .route(
             "/data-observability/storage-paths/{id}",
             post(save_storage_paths),
         )
-        .route("/data-observability/bi-connections", post(list_bi_connections))
+        .route(
+            "/data-observability/bi-connections",
+            post(list_bi_connections),
+        )
         .route("/data-observability/attention/count", post(attention_count))
-        .route("/data-observability/tables/freshness", post(read_table_freshness))
+        .route(
+            "/data-observability/tables/freshness",
+            post(read_table_freshness),
+        )
         .route(
             "/data-observability/tables/sensitivity",
             post(read_table_sensitivity),
@@ -740,9 +857,15 @@ pub fn routes() -> Router<SharedState> {
             "/data-observability/tables/dashboards",
             post(read_table_dashboards),
         )
-        .route("/data-observability/tables/ai-apps", post(read_ai_app_tables))
+        .route(
+            "/data-observability/tables/ai-apps",
+            post(read_ai_app_tables),
+        )
         .route("/data-observability/spend/summary", post(read_spend))
-        .route("/data-observability/circuit-breaker", post(ask_circuit_breaker))
+        .route(
+            "/data-observability/circuit-breaker",
+            post(ask_circuit_breaker),
+        )
         .route(
             "/data-observability/pipelines/{id}/circuit-breaker",
             post(read_circuit_breaker),
@@ -751,8 +874,14 @@ pub fn routes() -> Router<SharedState> {
         .route("/data-observability/issues", post(list_issues))
         .route("/data-observability/quality", post(read_quality))
         .route("/data-observability/checks/health", post(read_check_health))
-        .route("/data-observability/checks/{id}/run-now", post(run_check_now))
-        .route("/data-observability/checks/{id}/alert", post(sync_check_alert))
+        .route(
+            "/data-observability/checks/{id}/run-now",
+            post(run_check_now),
+        )
+        .route(
+            "/data-observability/checks/{id}/alert",
+            post(sync_check_alert),
+        )
         .route(
             "/data-observability/reconciliations/{id}/run-now",
             post(run_reconciliation_now),

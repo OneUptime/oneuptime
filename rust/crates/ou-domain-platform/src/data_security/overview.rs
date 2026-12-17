@@ -76,7 +76,10 @@ pub async fn overview(
 ) -> Result<Value, sqlx::Error> {
     let timezone = known_timezone(pool, timezone).await;
     let declared: Vec<String> = DECLARED_KINDS.iter().map(|kind| kind.to_string()).collect();
-    let telemetry: Vec<String> = TELEMETRY_KINDS.iter().map(|kind| kind.to_string()).collect();
+    let telemetry: Vec<String> = TELEMETRY_KINDS
+        .iter()
+        .map(|kind| kind.to_string())
+        .collect();
     let stores = sqlx::query(
         r#"WITH "store" AS (
              SELECT COALESCE("sensitivityOverride", "sensitivity", 'Public') AS "sensitivity",

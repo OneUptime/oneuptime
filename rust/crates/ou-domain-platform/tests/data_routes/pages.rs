@@ -26,8 +26,12 @@ async fn watched(platform: &Platform, alert_is_private: bool) -> TestResult<Watc
         pipeline: Uuid::new_v4(),
         ada: Uuid::new_v4(),
     };
-    let (fresh, monitor, status, severity) =
-        (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (fresh, monitor, status, severity) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
     let (open, resolved) = (Uuid::new_v4(), Uuid::new_v4());
     let Watched {
         store,
@@ -150,7 +154,10 @@ async fn the_overview_says_what_needs_someone_and_how_much_there_is() -> TestRes
     assert_eq!(overview["schemaChangeCount"], 1);
     assert_eq!(overview["recentChanges"][0]["assetKey"], "public.orders");
     assert_eq!(overview["recentChanges"][0]["eventType"], "ColumnAdded");
-    assert_eq!(overview["lateAssets"][0]["dataAssetId"], of.late.to_string());
+    assert_eq!(
+        overview["lateAssets"][0]["dataAssetId"],
+        of.late.to_string()
+    );
     assert_eq!(
         kinds(&overview["attention"]),
         vec![
@@ -195,7 +202,10 @@ async fn the_overview_says_what_needs_someone_and_how_much_there_is() -> TestRes
     let (status, answer) = platform.post(&ada, "/checks/health", json!({})).await?;
     assert_eq!(
         (status, answer),
-        (StatusCode::BAD_REQUEST, refused("Name the checks: dataCheckIds."))
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Name the checks: dataCheckIds.")
+        )
     );
     Ok(())
 }
@@ -232,7 +242,10 @@ async fn issues_are_filtered_and_paged() -> TestResult {
     let ada = platform.member("ProjectAdmin").await?;
     let of = watched(&platform, false).await?;
     let all = platform.ask(&ada, "/issues", json!({})).await?;
-    assert_eq!((&all["count"], &all["totalCount"], &all["limit"]), (&json!(6), &json!(6), &json!(25)));
+    assert_eq!(
+        (&all["count"], &all["totalCount"], &all["limit"]),
+        (&json!(6), &json!(6), &json!(25))
+    );
     assert_eq!(
         all["owners"],
         json!([{ "key": format!("user:{}", of.ada), "kind": "user", "id": of.ada.to_string(), "name": "Ada" }])
@@ -264,7 +277,12 @@ async fn issues_are_filtered_and_paged() -> TestResult {
     );
     assert_eq!(
         of_kinds(json!({ "dataStoreId": of.store.to_string() })).await?,
-        vec!["Collection Failed", "Check Failing", "Table Late", "Check Could Not Run"]
+        vec![
+            "Collection Failed",
+            "Check Failing",
+            "Table Late",
+            "Check Could Not Run"
+        ]
     );
     assert_eq!(
         of_kinds(json!({ "alert": "open" })).await?,
@@ -279,7 +297,10 @@ async fn issues_are_filtered_and_paged() -> TestResult {
         .await?;
     assert_eq!(
         (status, answer),
-        (StatusCode::BAD_REQUEST, refused("Name the kinds as a list."))
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Name the kinds as a list.")
+        )
     );
     Ok(())
 }

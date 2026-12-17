@@ -66,6 +66,9 @@ pub mod table_answer;
 pub mod table_health;
 pub mod table_health_ingest;
 pub mod table_reads;
+pub mod table_usage;
+pub mod table_usage_jobs;
+pub mod table_usage_matching;
 
 use crate::data_observability::metric_rows::MetricWriteError;
 

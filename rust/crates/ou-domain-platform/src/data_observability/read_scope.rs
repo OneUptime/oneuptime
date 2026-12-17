@@ -135,7 +135,14 @@ impl<'a> ReadScope<'a> {
         service: &PgService,
         ids: &[Uuid],
     ) -> Result<HashSet<Uuid>, DbError> {
-        readable_ids(service, "DataAsset", self.project_id, ids, self.table_props()).await
+        readable_ids(
+            service,
+            "DataAsset",
+            self.project_id,
+            ids,
+            self.table_props(),
+        )
+        .await
     }
 
     /// Of these pipelines, the ones the caller may read.

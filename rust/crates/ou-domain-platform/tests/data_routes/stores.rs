@@ -33,7 +33,10 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
             json!({ "name": " Orders ", "kind": "PostgreSQL", "connectionString": CONNECTION }),
         )
         .await?;
-    let store = connected["dataStoreId"].as_str().unwrap_or_default().to_string();
+    let store = connected["dataStoreId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert_eq!(platform.take_collections().await?, vec![store.clone()]);
     let kept = platform
         .read(
@@ -93,7 +96,11 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
 
     // Not watched, then watched again and due at once.
     platform
-        .ask(&ada, &format!("/stores/{store}/watch"), json!({ "isWatched": false }))
+        .ask(
+            &ada,
+            &format!("/stores/{store}/watch"),
+            json!({ "isWatched": false }),
+        )
         .await?;
     let due = format!(
         r#"SELECT "isTableHealthEnabled" AS "on", "nextTableHealthCollectionAt" <= now() AS "due"
@@ -105,11 +112,21 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
                  "tableHealthSkippedTables" = '{{"tables": []}}' WHERE "_id" = '{store}'"#
         )])
         .await?;
-    assert_eq!(platform.read(&due).await?, vec![json!({ "on": false, "due": false })]);
+    assert_eq!(
+        platform.read(&due).await?,
+        vec![json!({ "on": false, "due": false })]
+    );
     platform
-        .ask(&ada, &format!("/stores/{store}/watch"), json!({ "isWatched": true }))
+        .ask(
+            &ada,
+            &format!("/stores/{store}/watch"),
+            json!({ "isWatched": true }),
+        )
         .await?;
-    assert_eq!(platform.read(&due).await?, vec![json!({ "on": true, "due": true })]);
+    assert_eq!(
+        platform.read(&due).await?,
+        vec![json!({ "on": true, "due": true })]
+    );
 
     // Collect Now queues its collection, and forgets what the database refused.
     let asked = platform
@@ -128,7 +145,11 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
 
     // Renamed in both products.
     platform
-        .ask(&ada, &format!("/stores/{store}/update"), json!({ "name": "Orders, EU" }))
+        .ask(
+            &ada,
+            &format!("/stores/{store}/update"),
+            json!({ "name": "Orders, EU" }),
+        )
         .await?;
     // Removed: its tables go, and the store and its connection stay Data Security's.
     platform
@@ -153,7 +174,10 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
     let (status, gone) = platform
         .post(&ada, &format!("/stores/{store}/settings"), json!({}))
         .await?;
-    assert_eq!((status, gone), (StatusCode::BAD_REQUEST, refused("Database not found.")));
+    assert_eq!(
+        (status, gone),
+        (StatusCode::BAD_REQUEST, refused("Database not found."))
+    );
 
     // Offered again, with the connection string Data Security kept.
     let suggested = platform.ask(&ada, "/stores/suggestions", json!({})).await?;
@@ -174,7 +198,10 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
         )
         .await?;
     assert_eq!(again, json!({ "dataStoreId": store }));
-    assert_eq!(ids(&platform.ask(&ada, "/stores", json!({})).await?), vec![store.as_str()]);
+    assert_eq!(
+        ids(&platform.ask(&ada, "/stores", json!({})).await?),
+        vec![store.as_str()]
+    );
 
     // Data Security holds nothing of it, so Data Observability deletes it.
     platform
@@ -212,13 +239,21 @@ async fn data_security_keeps_what_it_relies_on() -> TestResult {
     assert_eq!(settings["connectionRefusal"], "DataSecuritySamplesIt");
     assert_eq!(settings["deleteRefusal"], "DataSecurityReliesOnIt");
 
-    let change = json!({ "connection": { "collector": "OneUptime", "connectionString": CONNECTION } });
+    let change =
+        json!({ "connection": { "collector": "OneUptime", "connectionString": CONNECTION } });
     let (status, answer) = platform
-        .post(&telemetry, &format!("/stores/{store}/update"), change.clone())
+        .post(
+            &telemetry,
+            &format!("/stores/{store}/update"),
+            change.clone(),
+        )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        answer["error"].as_str().unwrap_or_default().starts_with("Data Security samples this database's content"),
+        answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Data Security samples this database's content"),
         "{answer}"
     );
     let (status, answer) = platform
@@ -226,7 +261,10 @@ async fn data_security_keeps_what_it_relies_on() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        answer["error"].as_str().unwrap_or_default().starts_with("Data Security relies on this database"),
+        answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Data Security relies on this database"),
         "{answer}"
     );
     let kept = format!(
@@ -238,7 +276,10 @@ async fn data_security_keeps_what_it_relies_on() -> TestResult {
     platform
         .ask(&owner, &format!("/stores/{store}/update"), change)
         .await?;
-    assert_eq!(platform.read(&kept).await?, vec![json!({ "isKept": false })]);
+    assert_eq!(
+        platform.read(&kept).await?,
+        vec![json!({ "isKept": false })]
+    );
     assert_eq!(platform.take_collections().await?, vec![store.to_string()]);
     platform
         .ask(&owner, &format!("/stores/{store}/delete"), json!({}))
@@ -283,9 +324,18 @@ async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> Test
     );
 
     for (body, why) in [
-        (json!({ "name": "Orders", "kind": "PostgreSQL" }), "Give a connection string, choose a probe"),
-        (json!({ "name": " ", "kind": "PostgreSQL" }), "Give the database a name."),
-        (json!({ "name": "Cache", "kind": "Redis" }), "Choose one of: PostgreSQL, MySQL"),
+        (
+            json!({ "name": "Orders", "kind": "PostgreSQL" }),
+            "Give a connection string, choose a probe",
+        ),
+        (
+            json!({ "name": " ", "kind": "PostgreSQL" }),
+            "Give the database a name.",
+        ),
+        (
+            json!({ "name": "Cache", "kind": "Redis" }),
+            "Choose one of: PostgreSQL, MySQL",
+        ),
         (
             json!({ "name": "Orders", "kind": "PostgreSQL", "databaseServerId": server }),
             "Name the database on that server the agent reads",
@@ -309,7 +359,13 @@ async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> Test
     ] {
         let (status, answer) = platform.post(&ada, "/stores/connect", body.clone()).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(answer["error"].as_str().unwrap_or_default().starts_with(why), "{body}: {answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(why),
+            "{body}: {answer}"
+        );
     }
 
     let through_agent = platform
@@ -319,7 +375,10 @@ async fn a_database_is_read_through_the_agent_of_its_server_or_a_probe() -> Test
             json!({ "name": "Orders", "kind": "PostgreSQL", "databaseServerId": server, "databaseName": " app " }),
         )
         .await?;
-    let store = through_agent["dataStoreId"].as_str().unwrap_or_default().to_string();
+    let store = through_agent["dataStoreId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     // The agent picks it up at its next poll: no worker is asked.
     assert!(platform.take_collections().await?.is_empty());
     let listed = platform.ask(&ada, "/stores", json!({})).await?;
@@ -407,7 +466,10 @@ async fn who_may_read_and_who_may_connect() -> TestResult {
     let (status, answer) = platform
         .post(&viewer, &format!("/stores/{store}/settings"), json!({}))
         .await?;
-    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused("Database not found.")));
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Database not found."))
+    );
     Ok(())
 }
 
@@ -450,18 +512,31 @@ async fn a_bucket_is_watched_by_the_paths_named_of_it() -> TestResult {
     );
     // With no paths left its tables are called dropped, not left to go late.
     let saved = platform
-        .ask(&ada, &format!("/storage-paths/{bucket}"), json!({ "watchedPaths": " " }))
+        .ask(
+            &ada,
+            &format!("/storage-paths/{bucket}"),
+            json!({ "watchedPaths": " " }),
+        )
         .await?;
     assert_eq!(saved, json!({ "watchedPaths": null }));
     assert_eq!(
         platform
-            .read(&format!(r#"SELECT "isDropped" FROM "DataAsset" WHERE "dataStoreId" = '{bucket}'"#))
+            .read(&format!(
+                r#"SELECT "isDropped" FROM "DataAsset" WHERE "dataStoreId" = '{bucket}'"#
+            ))
             .await?,
         vec![json!({ "isDropped": true })]
     );
     let (status, answer) = platform
-        .post(&ada, &format!("/storage-paths/{}", Uuid::new_v4()), json!({}))
+        .post(
+            &ada,
+            &format!("/storage-paths/{}", Uuid::new_v4()),
+            json!({}),
+        )
         .await?;
-    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused("Bucket not found.")));
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Bucket not found."))
+    );
     Ok(())
 }

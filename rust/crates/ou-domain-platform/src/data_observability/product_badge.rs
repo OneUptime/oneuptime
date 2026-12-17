@@ -43,7 +43,10 @@ fn text_width(text: &str) -> f64 {
 
 /// The badge of a product of `status` whose data is as of `data_as_of`, as SVG
 /// (`renderDataProductBadge`).
-pub fn render_data_product_badge(status: Option<&str>, data_as_of: Option<DateTime<Utc>>) -> String {
+pub fn render_data_product_badge(
+    status: Option<&str>,
+    data_as_of: Option<DateTime<Utc>>,
+) -> String {
     let color = match status {
         Some("On Time") => "#16a34a",
         Some("Late") => "#d97706",

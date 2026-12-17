@@ -691,11 +691,18 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "DataObservability:CollectDueStores",
         "DataObservability:CollectStore",
         "DataObservability:SyncBiDashboards",
-        "DataObservability:DiscoverTableUsageForProjects",
-        "DataObservability:DiscoverTableUsage",
         "DataObservability:CountWatchedTables",
     ] {
         registry.register_job(job_name, Arc::clone(&data_stores));
+    }
+
+    let table_usage: Arc<dyn DomainJobExecutor> =
+        Arc::new(data_observability::table_usage_jobs::TableUsageExecutor::new(deps.clone()));
+    for job_name in [
+        data_observability::table_usage_jobs::DISCOVER_FOR_PROJECTS_JOB,
+        data_observability::table_usage_jobs::DISCOVER_JOB,
+    ] {
+        registry.register_job(job_name, Arc::clone(&table_usage));
     }
 
     let data_security: Arc<dyn DomainJobExecutor> = Arc::new(

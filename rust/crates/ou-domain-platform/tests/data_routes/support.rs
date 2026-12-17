@@ -68,10 +68,10 @@ impl Platform {
             project,
         };
         platform
-            .run(&[
-                r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
-                   VALUES ('{project}', 1, 'Shop', 'shop')"#,
-            ])
+            .run(
+                &[r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{project}', 1, 'Shop', 'shop')"#],
+            )
             .await?;
         Ok(Some(platform))
     }
@@ -84,7 +84,11 @@ impl Platform {
                VALUES ('{user}', 1, '{user}@example.com', 'Ada', '{user}')"#
         )])
         .await?;
-        Ok(crate::common::member_headers(user, self.project, permissions))
+        Ok(crate::common::member_headers(
+            user,
+            self.project,
+            permissions,
+        ))
     }
 
     /// Runs `statements`, `{project}` standing for the project.

@@ -30,10 +30,14 @@ fn db(error: sqlx::Error) -> DbError {
 
 route!(
     /// `POST /data-security/overview`.
-    read_overview, DS_READ, |call| {
+    read_overview,
+    DS_READ,
+    |call| {
         // The reader's zone, which the page sends: the issue trend counts the reader's days.
         let timezone = call.body.get("timezone").and_then(Value::as_str);
-        overview(&call.pool, call.project_id, timezone).await.map_err(db)
+        overview(&call.pool, call.project_id, timezone)
+            .await
+            .map_err(db)
     }
 );
 
@@ -95,7 +99,9 @@ route!(
     /// `POST /data-store/:id/scan-now`: the store's content, sampled now instead of at its next
     /// scheduled scan. Only what a claim would hand out is scanned: never a store whose scanning a
     /// person turned off, nor one nothing will scan.
-    scan_store_now, DS_OPERATE, |call| {
+    scan_store_now,
+    DS_OPERATE,
+    |call| {
         let id = call.path_id("Not found.")?;
         let facts = scan_facts(&call, id).await?;
         if let Some(refusal) = scan_now_refusal(&facts) {
@@ -133,7 +139,9 @@ route!(
 
 route!(
     /// `POST /data-store/:id/check-now`: the project's checks, run again now.
-    check_store_now, DS_OPERATE, |call| {
+    check_store_now,
+    DS_OPERATE,
+    |call| {
         let id = call.path_id("Not found.")?;
         let found: Option<Option<Uuid>> = sqlx::query_scalar(
             r#"SELECT "cloudConnectionId" FROM "DataStore"

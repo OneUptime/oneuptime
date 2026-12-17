@@ -143,8 +143,16 @@ impl Answer {
                 .open_alerts
                 .iter()
                 .map(|alert| {
-                    let number = alert.number.as_ref().map(|n| format!("{n} ")).unwrap_or_default();
-                    format!("{number}{}{}", alert.title, in_brackets(alert.state.as_deref()))
+                    let number = alert
+                        .number
+                        .as_ref()
+                        .map(|n| format!("{n} "))
+                        .unwrap_or_default();
+                    format!(
+                        "{number}{}{}",
+                        alert.title,
+                        in_brackets(alert.state.as_deref())
+                    )
                 })
                 .collect();
             lines.push(format!("Open alerts: {}.", told.join("; ")));
@@ -162,7 +170,10 @@ impl Answer {
                     .last_error_message
                     .as_ref()
                     .map_or_else(|| ".".to_string(), |error| format!(": {error}"));
-                format!("Its writer, the pipeline {}, failed its last run{when}{why}", writer.name)
+                format!(
+                    "Its writer, the pipeline {}, failed its last run{when}{why}",
+                    writer.name
+                )
             } else {
                 format!(
                     "Its writer, the pipeline {}, last ran{when} ({}).",
@@ -251,7 +262,10 @@ async fn find_tables(
     let conditions: &[&str] = if is_js_uuid(text) {
         &[r#""_id"::text = lower($2)"#]
     } else {
-        &[r#"lower("assetKey") = lower($2)"#, r#"lower("name") = lower($2)"#]
+        &[
+            r#"lower("assetKey") = lower($2)"#,
+            r#"lower("name") = lower($2)"#,
+        ]
     };
     for condition in conditions {
         let sql = format!(
@@ -281,7 +295,9 @@ pub async fn answer_about_tables(
     reference: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<Value>, DbError> {
-    let mut tables = find_tables(pool, scope.project_id, reference).await.map_err(db)?;
+    let mut tables = find_tables(pool, scope.project_id, reference)
+        .await
+        .map_err(db)?;
     if !scope.is_whole_project() {
         let readable = scope.readable_tables(service, &tables).await?;
         tables.retain(|table| readable.contains(table));
@@ -452,7 +468,10 @@ async fn writers_of(
     let mut sources: Vec<Uuid> = Vec::new();
     for edge in &edges {
         pipelines.push(edge.try_get("dataPipelineId").map_err(db)?);
-        sources.extend(edge.try_get::<Option<Uuid>, _>("upstreamDataAssetId").map_err(db)?);
+        sources.extend(
+            edge.try_get::<Option<Uuid>, _>("upstreamDataAssetId")
+                .map_err(db)?,
+        );
     }
     let readable = if scope.is_whole_project() {
         None
@@ -551,7 +570,10 @@ mod tests {
             quiet.in_words(now),
             "public.orders (Shop) has not been seen changing yet, so whether it is fresh is not known. No open alert on it."
         );
-        let dropped = Answer { is_dropped: true, ..quiet };
+        let dropped = Answer {
+            is_dropped: true,
+            ..quiet
+        };
         assert!(dropped
             .in_words(now)
             .starts_with("public.orders (Shop) is gone from its database: it was dropped."));

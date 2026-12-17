@@ -255,9 +255,9 @@ fn later(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> Option<DateTime<
     }
 }
 
-/// `withRead`: a read at `read_at`, kept when it is newer than the last one by the precision.
-/// Whether it was kept.
-fn with_read(state: ReadState, read_at: DateTime<Utc>) -> (ReadState, bool) {
+/// `noteObservedRead`: a read at `read_at` - seen by a collection, or in a service's database
+/// span - kept when it is newer than the last one by the precision. Whether it was kept.
+pub fn note_observed_read(state: ReadState, read_at: DateTime<Utc>) -> (ReadState, bool) {
     if let Some(last) = state.last_read_at {
         if (read_at - last).num_milliseconds() < READ_TIME_PRECISION_IN_SECONDS * 1000 {
             return (state, false);
@@ -288,14 +288,14 @@ pub fn track_data_asset_reads(
     let mut state = previous;
     if let Some(since) = seconds_since_read {
         // The engine's own time of the last read: no counter to keep.
-        state = with_read(state, collected_at - seconds(since)).0;
+        state = note_observed_read(state, collected_at - seconds(since)).0;
     } else if let Some(count) = read_count {
         let is_first_count = previous.read_count.is_none();
         let was_reset = previous.read_count.is_some_and(|known| count < known);
         if !is_first_count && !was_reset && previous.read_count.is_some_and(|known| count > known) {
             // Read between the two collections; within the hour of the last read kept, the
             // counter waits with it.
-            let (read, kept) = with_read(state, collected_at);
+            let (read, kept) = note_observed_read(state, collected_at);
             if kept {
                 state = ReadState {
                     read_count: Some(count),
@@ -318,7 +318,7 @@ pub fn track_data_asset_reads(
                 // Read since the counters were reset: lately.
                 state = ReadState {
                     read_count: Some(count),
-                    ..with_read(state, collected_at).0
+                    ..note_observed_read(state, collected_at).0
                 };
             } else {
                 // Read since the counters started, when is not known.

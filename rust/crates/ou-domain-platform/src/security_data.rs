@@ -4313,9 +4313,7 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
 );
 
 /// `/data-observability/:action`.
-static DO_ACTIONS: [(&str, Unserved); 1] = [
-    ("watched-tables", DO_READ),
-];
+static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 3] = [
@@ -4332,9 +4330,7 @@ static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
     [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
 /// `/data-observability/tables/:action`.
-static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [
-    ("lineage", DO_READ_BY_KEY),
-];
+static DO_TABLE_ACTIONS: [(&str, Unserved); 1] = [("lineage", DO_READ_BY_KEY)];
 
 /// `/data-observability/lineage/:action`.
 static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =

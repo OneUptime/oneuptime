@@ -98,7 +98,11 @@ async fn readable_table_ids(
         )
         .await?;
     Ok(Some(
-        found.rows.iter().filter_map(|asset| row::id(asset, "_id")).collect(),
+        found
+            .rows
+            .iter()
+            .filter_map(|asset| row::id(asset, "_id"))
+            .collect(),
     ))
 }
 
@@ -129,7 +133,10 @@ pub async fn overview(
         .await
         .map_err(db)
     };
-    let events: Vec<String> = SCHEMA_CHANGE_EVENTS.iter().map(|e| (*e).to_string()).collect();
+    let events: Vec<String> = SCHEMA_CHANGE_EVENTS
+        .iter()
+        .map(|e| (*e).to_string())
+        .collect();
     let change_count = async {
         sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*) FROM "DataAssetFeed"
@@ -282,7 +289,11 @@ impl IssuesRequest {
             Some(Value::Array(kinds)) => Some(
                 AttentionKind::ALL
                     .into_iter()
-                    .filter(|kind| kinds.iter().any(|given| given.as_str() == Some(kind.as_str())))
+                    .filter(|kind| {
+                        kinds
+                            .iter()
+                            .any(|given| given.as_str() == Some(kind.as_str()))
+                    })
                     .collect(),
             ),
             Some(_) => return refuse("Name the kinds as a list."),
@@ -332,7 +343,9 @@ impl IssuesRequest {
         store_by_check: &HashMap<Uuid, Uuid>,
         owners: Option<&OwnersByKey>,
     ) -> bool {
-        self.kinds.as_ref().is_none_or(|kinds| kinds.contains(&item.kind))
+        self.kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&item.kind))
             && self.data_store_id.is_none_or(|store| {
                 item.data_store_id == Some(store)
                     || item
@@ -458,10 +471,34 @@ async fn read_owners(
         _ => None,
     });
     let read = tokio::try_join!(
-        owner_rows(service, "DataAssetOwnerUser", "dataAssetId", &tables, reader),
-        owner_rows(service, "DataAssetOwnerTeam", "dataAssetId", &tables, reader),
-        owner_rows(service, "DataPipelineOwnerUser", "dataPipelineId", &pipelines, reader),
-        owner_rows(service, "DataPipelineOwnerTeam", "dataPipelineId", &pipelines, reader),
+        owner_rows(
+            service,
+            "DataAssetOwnerUser",
+            "dataAssetId",
+            &tables,
+            reader
+        ),
+        owner_rows(
+            service,
+            "DataAssetOwnerTeam",
+            "dataAssetId",
+            &tables,
+            reader
+        ),
+        owner_rows(
+            service,
+            "DataPipelineOwnerUser",
+            "dataPipelineId",
+            &pipelines,
+            reader
+        ),
+        owner_rows(
+            service,
+            "DataPipelineOwnerTeam",
+            "dataPipelineId",
+            &pipelines,
+            reader
+        ),
         owner_rows(service, "DataProduct", "_id", &products, reader),
     );
     let (table_users, table_teams, pipeline_users, pipeline_teams, products) = match read {
@@ -477,7 +514,10 @@ async fn read_owners(
                 continue;
             };
             let of_this = owners.entry(key(id)).or_default();
-            for owner in relations.iter().filter_map(|relation| Owner::of(row, relation)) {
+            for owner in relations
+                .iter()
+                .filter_map(|relation| Owner::of(row, relation))
+            {
                 if !of_this.iter().any(|one| one.key() == owner.key()) {
                     of_this.push(owner);
                 }
@@ -486,9 +526,24 @@ async fn read_owners(
     };
     take(&table_users, "dataAssetId", OwnedBy::Table, &["user"]);
     take(&table_teams, "dataAssetId", OwnedBy::Table, &["team"]);
-    take(&pipeline_users, "dataPipelineId", OwnedBy::Pipeline, &["user"]);
-    take(&pipeline_teams, "dataPipelineId", OwnedBy::Pipeline, &["team"]);
-    take(&products, "_id", OwnedBy::Product, &["ownerUser", "ownerTeam"]);
+    take(
+        &pipeline_users,
+        "dataPipelineId",
+        OwnedBy::Pipeline,
+        &["user"],
+    );
+    take(
+        &pipeline_teams,
+        "dataPipelineId",
+        OwnedBy::Pipeline,
+        &["team"],
+    );
+    take(
+        &products,
+        "_id",
+        OwnedBy::Product,
+        &["ownerUser", "ownerTeam"],
+    );
     Some(owners)
 }
 
@@ -551,9 +606,7 @@ pub async fn issues(
         .flatten()
         .filter(|owner| seen.insert(owner.key()))
         .collect();
-    choices.sort_by(|a, b| {
-        compare_names(&a.name, &b.name).then_with(|| a.key().cmp(&b.key()))
-    });
+    choices.sort_by(|a, b| compare_names(&a.name, &b.name).then_with(|| a.key().cmp(&b.key())));
     Ok(json!({
         "items": matching
             .iter()
@@ -713,7 +766,10 @@ mod tests {
         let read = |body: Value| IssuesRequest::read(&body);
         assert_eq!(
             read(json!({})).ok(),
-            Some(IssuesRequest { limit: 25, ..IssuesRequest::default() })
+            Some(IssuesRequest {
+                limit: 25,
+                ..IssuesRequest::default()
+            })
         );
         let asked = read(json!({
             "kinds": ["Table Late", "Something New"], "alert": "none", "owner": "none",
@@ -732,12 +788,20 @@ mod tests {
         );
         // Only a kind this server does not know: nothing matches, rather than everything.
         assert_eq!(
-            read(json!({ "kinds": ["Something New"] })).ok().and_then(|asked| asked.kinds),
+            read(json!({ "kinds": ["Something New"] }))
+                .ok()
+                .and_then(|asked| asked.kinds),
             Some(Vec::new())
         );
         for (body, why) in [
-            (json!({ "kinds": "Table Late" }), "Name the kinds as a list."),
-            (json!({ "dataStoreId": "orders" }), "Name the database by its ID."),
+            (
+                json!({ "kinds": "Table Late" }),
+                "Name the kinds as a list.",
+            ),
+            (
+                json!({ "dataStoreId": "orders" }),
+                "Name the database by its ID.",
+            ),
             (
                 json!({ "owner": "user:ada" }),
                 "Name the owner as \"user:<id>\" or \"team:<id>\", or \"none\" for no owner.",

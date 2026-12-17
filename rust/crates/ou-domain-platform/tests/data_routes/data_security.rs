@@ -58,7 +58,11 @@ async fn the_overview_counts_what_data_security_found_and_checks() -> TestResult
         ])
         .await?;
     let (status, overview) = platform
-        .post_api(&ada, "/data-security/overview", json!({ "timezone": "Pacific/Auckland" }))
+        .post_api(
+            &ada,
+            "/data-security/overview",
+            json!({ "timezone": "Pacific/Auckland" }),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{overview}");
     assert_eq!(overview["storeCount"], 3);
@@ -82,12 +86,16 @@ async fn the_overview_counts_what_data_security_found_and_checks() -> TestResult
     );
     assert_eq!(overview["topIssues"][0]["title"], "Anyone can read exports");
     assert_eq!(overview["topIssues"][0]["dataStoreName"], "exports");
-    let trend = overview["issueTrend"].as_array().cloned().unwrap_or_default();
+    let trend = overview["issueTrend"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(trend.len(), 30);
-    let sum = |column: &str| -> i64 {
-        trend.iter().filter_map(|day| day[column].as_i64()).sum()
-    };
-    assert_eq!((sum("opened"), sum("resolved"), sum("contained")), (3, 2, 1));
+    let sum = |column: &str| -> i64 { trend.iter().filter_map(|day| day[column].as_i64()).sum() };
+    assert_eq!(
+        (sum("opened"), sum("resolved"), sum("contained")),
+        (3, 2, 1)
+    );
     assert_eq!(
         overview["resolutions"],
         json!({ "fixedAtSource": 1, "verifiedFixes": 1, "contained": 1, "other": 0 })
@@ -98,7 +106,11 @@ async fn the_overview_counts_what_data_security_found_and_checks() -> TestResult
     assert_eq!(overview["hasCloudConnection"], true);
     // A zone nobody knows leaves the days UTC's.
     let (status, _) = platform
-        .post_api(&ada, "/data-security/overview", json!({ "timezone": "Mars/Base" }))
+        .post_api(
+            &ada,
+            "/data-security/overview",
+            json!({ "timezone": "Mars/Base" }),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK);
     Ok(())
@@ -155,10 +167,16 @@ async fn a_store_is_scanned_and_checked_now_when_something_scans_it() -> TestRes
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
-        answer["error"].as_str().unwrap_or_default().starts_with("OneUptime does not read cloud accounts"),
+        answer["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("OneUptime does not read cloud accounts"),
         "{answer}"
     );
-    assert!(platform.take_jobs("DataSecurity:EvaluateProject").await?.is_empty());
+    assert!(platform
+        .take_jobs("DataSecurity:EvaluateProject")
+        .await?
+        .is_empty());
 
     platform
         .run(&[&format!(
@@ -166,13 +184,25 @@ async fn a_store_is_scanned_and_checked_now_when_something_scans_it() -> TestRes
         )])
         .await?;
     for (path, why) in [
-        (scan, "Content scanning is off for this store. Turn it on in its Settings."),
-        (format!("/data-store/{}/scan-now", Uuid::new_v4()), "Data store not found."),
-        (format!("/data-store/{}/check-now", Uuid::new_v4()), "Data store not found."),
+        (
+            scan,
+            "Content scanning is off for this store. Turn it on in its Settings.",
+        ),
+        (
+            format!("/data-store/{}/scan-now", Uuid::new_v4()),
+            "Data store not found.",
+        ),
+        (
+            format!("/data-store/{}/check-now", Uuid::new_v4()),
+            "Data store not found.",
+        ),
     ] {
         let told: (StatusCode, Value) = platform.post_api(&ada, &path, json!({})).await?;
         assert_eq!(told, (StatusCode::BAD_REQUEST, refused(why)), "{path}");
     }
-    assert!(platform.take_jobs("DataSecurity:ScanStore").await?.is_empty());
+    assert!(platform
+        .take_jobs("DataSecurity:ScanStore")
+        .await?
+        .is_empty());
     Ok(())
 }

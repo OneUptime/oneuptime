@@ -102,7 +102,9 @@ impl WayIn {
 
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
-            kind: row.try_get::<Option<String>, _>("kind")?.unwrap_or_default(),
+            kind: row
+                .try_get::<Option<String>, _>("kind")?
+                .unwrap_or_default(),
             has_connection_string: row.try_get("hasConnectionString")?,
             scan_probe_id: row.try_get("scanProbeId")?,
             database_server_id: row.try_get("tableHealthDatabaseServerId")?,
@@ -223,8 +225,8 @@ fn data_alert_scope(monitor_steps: &Value) -> Option<(Option<&str>, bool)> {
                     .filter(|id| is_js_uuid(id))
             };
             let store = id(DATA_STORE_ID_ATTRIBUTE);
-            let is_of_a_part = id(DATA_PIPELINE_ID_ATTRIBUTE).is_some()
-                || id(DATA_CHECK_ID_ATTRIBUTE).is_some();
+            let is_of_a_part =
+                id(DATA_PIPELINE_ID_ATTRIBUTE).is_some() || id(DATA_CHECK_ID_ATTRIBUTE).is_some();
             if store.is_some() || is_of_a_part {
                 return Some((store, is_of_a_part));
             }
@@ -236,10 +238,7 @@ fn data_alert_scope(monitor_steps: &Value) -> Option<(Option<&str>, bool)> {
 /// How many monitors, on, watch each whole database (`getAlertMonitorCountByStore`): its
 /// recommended alerts, or its own. A read that fails counts none, and is logged: no page goes
 /// without its databases for it.
-pub async fn alert_monitor_count_by_store(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> HashMap<Uuid, u64> {
+pub async fn alert_monitor_count_by_store(pool: &PgPool, project_id: Uuid) -> HashMap<Uuid, u64> {
     let found: Result<Vec<Option<Value>>, sqlx::Error> = sqlx::query_scalar(
         r#"SELECT "monitorSteps"::jsonb FROM "Monitor"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "monitorType" = 'Metrics'
@@ -263,7 +262,9 @@ pub async fn alert_monitor_count_by_store(
                 }
             }
         }
-        Err(error) => tracing::error!(%project_id, "Data Observability: could not read the monitors of databases: {error}"),
+        Err(error) => {
+            tracing::error!(%project_id, "Data Observability: could not read the monitors of databases: {error}")
+        }
     }
     counts
 }
@@ -368,7 +369,11 @@ pub async fn store_summaries(
         .into_iter()
         .chain(buckets)
         .filter(|store| store.way_in.is_connected())
-        .filter(|store| linked.as_ref().is_none_or(|linked| linked.contains(&store.id)))
+        .filter(|store| {
+            linked
+                .as_ref()
+                .is_none_or(|linked| linked.contains(&store.id))
+        })
         .collect();
     let ids: Vec<Uuid> = stores.iter().map(|store| store.id).collect();
     let servers: Vec<Uuid> = stores
@@ -516,7 +521,10 @@ const ORIGIN_OF_DISCOVERY: [(&str, &str); 4] = [
 /// The engine to preselect for a kind: none when Data Observability cannot read the kind at all,
 /// and `Some(None)` for one whose engine nobody has said (`getSuggestedEngine`).
 fn suggested_engine(kind: &str) -> Option<Option<&'static str>> {
-    if let Some(known) = DATA_OBSERVABILITY_KINDS.iter().find(|known| **known == kind) {
+    if let Some(known) = DATA_OBSERVABILITY_KINDS
+        .iter()
+        .find(|known| **known == kind)
+    {
         return Some(Some(known));
     }
     match kind {
@@ -703,9 +711,8 @@ mod tests {
         const CHECK: &str = "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d";
         let of_store = steps(&[json!({}), json!({ "oneuptime.data.store.id": STORE })]);
         assert_eq!(data_alert_scope(&of_store), Some((Some(STORE), false)));
-        let of_check = steps(&[
-            json!({ "oneuptime.data.store.id": STORE, "oneuptime.data.check.id": CHECK }),
-        ]);
+        let of_check =
+            steps(&[json!({ "oneuptime.data.store.id": STORE, "oneuptime.data.check.id": CHECK })]);
         assert_eq!(data_alert_scope(&of_check), Some((Some(STORE), true)));
         let of_nothing = steps(&[json!({ "oneuptime.data.store.id": "orders" })]);
         assert_eq!(data_alert_scope(&of_nothing), None);
@@ -720,29 +727,63 @@ mod tests {
             ..WayIn::default()
         };
         assert!(!of("PostgreSQL").is_connected());
-        assert!(WayIn { has_connection_string: true, ..of("PostgreSQL") }.is_connected());
-        assert!(WayIn { scan_probe_id: id, ..of("PostgreSQL") }.is_connected());
-        assert!(WayIn { database_server_id: id, ..of("MySQL") }.is_connected());
+        assert!(WayIn {
+            has_connection_string: true,
+            ..of("PostgreSQL")
+        }
+        .is_connected());
+        assert!(WayIn {
+            scan_probe_id: id,
+            ..of("PostgreSQL")
+        }
+        .is_connected());
+        assert!(WayIn {
+            database_server_id: id,
+            ..of("MySQL")
+        }
+        .is_connected());
         // A cloud connection reads a BigQuery dataset, and the watched paths of a bucket.
-        assert!(!WayIn { cloud_connection_id: id, ..of("PostgreSQL") }.is_connected());
-        assert!(WayIn { cloud_connection_id: id, ..of("Google BigQuery Dataset") }.is_connected());
-        let bucket = WayIn { cloud_connection_id: id, ..of("AWS S3 Bucket") };
+        assert!(!WayIn {
+            cloud_connection_id: id,
+            ..of("PostgreSQL")
+        }
+        .is_connected());
+        assert!(WayIn {
+            cloud_connection_id: id,
+            ..of("Google BigQuery Dataset")
+        }
+        .is_connected());
+        let bucket = WayIn {
+            cloud_connection_id: id,
+            ..of("AWS S3 Bucket")
+        };
         assert!(!bucket.is_connected());
-        assert!(WayIn { has_watched_paths: true, ..bucket }.is_connected());
+        assert!(WayIn {
+            has_watched_paths: true,
+            ..bucket
+        }
+        .is_connected());
     }
 
     #[test]
     fn a_connection_example_holds_placeholders_alone() {
         assert_eq!(
-            connection_example(Some("PostgreSQL"), Some("db.internal"), None, Some("app")).as_deref(),
+            connection_example(Some("PostgreSQL"), Some("db.internal"), None, Some("app"))
+                .as_deref(),
             Some("postgres://USER:PASSWORD@db.internal:5432/app?sslmode=require")
         );
         assert_eq!(
             connection_example(Some("MySQL"), Some("db"), Some(3307), None).as_deref(),
             Some("mysql://USER:PASSWORD@db:3307")
         );
-        assert_eq!(connection_example(Some("Snowflake"), Some("db"), None, None), None);
-        assert_eq!(connection_example(Some("MySQL"), Some(""), None, None), None);
+        assert_eq!(
+            connection_example(Some("Snowflake"), Some("db"), None, None),
+            None
+        );
+        assert_eq!(
+            connection_example(Some("MySQL"), Some(""), None, None),
+            None
+        );
         assert_eq!(connection_example(None, Some("db"), None, None), None);
     }
 
@@ -752,7 +793,10 @@ mod tests {
             traced_target("traced:postgresql:db.internal:app"),
             (Some("db.internal"), Some("app"))
         );
-        assert_eq!(traced_target("traced:postgresql:db.internal"), (Some("db.internal"), None));
+        assert_eq!(
+            traced_target("traced:postgresql:db.internal"),
+            (Some("db.internal"), None)
+        );
         assert_eq!(traced_target("cloud:aws:orders"), (None, None));
     }
 

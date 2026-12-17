@@ -56,7 +56,11 @@ async fn a_run_stops_while_a_table_it_reads_has_a_failing_check() -> TestResult 
     let id = pipeline(&platform).await?;
     let key = api_key_headers(platform.project);
     let asked = platform
-        .ask(&key, "/circuit-breaker", json!({ "pipeline": "Airflow/Load_Revenue" }))
+        .ask(
+            &key,
+            "/circuit-breaker",
+            json!({ "pipeline": "Airflow/Load_Revenue" }),
+        )
         .await?;
     assert_eq!(asked["verdict"], "stop");
     assert_eq!(asked["isRecorded"], true);
@@ -96,13 +100,20 @@ async fn a_run_stops_while_a_table_it_reads_has_a_failing_check() -> TestResult 
         .run(&[r#"UPDATE "DataCheck" SET "lastRunStatus" = 'Passed'"#])
         .await?;
     let go = platform
-        .ask(&key, "/circuit-breaker", json!({ "pipeline": id.to_string() }))
+        .ask(
+            &key,
+            "/circuit-breaker",
+            json!({ "pipeline": id.to_string() }),
+        )
         .await?;
     assert_eq!(go["verdict"], "go");
     let state = platform
         .ask(&key, &format!("/pipelines/{id}/circuit-breaker"), json!({}))
         .await?;
-    assert_eq!((&state["stoppedAt"], &state["reasons"]), (&json!(null), &json!([])));
+    assert_eq!(
+        (&state["stoppedAt"], &state["reasons"]),
+        (&json!(null), &json!([]))
+    );
     Ok(())
 }
 
@@ -121,13 +132,22 @@ async fn a_name_that_is_no_one_pipelines_is_refused() -> TestResult {
     let key = api_key_headers(platform.project);
     for (body, why) in [
         (json!({}), "Name the pipeline that is about to run"),
-        (json!({ "pipeline": "nightly" }), "No pipeline named nightly was found."),
-        (json!({ "pipeline": "load_revenue" }), "More than one pipeline is named load_revenue: "),
+        (
+            json!({ "pipeline": "nightly" }),
+            "No pipeline named nightly was found.",
+        ),
+        (
+            json!({ "pipeline": "load_revenue" }),
+            "More than one pipeline is named load_revenue: ",
+        ),
     ] {
         let (status, answer) = platform.post(&key, "/circuit-breaker", body).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(
-            answer["error"].as_str().unwrap_or_default().starts_with(why),
+            answer["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(why),
             "{answer}"
         );
     }

@@ -95,8 +95,9 @@ impl AgentOfServer {
                 Some(RegisteredAgent {
                     version: row.try_get("agentVersion")?,
                     is_online: status.as_deref() == Some("connected")
-                        && last_alive_at
-                            .is_some_and(|at| now - at <= Duration::minutes(ALIVE_WINDOW_IN_MINUTES)),
+                        && last_alive_at.is_some_and(|at| {
+                            now - at <= Duration::minutes(ALIVE_WINDOW_IN_MINUTES)
+                        }),
                     posture: posture
                         .as_ref()
                         .and_then(|posture| posture.get("dataObservability"))
@@ -107,7 +108,9 @@ impl AgentOfServer {
         };
         Ok(Self {
             database_server_id: row.try_get("serverId")?,
-            name: row.try_get::<Option<String>, _>("name")?.unwrap_or_default(),
+            name: row
+                .try_get::<Option<String>, _>("name")?
+                .unwrap_or_default(),
             system: row
                 .try_get::<Option<String>, _>("dbSystem")?
                 .filter(|system| !system.is_empty()),
@@ -237,9 +240,7 @@ pub async fn read_agents_by_server(
     .fetch_all(pool)
     .await?;
     rows.iter()
-        .map(|row| {
-            AgentOfServer::from_row(row, now).map(|agent| (agent.database_server_id, agent))
-        })
+        .map(|row| AgentOfServer::from_row(row, now).map(|agent| (agent.database_server_id, agent)))
         .collect()
 }
 
@@ -264,21 +265,69 @@ mod tests {
     fn an_agent_reads_a_database_once_it_is_on_online_and_new_enough() {
         let on = |version: u32| Some(json!({ "isOn": true, "workVersion": version }));
         for (agent, kind, database, state) in [
-            (server("redis", Some((true, on(2)))), "Redis", None, DatabaseAgentState::EngineNotSupported),
-            (server("postgresql", None), "PostgreSQL", Some("app"), DatabaseAgentState::NoAgent),
-            (server("postgresql", Some((false, on(2)))), "PostgreSQL", Some("app"), DatabaseAgentState::Offline),
-            (server("postgresql", Some((true, None))), "PostgreSQL", Some("app"), DatabaseAgentState::NeedsUpdate),
             (
-                server("postgresql", Some((true, Some(json!({ "isOn": false, "workVersion": 2 }))))),
-                "PostgreSQL", Some("app"), DatabaseAgentState::TurnedOff,
+                server("redis", Some((true, on(2)))),
+                "Redis",
+                None,
+                DatabaseAgentState::EngineNotSupported,
             ),
-            (server("postgresql", Some((true, on(1)))), "PostgreSQL", Some("app"), DatabaseAgentState::Ready),
+            (
+                server("postgresql", None),
+                "PostgreSQL",
+                Some("app"),
+                DatabaseAgentState::NoAgent,
+            ),
+            (
+                server("postgresql", Some((false, on(2)))),
+                "PostgreSQL",
+                Some("app"),
+                DatabaseAgentState::Offline,
+            ),
+            (
+                server("postgresql", Some((true, None))),
+                "PostgreSQL",
+                Some("app"),
+                DatabaseAgentState::NeedsUpdate,
+            ),
+            (
+                server(
+                    "postgresql",
+                    Some((true, Some(json!({ "isOn": false, "workVersion": 2 })))),
+                ),
+                "PostgreSQL",
+                Some("app"),
+                DatabaseAgentState::TurnedOff,
+            ),
+            (
+                server("postgresql", Some((true, on(1)))),
+                "PostgreSQL",
+                Some("app"),
+                DatabaseAgentState::Ready,
+            ),
             // Every database of a MySQL server takes the conversation's second version.
-            (server("mysql", Some((true, on(1)))), "MySQL", Some(" "), DatabaseAgentState::NeedsUpdate),
-            (server("mysql", Some((true, on(1)))), "MySQL", Some("app"), DatabaseAgentState::Ready),
-            (server("mysql", Some((true, on(2)))), "MySQL", None, DatabaseAgentState::Ready),
+            (
+                server("mysql", Some((true, on(1)))),
+                "MySQL",
+                Some(" "),
+                DatabaseAgentState::NeedsUpdate,
+            ),
+            (
+                server("mysql", Some((true, on(1)))),
+                "MySQL",
+                Some("app"),
+                DatabaseAgentState::Ready,
+            ),
+            (
+                server("mysql", Some((true, on(2)))),
+                "MySQL",
+                None,
+                DatabaseAgentState::Ready,
+            ),
         ] {
-            assert_eq!(agent_state_for_store(Some(&agent), Some(kind), database), state);
+            assert_eq!(
+                agent_state_for_store(Some(&agent), Some(kind), database),
+                state
+            );
         }
         assert_eq!(
             agent_state_for_store(None, Some("MySQL"), None),

@@ -67,7 +67,10 @@ impl Call {
         else {
             return Err(guard.answer_with_state(state, headers, params, &body).await);
         };
-        let props = headers.props().map_err(IntoResponse::into_response)?.clone();
+        let props = headers
+            .props()
+            .map_err(IntoResponse::into_response)?
+            .clone();
         let project_id = props
             .normalized_tenant_id()
             .and_then(|id| Uuid::parse_str(&id).ok());

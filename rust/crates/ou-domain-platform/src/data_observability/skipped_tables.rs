@@ -21,7 +21,9 @@ const LONGEST_NEXT_TRY_IN_MINUTES: i64 = 24 * 60 + 60;
 const READS: [&str; 3] = ["RowCount", "Columns", "LastChange"];
 
 fn read_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = value?.as_str().filter(|text| text.encode_utf16().count() <= 40)?;
+    let text = value?
+        .as_str()
+        .filter(|text| text.encode_utf16().count() <= 40)?;
     DateTime::from_timestamp_millis(date_parse(text)?)
 }
 
@@ -40,7 +42,9 @@ pub fn skipped_tables_for_page(value: Option<&Value>, now: DateTime<Utc>) -> Vec
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut read = Vec::new();
     for raw in tables {
-        let Some(item) = raw.as_object() else { continue };
+        let Some(item) = raw.as_object() else {
+            continue;
+        };
         let table = item.get("table").and_then(Value::as_str).map(js_trim);
         let kind = item
             .get("read")
@@ -58,7 +62,10 @@ pub fn skipped_tables_for_page(value: Option<&Value>, now: DateTime<Utc>) -> Vec
         if !seen.insert((kind.to_string(), table.clone())) {
             continue;
         }
-        let reason = item.get("reason").and_then(Value::as_str).unwrap_or_default();
+        let reason = item
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         read.push(json!({
             "table": table,
             "read": kind,

@@ -100,7 +100,12 @@ pub fn scan_now_refusal(facts: &ScanFacts) -> Option<String> {
     {
         return said(KIND_NOT_SCANNABLE_BY_PROBE);
     }
-    if facts.probe_connection_variable.as_deref().unwrap_or_default().is_empty() {
+    if facts
+        .probe_connection_variable
+        .as_deref()
+        .unwrap_or_default()
+        .is_empty()
+    {
         return said(NO_PROBE_VARIABLE);
     }
     if !facts.scans_content {
@@ -110,7 +115,9 @@ pub fn scan_now_refusal(facts: &ScanFacts) -> Option<String> {
         // Never a global probe, even an instance's own: it never reads a store.
         Some(probe)
             if !probe.is_global
-                && probe.project_id.is_none_or(|project| project == facts.project_id) =>
+                && probe
+                    .project_id
+                    .is_none_or(|project| project == facts.project_id) =>
         {
             probe.is_disconnected.then(|| {
                 let name = Some(probe.name.as_str()).filter(|name| !name.is_empty());
@@ -167,16 +174,56 @@ mod tests {
             facts
         };
         for (facts, why) in [
-            (ScanFacts { is_content_scan_enabled: false, ..by_workers() }, STORE_SCAN_OFF),
-            (ScanFacts { is_archived: true, ..by_workers() }, ARCHIVED),
-            (ScanFacts { scans_content: false, ..by_workers() }, PROJECT_SCAN_OFF),
-            (ScanFacts { kind: "Snowflake".to_string(), ..by_workers() }, KIND_NOT_SCANNABLE),
-            (ScanFacts { kind: "Logs".to_string(), ..by_workers() }, TELEMETRY_IS_SCANNED_HOURLY),
             (
-                ScanFacts { kind: "Logs".to_string(), scans_telemetry: false, ..by_workers() },
+                ScanFacts {
+                    is_content_scan_enabled: false,
+                    ..by_workers()
+                },
+                STORE_SCAN_OFF,
+            ),
+            (
+                ScanFacts {
+                    is_archived: true,
+                    ..by_workers()
+                },
+                ARCHIVED,
+            ),
+            (
+                ScanFacts {
+                    scans_content: false,
+                    ..by_workers()
+                },
+                PROJECT_SCAN_OFF,
+            ),
+            (
+                ScanFacts {
+                    kind: "Snowflake".to_string(),
+                    ..by_workers()
+                },
+                KIND_NOT_SCANNABLE,
+            ),
+            (
+                ScanFacts {
+                    kind: "Logs".to_string(),
+                    ..by_workers()
+                },
+                TELEMETRY_IS_SCANNED_HOURLY,
+            ),
+            (
+                ScanFacts {
+                    kind: "Logs".to_string(),
+                    scans_telemetry: false,
+                    ..by_workers()
+                },
                 PROJECT_TELEMETRY_SCAN_OFF,
             ),
-            (ScanFacts { probe_connection_variable: None, ..by_probe() }, NO_PROBE_VARIABLE),
+            (
+                ScanFacts {
+                    probe_connection_variable: None,
+                    ..by_probe()
+                },
+                NO_PROBE_VARIABLE,
+            ),
             (
                 ScanFacts {
                     kind: "AWS S3 Bucket".to_string(),
@@ -185,9 +232,18 @@ mod tests {
                 },
                 KIND_NOT_SCANNABLE_BY_PROBE,
             ),
-            (ScanFacts { scan_probe: Some(None), ..by_probe() }, PROBE_NOT_ALLOWED),
+            (
+                ScanFacts {
+                    scan_probe: Some(None),
+                    ..by_probe()
+                },
+                PROBE_NOT_ALLOWED,
+            ),
             (of_probe(|probe| probe.is_global = true), PROBE_NOT_ALLOWED),
-            (of_probe(|probe| probe.project_id = Some(Uuid::from_u128(1))), PROBE_NOT_ALLOWED),
+            (
+                of_probe(|probe| probe.project_id = Some(Uuid::from_u128(1))),
+                PROBE_NOT_ALLOWED,
+            ),
             (
                 of_probe(|probe| probe.is_disconnected = true),
                 "Nothing scans this store while Office is disconnected.",

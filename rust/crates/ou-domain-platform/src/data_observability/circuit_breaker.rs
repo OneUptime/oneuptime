@@ -11,12 +11,12 @@
 use crate::data_observability::attention::{
     check_health, columns, find, late_by_seconds, CHECK_HEALTH_COLUMNS,
 };
+use crate::data_observability::js::js_trim;
 use crate::data_observability::metric_rows::{write_metric_rows, MetricRowsWriter};
 use crate::data_observability::pipeline_schedule_check::{
     pipeline_metric_row, DataPipelineRow, PipelineScheduleValue, CIRCUIT_BREAKER_STOPPED_METRIC,
     DATA_PIPELINE_METRICS,
 };
-use crate::data_observability::js::js_trim;
 use crate::data_observability::read_scope::{any_of, db, iso, query, row, ReadScope};
 use crate::data_observability::stores::compare_names;
 use chrono::{DateTime, Utc};
@@ -93,7 +93,10 @@ impl StopReason {
                 let name = if name.is_empty() { "of it" } else { name };
                 format!("The check {name} is failing on {table}.")
             }
-            None => format!("{table} is late by {}.", describe_lateness(self.late_by_seconds)),
+            None => format!(
+                "{table} is late by {}.",
+                describe_lateness(self.late_by_seconds)
+            ),
         }
     }
 }
@@ -218,7 +221,9 @@ impl CircuitBreakerRequest {
                 }
             }
             Some(_) => {
-                return refuse("Name the tables as a list: each its schema.table key, its name, or its ID.")
+                return refuse(
+                    "Name the tables as a list: each its schema.table key, its name, or its ID.",
+                )
             }
         }
         if tables.len() > MAX_TABLES {
@@ -326,7 +331,9 @@ impl Answer<'_> {
             return "Go: Data Observability is switched off on this server, so nothing was checked."
                 .to_string();
         }
-        let name = self.pipeline.map_or("the pipeline", |pipeline| &pipeline.name);
+        let name = self
+            .pipeline
+            .map_or("the pipeline", |pipeline| &pipeline.name);
         let mut lines: Vec<String> = Vec::new();
         if !self.reasons.is_empty() {
             lines.push(format!("Stop: {name} should not run."));
@@ -540,9 +547,15 @@ impl CircuitBreaker<'_> {
                 let (job, namespace) = (text("jobName")?, text("jobNamespace")?);
                 Ok(Pipeline {
                     id: row.try_get("_id")?,
-                    name: if job.is_empty() { namespace.clone() } else { job.clone() },
+                    name: if job.is_empty() {
+                        namespace.clone()
+                    } else {
+                        job.clone()
+                    },
                     namespace,
-                    key: Some(text("pipelineKey")?).filter(|key| !key.is_empty()).unwrap_or(job),
+                    key: Some(text("pipelineKey")?)
+                        .filter(|key| !key.is_empty())
+                        .unwrap_or(job),
                     stops_on_late_tables: row.try_get("circuitBreakerStopsOnLateTables")?,
                     stopped_at: row.try_get("circuitBreakerStoppedAt")?,
                 })
@@ -667,8 +680,13 @@ impl CircuitBreaker<'_> {
         )
         .await?;
         // Never "go" because the alerts could not be read.
-        let health =
-            check_health(self.service, self.scope.project_id, &checks, self.scope.reader()).await?;
+        let health = check_health(
+            self.service,
+            self.scope.project_id,
+            &checks,
+            self.scope.reader(),
+        )
+        .await?;
         let mut of_table: HashMap<Uuid, (usize, Vec<(String, Uuid)>)> = HashMap::new();
         for check in &checks {
             let (Some(id), Some(asset)) = (row::id(check, "_id"), row::id(check, "dataAssetId"))
@@ -717,9 +735,7 @@ impl CircuitBreaker<'_> {
     /// latest reasons. A go clears the stop.
     async fn record(&self, pipeline: &Pipeline, reasons: &[StopReason]) -> Result<(), DbError> {
         let is_stop = !reasons.is_empty();
-        let kept = is_stop.then(|| {
-            Value::Array(reasons.iter().map(StopReason::to_json).collect())
-        });
+        let kept = is_stop.then(|| Value::Array(reasons.iter().map(StopReason::to_json).collect()));
         sqlx::query(
             r#"UPDATE "DataPipeline"
                SET "circuitBreakerCheckedAt" = $2, "circuitBreakerStoppedAt" = $3,
@@ -789,7 +805,11 @@ impl CircuitBreaker<'_> {
     /// was last asked, and since when it has stopped the pipeline and why - the reasons about
     /// tables its reader may read, the rest left out. None for a pipeline its reader may not read.
     pub async fn state(&self, id: Uuid) -> Result<Option<Value>, DbError> {
-        if self.readable_first("DataPipeline", vec![id], 1).await?.is_empty() {
+        if self
+            .readable_first("DataPipeline", vec![id], 1)
+            .await?
+            .is_empty()
+        {
             return Ok(None);
         }
         let found = sqlx::query(
@@ -805,7 +825,11 @@ impl CircuitBreaker<'_> {
         let Some(found) = found else {
             return Ok(None);
         };
-        let time = |column: &str| found.try_get::<Option<DateTime<Utc>>, _>(column).map_err(db);
+        let time = |column: &str| {
+            found
+                .try_get::<Option<DateTime<Utc>>, _>(column)
+                .map_err(db)
+        };
         let stopped_at = time("circuitBreakerStoppedAt")?;
         let kept: Option<Value> = found.try_get("circuitBreakerReasons").map_err(db)?;
         let mut reasons = match stopped_at {
@@ -936,15 +960,24 @@ mod tests {
         );
         for (body, why) in [
             (json!({}), "Name the pipeline that is about to run"),
-            (json!({ "tables": "public.orders" }), "Name the tables as a list"),
+            (
+                json!({ "tables": "public.orders" }),
+                "Name the tables as a list",
+            ),
             (json!({ "pipeline": 5 }), "Name each pipeline as text"),
-            (json!({ "pipeline": "x", "stopsOnLateTables": "yes" }), "Send stopsOnLateTables as true or false"),
+            (
+                json!({ "pipeline": "x", "stopsOnLateTables": "yes" }),
+                "Send stopsOnLateTables as true or false",
+            ),
             (
                 json!({ "tables": (0..51).map(|n| format!("t{n}")).collect::<Vec<_>>() }),
                 "Name at most 50 tables in one request.",
             ),
         ] {
-            let said = read(body).err().map(|error| error.to_string()).unwrap_or_default();
+            let said = read(body)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
             assert!(said.contains(why), "{said}");
         }
     }

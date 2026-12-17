@@ -33,9 +33,7 @@ use crate::data_observability::dataverse_tables::{
 };
 use crate::data_observability::js::js_trim;
 use crate::data_observability::read_scope::{db, iso, query, table};
-use crate::data_observability::stores::{
-    alert_monitor_count_by_store, text_or_none, Collector,
-};
+use crate::data_observability::stores::{alert_monitor_count_by_store, text_or_none, Collector};
 use crate::data_security::kinds::{kind, kind_info, provider};
 use crate::unserved::caller_holds_any;
 use chrono::{DateTime, Utc};
@@ -60,7 +58,8 @@ pub const DATABASE_NOT_FOUND: &str = "Database not found.";
 /// What a connection with no way in answers.
 pub const NO_WAY_IN: &str = "Give a connection string, choose a probe that holds one in an environment variable, or choose a Database Agent that reaches the database.";
 const NAME_IT: &str = "Give the database a name.";
-const CHOOSE_A_PROBE: &str = "Choose one of this project's own probes: a global probe never reads a customer's database.";
+const CHOOSE_A_PROBE: &str =
+    "Choose one of this project's own probes: a global probe never reads a customer's database.";
 const NAME_THE_VARIABLE: &str = "Name the probe's environment variable that holds the connection string: upper-case letters, digits and underscores, not one of the probe's own settings.";
 const AGENT_READS_TWO_ENGINES: &str = "A Database Agent reads PostgreSQL and MySQL databases for Data Observability. Choose OneUptime or a probe for this one.";
 const NAME_THE_DATABASE: &str = "Name the database on that server the agent reads, as the server names it: at most 64 characters, with no slash.";
@@ -281,10 +280,7 @@ impl StoreDesk<'_> {
     fn may_connect(&self) -> bool {
         self.props.is_root
             || self.props.is_master_admin
-            || caller_holds_any(
-                self.props,
-                crate::security_data::DATA_OBSERVABILITY_CONNECT,
-            )
+            || caller_holds_any(self.props, crate::security_data::DATA_OBSERVABILITY_CONNECT)
     }
 
     /// Whether the caller may change this data store as Data Security's: decided on the store's
@@ -721,7 +717,9 @@ impl StoreDesk<'_> {
         }
         if !shared.is_empty() && store.is_sampled() {
             if !self.may_data_security(id, false).await? {
-                return Err(DbError::NotAuthorized(CONNECTION_CHANGE_REFUSAL.to_string()));
+                return Err(DbError::NotAuthorized(
+                    CONNECTION_CHANGE_REFUSAL.to_string(),
+                ));
             }
             // Data Security's own path, as the caller: its permissions, its rules for what it
             // samples, its timeline.
@@ -824,8 +822,8 @@ impl StoreDesk<'_> {
     pub async fn connect(&self, body: &Value) -> Result<Uuid, DbError> {
         let text = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
         let name = js_trim(text("name"));
-        let info = kind_info(text("kind"))
-            .filter(|info| DATA_OBSERVABILITY_KINDS.contains(&info.kind));
+        let info =
+            kind_info(text("kind")).filter(|info| DATA_OBSERVABILITY_KINDS.contains(&info.kind));
         if name.is_empty() {
             return refuse(NAME_IT);
         }
@@ -839,8 +837,12 @@ impl StoreDesk<'_> {
         let asked = if !text("databaseServerId").is_empty() {
             // A Database Agent that already reaches the database: no login leaves it.
             Some(
-                self.agent_choice(info.kind, body.get("databaseServerId"), body.get("databaseName"))
-                    .await?,
+                self.agent_choice(
+                    info.kind,
+                    body.get("databaseServerId"),
+                    body.get("databaseName"),
+                )
+                .await?,
             )
         } else if !text("probeId").is_empty() {
             if !is_js_uuid(text("probeId")) {
@@ -1082,11 +1084,26 @@ mod tests {
         assert!(!is_relied_on(&by_hand(false), &none));
         assert!(is_relied_on(&by_hand(true), &none));
         for relied in [
-            Store { discovered_from: Some("Service map".to_string()), ..store() },
-            Store { discovered_from: None, ..store() },
-            Store { is_content_scan_enabled: true, ..store() },
-            Store { finding_count: 1, ..store() },
-            Store { has_record_of_processing: true, ..store() },
+            Store {
+                discovered_from: Some("Service map".to_string()),
+                ..store()
+            },
+            Store {
+                discovered_from: None,
+                ..store()
+            },
+            Store {
+                is_content_scan_enabled: true,
+                ..store()
+            },
+            Store {
+                finding_count: 1,
+                ..store()
+            },
+            Store {
+                has_record_of_processing: true,
+                ..store()
+            },
         ] {
             assert!(is_relied_on(&relied, &none), "{relied:?}");
         }
@@ -1097,7 +1114,15 @@ mod tests {
         ] {
             assert!(is_relied_on(&store(), &uses), "{uses:?}");
         }
-        assert!(!is_relied_on(&store(), &Uses { tables: 9, checks: 9, monitors: 9, ..none }));
+        assert!(!is_relied_on(
+            &store(),
+            &Uses {
+                tables: 9,
+                checks: 9,
+                monitors: 9,
+                ..none
+            }
+        ));
         // A warehouse Data Security cannot sample is not sampled, whatever its switch says.
         let warehouse = Store {
             kind: "Snowflake".to_string(),
@@ -1145,7 +1170,10 @@ mod tests {
             Value::Object(shared_changes(&saved, &agent)),
             json!({ "connectionString": null })
         );
-        let sampled = Store { is_content_scan_enabled: true, ..saved };
+        let sampled = Store {
+            is_content_scan_enabled: true,
+            ..saved
+        };
         assert!(shared_changes(&sampled, &agent).is_empty());
     }
 
@@ -1154,7 +1182,15 @@ mod tests {
         for name in ["ORDERS_DB", "_DB1"] {
             assert!(is_probe_connection_variable(name), "{name}");
         }
-        for name in ["orders", "1DB", "", "PROBE_KEY", "ONEUPTIME_SECRET", "REGISTER_PROBE_KEY", "A-B"] {
+        for name in [
+            "orders",
+            "1DB",
+            "",
+            "PROBE_KEY",
+            "ONEUPTIME_SECRET",
+            "REGISTER_PROBE_KEY",
+            "A-B",
+        ] {
             assert!(!is_probe_connection_variable(name), "{name}");
         }
         assert!(!is_probe_connection_variable(&"A".repeat(65)));

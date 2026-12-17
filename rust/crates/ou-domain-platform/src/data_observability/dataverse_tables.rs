@@ -61,7 +61,11 @@ pub fn read_watched_dataverse_tables(value: Option<&Value>) -> Vec<String> {
 }
 
 fn describe_invalid(invalid: &[String]) -> String {
-    let quoted: Vec<String> = invalid.iter().take(3).map(|name| format!("\"{name}\"")).collect();
+    let quoted: Vec<String> = invalid
+        .iter()
+        .take(3)
+        .map(|name| format!("\"{name}\""))
+        .collect();
     let named = if invalid.len() > 3 {
         format!("{}, ...", quoted.join(", "))
     } else {
@@ -231,7 +235,14 @@ pub fn tables_named_in_connection(value: &str) -> Result<Vec<String>, String> {
     let host = host_of(&text_of(
         first_of(
             &raw,
-            &["environmentUrl", "url", "environment", "organizationUrl", "resource", "host"],
+            &[
+                "environmentUrl",
+                "url",
+                "environment",
+                "organizationUrl",
+                "resource",
+                "host",
+            ],
         ),
         2_000,
     ));
@@ -306,9 +317,15 @@ mod tests {
     fn named_tables_are_kept_once_in_lower_case_and_refused_by_name() {
         assert_eq!(
             normalize_watched_dataverse_tables(Some(&json!("MSDYN_workorder, account;account\n"))),
-            Ok(Some(vec!["msdyn_workorder".to_string(), "account".to_string()]))
+            Ok(Some(vec![
+                "msdyn_workorder".to_string(),
+                "account".to_string()
+            ]))
         );
-        assert_eq!(normalize_watched_dataverse_tables(Some(&json!(" "))), Ok(None));
+        assert_eq!(
+            normalize_watched_dataverse_tables(Some(&json!(" "))),
+            Ok(None)
+        );
         assert_eq!(
             normalize_watched_dataverse_tables(Some(&json!(["Work Orders"]))),
             Err("\"Work Orders\" is not a table's logical name. Name each table by its logical name, as Power Apps shows it, such as msdyn_workorder.".to_string())
