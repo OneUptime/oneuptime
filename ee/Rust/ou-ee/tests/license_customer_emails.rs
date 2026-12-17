@@ -9,9 +9,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_license::{
-    customer_license_email_dedup_key, decide_customer_license_email,
-    license_expiry_reminder_copy, CustomerLicenseEmailAction, PgLicenseStore,
-    ACTIVITY_USER_LIMIT_EMAIL, MAX_LICENSE_EMAIL_ATTEMPTS,
+    customer_license_email_dedup_key, decide_customer_license_email, license_expiry_reminder_copy,
+    CustomerLicenseEmailAction, PgLicenseStore, ACTIVITY_USER_LIMIT_EMAIL,
+    MAX_LICENSE_EMAIL_ATTEMPTS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -64,6 +64,12 @@ impl BillingMailer for Mailbox {
 }
 
 const URL: &str = "https://oneuptime.test";
+
+/// Now, to the microsecond PostgreSQL keeps, so a time read back compares equal.
+fn now_in_micros() -> DateTime<Utc> {
+    let now = Utc::now();
+    DateTime::<Utc>::from_timestamp_micros(now.timestamp_micros()).unwrap_or(now)
+}
 
 fn store(pool: &PgPool) -> PgLicenseStore {
     PgLicenseStore::from_env(
@@ -154,7 +160,7 @@ async fn a_new_license_sends_each_contact_their_license_email_once() -> TestResu
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = Utc::now();
+    let now = now_in_micros();
     let expires = now + ChronoDuration::days(365);
     let license = insert_license(
         &pool,
@@ -180,7 +186,10 @@ async fn a_new_license_sends_each_contact_their_license_email_once() -> TestResu
     );
     let first = &sent[0];
     assert_eq!(first.template, "EnterpriseLicenseReady.hbs");
-    assert_eq!(first.subject, "Your OneUptime Enterprise license for Acme is ready");
+    assert_eq!(
+        first.subject,
+        "Your OneUptime Enterprise license for Acme is ready"
+    );
     assert_eq!(first.vars["companyName"], json!("Acme"));
     assert_eq!(first.vars["licenseType"], json!("Production"));
     assert_eq!(first.vars["userLimit"], json!("50 users"));
@@ -230,7 +239,7 @@ async fn a_renewal_tells_the_contacts_and_the_installations_master_admins() -> T
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = Utc::now();
+    let now = now_in_micros();
     let old = now + ChronoDuration::days(10);
     let renewed = old + ChronoDuration::days(365);
     let license = insert_license(
@@ -341,7 +350,10 @@ async fn a_refused_email_is_tried_a_quarter_hour_later_four_times_at_most() -> T
             start + ChronoDuration::hours(3),
         )
         .await?;
-    assert_eq!(activities(&pool, license).await?.len() as i64, MAX_LICENSE_EMAIL_ATTEMPTS);
+    assert_eq!(
+        activities(&pool, license).await?.len() as i64,
+        MAX_LICENSE_EMAIL_ATTEMPTS
+    );
     Ok(())
 }
 
@@ -350,7 +362,7 @@ async fn licenses_the_job_has_not_seen_start_from_their_expiry_without_an_email(
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = Utc::now();
+    let now = now_in_micros();
     let unseen_expiry = now + ChronoDuration::days(100);
     let unseen = insert_license(
         &pool,
@@ -393,7 +405,10 @@ async fn licenses_the_job_has_not_seen_start_from_their_expiry_without_an_email(
     assert!(mailbox.take().is_empty());
     assert_eq!((run.sent, run.waiting, run.started), (0, 1, 2));
     assert_eq!(told(&pool, unseen).await?, (false, Some(unseen_expiry)));
-    assert_eq!(told(&pool, corrected).await?, (false, Some(corrected_expiry)));
+    assert_eq!(
+        told(&pool, corrected).await?,
+        (false, Some(corrected_expiry))
+    );
     assert_eq!(told(&pool, waiting).await?, (true, None));
     // Without billing (a self-hosted installation, whose license table is empty) nothing runs.
     let self_hosted = PgLicenseStore::from_env(pool.clone(), &EnvSource::new());
@@ -401,24 +416,53 @@ async fn licenses_the_job_has_not_seen_start_from_their_expiry_without_an_email(
         self_hosted.process_pending_customer_emails(now).await?.sent,
         0
     );
+    assert_eq!(
+        self_hosted
+            .process_expiry_reminders(now)
+            .await?
+            .expiry_reminders,
+        0
+    );
+    // On OneUptime Cloud the job runs with the store's own mailer: none here, so the license
+    // still waiting for a contact waits on.
+    let cloud = store(&pool).process_pending_customer_emails(now).await?;
+    assert_eq!(cloud.waiting, 1);
     Ok(())
 }
 
 #[test]
 fn what_a_license_needs_is_decided_as_node_decided_it() {
-    let now = Utc::now();
+    let now = now_in_micros();
     let day = ChronoDuration::days(1);
     use CustomerLicenseEmailAction::*;
-    assert_eq!(decide_customer_license_email(true, None, now, 1), SendLicenseEmail);
-    assert_eq!(decide_customer_license_email(true, None, now, 0), WaitForContacts);
-    assert_eq!(decide_customer_license_email(false, None, now, 1), StartFromExpiry);
+    assert_eq!(
+        decide_customer_license_email(true, None, now, 1),
+        SendLicenseEmail
+    );
+    assert_eq!(
+        decide_customer_license_email(true, None, now, 0),
+        WaitForContacts
+    );
+    assert_eq!(
+        decide_customer_license_email(false, None, now, 1),
+        StartFromExpiry
+    );
     assert_eq!(
         decide_customer_license_email(false, Some(now - day - ChronoDuration::seconds(1)), now, 1),
         SendRenewalEmail
     );
-    assert_eq!(decide_customer_license_email(false, Some(now - day), now, 1), MoveToExpiry);
-    assert_eq!(decide_customer_license_email(false, Some(now + day), now, 1), MoveToExpiry);
-    assert_eq!(decide_customer_license_email(false, Some(now), now, 1), Nothing);
+    assert_eq!(
+        decide_customer_license_email(false, Some(now - day), now, 1),
+        MoveToExpiry
+    );
+    assert_eq!(
+        decide_customer_license_email(false, Some(now + day), now, 1),
+        MoveToExpiry
+    );
+    assert_eq!(
+        decide_customer_license_email(false, Some(now), now, 1),
+        Nothing
+    );
 }
 
 #[tokio::test]
@@ -426,7 +470,7 @@ async fn a_license_over_its_user_limit_emails_everyone_at_most_once_a_week() -> 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = Utc::now();
+    let now = now_in_micros();
     let license = insert_license(
         &pool,
         "Acme",
@@ -456,7 +500,11 @@ async fn a_license_over_its_user_limit_emails_everyone_at_most_once_a_week() -> 
     let sent = mailbox.take();
     assert_eq!(
         sent.iter().map(|s| s.to.as_str()).collect::<Vec<_>>(),
-        vec!["owner@acme.test", "admin@acme.test", "licenses@oneuptime.test"]
+        vec![
+            "owner@acme.test",
+            "admin@acme.test",
+            "licenses@oneuptime.test"
+        ]
     );
     for email in &sent {
         assert_eq!(email.template, "EnterpriseLicenseUserLimitBreach.hbs");
@@ -476,7 +524,11 @@ async fn a_license_over_its_user_limit_emails_everyone_at_most_once_a_week() -> 
     // The next days of the week: nothing; a week (less half a day) later: again.
     for days in 1..=6 {
         store
-            .process_expiry_reminders_with_mailer(Some(&mailbox), URL, now + ChronoDuration::days(days))
+            .process_expiry_reminders_with_mailer(
+                Some(&mailbox),
+                URL,
+                now + ChronoDuration::days(days),
+            )
             .await?;
         assert!(mailbox.take().is_empty(), "day {days}");
     }
@@ -506,9 +558,10 @@ async fn an_expiry_reminder_says_in_nodes_words_what_happens_and_goes_once() -> 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = Utc::now();
-    let expires = now + ChronoDuration::days(7) + ChronoDuration::hours(1);
-    let license = insert_license(
+    let now = now_in_micros();
+    // The one-week reminder came due an hour ago.
+    let expires = now + ChronoDuration::days(7) - ChronoDuration::hours(1);
+    insert_license(
         &pool,
         "Acme",
         expires,
@@ -531,11 +584,11 @@ async fn an_expiry_reminder_says_in_nodes_words_what_happens_and_goes_once() -> 
     assert_eq!(sent[0].subject, copy.subject);
     assert_eq!(
         sent[0].subject,
-        "[Reminder] OneUptime Enterprise license for Acme expires in 7 days"
+        "[Reminder] OneUptime Enterprise license for Acme expires in 6 days"
     );
     assert_eq!(sent[0].template, "EnterpriseLicenseExpiryReminder.hbs");
     assert_eq!(sent[0].vars["emailTitle"], json!(copy.email_title));
-    assert_eq!(sent[0].vars["expiryStatus"], json!("Expires in 7 days"));
+    assert_eq!(sent[0].vars["expiryStatus"], json!("Expires in 6 days"));
     assert!(sent[0].vars["expiryStatusMessage"]
         .as_str()
         .is_some_and(|m| m.contains("30-day grace period")));
@@ -549,7 +602,7 @@ async fn an_expiry_reminder_says_in_nodes_words_what_happens_and_goes_once() -> 
 
 #[test]
 fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() {
-    let now = Utc::now();
+    let now = now_in_micros();
     let evaluation = license_expiry_reminder_copy("Acme", now + ChronoDuration::days(1), now, true);
     assert_eq!(
         evaluation.subject,
@@ -568,4 +621,46 @@ fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() 
     assert!(lapsed.expiry_status_message.contains("have stopped"));
     let just = license_expiry_reminder_copy("Acme", now, now, false);
     assert_eq!(just.expiry_status, "Expired today");
+}
+
+#[tokio::test]
+async fn a_license_an_error_stops_is_left_to_the_next_run_and_the_others_go_on() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = now_in_micros();
+    insert_license(
+        &pool,
+        "Acme",
+        now + ChronoDuration::days(7) + ChronoDuration::hours(1),
+        true,
+        None,
+        Some("owner@acme.test"),
+        None,
+        Some(1),
+    )
+    .await?;
+    let store = store(&pool);
+    let mailbox = Mailbox::default();
+    // The license page's links cannot be written, nor the installations read.
+    sqlx::query(
+        r#"ALTER TABLE "EnterpriseLicenseAccessLink" RENAME TO "EnterpriseLicenseAccessLinkAway""#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"ALTER TABLE "EnterpriseLicenseInstance" RENAME TO "EnterpriseLicenseInstanceAway""#,
+    )
+    .execute(&pool)
+    .await?;
+    let customer = store
+        .process_pending_customer_emails_with_mailer(Some(&mailbox), URL, now)
+        .await?;
+    assert_eq!(customer.failed, 1);
+    let notifications = store
+        .process_expiry_reminders_with_mailer(Some(&mailbox), URL, now)
+        .await?;
+    assert_eq!(notifications.failed, 1);
+    assert!(mailbox.take().is_empty());
+    Ok(())
 }

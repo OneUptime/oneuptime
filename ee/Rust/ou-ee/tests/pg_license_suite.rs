@@ -418,7 +418,9 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
         .is_some());
-    assert_eq!(store.revoke_access_links(lic_id, now).await?, 4);
+    // The two above, and the links its contact was sent with the license email, the expiry
+    // reminder and the user limit email (its 102 users are over its 100).
+    assert_eq!(store.revoke_access_links(lic_id, now).await?, 5);
     assert!(store
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?

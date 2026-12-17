@@ -1476,7 +1476,7 @@ impl PgLicenseStore {
                 "EnterpriseLicenseReady.hbs",
             )
         };
-        self.send_claimed_license_email(
+        Box::pin(self.send_claimed_license_email(
             license,
             &PreparedLicenseEmail {
                 activity_type,
@@ -1490,7 +1490,7 @@ impl PgLicenseStore {
             mailer,
             public_url,
             now,
-        )
+        ))
         .await
     }
 
@@ -1567,29 +1567,22 @@ impl PgLicenseStore {
                 .await
             {
                 Ok(()) => sent += 1,
-                Err(err) => tracing::error!(
-                    "Enterprise license server: the mail service did not take the {} email for license {}: {err}",
-                    email.activity_type,
-                    license.id
-                ),
+                Err(err) => {
+                    let message = format!("Enterprise license server: the mail service did not take the {} email for license {}: {err}", email.activity_type, license.id);
+                    tracing::error!("{message}");
+                }
             }
         }
         let delivery = classify_delivery_status(sent, recipients.len());
-        if let Err(err) = sqlx::query(
+        // How it went; a status that cannot be written stays Sending, and what was sent was sent.
+        let _ = sqlx::query(
             r#"UPDATE "EnterpriseLicenseActivity" SET "deliveryStatus" = $2, "updatedAt" = NOW()
                WHERE _id = $1"#,
         )
         .bind(activity_id)
         .bind(delivery)
         .execute(&self.pool)
-        .await
-        {
-            tracing::error!(
-                "Enterprise license server: could not record how the {} email for license {} went: {err}",
-                email.activity_type,
-                license.id
-            );
-        }
+        .await;
         Ok(LicenseEmailOutcome {
             claimed: true,
             delivery,
@@ -1650,15 +1643,14 @@ impl PgLicenseStore {
         let mut run = CustomerLicenseEmailRun::default();
         for row in rows {
             let license = row_to_license(row);
-            match self
-                .customer_license_email_for(
-                    &license,
-                    pending.contains(&license.id),
-                    mailer,
-                    public_url,
-                    now,
-                )
-                .await
+            match Box::pin(self.customer_license_email_for(
+                &license,
+                pending.contains(&license.id),
+                mailer,
+                public_url,
+                now,
+            ))
+            .await
             {
                 Ok((_, Some(delivery))) if is_delivered(delivery) => run.sent += 1,
                 Ok((_, Some(_))) => run.undelivered += 1,
@@ -1667,10 +1659,8 @@ impl PgLicenseStore {
                 | Ok((CustomerLicenseEmailAction::MoveToExpiry, None)) => run.started += 1,
                 Ok(_) => {}
                 Err(err) => {
-                    tracing::error!(
-                        "Enterprise license server: could not email the customer of license {}: {err}",
-                        license.id
-                    );
+                    let message = format!("Enterprise license server: could not email the customer of license {}: {err}", license.id);
+                    tracing::error!("{message}");
                     run.failed += 1;
                 }
             }
@@ -1696,17 +1686,17 @@ impl PgLicenseStore {
             CustomerLicenseEmailAction::SendLicenseEmail
             | CustomerLicenseEmailAction::SendRenewalEmail => {
                 let is_renewal = action == CustomerLicenseEmailAction::SendRenewalEmail;
-                let dedup_key = customer_license_email_dedup_key(is_renewal, license.expires_at, now);
-                let outcome = self
-                    .send_license_email_now(
-                        license,
-                        is_renewal,
-                        Some(&dedup_key),
-                        mailer,
-                        public_url,
-                        now,
-                    )
-                    .await?;
+                let dedup_key =
+                    customer_license_email_dedup_key(is_renewal, license.expires_at, now);
+                let outcome = Box::pin(self.send_license_email_now(
+                    license,
+                    is_renewal,
+                    Some(&dedup_key),
+                    mailer,
+                    public_url,
+                    now,
+                ))
+                .await?;
                 // Another worker has it this quarter hour.
                 if !outcome.claimed {
                     return Ok((action, None));
@@ -1733,11 +1723,8 @@ impl PgLicenseStore {
                     if failed < MAX_LICENSE_EMAIL_ATTEMPTS {
                         return Ok((action, Some(outcome.delivery)));
                     }
-                    tracing::warn!(
-                        "Enterprise license server: the {} email of license {} failed {failed} times; it is not tried again until a master admin sends it.",
-                        if is_renewal { "renewal" } else { "license" },
-                        license.id
-                    );
+                    let message = format!("Enterprise license server: the {activity_type} email of license {} failed {failed} times; it is not tried again until a master admin sends it.", license.id);
+                    tracing::warn!("{message}");
                 }
                 self.mark_customer_told(license).await?;
                 Ok((action, Some(outcome.delivery)))
@@ -1823,22 +1810,19 @@ impl PgLicenseStore {
         let mut run = LicenseNotificationRun::default();
         for row in rows {
             let license = row_to_license(row);
-            if let Err(err) = self
-                .license_notifications_for(
-                    &license,
-                    reminder_days,
-                    one_uptime_copy.as_deref(),
-                    mailer,
-                    public_url,
-                    now,
-                    &mut run,
-                )
-                .await
+            if let Err(err) = Box::pin(self.license_notifications_for(
+                &license,
+                reminder_days,
+                one_uptime_copy.as_deref(),
+                mailer,
+                public_url,
+                now,
+                &mut run,
+            ))
+            .await
             {
-                tracing::error!(
-                    "EnterpriseLicense:SendLicenseNotificationEmails: Error while processing license of {}: {err}",
-                    license.company_name
-                );
+                let message = format!("EnterpriseLicense:SendLicenseNotificationEmails: Error while processing license of {}: {err}", license.company_name);
+                tracing::error!("{message}");
                 run.failed += 1;
             }
         }
@@ -1891,7 +1875,10 @@ impl PgLicenseStore {
                 });
                 if is_due {
                     let mut vars = license_email_vars(license);
-                    vars.insert("userLimit".to_string(), serde_json::json!(limit.to_string()));
+                    vars.insert(
+                        "userLimit".to_string(),
+                        serde_json::json!(limit.to_string()),
+                    );
                     vars.insert(
                         "currentUserCount".to_string(),
                         serde_json::json!(user_count.to_string()),
@@ -1904,8 +1891,7 @@ impl PgLicenseStore {
                         "instanceCount".to_string(),
                         serde_json::json!(instances.len().to_string()),
                     );
-                    let outcome = self
-                        .send_claimed_license_email(
+                    let outcome = Box::pin(self.send_claimed_license_email(
                             license,
                             &PreparedLicenseEmail {
                                 activity_type: ACTIVITY_USER_LIMIT_EMAIL,
@@ -1922,7 +1908,7 @@ impl PgLicenseStore {
                             mailer,
                             public_url,
                             now,
-                        )
+                        ))
                         .await?;
                     if outcome.claimed && is_delivered(outcome.delivery) {
                         run.user_limit_emails += 1;
@@ -1942,29 +1928,34 @@ impl PgLicenseStore {
             license.is_evaluation,
         );
         let mut vars = license_email_vars(license);
-        vars.insert("emailTitle".to_string(), serde_json::json!(copy.email_title));
-        vars.insert("expiryStatus".to_string(), serde_json::json!(copy.expiry_status));
+        vars.insert(
+            "emailTitle".to_string(),
+            serde_json::json!(copy.email_title),
+        );
+        vars.insert(
+            "expiryStatus".to_string(),
+            serde_json::json!(copy.expiry_status),
+        );
         vars.insert(
             "expiryStatusMessage".to_string(),
             serde_json::json!(copy.expiry_status_message),
         );
-        let outcome = self
-            .send_claimed_license_email(
-                license,
-                &PreparedLicenseEmail {
-                    activity_type: ACTIVITY_EXPIRY_REMINDER,
-                    reminder_stage: Some(stage.as_str().to_string()),
-                    dedup_key: Some(reminder_dedup_key(stage, license.expires_at)),
-                    subject: copy.subject,
-                    template: "EnterpriseLicenseExpiryReminder.hbs",
-                    vars,
-                },
-                &recipients,
-                mailer,
-                public_url,
-                now,
-            )
-            .await?;
+        let outcome = Box::pin(self.send_claimed_license_email(
+            license,
+            &PreparedLicenseEmail {
+                activity_type: ACTIVITY_EXPIRY_REMINDER,
+                reminder_stage: Some(stage.as_str().to_string()),
+                dedup_key: Some(reminder_dedup_key(stage, license.expires_at)),
+                subject: copy.subject,
+                template: "EnterpriseLicenseExpiryReminder.hbs",
+                vars,
+            },
+            &recipients,
+            mailer,
+            public_url,
+            now,
+        ))
+        .await?;
         if outcome.claimed && is_delivered(outcome.delivery) {
             run.expiry_reminders += 1;
         }
@@ -2149,7 +2140,9 @@ pub fn format_license_email_date(at: DateTime<Utc>) -> String {
 
 /// What every license email says about the license (Node's `getLicenseVars`): never the key,
 /// only its masked form.
-pub fn license_email_vars(license: &PgEnterpriseLicense) -> serde_json::Map<String, serde_json::Value> {
+pub fn license_email_vars(
+    license: &PgEnterpriseLicense,
+) -> serde_json::Map<String, serde_json::Value> {
     let mut vars = serde_json::Map::new();
     vars.insert(
         "companyName".to_string(),
@@ -2236,10 +2229,16 @@ pub fn customer_license_email_dedup_key(
     expires_at: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> String {
-    let bucket = now.timestamp_millis().div_euclid(LICENSE_EMAIL_RETRY_BUCKET_MS);
+    let bucket = now
+        .timestamp_millis()
+        .div_euclid(LICENSE_EMAIL_RETRY_BUCKET_MS);
     format!(
         "{}:{}:{bucket}",
-        if is_renewal { "RenewalEmail" } else { "LicenseEmail" },
+        if is_renewal {
+            "RenewalEmail"
+        } else {
+            "LicenseEmail"
+        },
         expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     )
 }
@@ -2286,7 +2285,8 @@ pub fn license_expiry_reminder_copy(
     let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
     let grace_ends_on = format_license_email_date(grace_ends_at);
     let grace_period = format!("{GRACE_PERIOD_DAYS}-day grace period");
-    let older_releases = format!("On OneUptime {LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE} and earlier");
+    let older_releases =
+        format!("On OneUptime {LAST_RELEASE_WHERE_SSO_STOPS_WITH_THE_LICENSE} and earlier");
     let days = |n: i64| format!("{n} day{}", if n == 1 { "" } else { "s" });
 
     if is_expired {
