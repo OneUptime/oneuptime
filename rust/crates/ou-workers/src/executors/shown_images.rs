@@ -22,16 +22,15 @@
 //! row written twice is nothing (`ON CONFLICT DO NOTHING`), so two runs at once write each row
 //! once.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::{find_column, find_table};
-use sqlx::{Connection, PgConnection, PgPool, Row};
-use uuid::Uuid;
+use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
+use crate::executors::data_migration_markers::{read_markers, record_marker};
 use crate::executors::support::{failed, ExecutorDeps};
 
 /// What the job is called, in the log and in each of its markers (`RECORD_MISSED_JOB_NAME`).
@@ -300,46 +299,6 @@ pub fn statement_timeout(deadline: &JobDeadline, now: DateTime<Utc>) -> Option<D
     };
     let usable = Duration::from_millis(remaining).checked_sub(CLIENT_TIMEOUT_MARGIN)?;
     (usable >= MIN_STATEMENT_TIME).then(|| usable.min(TABLE_STATEMENT_TIMEOUT))
-}
-
-/// The markers recorded, of these names: when each was first recorded (`readMarkers`).
-async fn read_markers(
-    pool: &PgPool,
-    names: &[String],
-) -> Result<HashMap<String, DateTime<Utc>>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "name", MIN("executedAt") AS "executedAt" FROM "DataMigrations"
-           WHERE "name" = ANY($1::text[]) AND "executed" = true AND "deletedAt" IS NULL
-           GROUP BY "name""#,
-    )
-    .bind(names)
-    .fetch_all(pool)
-    .await?;
-    let mut found = HashMap::new();
-    for row in rows {
-        let name: String = row.try_get("name")?;
-        let at: Option<DateTime<Utc>> = row.try_get("executedAt")?;
-        if let Some(at) = at {
-            found.insert(name, at);
-        }
-    }
-    Ok(found)
-}
-
-/// A marker in the `DataMigrations` table, as the data migration runner records a migration
-/// (`recordMarker`).
-async fn record_marker(pool: &PgPool, name: &str, at: DateTime<Utc>) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"INSERT INTO "DataMigrations"
-           ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-           VALUES ($1, NOW(), NOW(), 1, $2, TRUE, $3)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(name)
-    .bind(at)
-    .execute(pool)
-    .await
-    .map(|_| ())
 }
 
 /// One table's statement on a connection of its own (`runOnOwnConnection`: the app's server,

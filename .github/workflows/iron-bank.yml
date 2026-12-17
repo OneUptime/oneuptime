@@ -15,8 +15,8 @@ name: Iron Bank Preflight
 #      release images are built from, and test the scripts below
 #      (Tests/Ops/IronBank*.test.js).
 #   3. Lints the project with Iron Bank's own schema and semgrep rules
-#      (Scripts/IronBank/lint.sh). The ingress and the probe run as root, as
-#      their releases do, which Iron Bank accepts with a justification.
+#      (Scripts/IronBank/lint.sh). The ingress runs as root, as its release
+#      does, which Iron Bank accepts with a justification.
 #   4. With a Registry1 robot account (secrets REGISTRY1_USERNAME and
 #      REGISTRY1_PASSWORD): fetches the manifest's resources as Iron Bank's
 #      pipeline does (Scripts/IronBank/fetch_resources.sh), and builds the

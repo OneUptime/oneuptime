@@ -1,18 +1,18 @@
-//! A filter budget's rules, as Node's `Types/Cloud/CloudCostRules` reads them and
-//! `CloudCostAllocationQuery` turns them into ClickHouse SQL: a rule matches a cost when all
-//! of its conditions do, the rules when any of them does. What a condition reads beyond the
-//! cost's own columns - the teams that own a resource, the labels of a resource or an account,
-//! the App Platforms environments and apps it names - is read from PostgreSQL first
-//! (`CloudCostAllocationFacts`) and sent along.
+//! The rules a cost group and a filter budget sort costs by, as Node's
+//! `Types/Cloud/CloudCostRules` reads them and `CloudCostAllocationQuery` turns them into
+//! ClickHouse SQL: a rule matches a cost when all of its conditions do, the rules when any of
+//! them does. What a condition reads beyond the cost's own columns - the teams that own a
+//! resource, the labels of a resource or an account, the App Platforms environments and apps
+//! it names - is read from PostgreSQL first (`CloudCostAllocationFacts`) and sent along.
 
-use md5::{Digest, Md5};
-use ou_analytics_api::cloud_cost::platforms::{
+use crate::cloud_cost::platforms::{
     billed_app_name, billed_services, ELASTIC_BEANSTALK, ELASTIC_BEANSTALK_ENVIRONMENT_TAG,
 };
+use md5::{Digest, Md5};
 use ou_db_ch::{ParamOptions, Statement};
 use ou_model_hooks::js;
 use ou_wire::LIMIT_PER_PROJECT;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
@@ -197,7 +197,7 @@ impl Operator {
         matches!(self, Self::Exists | Self::DoesNotExist)
     }
 
-    fn is_negated(self) -> bool {
+    pub(crate) fn is_negated(self) -> bool {
         matches!(
             self,
             Self::IsNot | Self::DoesNotContain | Self::DoesNotExist
@@ -400,6 +400,32 @@ fn read_condition(
         key,
         values,
     })
+}
+
+impl Condition {
+    /// The condition as it is kept: its key only when it has one.
+    fn to_json(&self) -> Value {
+        let mut condition = Map::new();
+        condition.insert("field".to_string(), json!(self.field.as_str()));
+        condition.insert("operator".to_string(), json!(self.operator.as_str()));
+        if let Some(key) = &self.key {
+            condition.insert("key".to_string(), json!(key));
+        }
+        condition.insert("values".to_string(), json!(self.values));
+        Value::Object(condition)
+    }
+}
+
+/// The rules as a cost group and a budget keep them: what [`read_rules`] read of them, its
+/// values trimmed and without repeats.
+pub fn rules_json(rules: &[Rule]) -> Value {
+    rules
+        .iter()
+        .map(|rule| {
+            let conditions: Vec<Value> = rule.conditions.iter().map(Condition::to_json).collect();
+            json!({ "conditions": conditions })
+        })
+        .collect()
 }
 
 /// The fields a filter's rules read (`getCloudCostRuleFields`).
