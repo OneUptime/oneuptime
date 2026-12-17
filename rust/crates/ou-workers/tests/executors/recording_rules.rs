@@ -42,14 +42,18 @@ async fn rule(
     output: &str,
     definition: &Value,
 ) -> Result<Uuid, sqlx::Error> {
+    // Computed up to ten minutes ago: the job's next window takes in the minute the records
+    // were stored in, however long the set-up took on a busy machine.
     let sql = format!(
-        r#"INSERT INTO "{table}" (version, "projectId", name, "outputMetricName", definition)
-           VALUES (1, $1, $2, $2, $3) RETURNING _id"#
+        r#"INSERT INTO "{table}" (version, "projectId", name, "outputMetricName", definition,
+                                  "computedUntil")
+           VALUES (1, $1, $2, $2, $3, $4) RETURNING _id"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project)
         .bind(output)
         .bind(definition)
+        .bind(last_minute() - Duration::minutes(10))
         .fetch_one(pool)
         .await
 }
@@ -119,7 +123,10 @@ async fn run(deps: &ExecutorDeps, job: &str) -> TestResult {
 
 /// Whether every rule of `table` was computed: a query ClickHouse refuses puts it back.
 async fn all_computed(pool: &PgPool, table: &str) -> Result<bool, sqlx::Error> {
-    let sql = format!(r#"SELECT bool_and("computedUntil" IS NOT NULL) FROM "{table}""#);
+    // Each rule starts ten minutes back (`rule`): one the job ran reaches the last minute.
+    let sql = format!(
+        r#"SELECT bool_and("computedUntil" > NOW() - INTERVAL '9 minutes') FROM "{table}""#
+    );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .fetch_one(pool)
         .await

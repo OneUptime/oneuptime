@@ -1273,6 +1273,12 @@ impl ClickHouseClient {
         &self.config.database
     }
 
+    /// The insert settings this client sends with every insert, for a caller that asks for
+    /// some of them differently.
+    pub fn insert_settings(&self) -> &ClickHouseInsertSettings {
+        &self.config.insert_settings
+    }
+
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         let req = req.header("X-ClickHouse-User", &self.config.username);
         if self.config.password.is_empty() {
