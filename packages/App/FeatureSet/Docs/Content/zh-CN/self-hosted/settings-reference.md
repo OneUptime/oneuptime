@@ -472,8 +472,6 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `GLOBAL_PROBE_2_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | As probe-1's. | text |  |  | npm start / helm upgrade |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |  | text |  |  | npm start / helm upgrade |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SHM_SIZE` | Size of /dev/shm for this probe's container (Docker's default is 64MB). | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PORT` |  | text |  |  | npm start / helm upgrade |
@@ -836,6 +834,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `CACHE_GENERATIONS_PUBSUB_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `CACHE_GENERATIONS_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `GRPC_MAX_CONCURRENT_STREAMS` |  | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
+| `INGEST_SNAPSHOT_THROTTLE_MS` |  | text |  |  | npm start / helm upgrade |
 | `MONITOR_INGEST_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
 | `MQTT_MAX_CONNECTIONS` |  | a whole number, 1 or more | `5000` |  | npm start / helm upgrade |
 | `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
@@ -1128,6 +1127,8 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `EXIT_ON_UNCAUGHT_EXCEPTION` | OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again. |  | 18.7.0 |
 | `EXIT_ON_UNHANDLED_REJECTION` | OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on. |  | 18.7.0 |
 | `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
 | `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` | OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512). | `cloudMarketplace.googleCloud.serviceAccountKey`, `cloudMarketplace.googleCloud.existingSecret.name` | 18.7.0 |
 | `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.serviceName` | 18.7.0 |
@@ -1137,7 +1138,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
-| `INGEST_SNAPSHOT_THROTTLE_MS` | OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440). |  | 18.7.0 |
 | `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MESSAGE_QUEUE_MIN_SPANS` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |

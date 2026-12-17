@@ -118,10 +118,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
     ),
-    not_run(
+    partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Read each open fix pull request's state and CI from GitHub or GitLab and started CI auto-repair; nothing here asks the code host.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea; Node also started a repair of failing CI, kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
     partial(
         "AIAgent:UpdateConnectionStatus",
@@ -136,12 +136,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIChat:InvestigateAfterDailyLimitReset",
         14466,
-        "Nothing records an investigation skipped for the daily limit, so nothing is queued when the limit resets; the eligibility and budget checks are missing too.",
+        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
     ),
     partial(
         "AIChat:InvestigateAfterRuleWait",
         14466,
-        "Ends due rule waits and queues the run on project switches only; Node re-checked the rule, severity and budget and kept the rule's wait and LLM provider.",
+        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
     ),
     partial(
         "AIChat:ProcessQueuedInvestigations",
@@ -181,7 +181,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Backup:RunBackups",
         14512,
-        "Runs backups and uploads them, but inline under the one-hour limit and without the license check; restores skip Node's side database.",
+        "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
     ),
     not_run(
         "Certificates:NotifyCustomDomainOwners",
@@ -221,7 +221,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what AWS accounts (Cost Explorer) and Google Cloud projects (the BigQuery billing export) cost; Node also read resources, metrics and inventory, Azure subscriptions' costs from Cost Management and AWS costs per resource.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -434,11 +434,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
     ),
     partial(
-        "Docker:CleanupStaleResources",
-        14440,
-        "Archives stale containers, but does not refresh each host's running, stopped and paused counts as Node did.",
-    ),
-    partial(
         "EnterpriseLicense:SendCustomerLicenseEmails",
         14512,
         "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
@@ -447,11 +442,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "EnterpriseLicense:SendLicenseNotificationEmails",
         14512,
         "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
-    ),
-    partial(
-        "EnterpriseMarketplace:ReportUsage",
-        14512,
-        "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",
     ),
     not_run(
         "FormCerts:CheckOrderStatus",
@@ -648,25 +638,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14440,
         "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
     ),
-    partial(
-        "Podman:CleanupStaleResources",
-        14440,
-        "Archives stale containers, but does not refresh each host's running, stopped and paused counts as Node did.",
-    ),
     not_run(
         "Probe:NotifyMajorReleaseBehind",
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
-    not_run(
-        "Probe:UpdateBehind",
-        14514,
-        "Wrote how late each connected probe is and re-checked Probe Status monitors when one fell behind or caught up; the job here only cleared the columns.",
-    ),
-    partial(
-        "ProbeStatusMonitor:CheckProbeStatus",
-        14514,
-        "Judges the first criteria step only, never sees a probe behind, and judges a step naming no probes on all of them; Node judged each step on its own probes.",
     ),
     partial(
         "Rum:FinalizeEndedSessions",
@@ -692,11 +667,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rum:SweepNeverFinalizedSessions",
         14517,
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
-    ),
-    partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -881,7 +851,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs and raises alerts, but writes history under names nothing reads, and sends no feed, workspace, owner or metric output.",
+        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
     ),
     not_run(
         "StatusPageCerts:CheckOrderStatus",
