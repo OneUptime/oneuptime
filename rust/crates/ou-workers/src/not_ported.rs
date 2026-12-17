@@ -178,16 +178,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
     ),
-    partial(
-        "Cloud:EvaluateCloudBudgets",
-        14581,
-        "Checks budgets of every account, one account and filter rules, an app platform's environment and app included; a budget of a cost group, which Node counted, is left unchecked and named in the run's summary.",
-    ),
-    not_run(
-        "Cloud:MakeCloudCostGroups",
-        14468,
-        "Built cost groups from the costs read; nothing here builds them.",
-    ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
         14468,
@@ -195,8 +185,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:SendCloudCostReports",
-        14597,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
+        14598,
+        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
     ),
     partial(
         "CloudConnection:Read",
