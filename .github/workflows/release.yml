@@ -33,6 +33,13 @@ permissions:
 # OneUptime/helm-chart, from a clone of its own. Tests/Ops/ReleaseE2ePipeline.test.js
 # holds every checkout to this.
 jobs:
+  # The build number is one more than the highest build-number-<n> tag, and
+  # the job makes that tag. GitHub can refuse the workflow token a ref at a
+  # commit whose .github/workflows differ from main's (see
+  # finalize-github-release): 18.7.3's counter tag at its release commit was
+  # refused so (run 50127089163), and every job that reads the number was
+  # skipped. The tag only holds the number, so it points at the default
+  # branch's head, where the token may make a ref, as main's own runs do.
   generate-build-number:
     runs-on: ubuntu-latest
     outputs:
@@ -40,9 +47,64 @@ jobs:
     steps:
     - name: Generate build number
       id: buildnumber
-      uses: onyxmueller/build-tag-number@v1.0.2
+      uses: actions/github-script@v7
       with:
-        token: ${{secrets.github_token}}
+        script: |
+          const { owner, repo } = context.repo;
+          const refs = await github.paginate(github.rest.git.listMatchingRefs, {
+            owner,
+            repo,
+            ref: "tags/build-number-",
+          });
+          const counters = refs
+            .map((r) => ({
+              ref: r.ref,
+              number: Number((/\/build-number-(\d+)$/.exec(r.ref) || [])[1]),
+            }))
+            .filter((c) => Number.isSafeInteger(c.number));
+          const { data: repository } = await github.rest.repos.get({ owner, repo });
+          let next = Math.max(0, ...counters.map((c) => c.number)) + 1;
+          for (let attempt = 1; ; attempt++) {
+            const { data: branch } = await github.rest.repos.getBranch({
+              owner,
+              repo,
+              branch: repository.default_branch,
+            });
+            try {
+              await github.rest.git.createRef({
+                owner,
+                repo,
+                ref: `refs/tags/build-number-${next}`,
+                sha: branch.commit.sha,
+              });
+              break;
+            } catch (error) {
+              if (attempt >= 5) {
+                throw error;
+              }
+              // 422: another run took this number first. 403: the default
+              // branch changed a workflow between reading its head and
+              // tagging it, so its new head is read again.
+              if (error.status === 422) {
+                next++;
+              } else if (error.status !== 403) {
+                throw error;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+            }
+          }
+          for (const counter of counters) {
+            try {
+              await github.rest.git.deleteRef({
+                owner,
+                repo,
+                ref: counter.ref.replace(/^refs\//, ""),
+              });
+            } catch (error) {
+              core.warning(`Could not delete ${counter.ref}: ${error.message}`);
+            }
+          }
+          core.setOutput("build_number", String(next));
     - run: echo "Build number is ${{ steps.buildnumber.outputs.build_number }}"
 
 
