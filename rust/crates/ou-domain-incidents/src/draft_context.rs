@@ -433,8 +433,8 @@ impl<'a> DraftContextReader<'a> {
             state_timeline: self
                 .state_timeline(&SCHEDULED_MAINTENANCE, scheduled_maintenance_id)
                 .await?,
-            internal_notes,
-            public_notes,
+            internal_notes: internal_notes.unwrap_or_default(),
+            public_notes: public_notes.unwrap_or_default(),
         }))
     }
 
