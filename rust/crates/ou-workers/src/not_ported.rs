@@ -659,11 +659,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
     partial(
-        "ToolImport:RunToolImport",
-        14473,
-        "Reads PagerDuty, Opsgenie, incident.io, Splunk On-Call and Grafana OnCall only; Node also read UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
-    ),
-    partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
         "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",

@@ -242,6 +242,28 @@ fn existing_of(row: &sqlx::postgres::PgRow) -> Option<ExistingRecord> {
     })
 }
 
+/// `readImportedSubscriberIds`: the tool's ids of the status page subscribers
+/// earlier imports from `source` brought over that the project still has.
+pub async fn read_imported_subscriber_ids(
+    pool: &PgPool,
+    project_id: &str,
+    source: ToolImportSource,
+) -> Result<HashSet<String>, DbError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        r#"SELECT r."sourceId" FROM "ToolImportRecord" r
+             JOIN "StatusPageSubscriber" s
+               ON s."_id" = r."recordId" AND s."projectId" = r."projectId" AND s."deletedAt" IS NULL
+            WHERE r."projectId" = $1 AND r."source" = $2 AND r."kind" = 'StatusPageSubscriber'
+              AND r."deletedAt" IS NULL AND r."sourceId" <> ''"#,
+    )
+    .bind(uuid_of(project_id)?)
+    .bind(source.as_str())
+    .fetch_all(pool)
+    .await
+    .map_err(|error| database_error(&error))?;
+    Ok(ids.into_iter().collect())
+}
+
 /// The incident states OneUptime starts and ends incidents in, and the role
 /// that leads every incident: the first state from the top that carries
 /// each flag (`ResolvedStateUtil.getResolvedState`), and the primary role.
