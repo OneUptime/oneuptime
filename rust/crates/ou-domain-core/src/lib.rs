@@ -31,6 +31,7 @@ pub mod network_rule_matching;
 pub mod network_rules;
 pub mod network_site_rollup;
 pub mod not_served;
+pub mod openstack_notices;
 pub mod pg_store;
 pub mod probe_pending_work;
 pub mod probe_valkey;
