@@ -195,7 +195,7 @@ impl ExecutorDeps {
     pub fn read_stored_value(&self, stored: &str) -> Option<String> {
         read_stored_value(
             stored,
-            &self.env.encryption_secret().unwrap_or_default(),
+            &self.env.encryption_secret_or_default(),
             self.env.previous_encryption_secret().as_deref(),
         )
     }

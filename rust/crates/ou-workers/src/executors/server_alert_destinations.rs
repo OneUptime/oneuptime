@@ -184,7 +184,16 @@ pub enum DestinationRegion {
 }
 
 impl DestinationRegion {
-    fn read(value: Option<&Value>) -> Self {
+    /// Its name, as Node keeps it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Us => "us",
+            Self::Eu => "eu",
+        }
+    }
+
+    /// The region kept or sent (`isRegion`), the US one for anything else.
+    pub(crate) fn read(value: Option<&Value>) -> Self {
         match value.and_then(Value::as_str) {
             Some("eu") => Self::Eu,
             _ => Self::Us,
@@ -343,10 +352,6 @@ pub fn read_destinations(value: Option<&Value>) -> Vec<ServerAlertDestination> {
     destinations
 }
 
-/// The key a server with no `ENCRYPTION_SECRET` encrypts with (Node's
-/// `EncryptionSecret`).
-const DEFAULT_ENCRYPTION_SECRET: &str = "secret";
-
 /// The destinations `GlobalConfig."serverAlertDestinations"` keeps: the
 /// column is encrypted with the server's encryption secret (or the one it
 /// had before); a list written before it was is read as it is.
@@ -357,9 +362,7 @@ pub fn read_stored_destinations(raw: Option<&str>, env: &EnvSource) -> Vec<Serve
     if raw.starts_with('[') {
         return read_destinations(Some(&Value::String(raw.to_string())));
     }
-    let secret = env
-        .encryption_secret()
-        .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string());
+    let secret = env.encryption_secret_or_default();
     let previous = env.previous_encryption_secret();
     match ou_crypto::decrypt_with_rotation(raw, &secret, previous.as_deref()) {
         Ok(plain) => read_destinations(Some(&Value::String(plain))),
