@@ -49,8 +49,8 @@ use crate::governance::{
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
     LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
     AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE,
-    AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
-    AI_REMEDIATION_EXECUTION_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
+    AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::insight_triage::insight_triage_try_again;
 use crate::investigation::{
@@ -69,7 +69,7 @@ use crate::notifications::{
 };
 use crate::provider_test::{
     describe_test_failure, provider_id_of, provider_test_config, provider_to_test,
-    test_llm_provider, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
+    test_llm_provider, LlmProviderTestFailure, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::remediation::{
@@ -1959,35 +1959,35 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/create-fix-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/code-fix-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/performance-fix-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/create-performance-fix-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/profile-fix-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/create-profile-fix-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/telemetry-improvement-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/create-telemetry-improvement-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/conversation",
@@ -2257,35 +2257,35 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/create-fix-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/code-fix-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/performance-fix-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/create-performance-fix-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/profile-fix-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/create-profile-fix-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/telemetry-improvement-suggestion",
-            post(investigation_suggestion),
+            post(suggested_fix_offer),
         )
         .route(
             "/ai-investigation/create-telemetry-improvement-task",
-            post(investigation_create_task),
+            post(suggested_fix_create),
         )
         .route(
             "/ai-investigation/conversation",
@@ -2456,51 +2456,46 @@ async fn chat_providers(
     Ok(Json(json!({ "providers": list })))
 }
 
-// --- SRE Investigation handlers ---
+// --- Fixes OneUptime AI offers from an investigation, a trace, a profile or a service ---
 
-async fn investigation_suggestion(
+/// Why the fixes OneUptime AI offers beside an investigation's analysis, a trace, a profile's
+/// function or a service's telemetry neither show nor start: Node's
+/// `FixFromIncidentTaskTrigger`, `FixPerformanceTaskTrigger`, `ProfileFixTaskTrigger` and
+/// `TelemetryImprovementTaskTrigger` - what each would fix, in which repository, and whether
+/// one is on its way - are not ported to this server (#14464). The pages that ask offer
+/// nothing when they are refused.
+pub const SUGGESTED_FIXES_NOT_SERVED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.";
+
+/// What the page asking whether to offer one of those fixes is told (Node's
+/// `code-fix-suggestion`, `performance-fix-suggestion`, `profile-fix-suggestion` and
+/// `telemetry-improvement-suggestion`), once the person may read the project. No model is
+/// asked: the page asks each time it shows a trace, a profile's function or a service.
+async fn suggested_fix_offer(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let summary = state
-        .generate_text(
-            &project_id,
-            AI_INCIDENT_INVESTIGATION_FEATURE,
-            opt_str(&body, "context").unwrap_or("Propose a targeted remediation or improvement."),
-            opt_str(&body, "incidentId"),
-            opt_str(&body, "alertId"),
-        )
-        .await?;
-    Ok(Json(json!({ "suggestion": summary })))
+    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
+    Err(AiError::BadData(
+        SUGGESTED_FIXES_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
 
-async fn investigation_create_task(
+/// What asking for one of those fixes is told (Node's `create-fix-task`,
+/// `create-performance-fix-task`, `create-profile-fix-task` and
+/// `create-telemetry-improvement-task`), once the person may write in the project: no task is
+/// created, so none waits for a Runner with no repository and no context.
+async fn suggested_fix_create(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    state
-        .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
-        .await?;
-    let task = CodeFixTaskRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id,
-        task_type: opt_str(&body, "taskType")
-            .unwrap_or("FixFromIncident")
-            .to_string(),
-        status: "Queued".to_string(),
-        source_id: opt_str(&body, "incidentId")
-            .or_else(|| opt_str(&body, "investigationId"))
-            .map(ToString::to_string),
-        pull_request_url: None,
-    };
-    let saved = state.pipeline_store.create_code_fix_task(task).await?;
-    Ok(Json(json!({ "task": saved })))
+    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    Err(AiError::BadData(format!(
+        "{SUGGESTED_FIXES_NOT_SERVED_MESSAGE} No task was created."
+    )))
 }
 
 async fn first_responder_page_now(
@@ -5994,7 +5989,7 @@ async fn llm_provider_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
+) -> Result<axum::response::Response, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     provider_id_of(&body)?;
     let Some(store) = &state.llm_provider_store else {
@@ -6016,14 +6011,22 @@ async fn llm_provider_test(
     )
     .await
     {
-        return Err(AiError::BadData(describe_test_failure(
-            &LlmError::SsrfBlocked(refusal.to_string()),
-            config.llm_type,
-        )));
+        // Refused before anything was sent: no exchange to show.
+        return Ok(LlmProviderTestFailure::Failed {
+            message: describe_test_failure(
+                &LlmError::SsrfBlocked(refusal.to_string()),
+                config.llm_type,
+            ),
+            exchanges: Vec::new(),
+        }
+        .into_response());
     }
-    Ok(Json(
-        test_llm_provider(state.llm_backend.as_ref(), &provider).await?,
-    ))
+    Ok(
+        match test_llm_provider(state.llm_backend.as_ref(), &provider).await {
+            Ok(answer) => Json(answer).into_response(),
+            Err(failure) => failure.into_response(),
+        },
+    )
 }
 
 /// `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`): the server named by

@@ -1584,42 +1584,6 @@ pub async fn poll_telegram_updates(
     Ok(result.handled_updates)
 }
 
-/// `WorkspaceUserGroup:SyncUserGroups`: advances due `WorkspaceUserGroup` rows
-/// (`nextSyncAt <= NOW()`), resolving linked on-call members and updating
-/// `syncedAt` / `nextSyncAt`.
-pub async fn sync_workspace_user_groups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "WorkspaceUserGroup"
-           SET "syncedAt" = $1,
-               "nextSyncAt" = $2,
-               "syncState" = '{"status":"Synced"}'::jsonb,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "WorkspaceUserGroup"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// `VideoCall:DeleteTranscriptsOfRemovedSignIns`: scrubs transcripts & AI
 /// summaries on `IncidentVideoCall` rows whose sign-in was removed (Zoom
 /// deauthorization compliance).

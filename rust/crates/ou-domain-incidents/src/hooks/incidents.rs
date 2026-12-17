@@ -1,208 +1,24 @@
 //! The hooks of incidents' models.
 
-use super::feeds::{read_user_display_name, write_feed_entry, FeedRecordKind};
-use super::{
-    columns, find_rows, id_of, is_project_member, is_set, moment_of, object, project_of, read,
-    refuse, IncidentsHookDeps,
-};
+use super::{columns, id_of, is_set, moment_of, object, project_of, read, refuse};
 use crate::sla::IncidentSlaEngine;
 use crate::state::{StateDefinition, StateTimelineRecordKind, StateTimelineRow};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::relation_id::{read as read_id, read_consistent};
+use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks, OnCreate, OnDelete,
+    OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, RED_500};
 use ou_model_hooks::{archivable_value_guard, archivable_values, js};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// Registers the hooks of incidents' models.
-pub(super) fn register(
-    registry: &mut PgHookRegistry,
-    _deps: &IncidentsHookDeps,
-) -> Result<(), HookRegistryError> {
-    registry.register("IncidentMember", Arc::new(MemberHooks))?;
+pub(super) fn register(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     registry.register("IncidentRole", Arc::new(RoleHooks))?;
     registry.register("IncidentSla", Arc::new(SlaHooks))?;
     Ok(())
-}
-
-/// What a person who is no member of the project is told when given a role on one of its
-/// incidents (`NOT_A_PROJECT_MEMBER_ROLE_MESSAGE`).
-pub const NOT_A_PROJECT_MEMBER_ROLE_MESSAGE: &str =
-    "This user is not a member of this project and cannot be assigned a role on this incident.";
-
-/// A person holding a role on an incident (`IncidentMemberService`).
-struct MemberHooks;
-
-#[derive(Debug)]
-struct DeletedIncidentMembers {
-    rows: Vec<PgRow>,
-}
-
-async fn read_incident_role_name(ctx: HookContext<'_>, role_id: &str) -> String {
-    if role_id.is_empty() {
-        return "a role".to_string();
-    }
-    let rows = find_rows(
-        ctx,
-        "IncidentRole",
-        object([("_id", json!(role_id))]),
-        columns(&["name"]),
-        None,
-        1,
-    )
-    .await
-    .unwrap_or_default();
-    rows.first()
-        .and_then(|r| r.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("a role")
-        .to_string()
-}
-
-/// The id `data` holds under `column`, refused as Node refuses a create without it.
-fn required_id(data: &PgRow, column: &str) -> Result<String, DbError> {
-    match data.get(column).and_then(read_id) {
-        Some(id) => Ok(id),
-        None => refuse(format!("{column} is required")),
-    }
-}
-
-#[async_trait]
-impl ModelHooks for MemberHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let data = &create_by.data;
-        let incident_id = required_id(data, "incidentId")?;
-        let user_id = required_id(data, "userId")?;
-        let role_id = required_id(data, "incidentRoleId")?;
-
-        // Only a member of the project can hold a role on its incidents. The automatic
-        // paths (commander auto-assignment, monitor criteria, episode roles) skip a person
-        // who left before getting here; this is the backstop.
-        if let Some(project_id) = project_of(data, create_by.props.tenant_id.as_deref()) {
-            if !is_project_member(ctx, &project_id, &user_id).await? {
-                return refuse(NOT_A_PROJECT_MEMBER_ROLE_MESSAGE);
-            }
-        }
-
-        // Nobody holds one role on one incident twice.
-        let query = object([
-            ("incidentId", json!(incident_id)),
-            ("userId", json!(user_id)),
-            ("incidentRoleId", json!(role_id)),
-        ]);
-        let select = object([("_id", json!(true))]);
-        let root = InteractionProps::root();
-        let existing = ctx
-            .service
-            .find_by(ctx.table, query, Some(&select), None, 0, 1, &root, false)
-            .await?;
-        if !existing.rows.is_empty() {
-            return refuse("This user is already assigned to this role for this incident");
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        let project_id = id_of(&created, "projectId");
-        let incident_id = id_of(&created, "incidentId");
-        if !project_id.is_empty() && !incident_id.is_empty() {
-            let user_name = read_user_display_name(ctx, &id_of(&created, "userId")).await;
-            let role_name = read_incident_role_name(ctx, &id_of(&created, "incidentRoleId")).await;
-            write_feed_entry(
-                ctx.service,
-                FeedRecordKind::Incident,
-                &project_id,
-                &incident_id,
-                "IncidentMemberAdded",
-                format!("Assigned **{user_name}** to role **{role_name}**."),
-                None,
-                Some(BLUE_500.to_string()),
-                &on_create.create_by.props,
-            )
-            .await;
-        }
-        Ok(created)
-    }
-
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(
-                ctx.table,
-                &mut delete_by,
-                &columns(&["_id", "projectId", "incidentId", "userId", "incidentRoleId"]),
-            )
-            .await?;
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(DeletedIncidentMembers { rows }),
-        ))
-    }
-
-    async fn on_delete_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if deleted_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(carried) = on_delete.carry_forward.take::<DeletedIncidentMembers>() else {
-            return Ok(());
-        };
-        let deleted_set: HashSet<String> = deleted_ids
-            .iter()
-            .map(|id| id.to_string().to_ascii_lowercase())
-            .collect();
-        for row in carried.rows {
-            if !deleted_set.contains(&id_of(&row, "_id").to_ascii_lowercase()) {
-                continue;
-            }
-            let project_id = id_of(&row, "projectId");
-            let incident_id = id_of(&row, "incidentId");
-            if project_id.is_empty() || incident_id.is_empty() {
-                continue;
-            }
-            let user_name = read_user_display_name(ctx, &id_of(&row, "userId")).await;
-            let role_name = read_incident_role_name(ctx, &id_of(&row, "incidentRoleId")).await;
-            write_feed_entry(
-                ctx.service,
-                FeedRecordKind::Incident,
-                &project_id,
-                &incident_id,
-                "IncidentMemberRemoved",
-                format!("Removed **{user_name}** from role **{role_name}**."),
-                None,
-                Some(RED_500.to_string()),
-                &on_delete.delete_by.props,
-            )
-            .await;
-        }
-        Ok(())
-    }
 }
 
 /// The two names of an SLA's incident and of its rule, ID columns first.

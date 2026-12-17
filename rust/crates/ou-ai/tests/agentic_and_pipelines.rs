@@ -5,7 +5,8 @@ use http_body_util::BodyExt as _;
 use ou_ai::*;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -13,13 +14,20 @@ use uuid::Uuid;
 #[derive(Debug)]
 struct ScriptedLlm {
     replies: Mutex<VecDeque<Result<LLMCompletionResponse, LlmError>>>,
+    /// How many requests the model was sent.
+    asked: AtomicUsize,
 }
 
 impl ScriptedLlm {
     fn new(replies: Vec<Result<LLMCompletionResponse, LlmError>>) -> Self {
         Self {
             replies: Mutex::new(VecDeque::from(replies)),
+            asked: AtomicUsize::new(0),
         }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
     }
 }
 
@@ -29,6 +37,7 @@ impl LlmCompletionBackend for ScriptedLlm {
         &self,
         _request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         self.replies.lock().pop_front().unwrap_or_else(|| {
             Ok(LLMCompletionResponse {
                 content: "- Database connection pool exhausted after deploy v42".to_string(),
@@ -311,6 +320,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let llm = Arc::new(ScriptedLlm::new(Vec::new()));
+    let model = Arc::clone(&llm);
     let dns = Arc::new(StaticDnsLookup::new());
     dns.insert(
         "api.openai.com",
@@ -337,8 +347,8 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let (st, body) = send_json(
         &app,
         Method::POST,
-        "/ai-investigation/code-fix-suggestion",
-        Some(json!({"projectId": "proj-off", "context": "hello"})),
+        "/incident/generate-postmortem-from-ai/inc-1",
+        Some(json!({"projectId": "proj-off"})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -400,28 +410,66 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert!(!state.subject_lock.try_acquire("incident", "inc-busy"));
     state.subject_lock.release("incident", "inc-busy");
 
-    assert_eq!(
-        send_json(
+    // The fixes OneUptime AI offers beside an investigation, a trace, a profile's function or a
+    // service are not ported (#14464): each route says so, and none asks a model - the pages
+    // ask each time they show one - or leaves a task queued with no repository.
+    let asked_before = model.asked();
+    for path in [
+        "/ai-investigation/code-fix-suggestion",
+        "/ai-investigation/performance-fix-suggestion",
+        "/ai-investigation/profile-fix-suggestion",
+        "/ai-investigation/telemetry-improvement-suggestion",
+    ] {
+        let (status, answer) = send_json(
             &app,
             Method::POST,
-            "/ai-investigation/code-fix-suggestion",
-            Some(json!({"projectId": "proj-1", "incidentId": "inc-1"}))
+            path,
+            Some(json!({"projectId": "proj-1", "subjectType": "incident", "subjectId": "inc-1", "incidentId": "inc-1", "context": "hello"})),
         )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        assert_eq!(
+            answer["message"],
+            json!(pipelines::SUGGESTED_FIXES_NOT_SERVED_MESSAGE),
+            "{path}"
+        );
+    }
+    for path in [
+        "/ai-investigation/create-fix-task",
+        "/ai-investigation/create-performance-fix-task",
+        "/ai-investigation/create-profile-fix-task",
+        "/ai-investigation/create-telemetry-improvement-task",
+    ] {
+        let (status, answer) = send_json(
             &app,
             Method::POST,
-            "/ai-investigation/create-fix-task",
-            Some(json!({"projectId": "proj-1", "investigationId": "inv-1"}))
+            path,
+            Some(json!({"projectId": "proj-1", "investigationId": "inv-1", "incidentId": "inc-1"})),
         )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        assert_eq!(
+            answer["message"],
+            json!(format!(
+                "{} No task was created.",
+                pipelines::SUGGESTED_FIXES_NOT_SERVED_MESSAGE
+            )),
+            "{path}"
+        );
+    }
+    assert_eq!(model.asked(), asked_before, "no model was asked");
+    for source in ["inv-1", "inc-1"] {
+        assert!(state
+            .pipeline_store
+            .find_code_fix_task_by_source_id(source)
+            .await?
+            .is_none());
+    }
+    assert!(state
+        .pipeline_store
+        .get_pending_code_fix_task(Some("proj-1"))
         .await?
-        .0,
-        StatusCode::OK
-    );
+        .is_none());
     assert_eq!(
         send_json(
             &app,

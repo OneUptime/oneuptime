@@ -1548,7 +1548,8 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// Records a heartbeat by updating `"AIAgent"."lastAlive"`.
+    /// Records a heartbeat by updating `"AIAgent"."lastAlive"` alone: its `connectionStatus` is
+    /// `AIAgent:UpdateConnectionStatus`'s.
     async fn heartbeat_ai_agent(
         &self,
         ai_agent_id: &str,

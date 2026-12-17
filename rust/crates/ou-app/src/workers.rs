@@ -85,7 +85,6 @@ use ou_notifications::video_calls::{
 };
 use ou_notifications::workspace_messaging::{
     send_workspace_notification_summary, sync_microsoft_teams_reaction_notes,
-    sync_workspace_user_group,
 };
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
@@ -688,6 +687,11 @@ fn executor_deps_watching(
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }
+    // One engine for the on-call user groups, which keeps the Microsoft Teams
+    // tokens it reads between the job's runs.
+    let workspace_user_groups =
+        ou_workers::executors::workspace_user_groups::workspace_user_groups_of(&deps);
+    deps = deps.with_workspace_user_groups(Arc::new(workspace_user_groups));
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -2175,7 +2179,8 @@ fn register_wave4_executors(
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 
-    // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
+    // 2. Workspace messaging summary and Teams reaction notes (#14450). On-call
+    // user groups are kept in step by ou-workers' own executor.
     let teams_cloud =
         MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
             .unwrap_or(MicrosoftTeamsCloud::Commercial);
@@ -2187,7 +2192,6 @@ fn register_wave4_executors(
     });
     for job_name in [
         "WorkspaceNotificationSummary:SendSummary",
-        "WorkspaceUserGroup:SyncUserGroups",
         "MicrosoftTeams:SyncReactionNotes",
     ] {
         executors.register_job(job_name, Arc::clone(&workspace_executor));
@@ -2280,60 +2284,6 @@ impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
                     }
                 }
                 sent
-            }
-            "WorkspaceUserGroup:SyncUserGroups" => {
-                let group_ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceUserGroup"
-                       WHERE "deletedAt" IS NULL
-                         AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-                       ORDER BY "nextSyncAt" ASC NULLS FIRST
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut synced = 0u64;
-                for group_id in group_ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    let on_call_users: Vec<Uuid> = sqlx::query_scalar(
-                        r#"SELECT DISTINCT s."currentUserIdOnRoster"
-                           FROM "WorkspaceUserGroupOnCallDutyPolicySchedule" AS j
-                           JOIN "OnCallDutyPolicySchedule" AS s
-                             ON s."_id" = j."onCallDutyPolicyScheduleId"
-                           WHERE j."workspaceUserGroupId" = $1
-                             AND s."deletedAt" IS NULL
-                             AND s."currentUserIdOnRoster" IS NOT NULL"#,
-                    )
-                    .bind(group_id)
-                    .fetch_all(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                    let user_ids: Vec<String> =
-                        on_call_users.into_iter().map(|id| id.to_string()).collect();
-                    match sync_workspace_user_group(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &group_id.to_string(),
-                        &user_ids,
-                    )
-                    .await
-                    {
-                        Ok(_) => synced += 1,
-                        Err(err) => {
-                            tracing::warn!(
-                                %group_id,
-                                error = %err,
-                                "WorkspaceUserGroup:SyncUserGroups failed for group"
-                            );
-                        }
-                    }
-                }
-                synced
             }
             "MicrosoftTeams:SyncReactionNotes" => {
                 sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await

@@ -498,27 +498,122 @@ impl ModelHooks for IncomingCallPolicyEscalationRuleHooks {
     }
 }
 
-/// Refuses duplicate `(projectId, workspaceType, workspaceGroupId)` in `WorkspaceUserGroup`
-/// (`#14454` Finding 6).
+/// What a group that would follow no schedule is refused with
+/// (`WorkspaceUserGroupService.getNoScheduleMessage`).
+pub fn workspace_user_group_no_schedule_message(product_name: &str) -> String {
+    format!(
+        "A user group follows at least one on-call schedule. To stop {product_name} from updating it, delete it instead."
+    )
+}
+
+/// What a second record of a group the project keeps in step already is
+/// refused with (`WorkspaceUserGroupService.ALREADY_LINKED_MESSAGE`).
+pub const WORKSPACE_USER_GROUP_ALREADY_LINKED_MESSAGE: &str =
+    "This user group already follows on-call schedules in this project. Add the schedule to it instead.";
+
+/// Whether a list of schedules, as a write sends it, names one at least
+/// (`WorkspaceUserGroupService.namesASchedule`).
+fn names_a_schedule(value: Option<&Value>) -> bool {
+    let Some(Value::Array(schedules)) = value else {
+        return false;
+    };
+    schedules.iter().any(|schedule| match schedule {
+        Value::String(id) => !id.trim().is_empty(),
+        Value::Object(_) => {
+            ou_db_pg::relation_id::read(schedule).is_some_and(|id| !id.trim().is_empty())
+        }
+        _ => false,
+    })
+}
+
+/// The rules of an on-call user group record (Node's
+/// `WorkspaceUserGroupService`), the project's references being checked
+/// before them:
+///
+/// - a new record names Slack or Microsoft Teams, the group's id there, a
+///   Microsoft Teams tag's team, and at least one schedule; its name is
+///   trimmed and held to what the workspace takes;
+/// - a project links a workspace's group once: a second schedule is added
+///   to the record that keeps it in step already;
+/// - an update may change the schedules, never down to none;
+/// - a new record, or one whose schedules changed, is looked at at once: the
+///   worker job takes it at its next minute (Node synced it in the
+///   background straight away).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WorkspaceUserGroupHooks;
+
+impl WorkspaceUserGroupHooks {
+    /// What a new record must be (`checkCreate`).
+    fn check_create(data: &mut Map<String, Value>) -> Result<(), DbError> {
+        let workspace_type = data
+            .get("workspaceType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if workspace_type != "Slack" && workspace_type != "MicrosoftTeams" {
+            return Err(DbError::BadData(
+                "Workspace Type must be Slack or MicrosoftTeams.".to_owned(),
+            ));
+        }
+        let Some(group_id) = non_empty_field_str(data, "workspaceGroupId").map(str::to_owned)
+        else {
+            return Err(DbError::BadData(
+                "Workspace Group ID is required: the id of the Slack user group or the Microsoft Teams tag.".to_owned(),
+            ));
+        };
+        data.insert("workspaceGroupId".to_owned(), json!(group_id));
+        let is_teams = workspace_type == "MicrosoftTeams";
+        if is_teams {
+            let Some(team_id) = non_empty_field_str(data, "workspaceTeamId").map(str::to_owned)
+            else {
+                return Err(DbError::BadData(
+                    "Workspace Team ID is required for a Microsoft Teams tag: the team the tag is in.".to_owned(),
+                ));
+            };
+            data.insert("workspaceTeamId".to_owned(), json!(team_id));
+        }
+        if let Some(name) = non_empty_field_str(data, "name").map(str::to_owned) {
+            let max = if is_teams {
+                crate::workspace_user_groups::MICROSOFT_TEAMS_TAG_NAME_MAX_LENGTH
+            } else {
+                crate::workspace_user_groups::SLACK_USER_GROUP_NAME_MAX_LENGTH
+            };
+            data.insert(
+                "name".to_owned(),
+                json!(crate::workspace_user_groups::first_chars(&name, max)),
+            );
+        }
+        if !names_a_schedule(data.get("onCallDutyPolicySchedules")) {
+            return Err(DbError::BadData(workspace_user_group_no_schedule_message(
+                crate::workspace_user_groups::ONEUPTIME_PRODUCT_NAME,
+            )));
+        }
+        Ok(())
+    }
+}
 
 #[async_trait]
 impl ModelHooks for WorkspaceUserGroupHooks {
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        Self::check_create(&mut create_by.data)?;
+        let project_id = create_by
+            .props
+            .tenant_id
+            .clone()
+            .or_else(|| non_empty_field_str(&create_by.data, "projectId").map(str::to_owned));
         let (Some(project_id), Some(ws_type), Some(group_id)) = (
-            non_empty_field_str(&create_by.data, "projectId"),
+            project_id,
             non_empty_field_str(&create_by.data, "workspaceType"),
             non_empty_field_str(&create_by.data, "workspaceGroupId"),
         ) else {
             return Ok(OnCreate::new(create_by));
         };
         if let (Some(pool), Ok(proj_uuid)) =
-            (ctx.service.primary_pool(), Uuid::try_parse(project_id))
+            (ctx.service.primary_pool(), Uuid::try_parse(&project_id))
         {
             let exists: bool = sqlx::query_scalar(
                 r#"
@@ -539,11 +634,56 @@ impl ModelHooks for WorkspaceUserGroupHooks {
             .map_err(|e| DbError::Database(e.to_string()))?;
             if exists {
                 return Err(DbError::BadData(
-                    "This workspace user group is already linked to this project.".to_owned(),
+                    WORKSPACE_USER_GROUP_ALREADY_LINKED_MESSAGE.to_owned(),
                 ));
             }
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn check_update_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let schedules = update_by.data.get("onCallDutyPolicySchedules");
+        if schedules.is_some() && !names_a_schedule(schedules) {
+            return Err(DbError::BadData(workspace_user_group_no_schedule_message(
+                crate::workspace_user_groups::ONEUPTIME_PRODUCT_NAME,
+            )));
+        }
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        // A group whose schedules changed takes their people: due now.
+        let update_by = &on_update.update_by;
+        let schedules_changed = update_by.data.contains_key("onCallDutyPolicySchedules")
+            || update_by
+                .list_changes
+                .as_ref()
+                .is_some_and(|changes| changes.contains_key("onCallDutyPolicySchedules"));
+        if !schedules_changed || updated_ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(pool) = ctx.service.primary_pool() {
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "WorkspaceUserGroup" SET "nextSyncAt" = NOW()
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            )
+            .bind(updated_ids)
+            .execute(pool)
+            .await
+            {
+                tracing::error!(error = %err, "Could not ask for an on-call user group to be looked at.");
+            }
+        }
+        Ok(())
     }
 }
 

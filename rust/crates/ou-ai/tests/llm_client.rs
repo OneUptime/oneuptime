@@ -235,6 +235,8 @@ async fn ollama_is_sent_no_key_and_an_openai_compatible_server_its_key() -> Test
         .complete(&request(ollama, vec![LLMMessage::user("hi")]))
         .await?;
 
+    // A blank Model Name: the server's list is asked first, with the same key.
+    fake.reply_json(StatusCode::OK, &json!({"data": [{"id": "served"}]}));
     fake.reply_json(
         StatusCode::OK,
         &json!({"choices": [{"message": {"content": "ok"}}]}),
@@ -249,9 +251,80 @@ async fn ollama_is_sent_no_key_and_an_openai_compatible_server_its_key() -> Test
     let sent = fake.sent();
     // Node's Ollama branch sends Content-Type only: Ollama is keyless.
     assert_eq!(sent[0].headers.get("authorization"), None);
+    for asked in &sent[1..] {
+        assert_eq!(
+            asked.headers.get("authorization").map(|v| v.as_bytes()),
+            Some(&b"Bearer vllm-key"[..])
+        );
+    }
+    assert_eq!(sent[1].path_and_query, "/v1/models");
+    assert_eq!(sent[2].body["model"], json!("served"));
+    Ok(())
+}
+
+/// An OpenAI-compatible provider whose Model Name is blank uses the first model its server lists
+/// (`LLMService.getOpenAICompatibleServedModel`): asked once for a few minutes, and again at once
+/// after a request to it failed.
+#[tokio::test]
+async fn an_openai_compatible_server_is_asked_which_model_it_serves() -> TestResult {
+    let fake = Fake::start().await?;
+    let mut compatible = config(LlmType::OpenAICompatible);
+    compatible.base_url = Some(fake.base("/v1"));
+    let ask = request(compatible.clone(), vec![LLMMessage::user("hi")]);
+    let ok = json!({"choices": [{"message": {"content": "ok"}}]});
+
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({"object": "list", "data": [{"id": "llama-3-8b"}, {"id": "qwen-2"}]}),
+    );
+    fake.reply_json(StatusCode::OK, &ok);
+    let answer = fake.client.complete(&ask).await?;
+    assert_eq!(answer.model_name.as_deref(), Some("llama-3-8b"));
+
+    // Remembered: the next request is not preceded by the list.
+    fake.reply_json(StatusCode::OK, &ok);
+    fake.client.complete(&ask).await?;
+
+    // A request to it fails: the next one asks the server again.
+    fake.reply_json(
+        StatusCode::NOT_FOUND,
+        &json!({"error": {"message": "The model `llama-3-8b` does not exist."}}),
+    );
+    let failed = fake.client.complete(&ask).await;
+    assert!(
+        matches!(failed, Err(LlmError::ProviderHttp { status: 404, .. })),
+        "{failed:?}"
+    );
+    fake.reply_json(StatusCode::OK, &json!({"data": [{"id": "qwen-2"}]}));
+    fake.reply_json(StatusCode::OK, &ok);
+    fake.client.complete(&ask).await?;
+
+    // Another key is another list (a gateway lists each key's own models).
+    let mut keyed = compatible;
+    keyed.api_key = Some("gateway-key".to_string());
+    fake.reply_json(StatusCode::OK, &json!({"data": [{"id": "gateway-model"}]}));
+    fake.reply_json(StatusCode::OK, &ok);
+    fake.client
+        .complete(&request(keyed, vec![LLMMessage::user("hi")]))
+        .await?;
+
+    let asked: Vec<(String, Value)> = fake
+        .sent()
+        .into_iter()
+        .map(|sent| (sent.path_and_query, sent.body["model"].clone()))
+        .collect();
     assert_eq!(
-        sent[1].headers.get("authorization").map(|v| v.as_bytes()),
-        Some(&b"Bearer vllm-key"[..])
+        asked,
+        [
+            ("/v1/models".to_string(), Value::Null),
+            ("/v1/chat/completions".to_string(), json!("llama-3-8b")),
+            ("/v1/chat/completions".to_string(), json!("llama-3-8b")),
+            ("/v1/chat/completions".to_string(), json!("llama-3-8b")),
+            ("/v1/models".to_string(), Value::Null),
+            ("/v1/chat/completions".to_string(), json!("qwen-2")),
+            ("/v1/models".to_string(), Value::Null),
+            ("/v1/chat/completions".to_string(), json!("gateway-model")),
+        ]
     );
     Ok(())
 }

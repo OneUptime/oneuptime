@@ -3372,11 +3372,12 @@ impl AiPipelineStore for PgAiPipelinesStore {
         at: DateTime<Utc>,
     ) -> Result<bool, DbError> {
         let id = parse_uuid("aiAgentId", ai_agent_id)?;
+        // `lastAlive` alone, as Node's `AIAgentService.updateLastAlive` wrote it: whether the
+        // agent is connected is `AIAgent:UpdateConnectionStatus`'s to write, which tells its
+        // owners when it changes.
         let res = sqlx::query(
             r#"UPDATE "AIAgent"
                SET "lastAlive" = $1,
-                   "connectionStatus" = 'connected',
-                   "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $2
                  AND "deletedAt" IS NULL"#,

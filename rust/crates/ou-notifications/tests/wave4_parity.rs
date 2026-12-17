@@ -30,7 +30,7 @@ use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::{
-    send_workspace_notification_summary, sync_workspace_user_group, LiveWorkspaceMessaging,
+    send_workspace_notification_summary, LiveWorkspaceMessaging,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -400,34 +400,8 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
         .archive_record_channels(&record, "Incident resolved, archiving channel.")
         .await;
 
-    // Seed WorkspaceUserGroup and verify sync_workspace_user_group writes exact Node syncState.
-    let group_id = Uuid::new_v4();
-    sqlx::query(
-        r#"
-        INSERT INTO "WorkspaceUserGroup" (
-            "_id", "projectId", "workspaceType", "workspaceGroupId", "name",
-            "handle", "createdAt", "updatedAt", "version"
-        ) VALUES ($1, $2, 'Slack', 'S_ONCALL', 'On Call', 'oncall', $3, $3, 1)
-        "#,
-    )
-    .bind(group_id)
-    .bind(project_id)
-    .bind(now)
-    .execute(&pool)
-    .await?;
-    let sync_state = sync_workspace_user_group(
-        &pool,
-        &service,
-        &slack_client,
-        &group_id.to_string(),
-        &[user_id.to_string()],
-    )
-    .await?;
-    assert!(
-        sync_state.is_turned_off,
-        "empty Slack-linked on-call disables group"
-    );
-    assert_eq!(sync_state.left_out, vec![user_id.to_string()]);
+    // On-call user groups are kept in step by `workspace_user_groups`, whose own
+    // tests (`tests/workspace_user_groups.rs`) pin what Slack and Teams are asked.
 
     // Seed WorkspaceNotificationSummary and verify send_workspace_notification_summary advances lastSentAt after send.
     let summary_id = Uuid::new_v4();
@@ -471,7 +445,6 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     assert!(methods.contains(&"conversations.setTopic".to_owned()));
     assert!(methods.contains(&"chat.update".to_owned()));
     assert!(methods.contains(&"conversations.archive".to_owned()));
-    assert!(methods.contains(&"usergroups.disable".to_owned()));
 
     // Verify send_team_member_invitation + MailDeliveryMetrics using an in-memory capture transport.
     #[derive(Debug)]
