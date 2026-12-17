@@ -31,6 +31,7 @@ flowchart TB
 - 프로젝트에 있는 서버 / VM 모니터.
 - 모니터를 편집할 수 있는 권한. 비밀 키와 이를 포함한 설정 명령은 모니터를 편집할 수 있는 사람에게만 표시됩니다.
 - 서버의 root 권한(Linux, macOS) 또는 관리자 권한(Windows). 에이전트는 자신을 시스템 서비스로 설치합니다.
+- Linux with systemd, macOS or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - 서버에서 OneUptime URL로 나가는 HTTPS 연결(직접 또는 HTTP 프록시를 통해).
 
 ## 에이전트 연결
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## 에이전트 참조
+
+### Supported systems
+
+The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64: as a systemd service on Linux, a launchd job on macOS and a Windows service on Windows. On any other system, the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+No agent is built for FreeBSD or OpenBSD, and on Linux without systemd, such as Alpine Linux or Termux, the agent cannot install itself as a service. A server there can keep the agent of 18.7.0, which goes on reporting to OneUptime but gets none of the fixes that come after it: see [Upgrading](/docs/installation/upgrading).
 
 ### 명령
 

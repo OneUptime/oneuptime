@@ -605,25 +605,7 @@ pub async fn load_rule_subject(
         .into_iter()
         .collect();
 
-    let creator_team_ids: HashSet<Uuid> = if let Some(uid) = created_by_user_id {
-        sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT "teamId"
-               FROM "TeamMember"
-               WHERE "projectId" = $1
-                 AND "userId" = $2
-                 AND "hasAcceptedInvitation" = TRUE
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(uid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| pg_failed("load_rule_subject.creator_teams", e))?
-        .into_iter()
-        .collect()
-    } else {
-        HashSet::new()
-    };
+    let creator_team_ids = creator_team_ids_of(pool, project_id, created_by_user_id).await?;
 
     let monitors = if has_single_monitor {
         let rows = sqlx::query(
@@ -723,6 +705,95 @@ pub async fn load_rule_subject(
         podman_host_ids,
         service_ids,
     }))
+}
+
+/// The teams `creator` is an accepted member of in `project_id`: none for a record with no
+/// creator.
+async fn creator_team_ids_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    creator: Option<Uuid>,
+) -> Result<HashSet<Uuid>, DomainError> {
+    let Some(uid) = creator else {
+        return Ok(HashSet::new());
+    };
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT "teamId"
+           FROM "TeamMember"
+           WHERE "projectId" = $1
+             AND "userId" = $2
+             AND "hasAcceptedInvitation" = TRUE
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(uid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("load_rule_subject.creator_teams", e))?
+    .into_iter()
+    .collect())
+}
+
+/// A record not written yet - the one a create form holds - as the rule engines read one.
+#[derive(Debug, Clone, Default)]
+pub struct DraftRuleRecord {
+    /// The project it would be created in.
+    pub project_id: Uuid,
+    pub title: String,
+    pub description: String,
+    pub severity_id: Option<Uuid>,
+    /// Who would create it: the person asking, none for an API key.
+    pub created_by_user_id: Option<Uuid>,
+    pub label_ids: Vec<Uuid>,
+    pub monitor_ids: Vec<Uuid>,
+    pub host_ids: Vec<Uuid>,
+    pub k8s_cluster_ids: Vec<Uuid>,
+    pub docker_host_ids: Vec<Uuid>,
+    pub podman_host_ids: Vec<Uuid>,
+    pub service_ids: Vec<Uuid>,
+}
+
+/// `draft` as the rule engines read a record ([`RuleSubject`]), with what [`load_rule_subject`]
+/// reads of a saved one read the same way: its creator's teams, and its monitors' names,
+/// descriptions, types and labels (a monitor deleted since is none of its monitors). It has no
+/// owners yet, and no id.
+pub async fn draft_rule_subject(
+    pool: &PgPool,
+    draft: DraftRuleRecord,
+) -> Result<RuleSubject, DomainError> {
+    let creator_team_ids =
+        creator_team_ids_of(pool, draft.project_id, draft.created_by_user_id).await?;
+    let monitors = if draft.monitor_ids.is_empty() {
+        Vec::new()
+    } else {
+        let rows = sqlx::query(
+            r#"SELECT m."_id", m."name", m."description", m."monitorType"
+               FROM "Monitor" m
+               WHERE m."_id" = ANY($1) AND m."deletedAt" IS NULL"#,
+        )
+        .bind(&draft.monitor_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed("draft_rule_subject.monitors", e))?;
+        hydrate_monitor_infos(pool, rows).await?
+    };
+    Ok(RuleSubject {
+        project_id: draft.project_id,
+        record_id: Uuid::nil(),
+        title: draft.title,
+        description: draft.description,
+        severity_id: draft.severity_id,
+        created_by_user_id: draft.created_by_user_id,
+        creator_team_ids,
+        owning_team_ids: HashSet::new(),
+        label_ids: draft.label_ids.into_iter().collect(),
+        monitors,
+        host_ids: draft.host_ids,
+        k8s_cluster_ids: draft.k8s_cluster_ids,
+        docker_host_ids: draft.docker_host_ids,
+        podman_host_ids: draft.podman_host_ids,
+        service_ids: draft.service_ids,
+    })
 }
 
 async fn load_join_uuids(
@@ -1317,16 +1388,62 @@ impl OwnerRuleTableSpec {
     }
 }
 
-/// Evaluates all enabled `*OwnerRule` rules for `record_id` and adds matching owner users
-/// and teams through `service` (honoring `notifyOwners` and resource owner inheritance).
-pub async fn apply_owner_rules(
+/// An enabled owner rule of a project, as the owner rule engine reads it: what it matches on,
+/// whom it names, whether it tells them, and the resources it inherits owners from.
+#[derive(Debug, Clone)]
+struct OwnerRuleRow {
+    id: Uuid,
+    name: String,
+    notify: bool,
+    filter: LegacyRuleFilter,
+    /// The switches of [`INHERITED_OWNER_SOURCES`] it turns on, by slot.
+    inherits: [bool; 6],
+}
+
+/// The resources an incident, alert or maintenance owner rule can inherit owners from, one
+/// switch each, by slot: the switch's column alias, the source's owner tables and the column
+/// they name a resource by.
+const INHERITED_OWNER_SOURCES: [(&str, &str, &str, &str); 6] = [
+    (
+        "inhMon",
+        "MonitorOwnerUser",
+        "MonitorOwnerTeam",
+        "monitorId",
+    ),
+    ("inhHost", "HostOwnerUser", "HostOwnerTeam", "hostId"),
+    (
+        "inhK8s",
+        "KubernetesClusterOwnerUser",
+        "KubernetesClusterOwnerTeam",
+        "kubernetesClusterId",
+    ),
+    (
+        "inhDocker",
+        "DockerHostOwnerUser",
+        "DockerHostOwnerTeam",
+        "dockerHostId",
+    ),
+    (
+        "inhSvc",
+        "ServiceOwnerUser",
+        "ServiceOwnerTeam",
+        "serviceId",
+    ),
+    (
+        "inhPodman",
+        "PodmanHostOwnerUser",
+        "PodmanHostOwnerTeam",
+        "podmanHostId",
+    ),
+];
+
+/// The project's enabled owner rules of `kind`, in the order the engine runs them (oldest
+/// first), with what each matches on and adds.
+async fn load_owner_rules(
     pool: &PgPool,
-    service: &PgService,
-    kind: RuleRecordKind,
+    spec: &OwnerRuleTableSpec,
     project_id: Uuid,
-    record_id: Uuid,
-) -> Result<usize, DomainError> {
-    let spec = OwnerRuleTableSpec::for_kind(kind);
+) -> Result<Vec<OwnerRuleRow>, DomainError> {
     let extra_cols = if spec.has_inheritance {
         r#", "monitorNamePattern", "monitorDescriptionPattern",
              COALESCE("inheritOwnersFromMonitors", FALSE) AS "inhMon",
@@ -1342,7 +1459,7 @@ pub async fn apply_owner_rules(
     };
 
     let sql = format!(
-        r#"SELECT "_id", "criteria", COALESCE("notifyOwners", TRUE) AS "notifyOwners",
+        r#"SELECT "_id", "name", "criteria", COALESCE("notifyOwners", TRUE) AS "notifyOwners",
                   "{title}" AS "titlePattern",
                   "{desc}" AS "descPattern"
                   {extra_cols}
@@ -1361,12 +1478,8 @@ pub async fn apply_owner_rules(
         .await
         .map_err(|e| pg_failed(spec.rule_table, e))?;
     if rows.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
-
-    let Some(subject) = load_rule_subject(pool, kind, project_id, record_id).await? else {
-        return Ok(0);
-    };
 
     let mut rule_ids = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -1404,28 +1517,8 @@ pub async fn apply_owner_rules(
         Some(tbl) => load_rule_join_sets(pool, tbl, spec.rule_fk, "teamId", &rule_ids).await?,
         None => HashMap::new(),
     };
-    let rule_users = load_rule_join_vecs(
-        pool,
-        spec.owner_user_rule_join,
-        spec.rule_fk,
-        "userId",
-        &rule_ids,
-    )
-    .await?;
-    let rule_teams = load_rule_join_vecs(
-        pool,
-        spec.owner_team_rule_join,
-        spec.rule_fk,
-        "teamId",
-        &rule_ids,
-    )
-    .await?;
 
-    // Map owner_id -> should_notify (true if any matching rule wants notification).
-    let mut users_to_add: HashMap<Uuid, bool> = HashMap::new();
-    let mut teams_to_add: HashMap<Uuid, bool> = HashMap::new();
-    let mut inherit_notify: [Option<bool>; 6] = [None; 6];
-
+    let mut rules = Vec::with_capacity(rows.len());
     for row in rows {
         let rule_id: Uuid = row
             .try_get("_id")
@@ -1473,98 +1566,135 @@ pub async fn apply_owner_rules(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
+        let mut inherits = [false; 6];
+        for (slot, (column, ..)) in INHERITED_OWNER_SOURCES.iter().enumerate() {
+            inherits[slot] = row.try_get::<bool, _>(*column).unwrap_or(false);
+        }
+        rules.push(OwnerRuleRow {
+            id: rule_id,
+            name: row
+                .try_get::<Option<String>, _>("name")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            notify,
+            filter,
+            inherits,
+        });
+    }
+    Ok(rules)
+}
 
-        if !matches_rule(pool, &filter, &subject).await? {
+/// One owner rule that matched a record, and everyone it adds: the people and teams it names
+/// and the owners of the resources it inherits from, each once (Node's `OwnerRulePlanEntry`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerRulePlanEntry {
+    /// The rule.
+    pub rule_id: Uuid,
+    /// Its name, as the project wrote it ("" for none).
+    pub rule_name: String,
+    /// Whether the people and teams it adds are told (its Notify Owners).
+    pub notify: bool,
+    /// The people it adds: those it names, then those it inherits.
+    pub user_ids: Vec<Uuid>,
+    /// The teams it adds: those it names, then those it inherits.
+    pub team_ids: Vec<Uuid>,
+}
+
+/// What a record's owner rules will add, worked out before anything is written (Node's
+/// `OwnerRulePlan`): each rule that matched, in the order they ran, and who it adds; and
+/// everyone the rules add, each with whether they are told.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerRulePlan {
+    /// The rules that matched, in the order they ran, with whom each adds.
+    pub entries: Vec<OwnerRulePlanEntry>,
+    /// Everyone the rules add, and whether they are told.
+    pub users_to_add: HashMap<Uuid, bool>,
+    /// Every team the rules add, and whether it is told.
+    pub teams_to_add: HashMap<Uuid, bool>,
+}
+
+/// Which of `rules` match `subject`, and whom each of them adds - read, never written. The
+/// create and the change of a record ([`apply_owner_rules`]) and the create form's preview
+/// ([`plan_owner_rules_for_subject`]) all go through here, so the preview says what the rules
+/// do when the record is written.
+async fn plan_owner_rules(
+    pool: &PgPool,
+    spec: &OwnerRuleTableSpec,
+    rules: &[OwnerRuleRow],
+    subject: &RuleSubject,
+) -> Result<OwnerRulePlan, DomainError> {
+    let mut plan = OwnerRulePlan::default();
+    if rules.is_empty() {
+        return Ok(plan);
+    }
+    let rule_ids: Vec<Uuid> = rules.iter().map(|rule| rule.id).collect();
+    let rule_users = load_rule_join_vecs(
+        pool,
+        spec.owner_user_rule_join,
+        spec.rule_fk,
+        "userId",
+        &rule_ids,
+    )
+    .await?;
+    let rule_teams = load_rule_join_vecs(
+        pool,
+        spec.owner_team_rule_join,
+        spec.rule_fk,
+        "teamId",
+        &rule_ids,
+    )
+    .await?;
+
+    // Whether any matching rule that inherits from a source tells its owners, by slot.
+    let mut inherit_notify: [Option<bool>; 6] = [None; 6];
+    let mut matched: Vec<&OwnerRuleRow> = Vec::new();
+
+    for rule in rules {
+        if !matches_rule(pool, &rule.filter, subject).await? {
             continue;
         }
-
-        if let Some(uids) = rule_users.get(&rule_id) {
+        let notify = rule.notify;
+        if let Some(uids) = rule_users.get(&rule.id) {
             for &uid in uids {
-                users_to_add
+                plan.users_to_add
                     .entry(uid)
                     .and_modify(|n| *n |= notify)
                     .or_insert(notify);
             }
         }
-        if let Some(tids) = rule_teams.get(&rule_id) {
+        if let Some(tids) = rule_teams.get(&rule.id) {
             for &tid in tids {
-                teams_to_add
+                plan.teams_to_add
                     .entry(tid)
                     .and_modify(|n| *n |= notify)
                     .or_insert(notify);
             }
         }
-        for (slot, col) in [
-            (0usize, "inhMon"),
-            (1, "inhHost"),
-            (2, "inhK8s"),
-            (3, "inhDocker"),
-            (4, "inhSvc"),
-            (5, "inhPodman"),
-        ] {
-            if row.try_get::<bool, _>(col).unwrap_or(false) {
+        for (slot, inherits) in rule.inherits.iter().enumerate() {
+            if *inherits {
                 inherit_notify[slot] = Some(inherit_notify[slot].unwrap_or(false) || notify);
             }
         }
+        matched.push(rule);
     }
 
-    type OwnerInheritSource<'a> = (
-        Option<bool>,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'a [Uuid],
-    );
+    // Who owns the record's resources, for the sources a matching rule inherits from.
     let monitor_ids: Vec<Uuid> = subject.monitors.iter().map(|m| m.id).collect();
-    let owner_inherit_sources: [OwnerInheritSource<'_>; 6] = [
-        (
-            inherit_notify[0],
-            "MonitorOwnerUser",
-            "MonitorOwnerTeam",
-            "monitorId",
-            &monitor_ids,
-        ),
-        (
-            inherit_notify[1],
-            "HostOwnerUser",
-            "HostOwnerTeam",
-            "hostId",
-            &subject.host_ids,
-        ),
-        (
-            inherit_notify[2],
-            "KubernetesClusterOwnerUser",
-            "KubernetesClusterOwnerTeam",
-            "kubernetesClusterId",
-            &subject.k8s_cluster_ids,
-        ),
-        (
-            inherit_notify[3],
-            "DockerHostOwnerUser",
-            "DockerHostOwnerTeam",
-            "dockerHostId",
-            &subject.docker_host_ids,
-        ),
-        (
-            inherit_notify[4],
-            "ServiceOwnerUser",
-            "ServiceOwnerTeam",
-            "serviceId",
-            &subject.service_ids,
-        ),
-        (
-            inherit_notify[5],
-            "PodmanHostOwnerUser",
-            "PodmanHostOwnerTeam",
-            "podmanHostId",
-            &subject.podman_host_ids,
-        ),
+    let source_ids: [&[Uuid]; 6] = [
+        &monitor_ids,
+        &subject.host_ids,
+        &subject.k8s_cluster_ids,
+        &subject.docker_host_ids,
+        &subject.service_ids,
+        &subject.podman_host_ids,
     ];
-
-    for (opt_notify, user_tbl, team_tbl, fk_col, ids) in owner_inherit_sources {
-        let Some(notify) = opt_notify else {
+    let mut inherited: [(Vec<Uuid>, Vec<Uuid>); 6] = Default::default();
+    for (slot, (_, user_tbl, team_tbl, fk_col)) in INHERITED_OWNER_SOURCES.iter().enumerate() {
+        let Some(notify) = inherit_notify[slot] else {
             continue;
         };
+        let ids = source_ids[slot];
         if ids.is_empty() {
             continue;
         }
@@ -1573,13 +1703,13 @@ pub async fn apply_owner_rules(
                FROM "{user_tbl}"
                WHERE "projectId" = $1 AND "{fk_col}" = ANY($2) AND "deletedAt" IS NULL"#
         )))
-        .bind(project_id)
+        .bind(subject.project_id)
         .bind(ids)
         .fetch_all(pool)
         .await
         .map_err(|e| pg_failed(user_tbl, e))?;
-        for uid in inh_users {
-            users_to_add
+        for &uid in &inh_users {
+            plan.users_to_add
                 .entry(uid)
                 .and_modify(|n| *n |= notify)
                 .or_insert(notify);
@@ -1589,18 +1719,93 @@ pub async fn apply_owner_rules(
                FROM "{team_tbl}"
                WHERE "projectId" = $1 AND "{fk_col}" = ANY($2) AND "deletedAt" IS NULL"#
         )))
-        .bind(project_id)
+        .bind(subject.project_id)
         .bind(ids)
         .fetch_all(pool)
         .await
         .map_err(|e| pg_failed(team_tbl, e))?;
-        for tid in inh_teams {
-            teams_to_add
+        for &tid in &inh_teams {
+            plan.teams_to_add
                 .entry(tid)
                 .and_modify(|n| *n |= notify)
                 .or_insert(notify);
         }
+        inherited[slot] = (inh_users, inh_teams);
     }
+
+    for rule in matched {
+        let mut user_ids: Vec<Uuid> = Vec::new();
+        let mut team_ids: Vec<Uuid> = Vec::new();
+        let push = |ids: &mut Vec<Uuid>, id: Uuid| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        };
+        for &uid in rule_users.get(&rule.id).map_or(&[][..], Vec::as_slice) {
+            push(&mut user_ids, uid);
+        }
+        for &tid in rule_teams.get(&rule.id).map_or(&[][..], Vec::as_slice) {
+            push(&mut team_ids, tid);
+        }
+        for (slot, inherits) in rule.inherits.iter().enumerate() {
+            if !*inherits {
+                continue;
+            }
+            for &uid in &inherited[slot].0 {
+                push(&mut user_ids, uid);
+            }
+            for &tid in &inherited[slot].1 {
+                push(&mut team_ids, tid);
+            }
+        }
+        plan.entries.push(OwnerRulePlanEntry {
+            rule_id: rule.id,
+            rule_name: rule.name.clone(),
+            notify: rule.notify,
+            user_ids,
+            team_ids,
+        });
+    }
+    Ok(plan)
+}
+
+/// What the project's enabled `*OwnerRule` rules of `kind` would add to `subject`, a record not
+/// written yet (the one a create form holds), worked out by the plan [`apply_owner_rules`]
+/// carries out - and nothing written.
+pub async fn plan_owner_rules_for_subject(
+    pool: &PgPool,
+    kind: RuleRecordKind,
+    subject: &RuleSubject,
+) -> Result<OwnerRulePlan, DomainError> {
+    let spec = OwnerRuleTableSpec::for_kind(kind);
+    let rules = load_owner_rules(pool, &spec, subject.project_id).await?;
+    plan_owner_rules(pool, &spec, &rules, subject).await
+}
+
+/// Evaluates all enabled `*OwnerRule` rules for `record_id` and adds matching owner users
+/// and teams through `service` (honoring `notifyOwners` and resource owner inheritance).
+pub async fn apply_owner_rules(
+    pool: &PgPool,
+    service: &PgService,
+    kind: RuleRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<usize, DomainError> {
+    let spec = OwnerRuleTableSpec::for_kind(kind);
+    let rules = load_owner_rules(pool, &spec, project_id).await?;
+    if rules.is_empty() {
+        return Ok(0);
+    }
+
+    let Some(subject) = load_rule_subject(pool, kind, project_id, record_id).await? else {
+        return Ok(0);
+    };
+
+    let OwnerRulePlan {
+        users_to_add,
+        teams_to_add,
+        ..
+    } = plan_owner_rules(pool, &spec, &rules, &subject).await?;
 
     if users_to_add.is_empty() && teams_to_add.is_empty() {
         return Ok(0);
