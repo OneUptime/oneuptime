@@ -42,8 +42,6 @@ DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	A job waits for a PostgreSQL connection
 DATABASE_READ_REPLICA_PASSWORD	Nothing in this release of OneUptime reads it.
 DATABASE_READ_REPLICA_PORT	Nothing in this release of OneUptime reads it.
 DATABASE_READ_REPLICA_USERNAME	Nothing in this release of OneUptime reads it.
-DATABASE_SERVER_AUTO_CREATE_BUDGET	Nothing in this release of OneUptime reads it.
-DATABASE_SERVER_MIN_CALLS	OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).
 DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS	Nothing in this release of OneUptime reads it.
 DATABASE_STATEMENT_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	The test server sends no telemetry of its own, so there is nothing to turn off.

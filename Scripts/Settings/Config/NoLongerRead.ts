@@ -125,11 +125,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "DATABASE_SERVER_MIN_CALLS",
-      why: "OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "DISABLE_TELEMETRY_FOR_TEST_SERVER",
       why: "The test server sends no telemetry of its own, so there is nothing to turn off.",
       lastShippedIn: "18.7.0",

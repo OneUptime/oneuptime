@@ -2,6 +2,7 @@
 //! jobs. Each pins what the Node code does, over Node's tables.
 
 mod common;
+mod database_discovery;
 mod registry;
 mod rum_erasure;
 mod rum_finalize;
