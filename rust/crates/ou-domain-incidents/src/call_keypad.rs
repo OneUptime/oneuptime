@@ -806,7 +806,7 @@ fn call_answer<'a>(answers: &'a Map<String, Value>, digit: Option<&str>) -> &'a 
 /// its status (`ACKNOWLEDGEMENT_MOVES_ON_FROM`, `#13929`), then acknowledges the execution log.
 /// Returns `Ok(true)` iff THIS press won the CAS; concurrent presses of `1` or a press racing an
 /// escalation return `Ok(false)`.
-async fn record_acknowledgement(
+pub(crate) async fn record_acknowledgement(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
 ) -> Result<bool, DomainError> {
