@@ -18,11 +18,11 @@ use crate::code_fix::agent_completion::{
     CodeRunLimits,
 };
 use crate::code_fix::github_review::{
-    parse_review_comments, CiRepairTaskContext, GitHubTaskContext, BODY_REQUIRED_MESSAGE,
-    CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE, GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE,
-    MAX_CONVERSATION_COMMENTS, MAX_PULL_REQUEST_FILES, MAX_REVIEW_BODY_LENGTH,
-    NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
-    REVIEW_COMMAND,
+    parse_review_comments, CiRepairTaskContext, CodeHostPullRequestTaskContext, GitHubTaskContext,
+    BODY_REQUIRED_MESSAGE, CONNECTION_NOT_REACHABLE_MESSAGE,
+    GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE, MAX_CONVERSATION_COMMENTS, MAX_PULL_REQUEST_FILES,
+    MAX_REVIEW_BODY_LENGTH, NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE,
+    REPOSITORY_NO_LONGER_CONNECTED_MESSAGE, REVIEW_COMMAND,
 };
 use crate::code_fix::github_run_reply::with_opened_pull_request_urls;
 use crate::code_fix::pull_request_opener::{
@@ -95,7 +95,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
@@ -2119,14 +2119,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
         )
-        .route(
-            "/telemetry-exception/create-ai-agent-task/{id}",
-            post(exception_create_task),
-        )
-        .route(
-            "/telemetry-exception/get-ai-agent-task/{id}",
-            get(exception_get_task),
-        )
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2399,14 +2391,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
-        )
-        .route(
-            "/telemetry-exception/create-ai-agent-task/{id}",
-            post(exception_create_task),
-        )
-        .route(
-            "/telemetry-exception/get-ai-agent-task/{id}",
-            get(exception_get_task),
         )
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
@@ -2978,51 +2962,6 @@ async fn ai_insight_triage_run(
         // Try again is for a triage that did not finish, and for whoever reads this insight.
         "mayTryAgain": did_not_finish(&run.status),
     })))
-}
-
-async fn exception_create_task(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    state
-        .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
-        .await?;
-    let task = CodeFixTaskRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id,
-        task_type: "FixException".to_string(),
-        status: "Queued".to_string(),
-        source_id: Some(id.clone()),
-        pull_request_url: None,
-    };
-    let saved = state.pipeline_store.create_code_fix_task(task).await?;
-    Ok(Json(json!({ "exceptionId": id, "task": saved })))
-}
-
-async fn exception_get_task(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, None).await?;
-    authorize_optional_project(None, caller.as_ref(), PipelineAccess::Read)?;
-    let found = state
-        .pipeline_store
-        .find_code_fix_task_by_source_id(&id)
-        .await?;
-    if let Some(ref task) = found {
-        authorize_resource_project(
-            None,
-            caller.as_ref(),
-            &task.project_id,
-            PipelineAccess::Read,
-        )?;
-    }
-    Ok(Json(json!({ "exceptionId": id, "task": found })))
 }
 
 // --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
@@ -4654,21 +4593,15 @@ async fn code_fix_get_github_task_details(
     let task_context = run.task_context.as_ref();
     let ci_repair = CiRepairTaskContext::read(task_context);
     let Some(github) = GitHubTaskContext::read(task_context).filter(|_| task_type.is_some()) else {
-        // A CI repair of a GitLab or Forgejo pull request is read from that host, which this
-        // server does not do yet: say so, rather than answer as if it had no pull request.
-        let is_code_host_ci_repair = task_type == Some(CodeFixTaskType::GitHubPullRequestRevision)
-            && ci_repair.is_some()
-            && task_context
-                .and_then(|context| context.get("codeHostPullRequest"))
-                .is_some_and(Value::is_object);
-        return Err(AiError::BadData(
-            if is_code_host_ci_repair {
-                CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE
-            } else {
-                NOT_A_GITHUB_TASK_MESSAGE
+        // A CI repair of a pull request on GitLab, Forgejo or Gitea is read from that host.
+        let asked_on = CodeHostPullRequestTaskContext::read(task_context)
+            .filter(|_| task_type == Some(CodeFixTaskType::GitHubPullRequestRevision));
+        return match (asked_on, ci_repair) {
+            (Some(asked_on), Some(repair)) => {
+                code_host_repair_details(&state, agent.as_ref(), &run, &asked_on, &repair).await
             }
-            .to_string(),
-        ));
+            _ => Err(AiError::BadData(NOT_A_GITHUB_TASK_MESSAGE.to_string())),
+        };
     };
     let repository = state
         .pipeline_store
@@ -4812,15 +4745,105 @@ async fn code_fix_get_github_task_details(
             "body": redact(&comment.body),
             "createdAt": comment.created_at,
         })).collect::<Vec<Value>>(),
-        "ciRepair": ci_repair.map(|repair| json!({
-            "attemptNumber": repair.attempt_number,
-            "maxAttempts": repair.max_attempts,
-            "triggerSource": repair.trigger_source,
-            "headSha": repair.head_sha,
-            "failingCheckNames": repair.failing_check_names,
-            "failureSummary": redact(&repair.failure_summary),
-        })),
+        "ciRepair": ci_repair.as_ref().map(ci_repair_json),
     })))
+}
+
+/// As [`code_fix_get_github_task_details`], for a CI repair of a pull request on GitLab,
+/// Forgejo or Gitea: the pull request and its files, read from that host now through the
+/// repository's connection. Its description and its thread are not told: the repair is asked
+/// by OneUptime, and by nobody there.
+async fn code_host_repair_details(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    asked_on: &CodeHostPullRequestTaskContext,
+    repair: &CiRepairTaskContext,
+) -> Result<Json<Value>, AiError> {
+    let repository = state
+        .pipeline_store
+        .get_code_repository(&asked_on.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| AiError::BadData(REPOSITORY_NO_LONGER_CONNECTED_MESSAGE.to_string()))?;
+    let api = match state.code_hosts.as_ref() {
+        Some(code_hosts) => code_hosts.connection_api(&repository.id).await?,
+        None => None,
+    };
+    let mut api =
+        api.ok_or_else(|| AiError::BadData(CONNECTION_NOT_REACHABLE_MESSAGE.to_string()))?;
+    let pull_request = api
+        .pull_request(asked_on.number)
+        .await
+        .map_err(|error| AiError::BadData(error.message))?;
+    let changed = api
+        .pull_request_files(asked_on.number, MAX_PULL_REQUEST_FILES)
+        .await
+        .map_err(|error| AiError::BadData(error.message))?;
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    // A global Runner runs no repository command.
+    let hide_commands = agent.is_some_and(AiAgentRecord::is_global_runner);
+    let command = |command: &Option<String>| command.clone().filter(|_| !hide_commands);
+    let html_url = Some(pull_request.html_url)
+        .filter(|url| !url.is_empty())
+        .or_else(|| asked_on.url.clone());
+    Ok(Json(json!({
+        "taskType": run.code_fix_task_type,
+        "commandType": "Revise",
+        "instruction": format!(
+            "Automated CI repair (attempt {} of {})",
+            repair.attempt_number, repair.max_attempts
+        ),
+        "triggeredByLogin": Value::Null,
+        "repository": {
+            "id": repository.id,
+            "name": repository.name,
+            "organizationName": repository.organization_name,
+            "repositoryName": repository.repository_name,
+            "mainBranchName": repository.main_branch_name,
+            "setupCommand": command(&repository.setup_command),
+            "buildCommand": command(&repository.build_command),
+            "testCommand": command(&repository.test_command),
+        },
+        "issue": Value::Null,
+        "pullRequest": {
+            "number": pull_request.number,
+            "title": redact(&pull_request.title),
+            "body": "",
+            "htmlUrl": html_url.unwrap_or_default(),
+            // The branch the failing CI was found on, and only that one.
+            "headRefName": repair.head_ref_name,
+            "isFromFork": asked_on.is_from_fork,
+            "headSha": pull_request.head_sha,
+            "baseRefName": pull_request.base_ref_name,
+            "authorLogin": pull_request.author_login,
+            "changedFilesCount": changed.files.len(),
+            "additions": changed.files.iter().map(|file| file.additions).sum::<u64>(),
+            "deletions": changed.files.iter().map(|file| file.deletions).sum::<u64>(),
+        },
+        "files": changed.files.iter().map(|file| json!({
+            "filename": file.filename,
+            "status": file.status,
+            "additions": file.additions,
+            "deletions": file.deletions,
+            "patch": file.patch.as_deref().map(redact),
+        })).collect::<Vec<Value>>(),
+        "filesTruncated": changed.has_more || changed.files.len() >= MAX_PULL_REQUEST_FILES,
+        "comments": [],
+        "ciRepair": ci_repair_json(repair),
+    })))
+}
+
+/// The failing CI a run repairs, as the worker is told it.
+fn ci_repair_json(repair: &CiRepairTaskContext) -> Value {
+    json!({
+        "attemptNumber": repair.attempt_number,
+        "maxAttempts": repair.max_attempts,
+        "triggerSource": repair.trigger_source,
+        "headSha": repair.head_sha,
+        "failingCheckNames": repair.failing_check_names,
+        "failureSummary": ToolResultSerializer::redact(&repair.failure_summary).text,
+    })
 }
 
 async fn code_fix_get_code_task_details(

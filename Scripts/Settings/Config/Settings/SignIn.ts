@@ -481,11 +481,19 @@ const SignInSettings: SettingGroupDefinition = {
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The links to manage a status page subscription one contact may be sent in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
+      defaultValue: "5",
+      min: 1,
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The requests for the links to manage a status page subscription one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
+      defaultValue: "30",
+      min: 1,
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT",
@@ -499,11 +507,19 @@ const SignInSettings: SettingGroupDefinition = {
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The status page sign-ups of one contact in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
+      defaultValue: "10",
+      min: 1,
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The status page sign-ups one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
+      defaultValue: "60",
+      min: 1,
     },
     {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS",

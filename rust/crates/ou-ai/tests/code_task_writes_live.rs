@@ -16,9 +16,10 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
+use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{
-    build_code_task_router, context_not_served_message, CodeTaskApiState,
+    build_code_task_router, context_not_served_message, CodeTaskApiState, RepositoryReaders,
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
     CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
     CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
@@ -419,6 +420,63 @@ async fn a_stack_frame_links_to_its_line_in_the_repository_that_holds_it() -> Te
         .filter(|asked| asked.contains("/git/trees/main"))
         .count();
     assert_eq!(reads, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> TestResult {
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let mut made = None;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            made = Some((service, pool));
+            state
+        })
+        .await?
+    );
+    let (service, pool) = made.ok_or("the harness has a database")?;
+    // Two repositories AI can work in: which one it is takes the trace to tell.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&pool)
+        .await?;
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let readiness = CodeFixReadiness::new(
+        Arc::clone(&service),
+        pool,
+        store.clone(),
+        store.clone(),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        false,
+    );
+    let project = Uuid::parse_str(PROJ)?;
+    let trace = "Error: boom\n    at parse (/app/src/orders/parser.ts:14:2)\n    at run (/app/node_modules/express/index.js:3:1)";
+    let repository_of = |readiness: CodeFixReadiness, trace: &'static str| async move {
+        let (readiness, repository) = readiness
+            .exception_readiness_and_repository(project, Some(trace), None)
+            .await?;
+        let check = readiness
+            .checks
+            .iter()
+            .find(|check| check.id == "repositoryResolved")
+            .cloned()
+            .ok_or("no repository check")?;
+        Ok::<_, Box<dyn std::error::Error>>((repository, check.title, check.detail))
+    };
+
+    // Nothing to read the repositories with: not found, and not said to be in none of them.
+    let (repository, _, detail) = repository_of(readiness.clone(), trace).await?;
+    assert_eq!(repository, None);
+    assert_eq!(detail, REPOSITORY_FILES_NOT_READ_DETAIL);
+
+    let reads = readiness.with_readers(RepositoryReaders::new(service).with_github_app(app));
+    let (repository, title, _) = repository_of(reads.clone(), trace).await?;
+    assert_eq!(repository, Some(Uuid::parse_str(REPO_WEB)?));
+    assert_eq!(title, "Repository resolved: acme/web");
+    let (repository, title, _) =
+        repository_of(reads, "Error: boom\n    at /app/src/gone.ts:1:1").await?;
+    assert_eq!((repository, title.as_str()), (None, "Repository resolved"));
+    drop(h);
     Ok(())
 }
 

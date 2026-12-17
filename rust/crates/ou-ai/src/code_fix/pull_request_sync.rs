@@ -15,10 +15,14 @@
 //! the host with - is passed by and stays due. One whose read fails does not stop the
 //! others.
 //!
-//! Not ported (the job's entry in `ou_workers::not_ported`): repairing a fix's failing CI
-//! (`CiFailureAutoRepair`), the repository's lessons from a merged or closed pull request
-//! (`CodeRepositoryLessonStore`), and the production check a merged fix is watched with
-//! (`fieldsWhenMerged`), which nothing here watches yet (`AIAgent:VerifyFixesInProduction`).
+//! One still open whose CI was read as failing is asked to be repaired
+//! ([`super::ci_repair`]): how a failure on GitLab, Forgejo and Gitea is found, and one on
+//! GitHub whose webhook was missed.
+//!
+//! Not ported (the job's entry in `ou_workers::not_ported`): the repository's lessons from a
+//! merged or closed pull request (`CodeRepositoryLessonStore`), and the production check a
+//! merged fix is watched with (`fieldsWhenMerged`), which nothing here watches yet
+//! (`AIAgent:VerifyFixesInProduction`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +39,7 @@ use ou_db_pg::PgService;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::code_fix::ci_repair::{is_red_and_open, CiRepairs};
 use crate::code_fix::fix_pull_request_read::{
     FixPullRequestRead, FixPullRequestReads, FixPullRequestRow, RunTaskTypes,
 };
@@ -159,6 +164,7 @@ pub struct PullRequestSync {
     github_app: Option<Arc<GitHubApp>>,
     code_hosts: Option<CodeHosts>,
     deliveries: Option<GitHubDeliveries>,
+    ci_repairs: Option<CiRepairs>,
 }
 
 impl std::fmt::Debug for PullRequestSync {
@@ -262,6 +268,7 @@ impl PullRequestSync {
             github_app: None,
             code_hosts: None,
             deliveries: None,
+            ci_repairs: None,
         }
     }
 
@@ -270,6 +277,13 @@ impl PullRequestSync {
     #[must_use]
     pub fn with_deliveries(mut self, deliveries: GitHubDeliveries) -> Self {
         self.deliveries = Some(deliveries);
+        self
+    }
+
+    /// Repairs an open pull request's failing CI with `ci_repairs`; without it, none is.
+    #[must_use]
+    pub fn with_ci_repairs(mut self, ci_repairs: CiRepairs) -> Self {
+        self.ci_repairs = Some(ci_repairs);
         self
     }
 
@@ -321,6 +335,7 @@ impl PullRequestSync {
             };
             match outcome {
                 Outcome::Read(read, next_read_at) => {
+                    let is_red = is_red_and_open(read.state, read.ci.as_ref());
                     let written = self
                         .reads
                         .record(
@@ -331,7 +346,12 @@ impl PullRequestSync {
                         )
                         .await;
                     match written {
-                        Ok(()) => sweep.report.read += 1,
+                        Ok(()) => {
+                            sweep.report.read += 1;
+                            if let Some(repairs) = self.ci_repairs.as_ref().filter(|_| is_red) {
+                                repairs.on_read_red(pull_request.id).await;
+                            }
+                        }
                         Err(error) => {
                             tracing::error!(
                                 pull_request_id = %pull_request.id,

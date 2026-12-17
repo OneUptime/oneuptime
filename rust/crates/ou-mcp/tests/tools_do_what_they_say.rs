@@ -175,6 +175,9 @@ const RUN_HERE: &[&str] = &[
     "query_runbooks",
     "query_rum_applications",
     "query_rum_web_vitals",
+    "query_telemetry_resources",
+    "query_resource_telemetry",
+    "query_containers",
     "search_security_events",
     "security_event_summary",
 ];
@@ -339,6 +342,9 @@ fn the_investigating_tools_are_offered_read_only_and_in_nodes_toolsets() -> Test
         ("query_runbooks", &["workflows"]),
         ("query_rum_applications", &["telemetry"]),
         ("query_rum_web_vitals", &["telemetry"]),
+        ("query_telemetry_resources", &["infrastructure"]),
+        ("query_resource_telemetry", &["telemetry", "infrastructure"]),
+        ("query_containers", &["infrastructure"]),
         ("search_security_events", &["security"]),
         ("security_event_summary", &["security"]),
     ] {

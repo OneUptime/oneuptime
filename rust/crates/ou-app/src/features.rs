@@ -32,6 +32,7 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::{DynamicLogLevelController, RaisedLogsOf};
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
+use ou_admin::process_registry;
 use ou_admin::{
     build_admin_router, fleet_processes, instance_changes, AdminServices, AdminSettings,
     AdminState, HealthSettings,
@@ -198,6 +199,9 @@ pub struct Composition {
     /// it applies them as it starts: OneUptime Health runs them again.
     pub migrations: Option<ou_admin::health_actions::MigrationsRunner>,
 }
+
+/// The most of the shutdown budget that saying this process stops may take.
+const PROCESS_STOP_RECORD_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
 /// to ClickHouse after queue workers finish draining (`#14396`).
@@ -550,11 +554,29 @@ impl Composition {
         if let Some(valkey) = self.datastores.cache.clone() {
             let gate = self.gate.clone();
             tokio::spawn(fleet_processes::report_fleet_process(
-                valkey,
+                Arc::clone(&valkey),
                 fleet_processes::FLEET_PROCESSES_KEY.to_string(),
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
+            // And its own record, as Node's `ProcessRegistry.start` (#14998): its
+            // view every ten seconds, which Health > Processes lists, and how
+            // each of its boots ended.
+            let gate = self.gate.clone();
+            process_registry::start(
+                process_registry::ProcessRegistry::new(
+                    process_registry::ProcessIdentity::new(
+                        app_role,
+                        &app_version(&self.env),
+                        &self.env,
+                        ou_admin::own_work::process_started_at(),
+                    ),
+                    process_registry::process_config(&self.env),
+                    valkey,
+                    process_registry::ProcessRegistryKeys::default(),
+                ),
+                async move { gate.wait_for_shutdown().await },
+            );
         }
         let pool = self.datastores.postgres.clone();
         let role = app_role.to_string();
@@ -628,7 +650,18 @@ impl Routes {
 
     /// Awaits the background worker driver (allowing in-flight jobs to finish)
     /// and then signals and awaits OTLP WAL flushing within `budget` (`#14396`).
+    /// First, that this process stops cleanly is written down before it
+    /// exits (#14998), so a restart is never read as a crash.
     pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
+        if let Some(registry) = process_registry::running() {
+            let said = budget.min(PROCESS_STOP_RECORD_BUDGET);
+            if tokio::time::timeout(said, registry.record_stopped())
+                .await
+                .is_err()
+            {
+                tracing::debug!("Could not record that this process stops in time");
+            }
+        }
         drain_handles(&self.background, budget).await
     }
 
@@ -1741,14 +1774,30 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
 /// repository reached through its connection's own token where
 /// [`keeps_connection_tokens_off_global_runners`] says so.
 fn code_fix_readiness(context: &Context<'_>, ai_core: &AiCore) -> Arc<CodeFixReadiness> {
-    Arc::new(CodeFixReadiness::new(
+    let readiness = CodeFixReadiness::new(
         context.database.service(),
         context.datastores.postgres.clone(),
         ai_core.store.clone(),
         ai_core.store.clone(),
         ai_core.billing.clone(),
         keeps_connection_tokens_off_global_runners(context),
-    ))
+    );
+    Arc::new(readiness.with_readers(repository_readers(context)))
+}
+
+/// What repositories' files are read with: GitHub's as the GitHub App, every other's through
+/// its connection and the egress guard.
+fn repository_readers(context: &Context<'_>) -> ou_ai::code_task::RepositoryReaders {
+    let code_hosts = ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
+    );
+    let readers = ou_ai::code_task::RepositoryReaders::new(context.database.service())
+        .with_code_hosts(code_hosts);
+    match github_app(context.env) {
+        Some(app) => readers.with_github_app(Arc::new(app)),
+        None => readers,
+    }
 }
 
 /// What the OneUptime AI buttons of an exception's page ask through: the project's AI, and
@@ -1781,7 +1830,7 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
 
 /// The OneUptime GitHub App this server is on GitHub as, when it is configured with one.
-fn github_app(env: &EnvSource) -> Option<ou_ai::GitHubApp> {
+pub(crate) fn github_app(env: &EnvSource) -> Option<ou_ai::GitHubApp> {
     ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),
         env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
@@ -2224,13 +2273,20 @@ fn analytics(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        Arc::clone(&exception_ai.llm),
+        Arc::clone(&exception_ai.readiness),
+    );
     let exception_ai = TelemetryExceptionAiState::new(
         Arc::clone(&state),
         context.database.service(),
         exception_ai.llm,
         products,
         exception_ai.readiness,
-    );
+    )
+    .with_fixes(fixes);
     let router = analytics_router(Arc::clone(&state))
         .merge(build_telemetry_exception_dashboard_summary_router(state))
         .merge(build_telemetry_exception_ai_router(exception_ai));
