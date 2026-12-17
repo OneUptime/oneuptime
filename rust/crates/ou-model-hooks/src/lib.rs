@@ -23,6 +23,7 @@ pub mod cache_generations;
 pub mod cloud_cost_report;
 pub mod custom_role_sync;
 pub mod dashboard;
+pub mod dashboard_playlist;
 pub mod data_alert;
 pub mod deps;
 pub mod email_rollup;
@@ -41,14 +42,18 @@ pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod project_default_row;
 pub mod recommendation;
 pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_defaults;
+pub mod rum_pages;
+pub mod rum_saved_views;
 pub mod runbook;
 pub mod runbook_execution;
 pub mod runner;
 pub mod runner_job;
+pub mod saved_views;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
@@ -150,6 +155,30 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "Dashboard",
             Arc::new(dashboard::DashboardHooks::new(deps.billing_enabled)),
+        ),
+        (
+            "DashboardPlaylist",
+            Arc::new(dashboard_playlist::DashboardPlaylistHooks),
+        ),
+        (
+            "ExceptionSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "LogSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_page()),
+        ),
+        (
+            "MetricSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "TraceSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "RumProductAnalyticsSavedView",
+            Arc::new(rum_saved_views::RumProductAnalyticsSavedViewHooks),
         ),
         (
             "Form",
@@ -352,6 +381,7 @@ mod tests {
             "UserTotpAuth",
             "UserWebAuthn",
             "Dashboard",
+            "DashboardPlaylist",
             "Form",
             "Runbook",
             "BackupSetting",
@@ -394,6 +424,12 @@ mod tests {
             "SecurityCaseStatus",
             "SecurityCasePriority",
             "Label",
+            // Saved views
+            "ExceptionSavedView",
+            "LogSavedView",
+            "MetricSavedView",
+            "RumProductAnalyticsSavedView",
+            "TraceSavedView",
             // Notification log hooks
             "WorkspaceNotificationLog",
         ];

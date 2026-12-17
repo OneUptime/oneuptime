@@ -623,13 +623,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new OIDC provider's defaults (discovery address, scopes, claims) and, when it was switched off, ended its dashboard sign-ins.",
     },
     NotPortedHook {
-        table: "DashboardPlaylist",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Checked a playlist's dashboard list was well formed and its rotation interval between 10 seconds and one day.",
-    },
-    NotPortedHook {
         table: "DashboardSSO",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -656,13 +649,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
-    },
-    NotPortedHook {
-        table: "ExceptionSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Made a project's first saved exception view its default, and took the default away from the others when another became the default.",
     },
     NotPortedHook {
         table: "FormOIDC",
@@ -735,25 +721,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an empty model prefix, negative or non-numeric prices and duplicate prefixes, and stored prefixes trimmed and lower-cased.",
     },
     NotPortedHook {
-        table: "LogSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Tidied the view's page scope, made a page's first saved view its default, and unset the old default when a new one was chosen.",
-    },
-    NotPortedHook {
         table: "Metric",
         when: &[When::Read],
         gap: Gap::NotRun,
         issue: 14525,
         missing: "Sped up metric list reads that look for exemplars with an extra filter, so they did not time out; the results were the same.",
-    },
-    NotPortedHook {
-        table: "MetricSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Made the project's first saved metrics view its default, and unset the old default when another view was made default.",
     },
     NotPortedHook {
         table: "MonitorOwnerTeam",
@@ -845,13 +817,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
-    },
-    NotPortedHook {
-        table: "RumProductAnalyticsSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Required a trimmed name, checked and stripped the saved definition for its view type, kept the view type fixed and capped views per application and kind.",
     },
     NotPortedHook {
         table: "RumSessionPin",
@@ -1076,13 +1041,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14525,
         missing: "Required exactly one of team or label, budgets above zero and within the project's, and kept the target fixed; ingest does not read these budgets.",
-    },
-    NotPortedHook {
-        table: "TraceSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Made a project's first saved trace view its default and took the default away from its other views when another became the default.",
     },
     NotPortedHook {
         table: "UserNotificationEmailRollupSetting",
