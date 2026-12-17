@@ -24,6 +24,7 @@ pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
+pub mod scheduled_job_records;
 pub mod self_heartbeat;
 pub mod update_check;
 pub mod user_notifications;
@@ -36,6 +37,8 @@ pub mod user_notifications;
 pub mod executors {
     pub mod ai_and_platform;
     pub mod code_fix_queue;
+    pub mod credentials_at_rest;
+    pub mod data_migration_markers;
     pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod finding_alerts;

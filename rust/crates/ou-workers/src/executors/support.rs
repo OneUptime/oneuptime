@@ -14,6 +14,7 @@ use ou_admin::health_findings::PgInstallationHealthFindings;
 use ou_admin::health_history::HealthCheck;
 use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{InteractionProps, PgService};
@@ -163,6 +164,17 @@ impl ExecutorDeps {
             is_enterprise_edition: false,
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
         }
+    }
+
+    /// A value a column keeps encrypted at rest, as its readers see it: read with the server's
+    /// `ENCRYPTION_SECRET`, or the previous one while it is rotated, or as it is where it was
+    /// stored before its column was kept encrypted. `None` when neither secret reads it.
+    pub fn read_stored_value(&self, stored: &str) -> Option<String> {
+        read_stored_value(
+            stored,
+            &self.env.encryption_secret_or_default(),
+            self.env.previous_encryption_secret().as_deref(),
+        )
     }
 
     /// The same stores, announcing cache generations through `pubsub`.

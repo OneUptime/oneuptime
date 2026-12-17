@@ -45,6 +45,14 @@ pub fn slice(text: &str, max: usize) -> &str {
     text
 }
 
+/// As much of a refused value as its message repeats (`refusedValue`): 80 UTF-16 units, then
+/// `…`.
+pub fn refused_value(text: &str) -> String {
+    let kept = slice(text, 80);
+    let cut = if kept.len() < text.len() { "…" } else { "" };
+    format!("{kept}{cut}")
+}
+
 /// Whether JavaScript reads `value` as false: absent, `null`, `false`, `0`, `""`.
 pub fn is_falsy(value: Option<&Value>) -> bool {
     match value {
