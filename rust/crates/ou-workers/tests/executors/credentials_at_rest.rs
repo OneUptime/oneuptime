@@ -349,7 +349,8 @@ async fn a_ciphertext_is_never_encrypted_again_and_two_runs_at_once_encrypt_a_va
         run(&pool, SECRET, now, &deadline),
         run(&pool, SECRET, now, &deadline)
     );
-    (one?, two?);
+    one?;
+    two?;
     for (target, was) in columns().iter().zip(&as_stored) {
         assert_eq!(
             stored(&pool, target, before[target.table]).await?,
