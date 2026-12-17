@@ -1,0 +1,575 @@
+//! AI Insights' scan on Postgres and ClickHouse: what it files, routes, refreshes and leaves
+//! alone (#14466 finding 6).
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration, Utc};
+use ou_ai::insight_scan::InsightScanner;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+fn products(pool: &PgPool, starting_value: &str) -> ServerProducts {
+    ServerProducts::new(
+        Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        )),
+        starting_value,
+        false,
+    )
+}
+
+fn never_out_of_time() -> bool {
+    false
+}
+
+async fn seed_project(
+    pool: &PgPool,
+    ai_insights: bool,
+    exception_insights: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAiInsights",
+               "enableProfileInsights", "enableTraceInsights", "enableExceptionInsights",
+               "enableLogInsights", "enableMetricInsights")
+           VALUES ($1, 1, 'Insights', $2, $3, FALSE, FALSE, $4, FALSE, FALSE)"#,
+    )
+    .bind(id)
+    .bind(format!("insights-{id}"))
+    .bind(ai_insights)
+    .bind(exception_insights)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn seed_service(pool: &PgPool, project_id: Uuid, name: &str) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("{name}-{id}"))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+struct ExceptionSeed<'a> {
+    project_id: Uuid,
+    entity_id: Uuid,
+    message: &'a str,
+    fingerprint: &'a str,
+    count: i32,
+    first_seen_at: DateTime<Utc>,
+    error_class: &'a str,
+    merged_into: Option<Uuid>,
+}
+
+async fn seed_exception(pool: &PgPool, seed: ExceptionSeed<'_>) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "message", "exceptionType", "stackTrace", "fingerprint", "occuranceCount",
+               "firstSeenAt", "lastSeenAt", "errorClass", "mergedIntoTelemetryExceptionId")
+           VALUES ($1, 1, $2, $3, $4, 'TypeError', $5, $6, $7, $8, NOW(), $9, $10)"#,
+    )
+    .bind(id)
+    .bind(seed.project_id)
+    .bind(seed.entity_id)
+    .bind(seed.message)
+    .bind(format!(
+        "TypeError: {}\n    at getOrder (/app/src/orders.ts:42:7)\n    at Layer.handle (/app/node_modules/express/lib/router/layer.js:95:5)",
+        seed.message
+    ))
+    .bind(seed.fingerprint)
+    .bind(seed.count)
+    .bind(seed.first_seen_at)
+    .bind(seed.error_class)
+    .bind(seed.merged_into)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insights(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(
+        r#"SELECT "_id", "insightType", "status", "severity", "fingerprint", "title",
+                  "detailMarkdown", "evidence", "occurrenceCount", "telemetryServiceId",
+                  "telemetryExceptionId", "serviceName", "createdByActorType"
+           FROM "AIInsight" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+}
+
+#[tokio::test]
+async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let service_id = seed_service(&pool, project_id, "checkout").await?;
+    let now = Utc::now();
+
+    // One failure mode raised from two call sites, a user's error and an old exception.
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "order 1234567 not found",
+            fingerprint: "fp-new-1",
+            count: 3,
+            first_seen_at: now - Duration::hours(3),
+            error_class: "unknown",
+            merged_into: None,
+        },
+    )
+    .await?;
+    let loudest = seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "order 9876543 not found",
+            fingerprint: "fp-new-2",
+            count: 5,
+            first_seen_at: now - Duration::hours(2),
+            error_class: "code-fault",
+            merged_into: None,
+        },
+    )
+    .await?;
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "password is wrong",
+            fingerprint: "fp-user",
+            count: 40,
+            first_seen_at: now - Duration::hours(1),
+            error_class: "user-error",
+            merged_into: None,
+        },
+    )
+    .await?;
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "old failure",
+            fingerprint: "fp-old",
+            count: 40,
+            first_seen_at: now - Duration::days(3),
+            error_class: "unknown",
+            merged_into: None,
+        },
+    )
+    .await?;
+    // A project with every switch off is not scanned.
+    let quiet_project = seed_project(&pool, false, false).await?;
+    let quiet_service = seed_service(&pool, quiet_project, "quiet").await?;
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id: quiet_project,
+            entity_id: quiet_service,
+            message: "order 1 not found",
+            fingerprint: "fp-quiet",
+            count: 9,
+            first_seen_at: now - Duration::hours(1),
+            error_class: "unknown",
+            merged_into: None,
+        },
+    )
+    .await?;
+
+    let scanner = InsightScanner::new(pool.clone(), None, products(&pool, ""), None);
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.skipped, None);
+    assert_eq!(summary.projects_scanned, 1);
+    assert_eq!(summary.created, 1);
+    assert_eq!(summary.routed, 1);
+
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.try_get::<String, _>("insightType")?, "NewException");
+    assert_eq!(row.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(row.try_get::<String, _>("severity")?, "Medium");
+    assert_eq!(row.try_get::<i32, _>("occurrenceCount")?, 1);
+    assert_eq!(
+        row.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(service_id)
+    );
+    assert_eq!(
+        row.try_get::<Option<Uuid>, _>("telemetryExceptionId")?,
+        Some(loudest)
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("serviceName")?.as_deref(),
+        Some("checkout")
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("createdByActorType")?
+            .as_deref(),
+        Some("System")
+    );
+    let fingerprint: String = row.try_get("fingerprint")?;
+    assert!(
+        fingerprint.starts_with(&format!("new-exception:{service_id}:")),
+        "{fingerprint}"
+    );
+    // Named by the loudest group's message, its id folded.
+    let title: String = row.try_get("title")?;
+    assert_eq!(
+        title,
+        "New exception: TypeError: order <NUMBER> not found in checkout"
+    );
+    let detail: String = row.try_get("detailMarkdown")?;
+    assert!(detail.starts_with("**New exception detected**"), "{detail}");
+    assert!(detail.contains("- Occurrences so far: 8"), "{detail}");
+    assert!(
+        detail.contains("- Raised from 2 distinct stack traces"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("`getOrder` at `/app/src/orders.ts:42`"),
+        "{detail}"
+    );
+    let evidence: Value = row.try_get("evidence")?;
+    assert_eq!(evidence["exception"]["totalOccurrenceCount"], 8);
+    assert_eq!(evidence["exception"]["distinctExceptionGroupCount"], 2);
+    assert_eq!(
+        evidence["exception"]["serviceId"],
+        json!(service_id.to_string())
+    );
+    assert_eq!(evidence["exception"]["ownCodeFrames"][0]["lineNumber"], 42);
+    assert!(insights(&pool, quiet_project).await?.is_empty());
+
+    // The next scan refreshes the open row.
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.refreshed), (0, 1));
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].try_get::<i32, _>("occurrenceCount")?, 2);
+    assert_eq!(rows[0].try_get::<String, _>("status")?, "ActionRequired");
+
+    // Dismissed: quiet for a week, then filed again.
+    let insight_id: Uuid = rows[0].try_get("_id")?;
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "status" = 'Dismissed', "humanVerdict" = 'Dismissed',
+               "humanVerdictAt" = NOW() WHERE "_id" = $1"#,
+    )
+    .bind(insight_id)
+    .execute(&pool)
+    .await?;
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.suppressed), (0, 1));
+    assert_eq!(insights(&pool, project_id).await?.len(), 1);
+
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "humanVerdictAt" = NOW() - INTERVAL '8 days' WHERE "_id" = $1"#,
+    )
+    .bind(insight_id)
+    .execute(&pool)
+    .await?;
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1);
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].try_get::<String, _>("status")?, "Dismissed");
+    assert_eq!(rows[1].try_get::<String, _>("status")?, "ActionRequired");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stranded_insight_is_routed_and_the_server_switch_stops_the_scan() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // The Exceptions lane alone has the scan run.
+    let project_id = seed_project(&pool, false, true).await?;
+    let stranded = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" ("_id", "version", "projectId", "insightType", "status",
+               "severity", "fingerprint", "title", "detailMarkdown", "firstSeenAt", "lastSeenAt")
+           VALUES ($1, 1, $2, 'NewException', 'Detected', 'Medium', 'new-exception:x', 'x', 'x',
+                   NOW(), NOW())"#,
+    )
+    .bind(stranded)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // AI Insights switched off on the server: nothing is read or written.
+    let off = InsightScanner::new(pool.clone(), None, products(&pool, "monitors"), None);
+    let summary = off.scan_all_projects(&never_out_of_time).await;
+    assert!(summary.skipped.is_some());
+    assert_eq!(summary.projects_scanned, 0);
+    let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
+        .bind(stranded)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(status, "Detected");
+
+    // Out of time before the first project: nothing scanned either.
+    let on = InsightScanner::new(pool.clone(), None, products(&pool, ""), None);
+    let summary = on.scan_all_projects(&|| true).await;
+    assert!(summary.stopped_early);
+    assert_eq!(summary.projects_scanned, 0);
+
+    let summary = on.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.projects_scanned, 1);
+    assert_eq!(summary.routed, 1);
+    let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
+        .bind(stranded)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(status, "ActionRequired");
+    Ok(())
+}
+
+#[tokio::test]
+async fn at_most_ten_new_insights_a_project_a_scan() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool, false, true).await?;
+    let now = Utc::now();
+    for index in 0..12 {
+        let service_id = seed_service(&pool, project_id, &format!("svc{index}")).await?;
+        seed_exception(
+            &pool,
+            ExceptionSeed {
+                project_id,
+                entity_id: service_id,
+                message: "boom",
+                fingerprint: &format!("fp-{index}"),
+                count: 3 + index,
+                first_seen_at: now - Duration::hours(1),
+                error_class: "unknown",
+                merged_into: None,
+            },
+        )
+        .await?;
+    }
+    let scanner = InsightScanner::new(pool.clone(), None, products(&pool, ""), None);
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.dropped_by_cap), (10, 2));
+    assert_eq!(insights(&pool, project_id).await?.len(), 10);
+    // The two left out are the quietest; the next scan files them.
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.refreshed), (2, 10));
+    Ok(())
+}
+
+fn ch_time(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+}
+
+fn ndjson(rows: &[Value]) -> String {
+    rows.iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+#[tokio::test]
+async fn spiking_exceptions_and_error_logs_are_counted_in_clickhouse() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let service_id = seed_service(&pool, project_id, "payments").await?;
+    let now = Utc::now();
+
+    // An exception known for days, and one merged into it: their occurrences count together.
+    let spiking = seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "card declined",
+            fingerprint: "fp-spike",
+            count: 500,
+            first_seen_at: now - Duration::days(3),
+            error_class: "unknown",
+            merged_into: None,
+        },
+    )
+    .await?;
+    seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "card declined again",
+            fingerprint: "fp-merged",
+            count: 5,
+            first_seen_at: now - Duration::days(3),
+            error_class: "unknown",
+            merged_into: Some(spiking),
+        },
+    )
+    .await?;
+    // Steady: 2 an hour for a day, 2 in the last hour.
+    let steady = seed_exception(
+        &pool,
+        ExceptionSeed {
+            project_id,
+            entity_id: service_id,
+            message: "timeout",
+            fingerprint: "fp-steady",
+            count: 50,
+            first_seen_at: now - Duration::days(3),
+            error_class: "unknown",
+            merged_into: None,
+        },
+    )
+    .await?;
+
+    let mut exceptions = Vec::new();
+    let mut occurrence = |fingerprint: &str, at: DateTime<Utc>| {
+        exceptions.push(json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "time": ch_time(at),
+            "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "fingerprint": fingerprint,
+            "exceptionType": "TypeError",
+            "retentionDate": "2099-01-01 00:00:00"
+        }));
+    };
+    for minute in 0..8 {
+        occurrence("fp-spike", now - Duration::minutes(5 + minute));
+    }
+    for minute in 0..4 {
+        occurrence("fp-merged", now - Duration::minutes(20 + minute));
+    }
+    for hour in 2..26 {
+        occurrence("fp-steady", now - Duration::hours(hour));
+        occurrence(
+            "fp-steady",
+            now - Duration::hours(hour) - Duration::minutes(10),
+        );
+    }
+    occurrence("fp-steady", now - Duration::minutes(10));
+    occurrence("fp-steady", now - Duration::minutes(15));
+    clickhouse
+        .insert_json_each_row_bytes("ExceptionItemV3", ndjson(&exceptions).as_bytes())
+        .await?;
+
+    // 150 Error lines in the last half hour against 1 an hour before.
+    let mut logs = Vec::new();
+    let mut log = |severity: &str, at: DateTime<Utc>| {
+        logs.push(json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "time": ch_time(at),
+            "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": service_id.to_string(),
+            "severityText": severity,
+            "severityNumber": 17,
+            "body": "payment failed",
+            "retentionDate": "2099-01-01 00:00:00"
+        }));
+    };
+    for index in 0..150 {
+        log("Error", now - Duration::seconds(10 + index * 10));
+    }
+    for hour in 2..26 {
+        log("Error", now - Duration::hours(hour));
+    }
+    for index in 0..500 {
+        log("Information", now - Duration::seconds(5 + index));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&logs).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let spike = rows
+        .iter()
+        .find(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some("ExceptionSpike")
+        })
+        .ok_or("no exception spike filed")?;
+    assert_eq!(
+        spike.try_get::<String, _>("fingerprint")?,
+        format!("exception-spike:{spiking}")
+    );
+    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(spike.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        spike.try_get::<String, _>("title")?,
+        "Exception spike: TypeError: card declined at 12.0x normal rate in payments"
+    );
+    let detail: String = spike.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**Dormant exception woke up**"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("- Occurrences in the last 1h: 12"),
+        "{detail}"
+    );
+    let evidence: Value = spike.try_get("evidence")?;
+    assert_eq!(evidence["exception"]["recentOccurrenceCount"], 12);
+    assert_eq!(evidence["exception"]["totalOccurrenceCount"], 500);
+    assert!(rows.iter().all(|row| row
+        .try_get::<Option<Uuid>, _>("telemetryExceptionId")
+        .ok()
+        .flatten()
+        != Some(steady)));
+
+    let log_spike = rows
+        .iter()
+        .find(|row| {
+            row.try_get::<String, _>("insightType").ok().as_deref() == Some("ErrorLogSpike")
+        })
+        .ok_or("no error log spike filed")?;
+    assert_eq!(
+        log_spike.try_get::<String, _>("fingerprint")?,
+        format!("error-log-spike:{service_id}")
+    );
+    assert_eq!(log_spike.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        log_spike.try_get::<String, _>("title")?,
+        "Error-log spike: 150.0x normal volume in payments"
+    );
+    assert_eq!(
+        log_spike.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(service_id)
+    );
+    let evidence: Value = log_spike.try_get("evidence")?;
+    assert_eq!(evidence["logSpike"]["recentErrorCount"], 150);
+    assert_eq!(
+        evidence["logSpike"]["topServices"][0]["serviceName"],
+        "payments"
+    );
+    assert_eq!(evidence["logSpike"]["topServices"][0]["count"], 150);
+    Ok(())
+}

@@ -746,6 +746,13 @@ export const AI_INSIGHTS_SWITCHES: Array<
     description: translationKey(
       "Every 15 minutes, OneUptime looks for spikes, new errors, slowdowns and drift in your telemetry and files each one as an insight.",
     ),
+    /*
+     * What the server's scan does not look for yet (#14466): only new and
+     * rising exceptions and error log spikes are (ou-ai's insight_scan).
+     */
+    note: translationKey(
+      "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.",
+    ),
   },
   {
     column: "enableInsightFixTasks",
