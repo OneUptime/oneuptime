@@ -2020,7 +2020,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
             .with_encryption_secrets(
                 crate::keys::encryption_secret(context.env),
-                context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                context.env.previous_encryption_secret(),
             ),
     );
     let runbook = PgRunbookServerState::with_store(
@@ -2030,6 +2030,7 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         None,
         None,
         "runbook:",
+        context.datastores.cache_backend(),
     );
     let mut warnings = Vec::new();
     let products = ou_db_pg::server_products::ServerProducts::from_env(

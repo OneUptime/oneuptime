@@ -80,6 +80,7 @@ async fn a_server_behind_the_project_s_runner_is_tested_through_it_with_its_own_
         None,
         None,
         format!("w5b-mcp-client-{}:", Uuid::new_v4().simple()),
+        Arc::new(ou_cache::LocalCacheBackend::new(64)),
     )
     .router();
     let runner_id = Uuid::new_v4();
