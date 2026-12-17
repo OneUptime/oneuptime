@@ -533,6 +533,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AlertOwner:SendUnresolvedReminderNotification",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
+    "Cloud:MakeCloudCostGroups",
     "Cloud:SendCloudCostReports",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",

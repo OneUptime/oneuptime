@@ -58,6 +58,9 @@ use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
 use ou_domain_core::cloud_budgets::routes::{routes as cloud_budget_routes, BudgetRoutesState};
+use ou_domain_core::cloud_cost_groups::routes::{
+    routes as cloud_cost_group_routes, CostGroupRoutesState,
+};
 use ou_domain_core::cloud_cost_reports::routes::{
     routes as cloud_cost_report_routes, ReportRoutesState,
 };
@@ -1700,6 +1703,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.wired(CORE_ROUTER, core_wiring);
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
     cloud_budgets(context, builder, Arc::clone(&resolver));
+    cloud_cost_groups(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver, exception_ai);
 }
 
@@ -2111,6 +2115,33 @@ fn cloud_budgets(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn
         Some(FeatureSet::BaseApi),
         CLOUD_BUDGET_ROUTER,
         Router::new().nest("/api", cloud_budget_routes(state)),
+    );
+}
+
+const CLOUD_COST_GROUP_ROUTER: &str = "ou_domain_core::cloud_cost_groups::routes (the groups of a cost view made per tag value or owner team, made now; under /api) on PgService, ClickHouse and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostViewAPI`'s make-groups: the groups a view is missing, made now rather than at the
+/// hourly job, from the costs in ClickHouse and written with the records' hooks. What a view
+/// allocates is the analytics API's.
+fn cloud_cost_groups(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(CostGroupRoutesState {
+        auth: resolver,
+        service: context.database.service(),
+        pool: context.datastores.postgres.clone(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_GROUP_ROUTER,
+        Router::new().nest("/api", cloud_cost_group_routes(state)),
     );
 }
 

@@ -1,9 +1,8 @@
 //! The hooks of a cost view (`CloudCostViewService`): how a view's groups are made, as it
 //! is written - by hand, per value of a tag (which needs the tag's key), or per owner team.
 //!
-//! Node's success hooks also make the groups of a view made per tag value or owner team
-//! right after the save (`CloudCostViewSync.makeGroupsForView`); Rust has no such sync yet,
-//! so they are not run here (the hourly job makes them).
+//! The groups of a view made per tag value or owner team are made right after the save by
+//! `ou_domain_core::cloud_cost_groups`, which hooks the same table.
 
 use crate::js;
 use async_trait::async_trait;

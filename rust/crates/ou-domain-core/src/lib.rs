@@ -4,6 +4,7 @@
 
 pub mod billing_projects;
 pub mod cloud_budgets;
+pub mod cloud_cost_groups;
 pub mod cloud_cost_reports;
 pub mod cloud_costs;
 pub mod cloud_parity;
@@ -751,4 +752,5 @@ pub fn register_executors(
     cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
     cloud_cost_reports::register_executors(registry, deps);
+    cloud_cost_groups::job::register_executors(registry, deps);
 }

@@ -234,6 +234,16 @@ pub fn register_model_hooks_with_billing(
         "CloudBudget",
         Arc::new(crate::cloud_budgets::hooks::CloudBudgetHooks),
     )?;
+    // A cost group checked as it is written, and a view whose groups OneUptime makes given
+    // them right after it is saved (its own columns are `ou_model_hooks::views`').
+    registry.register_additional(
+        "CloudCostGroup",
+        Arc::new(crate::cloud_cost_groups::hooks::CloudCostGroupHooks),
+    )?;
+    registry.register_additional(
+        "CloudCostView",
+        Arc::new(crate::cloud_cost_groups::hooks::CloudCostViewMakesGroups),
+    )?;
     // Wire connection & credential hooks (`cloud_parity.rs`), then compose
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
     crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
