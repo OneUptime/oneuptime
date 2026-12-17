@@ -942,11 +942,6 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
         ),
         (
             Method::POST,
-            "/api/cloud-resource/app-platforms-summary".to_string(),
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
             format!("/api/cloud-connection/{CLOUD_1}/read-now"),
             Some(json!({})),
         ),
@@ -1043,6 +1038,17 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
             "unexpected status {st} for {path}"
         );
     }
+    // App Platforms' strip is counted in Postgres (`app_platforms_pg`): this
+    // store, which has none, says so rather than count nothing.
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/cloud-resource/app-platforms-summary",
+        auth,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
 
     Ok(())
 }
