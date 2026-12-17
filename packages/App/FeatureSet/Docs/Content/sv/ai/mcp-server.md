@@ -421,7 +421,7 @@ These tools find out what happened in your project, from its telemetry, its inci
 - **`get_incident_timeline`** / **`get_alert_timeline`**: what was done about one of them, when and by whom: its state changes, notes and feed
 - **`query_monitors`**: the monitors with their status, what is broken first, or one of them with its owners and when its status last changed
 - **`query_slos`**: the SLOs with how they did at their last evaluation, or one of them with its rules and its error budget policy
-- **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them
+- **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them. Who was notified is each person's own to read, so signed in you see whether you were, and an API key is refused `query_on_call_pages`
 - **`query_runbooks`**: the runbooks, or one of them with what each step does and how its latest runs went
 - **`query_rum_applications`** / **`query_rum_web_vitals`**: the applications people use and whether data comes from each, and how quickly the pages of one show, against the time before
 - **`search_security_events`** / **`security_event_summary`**: what was done, by whom and to what, and how many events there were of each class and severity. These two name addresses and people, which every other tool's answer leaves out

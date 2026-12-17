@@ -441,6 +441,21 @@ pub trait AtomicCacheBackend: Send + Sync {
     async fn increment_with_expiry(&self, key: &str, ttl: Duration) -> Result<u64, CacheError> {
         self.increment_by_with_expiry(key, 1, ttl).await
     }
+    /// Atomically increments the integer counter at `key` by 1 while it is below
+    /// `limit` (Node's `GlobalCache.incrementIfBelow`): the count it holds now, or
+    /// `None` when it was at `limit` already, which adds nothing. Its expiry is
+    /// set to `ttl` on the first increment only, so the window never moves.
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let _ = (key, limit, ttl);
+        Err(CacheError::Backend(
+            "atomic increment_if_below is not supported by this backend".to_string(),
+        ))
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -651,6 +666,58 @@ impl AtomicCacheBackend for LocalCacheBackend {
         })?;
         Ok(u64::try_from(parsed).unwrap_or(0))
     }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let not_an_integer =
+            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| async move {
+                let live = held.filter(|held| now < held.value().expires_at);
+                let current = match &live {
+                    Some(held) => held
+                        .value()
+                        .value
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| not_an_integer())?,
+                    None => 0,
+                };
+                if current >= limit {
+                    return Ok::<_, CacheError>(Op::Nop);
+                }
+                let count = current.checked_add(1).ok_or_else(not_an_integer)?;
+                // The window starts with the first increment and never moves after it.
+                let expires_at = match &live {
+                    Some(held) if count != 1 => held.value().expires_at,
+                    _ => now + ttl,
+                };
+                Ok(Op::Put(TimedEntry {
+                    value: count.to_string(),
+                    expires_at,
+                }))
+            })
+            .await?;
+        match updated {
+            CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
+                let count = entry
+                    .into_value()
+                    .value
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                Ok(Some(u64::try_from(count).unwrap_or(0)))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 #[async_trait]
@@ -775,6 +842,11 @@ const TAKE_LUA: &str =
 /// window.
 pub const INCREMENT_WITH_EXPIRY_LUA: &str =
     "local count = redis.call('INCRBY', KEYS[1], ARGV[1]); if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[2]); end; return count";
+
+/// Node's `GlobalCache.incrementIfBelow` script, byte for byte: `-1` when
+/// `KEYS[1]` holds `ARGV[1]` or more already, otherwise the count after an
+/// `INCR`, the key's expiry set to `ARGV[2]` seconds on the first one.
+pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') if current >= tonumber(ARGV[1]) then return -1 end local count = redis.call('INCR', KEYS[1]) if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
 
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
@@ -1182,6 +1254,22 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
             .await?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
+        let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
+        let count: i64 = self
+            .client
+            .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
+            .await?;
+        Ok(u64::try_from(count).ok())
     }
 }
 

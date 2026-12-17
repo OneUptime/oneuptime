@@ -459,7 +459,7 @@ async fn read_connections(
 }
 
 /// `CodeHostAccess.summarize`.
-fn summarize(
+pub(crate) fn summarize(
     repository: &PgRow,
     project_id: Uuid,
     bound_installation_id: Option<&str>,

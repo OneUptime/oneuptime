@@ -205,8 +205,26 @@ impl Answer {
 /// A token GitHub minted, or the description of why it could not for what was named
 /// (HTTP 422: a repository the installation does not know by that name).
 enum Minted {
-    Token(String),
+    Token(InstallationToken),
     Unprocessable(String),
+}
+
+/// A token of an installation, as GitHub minted it: the token, and when GitHub ends it
+/// (an hour on). The token is never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InstallationToken {
+    /// The token.
+    pub token: String,
+    /// When GitHub ends it, as GitHub said (`expires_at`), when it said.
+    pub expires_at: Option<String>,
+}
+
+impl fmt::Debug for InstallationToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstallationToken")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The OneUptime GitHub App, as this server signs and asks as it.
@@ -348,12 +366,23 @@ impl GitHubApp {
                 answer.describe()
             )));
         }
+        let expires_at = answer
+            .body
+            .get("expires_at")
+            .and_then(Value::as_str)
+            .filter(|at| !at.is_empty())
+            .map(str::to_string);
         answer
             .body
             .get("token")
             .and_then(Value::as_str)
             .filter(|token| !token.is_empty())
-            .map(|token| Minted::Token(token.to_string()))
+            .map(|token| {
+                Minted::Token(InstallationToken {
+                    token: token.to_string(),
+                    expires_at: expires_at.clone(),
+                })
+            })
             .ok_or_else(|| {
                 GitHubAppError::Failed(format!(
                     "GitHub answered no token for installation {installation_id}."
@@ -373,6 +402,25 @@ impl GitHubApp {
         repository_name: &str,
         permissions: &[(&str, &str)],
     ) -> Result<String, GitHubAppError> {
+        self.repository_access_token(
+            installation_id,
+            organization_name,
+            repository_name,
+            permissions,
+        )
+        .await
+        .map(|minted| minted.token)
+    }
+
+    /// [`Self::repository_token`], with when GitHub ends it (`getRepositoryAccessToken`'s
+    /// `GitHubInstallationToken`): what a Runner is handed to push a fix's branch with.
+    pub async fn repository_access_token(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+        permissions: &[(&str, &str)],
+    ) -> Result<InstallationToken, GitHubAppError> {
         let permissions: Map<String, Value> = permissions
             .iter()
             .map(|(name, access)| ((*name).to_string(), json!(access)))
@@ -416,7 +464,7 @@ impl GitHubApp {
     ) -> Result<Option<i64>, GitHubAppError> {
         let request = json!({ "permissions": { "metadata": "read" } });
         let token = match self.mint(installation_id, &request).await? {
-            Minted::Token(token) => token,
+            Minted::Token(minted) => minted.token,
             Minted::Unprocessable(_) => return Ok(None),
         };
         let url = format!(

@@ -102,6 +102,9 @@ const MIRRORED_JOBS = {
   // cluster pulls OneUptime's images from ghcr.io and the datastores' from
   // mirror.gcr.io itself (HelmChart/Tests/ci-values.yaml, held below).
   "test-release.yaml: test-helm-chart": "index.sh",
+  // kind's node image, by its digest, and the OpenTelemetry collector the
+  // Kubernetes agent's image is built FROM (suites/cost-engine-metrics.sh).
+  "common-jobs.yaml: helm-test": "HelmChart/Tests/run.sh",
   // Pulls kind's node image, by its digest, and every image of the agent
   // chart's render (the OpenTelemetry collector, OBI and the profiler) and of
   // the test's apps, all third parties', then loads them into the cluster.
@@ -409,18 +412,22 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
   });
 
   /*
-   * The e2e jobs of test-release.yaml and release.yml cannot run the mirror
-   * action: they pull OneUptime's images under tags every main push or
-   * release writes again. They pull their stack with
-   * Scripts/GHA/pull_compose_images.sh instead, which asks mirror.gcr.io by
-   * name for the third parties' images only (postgres, clickhouse) and pulls
-   * OneUptime's from where they are published (#14398). A plain
-   * `docker compose ... pull` there would pull the third parties' images from
-   * Docker Hub, on its anonymous quota, again.
+   * The e2e jobs of test-release.yaml and release.yml, and OpenStack E2E's
+   * that start OneUptime, cannot run the mirror action: they pull OneUptime's
+   * images under tags every main push or release writes again. They pull their
+   * stack with Scripts/GHA/pull_compose_images.sh instead, which asks
+   * mirror.gcr.io by name for the third parties' images only (postgres,
+   * clickhouse) and pulls OneUptime's from where they are published (#14398).
+   * A plain `docker compose ... pull` there would pull the third parties'
+   * images from Docker Hub, on its anonymous quota, again.
    */
   test("the e2e jobs pull their stack's third-party images through mirror.gcr.io", () => {
     const pulls = [];
-    for (const file of ["test-release.yaml", "release.yml"]) {
+    for (const file of [
+      "test-release.yaml",
+      "release.yml",
+      "test.openstack-e2e.yaml",
+    ]) {
       for (const [jobId, job] of jobsOf(file)) {
         for (const step of job.steps || []) {
           const command = stepCommand(step).replace(/\\\n\s*/g, "");
@@ -447,6 +454,9 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
       "release.yml: test-previous-release-on-new-schema: script",
       "release.yml: test-previous-release-on-new-schema: script",
       "release.yml: test-e2e-release-enterprise: script",
+      "test.openstack-e2e.yaml: live-oneuptime: script",
+      "test.openstack-e2e.yaml: whole-path: script",
+      "test.openstack-e2e.yaml: status-pages-live: script",
     ]);
     expect(
       fs.existsSync(path.join(REPO_ROOT, "Scripts/GHA/pull_compose_images.sh")),

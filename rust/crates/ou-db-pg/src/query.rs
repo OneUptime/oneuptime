@@ -2711,6 +2711,8 @@ fn parse_timestamp(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// Binds a list a column is compared with, as a list of the column's own type: PostgreSQL has
+/// no `integer = text`. Each value is read as `bind_column_value` reads one.
 fn bind_column_array(
     col: &PgColumnDescriptor,
     items: &[Value],
@@ -2723,11 +2725,29 @@ fn bind_column_array(
     }
     let mut texts = Vec::with_capacity(items.len());
     for item in items {
-        let unwrapped = unwrap_typed_wire_scalar(item)?;
-        texts.push(value_to_plain_string(&unwrapped)?);
+        let mut value = ParamBinder::new();
+        bind_column_value(col, item, &mut value)?;
+        texts.push(match value.into_params().pop() {
+            Some(SqlParam::Text(text)) => text,
+            Some(SqlParam::I64(number)) => number.to_string(),
+            Some(SqlParam::Bool(flag)) => flag.to_string(),
+            Some(SqlParam::Timestamp(at)) => at.to_rfc3339(),
+            _ => {
+                return Err(DbError::BadData(
+                    "Expected a scalar text, number, or boolean value.".to_string(),
+                ))
+            }
+        });
     }
     let p = binder.push(SqlParam::TextArray(texts));
-    Ok(format!("{p}::text[]"))
+    let as_the_columns = match col.sql_type {
+        "integer" | "int4" | "smallint" | "bigint" => "::bigint[]",
+        "decimal" | "numeric" => "::numeric[]",
+        "boolean" => "::boolean[]",
+        "timestamptz" => "::timestamptz[]",
+        _ => "",
+    };
+    Ok(format!("{p}::text[]{as_the_columns}"))
 }
 
 /// Strategy chosen by `PagedFind` planner to avoid row multiplication and redundant queries.

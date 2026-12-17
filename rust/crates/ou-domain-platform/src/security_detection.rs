@@ -13,10 +13,12 @@
 //! - `SecurityHunts:RunScheduledHunts`, `SendNotification` (`#14474` Finding 5)
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
-//! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`,
-//!   `CheckResponseSteps`, `CheckResponseStepsNow`, `FollowLinkedPullRequests`,
-//!   `SendAiWeeklyDigest`, `SendNotification`, `CloseSourceAlerts` (`#14475` Findings 5, 6, 7)
-//! - `SecurityBlocklist:CheckFeedsAreRead`, `PurgeFeedFetches` (`#14475` Finding 7)
+//! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
+//!   (`security_case_targets`), `CheckResponseSteps`, `CheckResponseStepsNow`,
+//!   `FollowLinkedPullRequests`, `SendAiWeeklyDigest`, `SendNotification`
+//!   (`security_case_notifications`), `CloseSourceAlerts` (`#14475` Findings 5, 6, 7)
+//! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
+//!   (`#14475` Finding 7)
 
 use crate::live_data_source::resolve_and_validate_url;
 use async_trait::async_trait;
@@ -1812,172 +1814,6 @@ pub async fn review_expired_ai_holds(pool: &PgPool, now: DateTime<Utc>) -> Resul
     Ok(rows.len() as u64)
 }
 
-/// Checks SecurityCase acknowledge and containment SLA targets:
-/// 1. First clears any falsely stamped `acknowledgeMissedAt` / `containMissedAt`
-///    on cases that were already acknowledged / contained before the deadline.
-/// 2. Marks last-fifth (last 20%) warnings BEFORE due time (`acknowledgeWarnedAt` / `containWarnedAt`).
-/// 3. Marks missed SLAs ONLY when `acknowledgedAt IS NULL AND closedAt IS NULL`
-///    (or `containedAt IS NULL AND closedAt IS NULL`).
-pub async fn check_security_case_response_targets(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    // Cleanup any falsely stamped misses on already-acknowledged / contained cases
-    let _ = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeMissedAt" = NULL, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "acknowledgeMissedAt" IS NOT NULL
-             AND "acknowledgedAt" IS NOT NULL
-             AND ("acknowledgeDueAt" IS NULL OR "acknowledgedAt" <= "acknowledgeDueAt")"#,
-    )
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "containMissedAt" = NULL, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "containMissedAt" IS NOT NULL
-             AND "containedAt" IS NOT NULL
-             AND ("containDueAt" IS NULL OR "containedAt" <= "containDueAt")"#,
-    )
-    .execute(pool)
-    .await;
-
-    let mut events = 0u64;
-
-    // 1. Acknowledge misses (ONLY when NOT acknowledged AND NOT closed)
-    let ack_missed = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeMissedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "acknowledgedAt" IS NULL
-             AND "acknowledgeDueAt" IS NOT NULL
-             AND "acknowledgeDueAt" <= $1
-             AND "acknowledgeMissedAt" IS NULL
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to mark acknowledge SLA misses: {err}"))?;
-    for r in &ack_missed {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Acknowledge response target was missed.",
-            "ResponseTargetMissed",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    // 2. Contain misses (ONLY when NOT contained AND NOT closed)
-    let cont_missed = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "containMissedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "containedAt" IS NULL
-             AND "containDueAt" IS NOT NULL
-             AND "containDueAt" <= $1
-             AND "containMissedAt" IS NULL
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to mark contain SLA misses: {err}"))?;
-    for r in &cont_missed {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Containment response target was missed.",
-            "ResponseTargetMissed",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    // 3. Last-fifth (last 20%) warnings before acknowledgeDueAt / containDueAt
-    let ack_warned = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "acknowledgeWarnedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "acknowledgedAt" IS NULL
-             AND "acknowledgeWarnedAt" IS NULL
-             AND "acknowledgeMissedAt" IS NULL
-             AND "acknowledgeDueAt" IS NOT NULL
-             AND "acknowledgeDueAt" > $1
-             AND EXTRACT(EPOCH FROM ("acknowledgeDueAt" - $1))
-                 <= 0.2 * GREATEST(EXTRACT(EPOCH FROM ("acknowledgeDueAt" - COALESCE("firstDetectedAt", "createdAt"))), 1)
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    for r in &ack_warned {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Approaching acknowledge response target (less than 20% of window remaining).",
-            "ResponseTargetWarning",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    let cont_warned = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "containWarnedAt" = $1, "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL
-             AND "containedAt" IS NULL
-             AND "containWarnedAt" IS NULL
-             AND "containMissedAt" IS NULL
-             AND "containDueAt" IS NOT NULL
-             AND "containDueAt" > $1
-             AND EXTRACT(EPOCH FROM ("containDueAt" - $1))
-                 <= 0.2 * GREATEST(EXTRACT(EPOCH FROM ("containDueAt" - COALESCE("firstDetectedAt", "createdAt"))), 1)
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    for r in &cont_warned {
-        let cid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let pid: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            pid,
-            cid,
-            "Approaching containment response target (less than 20% of window remaining).",
-            "ResponseTargetWarning",
-            now,
-        )
-        .await;
-        events += 1;
-    }
-
-    Ok(events)
-}
-
 /// Deterministic security notification recipient resolver (`who_can_read_security_cases`),
 /// replacing `LIMIT 25` random `TeamMember` queries (`#14475` Finding 7).
 ///
@@ -2020,70 +1856,6 @@ pub async fn who_can_read_security_cases(
         }
     }
     Ok(out)
-}
-
-/// Checks active firewall blocklist feeds using `usualFetchIntervalInSeconds`
-/// (falling back to firewall default interval), flagging feeds whose firewall
-/// stopped polling (`lastFetchedAt < now - max(usual * 3, 900s)`) (`#14475` Finding 7).
-pub async fn check_blocklist_feeds_are_read(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "firewall", "lastFetchedAt",
-                  "usualFetchIntervalInSeconds", "stoppedReadingToldAt"
-           FROM "SecurityBlocklistFeed"
-           WHERE "deletedAt" IS NULL
-             AND "revokedAt" IS NULL
-             AND "lastFetchedAt" IS NOT NULL
-             AND "stoppedReadingToldAt" IS NULL"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to query SecurityBlocklistFeeds: {err}"))?;
-
-    let mut flagged = 0u64;
-    for r in rows {
-        let feed_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let firewall: Option<String> = r.try_get("firewall").unwrap_or(None);
-        let last_fetched: DateTime<Utc> = r.try_get("lastFetchedAt").map_err(|e| e.to_string())?;
-        let usual_secs = r
-            .try_get::<Option<i32>, _>("usualFetchIntervalInSeconds")
-            .unwrap_or(None)
-            .map(i64::from)
-            .filter(|s| *s > 0)
-            .unwrap_or_else(|| default_firewall_poll_interval_secs(firewall.as_deref()));
-
-        // Alert once 3x the usual interval (at least 15 minutes) has elapsed without a fetch
-        let stale_after_secs = (usual_secs.saturating_mul(3)).max(900);
-        if now.signed_duration_since(last_fetched).num_seconds() >= stale_after_secs {
-            sqlx::query(
-                r#"UPDATE "SecurityBlocklistFeed"
-                   SET "stoppedReadingToldAt" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(feed_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|err| format!("Failed to mark feed stale: {err}"))?;
-            // Resolve deterministic recipients (available for email dispatch)
-            let _ = who_can_read_security_cases(pool, project_id).await;
-            flagged += 1;
-        }
-    }
-    Ok(flagged)
-}
-
-fn default_firewall_poll_interval_secs(firewall: Option<&str>) -> i64 {
-    match firewall.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "palo alto" | "paloalto" | "pan-os" => 300,
-        "fortigate" | "fortinet" => 300,
-        "checkpoint" | "check point" => 600,
-        "opnsense" | "pfsense" => 900,
-        _ => 3600,
-    }
 }
 
 /// Deletes expired `"SecurityBlocklistFeedFetch"` rows (older than 30 days)
@@ -2806,12 +2578,19 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:CheckResponseTargets" => {
-                let n = check_security_case_response_targets(&self.deps.pool, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let checked = crate::security_case_targets::check_due_cases(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Checked security case SLA targets ({n} warning/miss events)"),
+                    records_processed: checked.checked,
+                    summary: format!(
+                        "Checked the response targets of {} security case(s): {} about to be missed or missed",
+                        checked.checked, checked.alerts
+                    ),
                 })
             }
             "SecurityCases:CheckResponseSteps" | "SecurityCases:CheckResponseStepsNow" => {
@@ -2835,7 +2614,16 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                         .to_string(),
                 })
             }
-            "SecurityCases:SendNotification" | "SecurityCases:SendAiWeeklyDigest" => {
+            "SecurityCases:SendNotification" => {
+                let run = crate::security_case_notifications::run_job(&self.deps, &ctx.payload)
+                    .await
+                    .map_err(HandlerError::Failed)?;
+                Ok(JobExecutionResult {
+                    records_processed: u64::try_from(run.notified.len()).unwrap_or(u64::MAX),
+                    summary: run.summary,
+                })
+            }
+            "SecurityCases:SendAiWeeklyDigest" => {
                 let recipients = if let Some(pid) = payload_uuid(ctx, "projectId") {
                     who_can_read_security_cases(&self.deps.pool, pid)
                         .await
@@ -2857,13 +2645,21 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 summary: "Checked closed security cases for source alert closure".to_string(),
             }),
             "SecurityBlocklist:CheckFeedsAreRead" => {
-                let n = check_blocklist_feeds_are_read(&self.deps.pool, now)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let mail = self.deps.effective_mail_service();
+                let checked = crate::security_blocklist_feed_health::check_feeds(
+                    &self.deps.pool,
+                    &self.deps.service,
+                    &mail,
+                    &ou_model_hooks::DashboardUrl::from_env(&self.deps.env),
+                    now,
+                )
+                .await
+                .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
+                    records_processed: checked.checked,
                     summary: format!(
-                        "Checked firewall blocklist feeds ({n} stale feed(s) flagged)"
+                        "Checked {} blocklist feed(s): the owners of {} told their firewall stopped reading it",
+                        checked.checked, checked.told
                     ),
                 })
             }

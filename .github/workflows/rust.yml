@@ -145,11 +145,18 @@ jobs:
       # they come up while the toolchain installs and the workspace builds.
       # Docker Hub's images, named on mirror.gcr.io, as service containers
       # name them (.github/actions/docker-hub-mirror).
+      #
+      # PostgreSQL never waits for the disk: each test has a database of its
+      # own, a 75 MB copy of the baseline's that is dropped a moment later, and
+      # nothing needs to survive a crash. PostgreSQL flushes every copy to the
+      # disk otherwise, and now and then each test running took a minute, all
+      # ending in the same second (run 50000380172).
       - name: Start PostgreSQL, ClickHouse and Valkey
         run: |
           docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_PASSWORD=postgres \
-            mirror.gcr.io/library/postgres:15 -c max_connections=400
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
@@ -230,8 +237,15 @@ jobs:
       # Every test runs once, instrumented: a failing test fails this step,
       # after the rest have run, so one run names every failure. A test that
       # hangs is stopped after five minutes (rust/.config/nextest.toml).
+      #
+      # Each test is a process of its own, and each would write a coverage
+      # profile of everything its binary holds: 11,342 of them. With no %p in
+      # the name, the processes of one binary add to four files between them
+      # (%4m, one for each CPU), and the report is the same.
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
+        env:
+          LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
@@ -558,7 +572,8 @@ jobs:
         run: |
           docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_PASSWORD=postgres \
-            mirror.gcr.io/library/postgres:15 -c max_connections=400
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
