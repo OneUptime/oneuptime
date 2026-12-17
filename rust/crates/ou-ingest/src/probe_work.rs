@@ -35,10 +35,26 @@ const MAX_SNMP_V3_CREDENTIAL_HOLDER_DEVICES: usize = 256;
 /// Maximum site IDs attached to one SNMPv3 credential's `signedBy`.
 const MAX_SNMP_V3_CREDENTIAL_HOLDER_SITES: usize = 64;
 
-/// Maximum network devices handed out per `/probe/network-device/list` call.
-pub const MAX_NETWORK_DEVICE_POLL_CLAIM: i64 = 250;
-/// Default network devices handed out when `limit` is omitted.
-pub const DEFAULT_NETWORK_DEVICE_POLL_CLAIM: i64 = 100;
+/// The most network devices one `/probe/network-device/list` call hands out,
+/// and what a probe that asks for no number is handed, when
+/// `NETWORK_DEVICE_POLL_FETCH_LIMIT` does not say (Node's `DEVICE_POLL_FETCH_LIMIT`).
+pub const DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT: i64 = 250;
+
+/// `NETWORK_DEVICE_POLL_FETCH_LIMIT`: a whole number of 1 or more, else
+/// [`DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT`]; a value that is no such
+/// number is a warning.
+pub fn network_device_poll_fetch_limit(
+    env: &ou_config::EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> i64 {
+    env.parse_int(
+        "NETWORK_DEVICE_POLL_FETCH_LIMIT",
+        DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
+        Some(1),
+        None,
+        warnings,
+    )
+}
 /// Maximum diagnostics handed out per `/probe/network-device-diagnostic/list` call.
 pub const MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM: i64 = 5;
 /// Maximum diagnostic pending age window (15 minutes).
@@ -130,7 +146,8 @@ impl PgProbeWorkStore {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok((Vec::new(), false));
         };
-        let clamped_limit = limit.clamp(1, MAX_NETWORK_DEVICE_POLL_CLAIM);
+        // The caller holds it to NETWORK_DEVICE_POLL_FETCH_LIMIT.
+        let clamped_limit = limit.max(1);
 
         let claimed_ids: Vec<Uuid> = sqlx::query_scalar(
             r#"WITH "due" AS (

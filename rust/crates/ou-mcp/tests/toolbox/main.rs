@@ -12,6 +12,7 @@ mod gates;
 mod harness;
 mod profiles;
 mod records;
+mod resources;
 mod responses;
 mod rum;
 mod security;
