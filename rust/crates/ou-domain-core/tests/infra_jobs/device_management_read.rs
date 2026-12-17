@@ -222,7 +222,11 @@ fn reader<'a>(pool: &'a PgPool, env: &'a EnvSource, esper: Arc<Esper>) -> FleetR
 }
 
 /// A stored device's columns, by its id at Esper.
-async fn device(pool: &PgPool, connection: Uuid, id: &str) -> Result<sqlx::postgres::PgRow, AnyError> {
+async fn device(
+    pool: &PgPool,
+    connection: Uuid,
+    id: &str,
+) -> Result<sqlx::postgres::PgRow, AnyError> {
     Ok(sqlx::query(
         r#"SELECT "_id", "deviceName", "alias", "platform", "serialNumber", "imei", "manufacturer",
              "model", "osVersion", "securityPatchLevel", "agentVersion", "providerState",
@@ -311,7 +315,10 @@ async fn a_read_stores_the_fleet_as_esper_lists_it() -> TestResult {
         Some("System")
     );
     assert_eq!(scanner.try_get::<Option<i32>, _>("providerState")?, Some(1));
-    assert_eq!(scanner.try_get::<Option<bool>, _>("isKioskMode")?, Some(true));
+    assert_eq!(
+        scanner.try_get::<Option<bool>, _>("isKioskMode")?,
+        Some(true)
+    );
     assert_eq!(scanner.try_get::<Option<i32>, _>("batteryLevel")?, Some(87));
     let checked_in: Option<DateTime<Utc>> = scanner.try_get("lastCheckInAt")?;
     assert_eq!(
@@ -392,12 +399,11 @@ async fn a_read_stores_the_fleet_as_esper_lists_it() -> TestResult {
     assert_eq!(resource_id, Some(ipad.try_get::<Uuid, _>("_id")?));
 
     // A Windows PC is no device OneUptime imports from Esper.
-    let stored: i64 = sqlx::query_scalar(
-        r#"SELECT count(*) FROM "ManagedDevice" WHERE "connectionId" = $1"#,
-    )
-    .bind(fleet.connection)
-    .fetch_one(&pool)
-    .await?;
+    let stored: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "ManagedDevice" WHERE "connectionId" = $1"#)
+            .bind(fleet.connection)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(stored, 3);
 
     // The device Esper no longer lists is marked removed, not deleted.
@@ -445,7 +451,8 @@ async fn a_read_stores_the_fleet_as_esper_lists_it() -> TestResult {
         .filter_map(Value::as_str)
         .collect();
     assert!(
-        warnings.iter().any(|warning| warning.starts_with("How long since each device checked in could not be recorded")),
+        warnings.iter().any(|warning| warning
+            .starts_with("How long since each device checked in could not be recorded")),
         "{warnings:?}"
     );
     let state: Value = row.try_get("pullState")?;

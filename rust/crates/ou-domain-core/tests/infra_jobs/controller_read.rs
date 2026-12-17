@@ -284,7 +284,9 @@ async fn a_read_stores_the_traffic_the_devices_and_the_clients_meraki_tells_of()
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        endpoint.try_get::<Option<String>, _>("ipAddress")?.as_deref(),
+        endpoint
+            .try_get::<Option<String>, _>("ipAddress")?
+            .as_deref(),
         Some("10.0.0.9")
     );
     assert_eq!(
