@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
 use ou_config::EnvSource;
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
@@ -50,6 +51,9 @@ pub struct ModelHookDeps {
     /// the app fills it with the workspace engine once it has built the service the engine
     /// reads; until then it posts nothing, and says so.
     pub workspace_messaging: WorkspaceMessagingRelay,
+    /// What switches products off on the server beside what an admin saved (`SERVER_PRODUCTS`,
+    /// `DISABLE_TELEMETRY_INGESTION`): a write a hook refuses while its product is off asks it.
+    pub server_products: ServerProductsSource,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -120,6 +124,12 @@ impl ModelHookDeps {
         workspace_messaging: WorkspaceMessagingRelay,
     ) -> Self {
         self.workspace_messaging = workspace_messaging;
+        self
+    }
+
+    /// The same, with products switched off as `server_products` and what an admin saved say.
+    pub fn with_server_products(mut self, server_products: ServerProductsSource) -> Self {
+        self.server_products = server_products;
         self
     }
 }
