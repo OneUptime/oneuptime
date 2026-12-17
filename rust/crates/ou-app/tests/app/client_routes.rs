@@ -90,6 +90,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
+    ("POST", "/api/ai-investigation/create-profile-fix-task", "#14464"),
+    ("POST", "/api/ai-investigation/create-telemetry-improvement-task", "#14464"),
+    ("POST", "/api/ai-investigation/profile-fix-suggestion", "#14464"),
+    ("POST", "/api/ai-investigation/telemetry-improvement-suggestion", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.

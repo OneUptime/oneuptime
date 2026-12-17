@@ -3064,6 +3064,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-monitor",
+ "ou-network-events",
  "ou-runtime",
  "ou-security",
  "ou-telemetry",
@@ -3302,6 +3303,7 @@ dependencies = [
 name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
+ "regex-automata",
  "serde_json",
 ]
 
@@ -3617,6 +3619,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-http-kit",
+ "ou-network-events",
  "parking_lot",
  "percent-encoding",
  "reqwest",
@@ -3705,6 +3708,7 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-kubernetes",
+ "ou-network-events",
  "ou-testkit",
  "ou-tz",
  "ou-workers",
