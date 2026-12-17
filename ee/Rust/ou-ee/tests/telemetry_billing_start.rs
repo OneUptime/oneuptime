@@ -343,6 +343,60 @@ async fn nothing_is_charged_while_the_start_or_a_day_cannot_be_read() -> TestRes
 }
 
 #[tokio::test]
+async fn nothing_is_charged_while_older_usage_cannot_be_waived() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mock = MockStripe::default();
+    let stripe = stripe_on(&mock).await?;
+    let started = Utc::now() - Duration::days(3);
+    let project = insert_project(&pool, "cus_stuck", Some(started)).await?;
+    for (day, counted) in [
+        ("Jan 01, 2026", started - Duration::days(2)),
+        ("Jan 02, 2026", Utc::now()),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling"
+               (_id, version, "projectId", day, "productType", "dataIngestedInGB",
+                "totalCostInUSD", "isReportedToBillingProvider", "primaryEntityId", "createdAt")
+               VALUES ($1, 1, $2, $3, 'Logs', 40, 4.00, false, $1, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(day)
+        .bind(counted)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_waiver() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               IF NEW."totalCostInUSD" = 0 THEN RAISE EXCEPTION 'not now'; END IF;
+               RETURN NEW;
+           END $$;
+           CREATE TRIGGER refuse_waiver BEFORE UPDATE ON "TelemetryUsageBilling"
+               FOR EACH ROW EXECUTE FUNCTION refuse_waiver();"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let nowhere = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let ran = report(&pool, stripe, nowhere).await?;
+    assert_eq!(ran.records_processed, 0);
+    assert_eq!(
+        usage(&pool, project).await?,
+        [
+            ("Jan 01, 2026".to_string(), 4.0, false),
+            ("Jan 02, 2026".to_string(), 4.0, false)
+        ]
+    );
+    let is_charged = mock
+        .calls()
+        .iter()
+        .any(|call| call.path.contains("/usage_records"));
+    assert!(!is_charged, "{:?}", mock.calls());
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_start_is_stamped_once_and_an_agreement_has_none() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mock = MockStripe::default();

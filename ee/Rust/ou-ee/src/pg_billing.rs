@@ -3951,22 +3951,23 @@ impl PgBillingStore {
             .authorize_usage_now(project_id, true, Some(provider), now)
             .await?
         else {
-            let _ = self
-                .waive_unreported_telemetry_usage(project_id, None, None)
-                .await;
+            self.waive_unreported_telemetry_usage(project_id, None, None)
+                .await
+                .map_err(billing_err_str)?;
             return Ok(0);
         };
 
         // Old usage is no debt of a customer who adds their first card: what was counted
         // before the project's telemetry starts to be billed is waived, and never staged.
+        // Nothing is charged while it could not be waived.
         let billing_start = payg
             .telemetry_billing_start(project_id, provider, now)
             .await;
         let starts_at = billing_start.as_ref().ok().copied().flatten();
         if let Some(starts_at) = starts_at {
-            let _ = self
-                .waive_unreported_telemetry_usage(project_id, None, Some(starts_at))
-                .await;
+            self.waive_unreported_telemetry_usage(project_id, None, Some(starts_at))
+                .await
+                .map_err(billing_err_str)?;
         }
         let staged = self.stage_telemetry_usage(project_id, starts_at, now).await;
         // The start could not be read: the days are staged, so the usage pages show them,
