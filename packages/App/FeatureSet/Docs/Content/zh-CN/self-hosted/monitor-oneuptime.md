@@ -490,8 +490,6 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 这些指标由探测器记录，但 `probe.scheduling.*`、`probe.dispatch.lag` 和 `probe.monitor_test.wait` 指标除外，它们由给探测器分派工作的 `app` 服务器记录。
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | 计数器 | `1` | `monitor.type`、`outcome` | 已运行的监视器检查，按 `monitor.type` 和 `outcome` 区分 |
