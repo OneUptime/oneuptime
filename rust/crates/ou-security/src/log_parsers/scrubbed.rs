@@ -435,6 +435,39 @@ pub fn get_scrub_placeholder_kind(value: &str) -> Option<ScrubPlaceholderKind> {
     None
 }
 
+/// `isSharedScrubPlaceholder`: whether Redact or Mask left it, one placeholder for many values.
+pub fn is_shared_scrub_placeholder(value: &str) -> bool {
+    matches!(
+        get_scrub_placeholder_kind(value),
+        Some(ScrubPlaceholderKind::Redacted | ScrubPlaceholderKind::Masked)
+    )
+}
+
+/// `pickEventUser`: of the values a record names its user by, the first no rule touched, else the
+/// first a Hash rule left, else the first Redact left, else Mask's; empty when there is none.
+pub fn pick_event_user<S: AsRef<str>>(values: &[S]) -> String {
+    let texts: Vec<&str> = values
+        .iter()
+        .map(|value| js_trim(value.as_ref()))
+        .filter(|text| !text.is_empty())
+        .collect();
+
+    [
+        None,
+        Some(ScrubPlaceholderKind::Hashed),
+        Some(ScrubPlaceholderKind::Redacted),
+        Some(ScrubPlaceholderKind::Masked),
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        texts
+            .iter()
+            .find(|text| get_scrub_placeholder_kind(text) == kind)
+    })
+    .map(|text| (*text).to_owned())
+    .unwrap_or_default()
+}
+
 /// Which of an event's users a rule hid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScrubbedUserRole {

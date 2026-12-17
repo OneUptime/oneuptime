@@ -68,6 +68,16 @@ pub mod request_attributes {
     pub const STATUS_CODE: &str = "http.response.status_code";
     /// The user agent.
     pub const USER_AGENT: &str = "user_agent.original";
+    /// The route the app matched.
+    pub const ROUTE: &str = "http.route";
+    /// Where the request came from, when that is known.
+    pub const CLIENT_ADDRESS: &str = "client.address";
+    /// Who was signed in.
+    pub const USER_ID: &str = "enduser.id";
+    /// How long the request took.
+    pub const DURATION_MS: &str = "oneuptime.request.duration_ms";
+    /// The server span that answered it.
+    pub const SERVER_SPAN_ID: &str = "oneuptime.request.span_id";
     /// The answer's body size.
     pub const RESPONSE_BODY_SIZE: &str = "http.response.body.size";
     /// The answer's Content-Type.

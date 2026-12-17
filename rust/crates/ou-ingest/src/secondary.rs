@@ -4430,6 +4430,11 @@ async fn security_events_ingest(
 
     write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
 
+    // The rules that run in real time judge them once they can be read.
+    if let (Some(pool), Ok(project)) = (&state.pg_pool, Uuid::parse_str(&policy.project_id)) {
+        ou_security_rules::real_time::screen(pool, project, &rows).await;
+    }
+
     Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
 }
 

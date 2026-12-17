@@ -1141,6 +1141,21 @@ pub fn mark_forwarded_by(attributes: &mut Map<String, Value>, reading: &ClientAd
     );
 }
 
+/// `readForwardedBy`: the proxies an event says its address came through, in the order it says
+/// them; none for one whose address no trusted proxy forwarded.
+pub fn read_forwarded_by(attributes: &Map<String, Value>) -> Vec<String> {
+    if read_client_address_trust(attributes) != Some(ClientAddressTrust::TrustedProxy) {
+        return Vec::new();
+    }
+
+    own_text(attributes, FORWARDED_BY_ATTRIBUTE)
+        .split(',')
+        .map(read_address_text)
+        .filter(|address| !address.is_empty())
+        .take(MAX_FORWARDED_BY)
+        .collect()
+}
+
 fn own_text<'a>(attributes: &'a Map<String, Value>, key: &str) -> &'a str {
     attributes
         .get(key)

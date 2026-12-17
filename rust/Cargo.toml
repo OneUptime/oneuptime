@@ -25,6 +25,7 @@ members = [
     "crates/ou-cli",
     "crates/ou-probe",
     "crates/ou-security",
+    "crates/ou-security-rules",
     "crates/ou-realtime",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
@@ -190,6 +191,7 @@ ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.8.0", path = "crates/ou-security" }
+ou-security-rules = { version = "18.8.0", path = "crates/ou-security-rules" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }

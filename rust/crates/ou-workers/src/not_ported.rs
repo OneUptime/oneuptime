@@ -880,10 +880,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:ForwardSecurityEvents",
         14511,
-        "Sent security events to Splunk HEC, Elastic, Sentinel and Google SecOps, each with its own sign-in; the job here posted a shape none of them takes.",
+        "Sends security events to Splunk, Microsoft Sentinel and Elastic Security as Node did, but not to Google SecOps: a destination of it says so and keeps its place.",
     ),
     not_run(
         "SecurityEvents:PollSecurityEventConnections",
@@ -898,12 +898,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, stamp threat intel, store once what another way reads, or screen the real-time rules.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, stamp threat intel, store once what another way reads, or screen the real-time rules.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Read traces, network flows, audit logs, RUM and cloud audit by each source's kind; the job here scanned spans once per source and marked kinds it never read.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid, trust the project's own load balancers or screen the real-time rules; cloud audit logs are not read for security events.",
     ),
     not_run(
         "SecurityHunts:RunScheduledHunts",
