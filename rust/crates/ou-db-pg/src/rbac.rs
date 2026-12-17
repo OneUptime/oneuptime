@@ -2773,10 +2773,11 @@ impl RbacEngine {
                             ),
                         ));
                     }
-                    // The tenant column is the request's project, pinned below: one some other
-                    // project's id is sent in is refused there.
-                    let is_tenant = table.tenant_column == Some(col.name) && perms.is_empty();
-                    if !is_tenant && !held.is_granted_any(&perms, create_wc) {
+                    // A column nobody may set (an empty list) is refused once the hooks have had
+                    // their turn, on the record as it will be written, as Node's
+                    // `checkCreatePermissionsOnRecord` refuses it: a hook may refuse the create
+                    // first, in its own words (`PgService::refuse_server_only_columns_sent`).
+                    if !perms.is_empty() && !held.is_granted_any(&perms, create_wc) {
                         return Err(DbError::BadData(column_write_refusal(
                             DatabaseRequestType::Create.verb(),
                             col.name,
