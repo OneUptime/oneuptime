@@ -110,11 +110,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "CLOUD_APP_RETENTION_DAYS",
-      why: "OneUptime does not delete cloud apps that stopped reporting yet (#14468).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE",
       why: "OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690).",
       lastShippedIn: "18.7.0",
