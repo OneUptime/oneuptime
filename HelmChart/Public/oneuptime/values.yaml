@@ -2929,11 +2929,10 @@ sourceMaps:
   # and then silently failing to resolve. Cannot exceed 10000.
   maxMapsPerRelease: 1000
 
-  # Source map files accepted in ONE upload request. CI splits a large release
-  # across several requests. This can only be LOWERED: the request is parsed
-  # before authentication, and the shared 50-file ceiling is the limit an
-  # unauthenticated caller is held to on every route that parses multipart
-  # bodies, so raising it here would not be safe and has no effect.
+  # Source map files accepted in ONE upload request, of source maps and of
+  # dSYMs. CI splits a large release across several requests. This can only
+  # be LOWERED: the shared 50-file ceiling of every route that parses
+  # multipart bodies holds, and a higher value is narrowed to it.
   maxFilesPerRequest: 50
 
   # Largest single .map file accepted, in bytes (50 MiB). Also cannot be

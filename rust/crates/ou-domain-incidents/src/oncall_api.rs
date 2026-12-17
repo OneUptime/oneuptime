@@ -1144,6 +1144,14 @@ async fn refresh_roster_telling_nobody(
     if prev_user == next_user {
         return;
     }
+    // Somebody else is on call now: the Slack user groups and Microsoft Teams tags that follow
+    // this schedule take them, at the user group job's next minute (`requestSyncForSchedules`).
+    if let (Some(pool), Ok(id)) = (
+        state.incidents_store.pg_pool(),
+        Uuid::parse_str(schedule_id),
+    ) {
+        ou_notifications::workspace_user_groups::request_sync_for_schedules(pool, &[id]).await;
+    }
     if let (Ok(existing_logs), Some(outgoing)) = (
         state.oncall_store.list_time_logs(project_id).await,
         prev_user.as_deref(),

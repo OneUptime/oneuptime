@@ -11,6 +11,7 @@ mod calendar_feeds;
 mod episode_roles;
 mod external_calendars;
 mod feeds;
+mod incident_roles;
 mod incident_templates;
 mod incidents;
 mod lifecycle;
@@ -19,6 +20,8 @@ mod paging;
 mod postmortem_hooks;
 mod public_notes;
 mod records;
+mod role_feed_text;
+mod roles;
 mod shift_reminder_logs;
 mod state_lists;
 pub(crate) mod user_overrides;
@@ -31,8 +34,13 @@ pub use episode_roles::{
 };
 pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
 pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
+pub use incident_roles::{
+    ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
+    MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
+    REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE, ROLE_HOLDER_REQUIRED_MESSAGE, ROLE_REQUIRED_MESSAGE,
+};
 pub use incident_templates::unreadable_status_pages_message;
-pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
+pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 pub use lifecycle::STATE_CHANGED_BY_EPISODE;
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
@@ -63,8 +71,7 @@ use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
-use ou_model_hooks::js;
-use ou_model_hooks::DashboardUrl;
+use ou_model_hooks::{js, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -102,7 +109,7 @@ pub struct IncidentsHookDeps {
     pub encryption_secret: String,
     /// The secret it replaces during a rotation (`ENCRYPTION_SECRET_PREVIOUS`).
     pub previous_encryption_secret: Option<String>,
-    /// Where the Dashboard is, for the links the on-call feed entries hold.
+    /// Where the Dashboard is, for the links the on-call and role feed entries hold.
     pub dashboard_url: DashboardUrl,
     /// What tells a change of who is on call at once, once the server hands it over.
     pub schedule_change_teller: ScheduleChangeTellerRelay,
@@ -227,7 +234,7 @@ pub fn register_model_hooks(
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
     incident_templates::register(registry)?;
-    incidents::register(registry, deps)?;
+    incidents::register(registry)?;
     oncall::register(registry, deps)?;
     paging::register(registry, deps)?;
     user_overrides::register(registry, deps)?;
@@ -241,6 +248,7 @@ pub fn register_model_hooks(
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
     episode_roles::register(registry, &deps.workspace_messaging)?;
+    incident_roles::register(registry, deps)?;
     Ok(())
 }
 
@@ -345,6 +353,16 @@ async fn read(
         LIMIT_PER_PROJECT,
     )
     .await
+}
+
+/// Runs `work` in the background where a Tokio runtime runs the write, else before it answers.
+async fn in_the_background(work: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(work);
+        }
+        Err(_) => work.await,
+    }
 }
 
 /// Whether `user_id` is a member of the project `project_id` - one who accepted their
