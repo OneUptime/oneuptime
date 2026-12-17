@@ -562,15 +562,15 @@ impl ArraySnapshot {
             }
         }
         let reports_alerts = self.platform.is_none_or(|platform| platform.reports_alerts);
-        let health = ((self.saw_alerts || !reports_alerts) && lists_hardware).then(|| {
+        let health = ((self.saw_alerts || !reports_alerts) && lists_hardware).then_some(
             if !self.critical_alerts.is_empty() || is_a_part_broken {
                 2
             } else if !self.warning_alerts.is_empty() || !unhealthy_parts.is_empty() {
                 1
             } else {
                 0
-            }
-        });
+            },
+        );
 
         // A `storage.system` OneUptime does not know is kept as its collector says it.
         let system = match (self.platform, self.declared_system.as_deref()) {

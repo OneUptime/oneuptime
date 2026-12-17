@@ -663,7 +663,6 @@ impl HostHeartbeats {
                 time_unix_nano: taken.clamp(nanos(now - HEARTBEAT_MAX_BACKDATE), arrived),
                 ..NumberDataPoint::default()
             }]),
-            ..OtlpMetric::default()
         })
     }
 }
