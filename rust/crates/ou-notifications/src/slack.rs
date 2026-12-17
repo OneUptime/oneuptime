@@ -468,14 +468,26 @@ pub fn build_slack_blocks(
     } else {
         SLACK_MAX_BLOCKS_PER_MESSAGE
     };
+    let mut blocks = slack_blocks(inputs, Some(uploaded_file_ids), max_blocks);
+    blocks.truncate(max_blocks);
+    let mut blocks_without_images = slack_blocks(inputs, None, max_blocks);
+    blocks_without_images.truncate(max_blocks);
     BuiltSlackBlocks {
-        blocks: slack_blocks(inputs, Some(uploaded_file_ids), max_blocks),
-        blocks_without_images: slack_blocks(inputs, None, max_blocks),
+        blocks,
+        blocks_without_images,
     }
 }
 
-/// The blocks of `inputs`, at most `max_blocks`. With no `uploaded_file_ids` every image
-/// is its alt text.
+/// Every block of a message that may go out as several, 50 blocks each
+/// (`SlackUtil.sendBlocksToChannel`): none is left out, however many `inputs` there are. An
+/// image is its alt text.
+pub fn slack_blocks_of_long_message(inputs: &[SlackBlockInput]) -> Vec<Value> {
+    slack_blocks(inputs, None, SLACK_MAX_BLOCKS_PER_MESSAGE)
+}
+
+/// The blocks of `inputs`: as many as there are inputs, and what `max_blocks` leaves to spare
+/// as more sections of their Markdown. With no `uploaded_file_ids` every image is its alt
+/// text.
 fn slack_blocks(
     inputs: &[SlackBlockInput],
     uploaded_file_ids: Option<&HashMap<String, String>>,
@@ -576,7 +588,6 @@ fn slack_blocks(
         }
     }
 
-    blocks.truncate(max_blocks);
     blocks
 }
 
@@ -648,6 +659,35 @@ pub struct SlackChannelInfo {
     pub name: String,
     /// Whether the channel is private.
     pub is_private: bool,
+}
+
+/// A channel of a Web API answer; none without an id.
+fn read_channel_info(channel: &Value) -> Option<SlackChannelInfo> {
+    Some(SlackChannelInfo {
+        id: channel
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?
+            .to_owned(),
+        name: channel
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        is_private: channel
+            .get("is_private")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Where the next page of a Web API answer starts; none when it was the last.
+fn read_next_cursor(body: &Value) -> Option<String> {
+    body.pointer("/response_metadata/next_cursor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_owned)
 }
 
 /// Sanitizes a channel name for Slack (lowercase alphanumeric, `-`, `_`, <= 80 chars).
@@ -1517,57 +1557,99 @@ impl SlackClient {
         types: &str,
         cursor: Option<&str>,
     ) -> Result<(Vec<SlackChannelInfo>, Option<String>), SlackError> {
+        self.conversations_list_in(auth_token, types, None, cursor)
+            .await
+    }
+
+    /// Lists Slack channels via `conversations.list` (single page), of the workspace `team_id`
+    /// of a whole Enterprise organization's installation.
+    pub async fn conversations_list_in(
+        &self,
+        auth_token: &str,
+        types: &str,
+        team_id: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<SlackChannelInfo>, Option<String>), SlackError> {
         let mut form = vec![
             ("types", types.to_owned()),
             ("exclude_archived", "true".to_owned()),
             ("limit", "200".to_owned()),
         ];
+        if let Some(team_id) = team_id.filter(|s| !s.is_empty()) {
+            form.push(("team_id", team_id.to_owned()));
+        }
         if let Some(c) = cursor.filter(|s| !s.is_empty()) {
             form.push(("cursor", c.to_owned()));
         }
-        let url = format!(
-            "{}/conversations.list",
-            self.api_base_url.trim_end_matches('/')
-        );
         let body = self
-            .post_form_api(&url, auth_token, &form)
+            .call_form(auth_token, "conversations.list", &form)
+            .await?;
+        let channels = body
+            .get("channels")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(read_channel_info).collect())
+            .unwrap_or_default();
+        Ok((channels, read_next_cursor(&body)))
+    }
+
+    /// The channel `channel` is, via `conversations.info`.
+    pub async fn conversations_info(
+        &self,
+        auth_token: &str,
+        channel: &str,
+    ) -> Result<SlackChannelInfo, SlackError> {
+        let body = self
+            .call_form(
+                auth_token,
+                "conversations.info",
+                &[("channel", channel.to_owned())],
+            )
+            .await?;
+        body.get("channel")
+            .and_then(read_channel_info)
+            .ok_or_else(|| SlackError::Transport("Slack named no channel".to_owned()))
+    }
+
+    /// Who is in a channel, by their Slack ids, via `conversations.members` (single page of
+    /// 999, Node's).
+    pub async fn conversations_members(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>), SlackError> {
+        let mut form = vec![("channel", channel.to_owned()), ("limit", "999".to_owned())];
+        if let Some(c) = cursor.filter(|s| !s.is_empty()) {
+            form.push(("cursor", c.to_owned()));
+        }
+        let body = self
+            .call_form(auth_token, "conversations.members", &form)
+            .await?;
+        let members = body
+            .get("members")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        Ok((members, read_next_cursor(&body)))
+    }
+
+    /// One form-encoded Web API call, with its refusal's code as the error's.
+    async fn call_form(
+        &self,
+        auth_token: &str,
+        method: &str,
+        form: &[(&str, String)],
+    ) -> Result<Value, SlackError> {
+        let url = format!("{}/{method}", self.api_base_url.trim_end_matches('/'));
+        self.post_form_api(&url, auth_token, form)
             .await
             .map_err(|code| SlackError::Api {
                 code: code.clone(),
                 message: code,
-            })?;
-        let channels = body
-            .get("channels")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|c| {
-                        let id = c.get("id").and_then(Value::as_str)?.to_owned();
-                        let name = c
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        let is_private = c
-                            .get("is_private")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        Some(SlackChannelInfo {
-                            id,
-                            name,
-                            is_private,
-                        })
-                    })
-                    .collect()
             })
-            .unwrap_or_default();
-        let next_cursor = body
-            .pointer("/response_metadata/next_cursor")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        Ok((channels, next_cursor))
     }
 
     /// Fetches a single Slack message by `(channel, ts)` via `conversations.history`.
