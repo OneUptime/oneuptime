@@ -2259,9 +2259,11 @@ async fn add_records_to_episode(
         };
         crate::hooks::enqueue_episode_members_added_post(
             state.incidents_store.pg_pool(),
+            &project_id,
             member_type,
             &episode_id,
             &added,
+            props.user_id.as_deref(),
         )
         .await;
     }

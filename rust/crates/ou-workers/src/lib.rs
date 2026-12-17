@@ -13,6 +13,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
 pub mod job_failures;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
@@ -37,6 +38,7 @@ pub mod workspace_summary;
 /// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
 /// run, whatever is registered for it.
 pub mod executors {
+    pub mod ai_agent_status;
     pub mod ai_and_platform;
     pub mod code_fix_queue;
     pub mod credentials_at_rest;

@@ -6,7 +6,7 @@
 //! old previews; a stopped run is given up with cancel, or continued by
 //! reading again, which picks up what was already made.
 
-use super::adapters::{self, is_supported, not_supported_message};
+use super::adapters::{self, uptime_kuma};
 use super::address_transport::AddressTransport;
 use super::applier::{self, ApplyInput, ApplyProgress, ApplyStop};
 use super::catalog::{
@@ -16,13 +16,13 @@ use super::catalog::{
 };
 use super::http::{clean_message, Pacer, ReadError, ToolImportTransport};
 use super::planner::build_plan;
-use super::state::{read_access, read_state};
+use super::state::{read_access, read_imported_subscriber_ids, read_state};
 use super::support::{ReadContext, ReadProgress, ReadSettings};
 use super::types::{
     assert_subscribers_consent, count_outcomes, read_report, read_selection, ToolImportPlan,
     ToolImportProgress, ToolImportResourceKind, ToolImportRunStatus, ToolImportSnapshot,
     ToolImportSource, TOOL_IMPORT_MAX_API_KEY_LENGTH, TOOL_IMPORT_MAX_REQUESTS,
-    TOOL_IMPORT_READ_TIMEOUT_MS, TOOL_IMPORT_REVIEW_EXPIRES_AFTER_MS,
+    TOOL_IMPORT_MAX_UPLOAD_BYTES, TOOL_IMPORT_READ_TIMEOUT_MS, TOOL_IMPORT_REVIEW_EXPIRES_AFTER_MS,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -215,20 +215,13 @@ fn read_request(
     settings: &RunSettings,
 ) -> Result<(ToolImportSource, Option<String>, ToolImportCredentials), DbError> {
     let bad = |message: String| DbError::BadData(message);
-    let source = body
-        .get("source")
-        .and_then(Value::as_str)
-        .and_then(ToolImportSource::parse)
-        .ok_or_else(|| bad("Choose a tool to import from.".into()))?;
+    let source = requested_source(body)?;
     let definition = definition(source);
     let title = definition.title;
     if definition.is_file_upload {
         return Err(bad(format!(
             "{title} is read from a file. Choose the file to read."
         )));
-    }
-    if !is_supported(source) {
-        return Err(bad(not_supported_message(source)));
     }
     let region = if definition.regions.is_empty() {
         None
@@ -306,24 +299,80 @@ fn read_request(
     Ok((source, region, credentials))
 }
 
-/// `POST /tool-import/upload`: no tool read from a file is ported yet, so an
-/// upload is refused before anything is kept.
-pub fn refuse_upload(body: &Value) -> DbError {
-    let Some(source) = body
-        .get("source")
-        .and_then(Value::as_str)
-        .and_then(ToolImportSource::parse)
-    else {
-        return DbError::BadData("Choose a tool to import from.".into());
-    };
-    let definition = definition(source);
-    if !definition.is_file_upload {
-        return DbError::BadData(format!(
-            "{} is read over its API, not from a file.",
-            definition.title
-        ));
+/// What `POST /tool-import/upload` was given, checked and read (the first half
+/// of `startUpload`): a tool read from a file the person uploads (Uptime Kuma,
+/// which has no API to read), and what its file holds, or Node's refusal -
+/// before anything is kept. The file itself is never stored, queued or logged:
+/// it can hold passwords and tokens, and only what the preview needs goes on
+/// to [`keep_upload`].
+pub fn read_upload(
+    body: &Value,
+    now: DateTime<Utc>,
+) -> Result<(ToolImportSource, ToolImportSnapshot), DbError> {
+    let bad = |message: &str| DbError::BadData(message.to_string());
+    let source = requested_source(body)?;
+    if !definition(source).is_file_upload {
+        return Err(bad("This tool is read with its API key, not from a file."));
     }
-    DbError::BadData(not_supported_message(source))
+    let content = body
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|content| !ou_config::js::trim(content).is_empty())
+        .ok_or_else(|| bad("Choose the file to read."))?;
+    if content.len() > TOOL_IMPORT_MAX_UPLOAD_BYTES {
+        return Err(bad(uptime_kuma::FILE_TOO_LARGE_MESSAGE));
+    }
+    let file_name = uptime_kuma::clean_upload_file_name(
+        body.get("fileName")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let snapshot = uptime_kuma::read_file(content, &file_name, now).map_err(DbError::BadData)?;
+    Ok((source, snapshot))
+}
+
+/// Keeps what [`read_upload`] read as a run waiting for review, ready to tick,
+/// once no other import of the project is active (the second half of
+/// `startUpload`); answers its id.
+pub async fn keep_upload(
+    pool: &PgPool,
+    project_id: &str,
+    user_id: &str,
+    source: ToolImportSource,
+    snapshot: &ToolImportSnapshot,
+    now: DateTime<Utc>,
+) -> Result<String, DbError> {
+    let run_id = Uuid::new_v4();
+    let mut transaction = pool.begin().await.map_err(|error| database_error(&error))?;
+    lock_project(&mut transaction, project_id).await?;
+    assert_no_active_run(&mut transaction, project_id, now).await?;
+    discard_previews_of(&mut transaction, project_id, user_id, now).await?;
+    sqlx::query(
+        r#"INSERT INTO "ToolImportRun"
+               ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                "snapshot", "accountName", "createdByUserId", "createdByActorType", "createdByActorId")
+           VALUES ($1, $2, $2, 1, $3, $4, 'ReadyToReview', $5, $6, $7, 'User', $7)"#,
+    )
+    .bind(run_id)
+    .bind(now)
+    .bind(uuid_of(project_id)?)
+    .bind(source.as_str())
+    .bind(serde_json::to_value(snapshot).unwrap_or(Value::Null))
+    .bind(
+        snapshot
+            .account_name
+            .as_deref()
+            .map(|name| name.chars().take(100).collect::<String>()),
+    )
+    .bind(uuid_of(user_id)?)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| database_error(&error))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| database_error(&error))?;
+    Ok(run_id.to_string())
 }
 
 /// The tool a read or an upload names, or Node's refusal (`isToolImportSource`).
@@ -401,6 +450,28 @@ async fn assert_no_active_run(
     Ok(())
 }
 
+/// `discardPreviewsOf`: one preview per person. Reading a tool or a file again
+/// discards the previews they never started, and what was read for them.
+async fn discard_previews_of(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: &str,
+    user_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), DbError> {
+    sqlx::query(
+        r#"UPDATE "ToolImportRun" SET "status" = 'Cancelled', "snapshot" = NULL, "apiKey" = NULL,
+               "completedAt" = $3, "updatedAt" = $3, "version" = "version" + 1
+          WHERE "projectId" = $1 AND "createdByUserId" = $2 AND "status" = 'ReadyToReview' AND "deletedAt" IS NULL"#,
+    )
+    .bind(uuid_of(project_id)?)
+    .bind(uuid_of(user_id)?)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| database_error(&error))?;
+    Ok(())
+}
+
 async fn enqueue(pool: &PgPool, run_id: &str, phase: &str) -> Result<(), String> {
     let queue = PgJobQueue::new(pool.clone());
     queue
@@ -452,19 +523,7 @@ pub async fn start_read(
     let mut transaction = pool.begin().await.map_err(|error| database_error(&error))?;
     lock_project(&mut transaction, project_id).await?;
     assert_no_active_run(&mut transaction, project_id, now).await?;
-    // A person reads again rather than importing a preview they left: their
-    // previews waiting to be started are discarded.
-    sqlx::query(
-        r#"UPDATE "ToolImportRun" SET "status" = 'Cancelled', "snapshot" = NULL, "apiKey" = NULL,
-               "completedAt" = $3, "updatedAt" = $3, "version" = "version" + 1
-          WHERE "projectId" = $1 AND "createdByUserId" = $2 AND "status" = 'ReadyToReview' AND "deletedAt" IS NULL"#,
-    )
-    .bind(uuid_of(project_id)?)
-    .bind(uuid_of(user_id)?)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| database_error(&error))?;
+    discard_previews_of(&mut transaction, project_id, user_id, now).await?;
     sqlx::query(
         r#"INSERT INTO "ToolImportRun"
                ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "region", "status",
@@ -977,6 +1036,23 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
         credentials,
         region: run.region.clone().unwrap_or_default(),
     };
+    // The subscribers earlier imports brought over are read past, so a page
+    // with more of them than one read collects comes over one import after
+    // another.
+    let imported_subscriber_ids = if definition
+        .kinds
+        .contains(&ToolImportResourceKind::StatusPageSubscriber)
+    {
+        match read_imported_subscriber_ids(&deps.pool, &run.project_id, source).await {
+            Ok(ids) => Some(Arc::new(ids)),
+            Err(error) => {
+                let message = describe_failure(&ReadError::Read(error.to_string()), &secrets);
+                return fail(deps, run, ToolImportRunStatus::Reading, &message, None).await;
+            }
+        }
+    } else {
+        None
+    };
     let context = ReadContext {
         transport,
         pacer: Arc::clone(&deps.pacer),
@@ -987,6 +1063,7 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
             pool: deps.pool.clone(),
             run_id: uuid_of(&run.id)?,
         })),
+        imported_subscriber_ids,
     };
     match adapters::read(&read_settings, &context).await {
         Ok(snapshot) => {

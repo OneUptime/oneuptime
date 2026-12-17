@@ -1,0 +1,498 @@
+//! `AIAgent:UpdateConnectionStatus`: an AI agent's `connectionStatus` follows its heartbeat, and
+//! its owners are told when it changes, as Node's `Workers/Jobs/AIAgent/UpdateConnectionStatus.ts`
+//! and `AIAgentService.notifyOwnersOnStatusChange` did. Every minute:
+//!
+//! 1. The agents whose stored status disagrees with their heartbeat are read, a page at a time:
+//!    silent for [`AI_AGENT_STALE_AFTER_MINUTES`] of the time OneUptime was receiving - or never
+//!    heard from - and not marked `disconnected`; then those heard from since, and not marked
+//!    `connected`. A heartbeat writes only `lastAlive`: here is where an agent is marked connected
+//!    again.
+//! 2. Each is written its new status only while it still stands as it was read: a heartbeat that
+//!    landed in between keeps it connected, and of two runs at once only one writes it.
+//! 3. A project agent whose status changed from one to the other - never from none - has its
+//!    owners told: its owner users and the members of its owner teams, or the project's owners
+//!    when it has none, each on every channel their "AI agent status changed" setting has on. A
+//!    global agent's owners are not told on a server that bills (OneUptime Cloud).
+//!
+//! Time OneUptime itself was down or behind does not count as an agent's silence: an agent cannot
+//! check in while OneUptime restarts, upgrades or catches up on its ingest queue (Node's
+//! `ReceivingCoverage`, issue #2825). An agent whose status could not be written fails the run,
+//! once the others are written (#13052).
+
+use chrono::{DateTime, Utc};
+use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::telephony_config::build_notification_sms;
+use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::cron::HandlerError;
+use crate::execution::JobDeadline;
+use crate::executors::monitors::read_silence_cutoff;
+use crate::executors::owner_notifications::{build_whatsapp_payload, resolve_resource_owners};
+use crate::executors::support::{failed, ExecutorDeps};
+use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use crate::user_notifications::{
+    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
+    UserNotificationService,
+};
+
+/// The job's name.
+pub const AI_AGENT_CONNECTION_STATUS_JOB_NAME: &str = "AIAgent:UpdateConnectionStatus";
+
+/// An agent silent for this long of the time OneUptime was receiving is disconnected (Node's
+/// `STALE_CUTOFF_IN_MINUTES`: its old check, `difference in minutes > 2`, flipped once an agent
+/// was three whole minutes stale).
+pub const AI_AGENT_STALE_AFTER_MINUTES: i64 = 3;
+
+/// The notification setting an AI agent's owners turn these notices on and off with
+/// (`NotificationSettingEventType.SEND_AI_AGENT_STATUS_CHANGED_OWNER_NOTIFICATION`). It is not one
+/// a person gets by default, as in Node.
+pub const EVENT_AI_AGENT_STATUS_CHANGED_OWNER: &str =
+    "Send AI agent status changed notification when I am the owner of the AI agent";
+
+/// How many agents a page reads.
+const PAGE_SIZE: i64 = 500;
+
+/// An AI agent's connection status (`AIAgentConnectionStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiAgentConnectionStatus {
+    /// It checks in.
+    Connected,
+    /// It stopped checking in.
+    Disconnected,
+}
+
+impl AiAgentConnectionStatus {
+    /// As it is stored.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Disconnected => "disconnected",
+        }
+    }
+
+    /// As its owners read it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connected => "Connected",
+            Self::Disconnected => "Disconnected",
+        }
+    }
+}
+
+/// Whether moving an agent from `stored` to `new` is a change its owners are told of (Node's
+/// `onBeforeUpdate`): only from a status it had, to another. An agent that never had one is not
+/// told of.
+pub fn is_told(stored: Option<&str>, new: AiAgentConnectionStatus) -> bool {
+    stored.is_some_and(|stored| !stored.is_empty() && stored != new.as_str())
+}
+
+/// What an AI agent's owners are told of a change: the title, the email's subject, and the
+/// sentence its text message and call say.
+pub fn notice_words(status: AiAgentConnectionStatus, agent_name: &str) -> (String, String, String) {
+    let label = status.label();
+    (
+        format!("{agent_name} is {label}"),
+        format!("[AI Agent {label}] {agent_name}"),
+        format!("AI Agent {agent_name} is {label}."),
+    )
+}
+
+/// What one run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiAgentStatusRun {
+    /// Agents written `disconnected`.
+    pub disconnected: u64,
+    /// Agents written `connected`.
+    pub connected: u64,
+    /// Owners told of a change: sent it on the channels their setting turns on.
+    pub told: u64,
+    /// Agents whose status could not be written.
+    pub failed: u64,
+}
+
+impl AiAgentStatusRun {
+    /// How many agents this run moved.
+    pub fn moved(&self) -> u64 {
+        self.disconnected.saturating_add(self.connected)
+    }
+}
+
+/// An agent as a pass reads it: where it stands, and what its notice names.
+#[derive(Debug, Clone)]
+struct AgentRow {
+    id: Uuid,
+    name: Option<String>,
+    description: Option<String>,
+    project_id: Option<Uuid>,
+    project_name: Option<String>,
+    is_global: bool,
+    last_alive: Option<DateTime<Utc>>,
+    connection_status: Option<String>,
+}
+
+/// What a pass reads, and the moment `$2` is: the agents it would write `status`.
+fn pass_condition(status: AiAgentConnectionStatus) -> &'static str {
+    match status {
+        AiAgentConnectionStatus::Disconnected => {
+            r#"(a."lastAlive" IS NULL OR a."lastAlive" <= $2)
+               AND (a."connectionStatus" IS NULL OR a."connectionStatus" <> 'disconnected')"#
+        }
+        AiAgentConnectionStatus::Connected => {
+            r#"a."lastAlive" > $2
+               AND (a."connectionStatus" IS NULL OR a."connectionStatus" <> 'connected')"#
+        }
+    }
+}
+
+/// A page of the agents the pass for `status` reads, after `after` by id.
+async fn read_page(
+    pool: &PgPool,
+    status: AiAgentConnectionStatus,
+    after: Option<Uuid>,
+    silent_before: DateTime<Utc>,
+) -> Result<Vec<AgentRow>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT a."_id", a."name", a."description", a."projectId", p."name" AS "projectName",
+                  COALESCE(a."isGlobalAIAgent", FALSE) AS "isGlobalAIAgent",
+                  a."lastAlive", a."connectionStatus"
+           FROM "AIAgent" a
+           LEFT JOIN "Project" p ON p."_id" = a."projectId"
+           WHERE a."deletedAt" IS NULL
+             AND ($1::uuid IS NULL OR a."_id" > $1)
+             AND {}
+           ORDER BY a."_id" ASC
+           LIMIT {PAGE_SIZE}"#,
+        pass_condition(status),
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(after)
+        .bind(silent_before)
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(AgentRow {
+                id: row.try_get("_id")?,
+                name: row.try_get("name")?,
+                description: row.try_get("description")?,
+                project_id: row.try_get("projectId")?,
+                project_name: row.try_get("projectName")?,
+                is_global: row.try_get("isGlobalAIAgent")?,
+                last_alive: row.try_get("lastAlive")?,
+                connection_status: row.try_get("connectionStatus")?,
+            })
+        })
+        .collect()
+}
+
+/// Writes `status` on the agent, only while it stands as the pass read it: the status read, and
+/// a heartbeat on the same side of `silent_before`. Whether it was written.
+async fn write_status(
+    pool: &PgPool,
+    agent: &AgentRow,
+    status: AiAgentConnectionStatus,
+    silent_before: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let heartbeat = match status {
+        AiAgentConnectionStatus::Disconnected => r#"("lastAlive" IS NULL OR "lastAlive" <= $4)"#,
+        AiAgentConnectionStatus::Connected => r#""lastAlive" > $4"#,
+    };
+    let sql = format!(
+        r#"UPDATE "AIAgent"
+           SET "connectionStatus" = $2, "version" = "version" + 1, "updatedAt" = now()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+             AND "connectionStatus" IS NOT DISTINCT FROM $3
+             AND {heartbeat}"#
+    );
+    let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(agent.id)
+        .bind(status.as_str())
+        .bind(agent.connection_status.as_deref())
+        .bind(silent_before)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Tells a project agent's owners - or the project's, when it has none - that it is now
+/// `status`, each on every channel their "AI agent status changed" setting has on. One whose
+/// notice fails is logged; the rest are told all the same. How many were told.
+async fn tell_owners(
+    deps: &ExecutorDeps,
+    agent: &AgentRow,
+    status: AiAgentConnectionStatus,
+    now: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
+    // A global agent of no project has nobody to tell; on OneUptime Cloud, a global agent's
+    // project is not told either.
+    let Some(project_id) = agent.project_id else {
+        return Ok(0);
+    };
+    if agent.is_global && deps.billing_enabled {
+        return Ok(0);
+    }
+    let (owners, is_project_owners) = resolve_resource_owners(
+        &deps.pool,
+        project_id,
+        "AIAgentOwnerUser",
+        "AIAgentOwnerTeam",
+        "aiAgentId",
+        agent.id,
+        true,
+    )
+    .await?;
+    if owners.is_empty() {
+        return Ok(0);
+    }
+    // Each owner's time zone and clock, which the notice's "last heard from" is written in.
+    let clocks: std::collections::HashMap<Uuid, (Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "timezone", "clockFormat" FROM "User" WHERE "_id" = ANY($1)"#,
+    )
+    .bind(&owners)
+    .fetch_all(&deps.pool)
+    .await?
+    .into_iter()
+    .map(|(id, timezone, clock): (Uuid, Option<String>, Option<String>)| (id, (timezone, clock)))
+    .collect();
+
+    let agent_name = agent
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "AI Agent".to_string());
+    let description = agent
+        .description
+        .clone()
+        .filter(|description| !description.trim().is_empty())
+        .unwrap_or_else(|| "No description provided".to_string());
+    let project_name = agent
+        .project_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Project".to_string());
+    // The project's Code page, where a repository's request box says whether an agent is online.
+    let link = format!("{}/dashboard/{project_id}/code", deps.public_base_url());
+    let label = status.label();
+    let (title, subject, sentence) = notice_words(status, &agent_name);
+    let last_alive = agent.last_alive.unwrap_or(now);
+    let service = UserNotificationService::from_executor_deps(deps);
+    let mut told = 0u64;
+    for user_id in owners {
+        let (timezone, clock_format) = clocks.get(&user_id).cloned().unwrap_or_default();
+        let last_heard_from = dates_in_timezones(
+            last_alive,
+            &timezone.as_deref().into_iter().collect::<Vec<_>>(),
+            prefers_twelve_hour(clock_format.as_deref()),
+        )
+        .join("<br/>");
+        let mut vars = Map::new();
+        let mut set = |key: &str, value: String| {
+            vars.insert(key.to_string(), Value::String(value));
+        };
+        set("title", title.clone());
+        set("aiAgentName", agent_name.clone());
+        set("aiAgentDescription", description.clone());
+        set("projectName", project_name.clone());
+        set("aiAgentStatus", label.to_string());
+        set("lastAlive", last_heard_from);
+        set("viewAIAgentsLink", link.clone());
+        if !is_project_owners {
+            set("isOwner", "true".to_string());
+        }
+        let request = SendUserNotificationRequest {
+            project_id,
+            user_id,
+            event_type: EVENT_AI_AGENT_STATUS_CHANGED_OWNER.to_string(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                subject: subject.clone(),
+                is_subject_literal: true,
+                template_type: Some("AIAgentConnectionStatusChange.hbs".to_string()),
+                vars,
+                body: None,
+                language: None,
+            },
+            sms_message: build_notification_sms(&sentence),
+            call_message: format!(
+                "This is a message from OneUptime. {sentence} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+            ),
+            push_title: format!("AI Agent {label}: {agent_name}"),
+            push_body: format!(
+                "AI Agent {agent_name} is {label} in {project_name}. Click to view details."
+            ),
+            push_url: Some(link.clone()),
+            whatsapp: Some(build_whatsapp_payload(
+                WhatsAppTemplateId::AIAgentStatusChangedOwnerNotification,
+                &[
+                    ("ai_agent_name", agent_name.clone()),
+                    ("ai_agent_status", label.to_string()),
+                    ("ai_agent_link", link.clone()),
+                ],
+            )),
+            telegram_html: None,
+            workspace_markdown: None,
+            about: NotificationAbout {
+                project_id: Some(project_id),
+                user_id: Some(user_id),
+                ..NotificationAbout::default()
+            },
+        };
+        match service.send_user_notification(&request).await {
+            // Sent on the channels their setting turns on; one who turned the notice off, or
+            // never on, is not told.
+            Ok(summary) => told += u64::from(summary.setting_found),
+            Err(error) => tracing::error!(
+                ai_agent_id = %agent.id,
+                user_id = %user_id,
+                project_id = %project_id,
+                error = %error,
+                "{AI_AGENT_CONNECTION_STATUS_JOB_NAME}: could not tell user {user_id} that AI agent {} is {label}",
+                agent.id,
+            ),
+        }
+    }
+    Ok(told)
+}
+
+/// Every agent the pass for `status` reads, a page at a time, each written and its owners told,
+/// until the deadline.
+async fn walk_pass(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+    status: AiAgentConnectionStatus,
+    silent_before: DateTime<Utc>,
+    now: DateTime<Utc>,
+    run: &mut AiAgentStatusRun,
+) -> Result<(), HandlerError> {
+    let page_size = usize::try_from(PAGE_SIZE).unwrap_or(500);
+    let mut after = None;
+    loop {
+        if deadline.has_passed() {
+            return Ok(());
+        }
+        let page = read_page(&deps.pool, status, after, silent_before)
+            .await
+            .map_err(failed)?;
+        let Some(last) = page.last() else {
+            return Ok(());
+        };
+        after = Some(last.id);
+        for agent in &page {
+            if deadline.has_passed() {
+                return Ok(());
+            }
+            match write_status(&deps.pool, agent, status, silent_before).await {
+                Ok(false) => continue,
+                Ok(true) => match status {
+                    AiAgentConnectionStatus::Disconnected => run.disconnected += 1,
+                    AiAgentConnectionStatus::Connected => run.connected += 1,
+                },
+                Err(error) => {
+                    run.failed += 1;
+                    tracing::error!(
+                        ai_agent_id = %agent.id,
+                        error = %error,
+                        "{AI_AGENT_CONNECTION_STATUS_JOB_NAME}: could not mark AI agent {} {}; the next run tries again.",
+                        agent.id,
+                        status.as_str(),
+                    );
+                    continue;
+                }
+            }
+            if !is_told(agent.connection_status.as_deref(), status) {
+                continue;
+            }
+            match tell_owners(deps, agent, status, now).await {
+                Ok(told) => run.told = run.told.saturating_add(told),
+                Err(error) => tracing::error!(
+                    ai_agent_id = %agent.id,
+                    error = %error,
+                    "{AI_AGENT_CONNECTION_STATUS_JOB_NAME}: could not tell the owners of AI agent {} that it is {}",
+                    agent.id,
+                    status.label(),
+                ),
+            }
+        }
+        if page.len() < page_size {
+            return Ok(());
+        }
+    }
+}
+
+/// One run at `now`: the agents gone silent, then the agents heard from again. Of an agent with
+/// no status whose heartbeat lands between the two, the second - the fresher - says it is
+/// connected.
+pub async fn update_ai_agent_connection_status_at(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+    now: DateTime<Utc>,
+) -> Result<AiAgentStatusRun, HandlerError> {
+    // Three minutes of the time OneUptime was receiving: with no gap, three minutes ago.
+    let silent_before = read_silence_cutoff(&deps.pool, now, AI_AGENT_STALE_AFTER_MINUTES).await;
+    let mut run = AiAgentStatusRun::default();
+    for status in [
+        AiAgentConnectionStatus::Disconnected,
+        AiAgentConnectionStatus::Connected,
+    ] {
+        walk_pass(deps, deadline, status, silent_before, now, &mut run).await?;
+    }
+    Ok(run)
+}
+
+/// One run now. An agent left with the wrong status fails it, after the others are written.
+pub async fn update_ai_agent_connection_status(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+) -> Result<AiAgentStatusRun, HandlerError> {
+    let run = update_ai_agent_connection_status_at(deps, deadline, Utc::now()).await?;
+    if run.failed > 0 {
+        return Err(HandlerError::Failed(format!(
+            "{AI_AGENT_CONNECTION_STATUS_JOB_NAME}: {} AI agent(s) could not be marked with their status; the next run tries again.",
+            run.failed
+        )));
+    }
+    if run.moved() > 0 {
+        tracing::debug!(
+            "{AI_AGENT_CONNECTION_STATUS_JOB_NAME}: {} marked Disconnected, {} marked Connected, {} owner(s) told.",
+            run.disconnected,
+            run.connected,
+            run.told,
+        );
+    }
+    Ok(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_change_from_a_status_it_had_is_told() {
+        use AiAgentConnectionStatus::{Connected, Disconnected};
+        assert!(is_told(Some("connected"), Disconnected));
+        assert!(is_told(Some("disconnected"), Connected));
+        assert!(!is_told(None, Connected));
+        assert!(!is_told(None, Disconnected));
+        assert!(!is_told(Some(""), Disconnected));
+        assert!(!is_told(Some("connected"), Connected));
+    }
+
+    #[test]
+    fn the_notice_says_what_node_said() {
+        assert_eq!(
+            notice_words(AiAgentConnectionStatus::Disconnected, "Build agent"),
+            (
+                "Build agent is Disconnected".to_string(),
+                "[AI Agent Disconnected] Build agent".to_string(),
+                "AI Agent Build agent is Disconnected.".to_string(),
+            )
+        );
+        assert_eq!(
+            notice_words(AiAgentConnectionStatus::Connected, "Build agent").1,
+            "[AI Agent Connected] Build agent"
+        );
+    }
+}

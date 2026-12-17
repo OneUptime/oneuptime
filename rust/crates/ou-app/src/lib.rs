@@ -58,6 +58,8 @@ pub mod platform;
 pub mod probes;
 pub mod realtime;
 pub mod receiving;
+pub mod remediation_jobs;
+pub mod rule_runs;
 pub mod workers;
 pub mod workflow;
 
@@ -186,6 +188,9 @@ pub struct ServerInputs<'a> {
 
 /// The pending migrations, run as this server's start runs them (`ServerInputs::migrations`).
 pub use ou_admin::health_actions::MigrationsRunner;
+/// Says that this process is a server process, which keeps its record in
+/// Valkey for Health > Processes (#14998): the `oneuptime` binary says so.
+pub use ou_admin::process_registry::record_this_process;
 
 impl std::fmt::Debug for ServerInputs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -207,12 +212,38 @@ pub struct AppServer {
     pub routes: Routes,
 }
 
+/// The settings that hold the whole process, read once as it starts, as
+/// Node read them as its modules loaded (#14400): the requests of one mail
+/// config in flight at once (`MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG`), and how
+/// long a shared cache generation read from Valkey is gone by
+/// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+pub fn apply_process_settings(env: &EnvSource) {
+    let mut warnings = Vec::new();
+    let default = ou_notifications::email::DEFAULT_MAX_IN_FLIGHT_PER_CONFIG;
+    let in_flight = env.parse_int(
+        "MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG",
+        i64::try_from(default).unwrap_or(i64::MAX),
+        Some(1),
+        None,
+        &mut warnings,
+    );
+    ou_notifications::email::set_max_in_flight_per_config(
+        usize::try_from(in_flight).unwrap_or(default),
+    );
+    let shared_read_ttl = ou_cache::generations::shared_read_ttl_from_env(env, &mut warnings);
+    ou_cache::generations::set_shared_read_ttl(shared_read_ttl);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+}
+
 /// Composes the server role `inputs.config` names: its edition, its
 /// datastores, its boot, the runtime probes, and the routers of its feature
 /// sets that have real stores, behind Node's middleware. A server that would
 /// run as an edition Node refuses to run as is not composed.
 pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     let edition = edition::decide(inputs.env, inputs.enterprise)?;
+    apply_process_settings(inputs.env);
     let datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
     let database = database::AppDatabase::with_enterprise_env(
         inputs.env,

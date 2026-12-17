@@ -343,12 +343,12 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             not_a_member(),
         ),
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
-            not_served("Running a rule is not served by this OneUptime server yet."),
+            not_served("Running a rule of this kind is not served by this OneUptime server yet."),
             credentials_required(),
             not_authorized(
                 "You do not have permission to edit this rule, which running it requires.",
             ),
-            not_served("Running a rule is not served by this OneUptime server yet."),
+            not_served("Running a rule of this kind is not served by this OneUptime server yet."),
         ),
     ];
     for uri in [
@@ -1239,30 +1239,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "{uri}"
         );
     }
-    Ok(())
-}
-
-/// `ScheduledMaintenanceAPI`'s and `ScheduledMaintenanceExternalCalendarAPI`'s routes.
-#[tokio::test]
-async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
-    let (state, _) = common::platform();
-    let router = common::router(state);
-    let who = callers();
-
-    let routes = vec![Route::post(format!(
-        "/api/scheduled-maintenance-external-calendar/{}/read-now",
-        Uuid::new_v4()
-    ))
-    .answers(
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-        credentials_required(),
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-    )];
-    assert_routes(&router, &who, &routes).await?;
-
-    // (`/api/scheduled-maintenance/generate-note-from-ai/:id` is served by
-    // `ou-domain-incidents`, with the other "Generate with AI" routes.)
     Ok(())
 }
 
