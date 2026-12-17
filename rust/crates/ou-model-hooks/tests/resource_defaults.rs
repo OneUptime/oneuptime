@@ -1960,6 +1960,46 @@ async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestR
         .await
         .is_err());
 
+    // A new password ends the reader's sessions and the links sent before it (Node's
+    // `StatusPagePrivateUserService`): whoever was signed in as the reader is signed out.
+    let pu_id = pu["_id"].as_str().ok_or("private user _id")?.to_string();
+    let session = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUserSession"
+             ("_id", "version", "projectId", "statusPageId", "statusPagePrivateUserId",
+              "refreshToken", "refreshTokenExpiresAt")
+           VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid, $5, now() + interval '30 days')"#,
+    )
+    .bind(session)
+    .bind(&project_id)
+    .bind(&sp_id)
+    .bind(&pu_id)
+    .bind(Uuid::new_v4().to_string())
+    .execute(&pool)
+    .await?;
+    svc.update_one_by_id(
+        pu_table,
+        Uuid::parse_str(&pu_id)?,
+        obj(json!({ "password": "A-New-Readers-Passw0rd" }))?,
+        None,
+        &root,
+    )
+    .await?;
+    let (revoked, reason): (bool, Option<String>) = sqlx::query_as(
+        r#"SELECT "isRevoked", "revokedReason" FROM "StatusPagePrivateUserSession" WHERE "_id" = $1"#,
+    )
+    .bind(session)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((revoked, reason.as_deref()), (true, Some("Password changed")));
+    let link: Option<String> = sqlx::query_scalar(
+        r#"SELECT "resetPasswordToken" FROM "StatusPagePrivateUser" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&pu_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(link, None);
+
     // StatusPageSubscriber: rejects disallowed domain, auto-mints tokens, rejects active duplicate.
     let sub_table = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
     assert!(svc
