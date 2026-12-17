@@ -967,6 +967,14 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         .subscriptions
         .is_empty());
     assert!(enterprise.has_payment_methods("cus_ent").await?);
+    // A customer of no stamp yet starts now.
+    let first_pass = Utc::now();
+    assert_eq!(
+        enterprise
+            .metered_billing_start("cus_first", first_pass)
+            .await?,
+        first_pass
+    );
     assert_eq!(enterprise.get_payment_methods("cus_ent").await?.len(), 2);
     enterprise
         .set_default_payment_method("cus_ent", "pm_1")
