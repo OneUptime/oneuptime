@@ -18,6 +18,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::code_fix::auto_retry::try_again_later;
+use crate::code_fix::live::CodeTaskLive;
 use crate::llm::LlmType;
 use crate::pipelines::{
     CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord,
@@ -43,6 +44,7 @@ pub struct PgAiPipelinesStore {
     service: Option<Arc<PgService>>,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    live: Option<CodeTaskLive>,
 }
 
 impl std::fmt::Debug for PgAiPipelinesStore {
@@ -66,6 +68,7 @@ impl PgAiPipelinesStore {
             service: None,
             encryption_secret: "secret".to_string(),
             previous_encryption_secret: None,
+            live: None,
         }
     }
 
@@ -76,7 +79,14 @@ impl PgAiPipelinesStore {
             service: Some(service),
             encryption_secret: "secret".to_string(),
             previous_encryption_secret: None,
+            live: None,
         }
+    }
+
+    /// Announces each event a run gets to the run's open pages, with `live`.
+    pub fn with_live(mut self, live: CodeTaskLive) -> Self {
+        self.live = Some(live);
+        self
     }
 
     /// Configures `ENCRYPTION_SECRET` (and optional `ENCRYPTION_SECRET_PREVIOUS`)
@@ -1575,6 +1585,10 @@ impl AiPipelineStore for PgAiPipelinesStore {
         .fetch_one(&self.pool)
         .await
         .map_err(failed("AIRunEvent"))?;
+        // The run's open pages read the new step now, not on their next look.
+        if let Some(live) = &self.live {
+            live.announce(project_id, ai_run_id).await;
+        }
 
         map_run_event_row(&row).map_err(failed("AIRunEvent"))
     }

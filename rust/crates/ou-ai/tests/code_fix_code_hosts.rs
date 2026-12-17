@@ -64,6 +64,8 @@ struct FakeHost {
     /// Whether GitLab refuses to make project access tokens (a Developer's token, a
     /// GitLab.com project on the Free plan).
     refuses_access_tokens: Arc<Mutex<bool>>,
+    /// The repository's CODEOWNERS, as the main branch has it.
+    code_owners: Arc<Mutex<Option<&'static str>>>,
 }
 
 /// The project access token GitLab makes for a run.
@@ -128,7 +130,13 @@ async fn answer(
         );
     }
     let is_open_already = *host.is_open_already.lock();
-    if method == Method::POST {
+    let code_owners = *host.code_owners.lock();
+    let file = |text: &str| {
+        use base64::Engine as _;
+        let content = base64::engine::general_purpose::STANDARD.encode(text);
+        json!({"type": "file", "encoding": "base64", "size": text.len(), "content": content})
+    };
+    if matches!(method, Method::POST | Method::PUT) {
         host.writes.lock().push((
             uri.path().to_string(),
             serde_json::from_slice(&body).unwrap_or(Value::Null),
@@ -181,6 +189,34 @@ async fn answer(
             StatusCode::CREATED,
             json!({"id": 4012, "number": 12, "state": "open", "html_url": format!("{base}/acme/api/pulls/12")}),
         ),
+        // GitLab knows Ada and Grace; Grace's account is blocked.
+        ("GET", "/api/v4/users") => {
+            let known = [(31, "ada", "active"), (32, "grace", "blocked")];
+            let users: Vec<Value> = known
+                .into_iter()
+                .filter(|(_, name, _)| uri.query() == Some(&format!("username={name}")))
+                .map(|(id, name, state)| json!({"id": id, "username": name, "state": state}))
+                .collect();
+            json_answer(StatusCode::OK, json!(users))
+        }
+        ("PUT", "/api/v4/projects/101/merge_requests/7") => {
+            json_answer(StatusCode::OK, json!({"iid": 7}))
+        }
+        ("POST", "/api/v1/repos/acme/api/pulls/12/requested_reviewers") => {
+            json_answer(StatusCode::CREATED, json!([]))
+        }
+        // The file is where each host looks second.
+        (
+            "GET",
+            "/api/v4/projects/101/repository/files/docs%2FCODEOWNERS"
+            | "/api/v1/repos/acme/api/contents/.forgejo/CODEOWNERS",
+        ) if uri.query() == Some("ref=main") => match code_owners {
+            Some(text) => json_answer(StatusCode::OK, file(text)),
+            None => json_answer(
+                StatusCode::NOT_FOUND,
+                json!({"message": "404 File Not Found"}),
+            ),
+        },
         _ => json_answer(StatusCode::NOT_FOUND, json!({"message": "404 Not Found"})),
     }
 }
@@ -468,6 +504,7 @@ impl Harness {
                 "baseRefName": "main",
                 "title": "Fix the checkout",
                 "body": "Guards a null cart.",
+                "changedFiles": ["src/cart.rs", "docs/cart.md"],
             }),
         )
         .await
@@ -642,6 +679,73 @@ async fn a_fix_opens_its_pull_request_on_forgejo_and_a_refused_token_is_said_and
         json!("Forgejo refused this repository's access token, so AI cannot work in it. It may have expired: replace it on the repository's Settings page in Code.")
     );
     assert!(reply.get("token").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_code_owners_of_what_a_fix_changes_are_asked_to_review_it() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    const CODE_OWNERS: &str =
+        "* @acme/core\n/src/ @ada @grace @oneuptime-bot @acme/backend\n/docs/ @ada docs@acme.com\n";
+
+    // GitLab takes people only, by their ids: one it does not know, or whose account is
+    // blocked, is left out, and OneUptime's own account, which opened it, is never asked.
+    let host = FakeHost::default();
+    *host.code_owners.lock() = Some(CODE_OWNERS);
+    let base = host.serve().await?;
+    let (repository, _) = h.repository("GitLab", &base, true).await?;
+    let (status, reply) = h.open(&h.run().await?, &repository).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["requestedReviewers"], json!(["ada"]), "{reply}");
+    assert_eq!(reply["requestedTeamReviewers"], Value::Null);
+    let writes = host.writes();
+    assert_eq!(
+        writes.last(),
+        Some(&(
+            "/api/v4/projects/101/merge_requests/7".to_string(),
+            json!({"reviewer_ids": [31]})
+        )),
+        "{writes:?}"
+    );
+
+    // Forgejo takes people and its organization's teams, those who own the most of it first.
+    let host = FakeHost::default();
+    *host.code_owners.lock() = Some(CODE_OWNERS);
+    let base = host.serve().await?;
+    let (repository, _) = h.repository("Forgejo", &base, true).await?;
+    let (status, reply) = h.open(&h.run().await?, &repository).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["requestedReviewers"], json!(["ada", "grace"]));
+    assert_eq!(reply["requestedTeamReviewers"], json!(["backend"]));
+    let writes = host.writes();
+    assert_eq!(
+        writes.last(),
+        Some(&(
+            "/api/v1/repos/acme/api/pulls/12/requested_reviewers".to_string(),
+            json!({"reviewers": ["ada", "grace"], "team_reviewers": ["backend"]})
+        )),
+        "{writes:?}"
+    );
+
+    // One found open already is not asked about again, and a repository with no such file
+    // asks nobody: the pull request is opened all the same.
+    *host.is_open_already.lock() = true;
+    let asked = host.writes().len();
+    h.open(&h.run().await?, &repository).await?;
+    *host.is_open_already.lock() = false;
+    *host.code_owners.lock() = None;
+    let (status, reply) = h.open(&h.run().await?, &repository).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["requestedReviewers"], Value::Null);
+    let after: Vec<String> = host
+        .writes()
+        .split_off(asked)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(after, vec!["/api/v1/repos/acme/api/pulls"; 2]);
     Ok(())
 }
 

@@ -19,12 +19,17 @@ use super::access::{
     may_read_tasks_without_repository, not_reachable_message, repository_json, ConnectionState,
     ConnectionSummary, Repository, CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
 };
+use super::fix_retry;
+use super::host::{HostReader, NotRead};
 use super::present::{
     self, change_stats, describe_origin, js_trim, last_activity, person_json, shown_pull_request,
     summary_json, turn_json, utf16_len, work_milliseconds, SummaryFacts, TurnFacts,
 };
 use super::reads::{
     ListScope, PullRequest, RepositoryStats, Turn, LIST_FILTERS, MAX_STEPS_PER_TURN,
+};
+use super::source_links::{
+    match_frames, normalize_path, read_commit_sha, read_repository, Frame, MAX_REPOSITORIES_PROBED,
 };
 use super::{
     answer, assert_authenticated_project_member, body_of, caller, is_uuid, next_err, read_id,
@@ -36,13 +41,16 @@ use crate::daily_limits::to_iso_string;
 /// a Runner reaches.
 pub const CODE_TASK_BRANCHES_NOT_READ_MESSAGE: &str = "OneUptime does not read this repository's branches: its Git server is on a network only your Runner reaches. A task starts from its main branch.";
 
-/// What `branches` answers where Node reads the branches from the Git server: this server
-/// does not read Git servers yet.
-pub const CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE: &str = "This OneUptime server does not read a repository's branches from its Git server yet, so they cannot be listed. A task starts from the repository's main branch.";
+/// `CODE_TASK_BRANCHES_UNREADABLE_MESSAGE`: the Git server did not answer.
+pub const CODE_TASK_BRANCHES_UNREADABLE_MESSAGE: &str =
+    "OneUptime could not read this repository's branches from its Git server. Try again in a moment.";
 
-/// What `source-links` answers where Node reads repository trees from their Git server:
-/// this server does not read Git servers yet.
-pub const CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE: &str = "This OneUptime server does not read repositories from their Git server yet, so it cannot link stack frames to their source.";
+/// `CODE_TASK_BRANCH_NOT_FOUND_MESSAGE`.
+pub const CODE_TASK_BRANCH_NOT_FOUND_MESSAGE: &str =
+    "That branch is not in the repository any more. Pick another branch.";
+
+/// The most branches listed for a picker (`CODE_TASK_LIMITS.maxListedBranches`).
+const MAX_LISTED_BRANCHES: usize = 100;
 
 /// The most repositories a page lists (`MAX_CODE_REPOSITORIES_PER_PAGE`).
 const MAX_CODE_REPOSITORIES_PER_PAGE: i64 = 500;
@@ -879,8 +887,61 @@ fn read_branch_search(raw: Option<&Value>) -> Result<String, DbError> {
     Ok(search)
 }
 
-/// `POST /code-task/branches/:repositoryId` (`listBranches`): answered up to reading the
-/// branches from the Git server, which this server does not do yet.
+/// The reader of `repository`, when OneUptime reads it from its Git server
+/// (`getReachableReader`): none when only a project's own Runner reaches the server; refused,
+/// saying why, when the repository is not connected; and the Git server's trouble, said in
+/// `CODE_TASK_BRANCHES_UNREADABLE_MESSAGE`.
+async fn reachable_reader<'a>(
+    state: &'a CodeTaskApiState,
+    project_id: Uuid,
+    repository: &Repository,
+) -> Result<Option<HostReader<'a>>, DbError> {
+    let summaries = connection_summaries(&state.db, project_id, &[repository.id]).await?;
+    match summaries.get(&repository.id) {
+        Some(summary) if summary.state == ConnectionState::Connected => {
+            if !summary.is_reachable_from_server {
+                return Ok(None);
+            }
+            let reader = state.host_reader(project_id, repository).await;
+            reader.map(Some).map_err(|error| unreadable(&error))
+        }
+        summary => Err(DbError::BadData(not_reachable_message(summary))),
+    }
+}
+
+/// The refusal of a read its Git server did not answer.
+fn unreadable(error: &NotRead) -> DbError {
+    tracing::error!("Could not read a repository's branches: {error}");
+    DbError::BadData(CODE_TASK_BRANCHES_UNREADABLE_MESSAGE.to_string())
+}
+
+/// `assertBranchExists`: the branch `name` is on the repository's Git server now. A repository
+/// whose server OneUptime does not reach is not asked: its Runner checks the branch out, and
+/// stops when it is not there.
+pub(crate) async fn assert_branch_exists(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    repository: &Repository,
+    name: &str,
+) -> Result<(), DbError> {
+    let Some(mut reader) = reachable_reader(state, project_id, repository).await? else {
+        return Ok(());
+    };
+    if reader
+        .has_branch(name)
+        .await
+        .map_err(|error| unreadable(&error))?
+    {
+        return Ok(());
+    }
+    Err(DbError::BadData(
+        CODE_TASK_BRANCH_NOT_FOUND_MESSAGE.to_string(),
+    ))
+}
+
+/// `POST /code-task/branches/:repositoryId` (`listBranches`): a repository's branches, for the
+/// person picking the one a task starts from - its main branch first, then those its Git server
+/// lists, or those whose names start with `search`. Only for those who may ask AI in it.
 pub(crate) async fn branches(
     State(state): State<Arc<CodeTaskApiState>>,
     Path(repository_id): Path<String>,
@@ -895,36 +956,73 @@ pub(crate) async fn branches(
     let result: Result<Value, DbError> = async {
         let repository_id = read_id(Some(&json!(repository_id)), "repository")?;
         let access = state.access(&props, project_id);
-        access.get_readable_repository(repository_id).await?;
+        let repository = access.get_readable_repository(repository_id).await?;
         if !access.can_ask(repository_id).await? {
             return Err(DbError::NotAuthorized(
                 CODE_TASK_ASK_REFUSED_MESSAGE.to_string(),
             ));
         }
-        read_branch_search(body.get("search"))?;
-        let summaries = connection_summaries(&state.db, project_id, &[repository_id]).await?;
-        let summary = summaries.get(&repository_id);
-        match summary {
-            Some(summary) if summary.state == ConnectionState::Connected => {
-                if !summary.is_reachable_from_server {
-                    return Err(DbError::BadData(
-                        CODE_TASK_BRANCHES_NOT_READ_MESSAGE.to_string(),
-                    ));
-                }
-                Err(DbError::BadData(
-                    CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE.to_string(),
-                ))
-            }
-            _ => Err(DbError::BadData(not_reachable_message(summary))),
-        }
+        let search = read_branch_search(body.get("search"))?;
+        let Some(mut reader) = reachable_reader(&state, project_id, &repository).await? else {
+            return Err(DbError::BadData(
+                CODE_TASK_BRANCHES_NOT_READ_MESSAGE.to_string(),
+            ));
+        };
+        let listed = reader
+            .branch_names(&search, MAX_LISTED_BRANCHES)
+            .await
+            .map_err(|error| unreadable(&error))?;
+        // The main branch first - where a task starts unless the person picks another - when
+        // it is one of the branches asked for.
+        let main = repository.main_branch_name.unwrap_or_default();
+        let branches: Vec<&str> = Some(main.as_str())
+            .filter(|main| !main.is_empty() && main.starts_with(&search))
+            .into_iter()
+            .chain(
+                listed
+                    .names
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| *name != main && present::is_valid_branch_name(name)),
+            )
+            .collect();
+        Ok(json!({
+            "branches": branches,
+            "defaultBranch": main,
+            "isComplete": listed.is_complete,
+        }))
     }
     .await;
     answer(result, &props)
 }
 
-/// `POST /code-task/source-links` (`getSourceLinks`): no links when there is nothing to
-/// look in; where Node reads repository trees from their Git server, this server says it
-/// does not yet.
+/// The frames a page asks for (`getSourceLinks`): each with its file, and its line when it
+/// names one.
+fn read_frames(raw: &[Value]) -> Vec<Frame> {
+    raw.iter()
+        .take(MAX_FRAMES_LOCATED)
+        .filter_map(|frame| {
+            let file_name = frame
+                .get("fileName")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty() && utf16_len(name) <= 1000)?;
+            let line = match frame.get("lineNumber") {
+                Some(Value::Number(line)) => line.as_f64(),
+                Some(Value::String(line)) => line.trim().parse().ok(),
+                _ => None,
+            };
+            Some(Frame {
+                file_name: file_name.to_string(),
+                line_number: line
+                    .filter(|line| line.is_finite() && *line > 0.0)
+                    .map_or(0, |line| line.floor() as i64),
+            })
+        })
+        .collect()
+}
+
+/// `POST /code-task/source-links` (`getSourceLinks`): where each frame's file lives in the
+/// repositories the person may read, with a link to its line on its Git server.
 pub(crate) async fn source_links(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -941,15 +1039,19 @@ pub(crate) async fn source_links(
                     .to_string(),
             ));
         };
-        let has_frame = frames.iter().take(MAX_FRAMES_LOCATED).any(|frame| {
-            frame
-                .get("fileName")
-                .and_then(Value::as_str)
-                .is_some_and(|name| !name.is_empty() && utf16_len(name) <= 1000)
-        });
-        if !has_frame {
+        let frames = read_frames(frames);
+        // Nothing is read for frames that are all a library's, or the runtime's.
+        if frames
+            .iter()
+            .all(|frame| normalize_path(&frame.file_name).is_none())
+        {
             return Ok(json!({ "links": [] }));
         }
+        let commit_sha = read_commit_sha(body.get("commitSha"));
+        let says_ref = body
+            .get("commitSha")
+            .and_then(Value::as_str)
+            .is_some_and(|sha| !sha.trim().is_empty() && utf16_len(sha.trim()) <= 64);
         let repositories = state
             .access(&props, project_id)
             .list_readable_repositories()
@@ -959,15 +1061,23 @@ pub(crate) async fn source_links(
             .map(|repository| repository.id)
             .collect();
         let summaries = connection_summaries(&state.db, project_id, &ids).await?;
-        let is_any_readable = repositories
-            .iter()
-            .any(|repository| is_code_readable(repository, summaries.get(&repository.id)));
-        if !is_any_readable {
-            return Ok(json!({ "links": [] }));
+        let mut read = Vec::new();
+        for repository in repositories
+            .into_iter()
+            .filter(|repository| is_code_readable(repository, summaries.get(&repository.id)))
+            .take(MAX_REPOSITORIES_PROBED)
+        {
+            // One whose files cannot be read is passed over: the rest still count.
+            match state.host_reader(project_id, &repository).await {
+                Ok(mut reader) => {
+                    read.extend(
+                        read_repository(repository, &mut reader, commit_sha.as_deref()).await,
+                    );
+                }
+                Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
+            }
         }
-        Err(DbError::BadData(
-            CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE.to_string(),
-        ))
+        Ok(json!({ "links": match_frames(&frames, &read, says_ref) }))
     }
     .await;
     answer(result, &props)
@@ -1135,9 +1245,30 @@ async fn conversation(
         Some(repository) => connection_summaries(&state.db, project_id, &[repository.id]).await?,
         None => HashMap::new(),
     };
+    // A fix OneUptime started whose latest turn failed or was stopped, for a reader who could
+    // ask it again: why it is not, when it may already have written - said where Try again
+    // would be.
+    let latest_shown = turns.last().unwrap_or(first);
+    let try_again_refusal = if can_ask
+        && blocker.is_none()
+        && matches!(present::turn_state(latest_shown), "Failed" | "Stopped")
+    {
+        fix_retry::refusal(
+            &state.pool,
+            first.id,
+            latest_shown.id,
+            latest_shown.code_fix_task_type.as_deref(),
+        )
+        .await?
+    } else {
+        None
+    };
     let mut answer = Map::new();
     answer.insert("task".to_string(), Value::Object(summary));
     answer.insert("turns".to_string(), Value::Array(turn_list));
+    if let Some(refusal) = try_again_refusal {
+        answer.insert("tryAgainRefusal".to_string(), json!(refusal));
+    }
     if left_out > 0 {
         answer.insert(
             "turnsNotShown".to_string(),

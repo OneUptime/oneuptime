@@ -1,0 +1,206 @@
+//! HOW CODE'S PAGES READ A REPOSITORY FROM ITS GIT SERVER (Node's `CodeHostReader`): its
+//! branches' names, for the person picking the one a task starts from, whether a picked one is
+//! there, and the files it holds, for a stack frame's link to its source.
+//!
+//! One reader, whatever the host: GitHub through the GitHub App's installation the project is
+//! bound to, with a token for that one repository's contents; GitLab, Forgejo, Gitea and a
+//! plain Git server through the repository's connection. It is made only for a repository
+//! whose connection is usable, and that OneUptime's server reaches.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ou_code_host::github::app::code::CodeReader;
+use ou_code_host::github::app::conversation::ConversationRepository;
+use ou_code_host::github::app::GitHubApp;
+use ou_code_host::github::binding::bound_installation_id;
+use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
+use ou_code_host::hosts::types::CodeHostBranchNames;
+use ou_code_host::kind::CodeRepositoryType;
+use ou_db_pg::DbError;
+use parking_lot::Mutex;
+use uuid::Uuid;
+
+use super::access::Repository;
+use super::CodeTaskApiState;
+
+/// How long a repository's list of files is kept (`TREE_CACHE_SECONDS`).
+const TREE_KEPT_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// The most lists of files kept: a page of frames reads a handful of repositories.
+const MAX_TREES_KEPT: usize = 64;
+
+/// A repository's files, by path.
+pub(crate) type Tree = Arc<Vec<String>>;
+
+/// The lists of files read lately, so a page that asks for the same repositories again asks
+/// no Git server. Whoever reads one was let into the repository first.
+#[derive(Debug, Default)]
+pub(crate) struct TreeCache {
+    trees: Mutex<HashMap<(Uuid, String), (Instant, Tree)>>,
+}
+
+impl TreeCache {
+    fn get(&self, key: &(Uuid, String)) -> Option<Tree> {
+        let mut trees = self.trees.lock();
+        trees.retain(|_, (read_at, _)| read_at.elapsed() < TREE_KEPT_FOR);
+        trees.get(key).map(|(_, tree)| Arc::clone(tree))
+    }
+
+    fn keep(&self, key: (Uuid, String), tree: Tree) {
+        let mut trees = self.trees.lock();
+        if trees.len() >= MAX_TREES_KEPT {
+            let oldest = trees
+                .iter()
+                .min_by_key(|(_, (read_at, _))| *read_at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                trees.remove(&oldest);
+            }
+        }
+        trees.insert(key, (Instant::now(), tree));
+    }
+}
+
+/// Why a repository could not be read, for whoever runs the server: the person is told to try
+/// again, in the route's words.
+#[derive(Debug)]
+pub(crate) struct NotRead(pub(crate) String);
+
+impl std::fmt::Display for NotRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn not_read(error: impl std::fmt::Display) -> NotRead {
+    NotRead(error.to_string())
+}
+
+enum Host<'a> {
+    GitHub(CodeReader<'a>),
+    Connection(Box<CodeHostConnectionApi>),
+}
+
+/// One repository's reader.
+pub(crate) struct HostReader<'a> {
+    host: Host<'a>,
+    repository_id: Uuid,
+    trees: &'a TreeCache,
+}
+
+impl CodeTaskApiState {
+    /// The reader of `repository`, whose connection is usable and whose server OneUptime
+    /// reaches (`getReachableReader`, after its checks) - or why there is none.
+    pub(crate) async fn host_reader(
+        &self,
+        project_id: Uuid,
+        repository: &Repository,
+    ) -> Result<HostReader<'_>, NotRead> {
+        let host = if repository.provider() == CodeRepositoryType::GitHub {
+            Host::GitHub(self.github_reader(project_id, repository).await?)
+        } else {
+            let hosts = self.code_hosts.as_ref().ok_or_else(|| {
+                not_read("this server has nothing to reach the repository's Git server with")
+            })?;
+            let api = hosts
+                .reader(repository.id)
+                .await
+                .map_err(not_read)?
+                .ok_or_else(|| not_read("the repository's connection is not usable"))?;
+            Host::Connection(Box::new(api))
+        };
+        Ok(HostReader {
+            host,
+            repository_id: repository.id,
+            trees: &self.trees,
+        })
+    }
+
+    async fn github_reader(
+        &self,
+        project_id: Uuid,
+        repository: &Repository,
+    ) -> Result<CodeReader<'_>, NotRead> {
+        let app: &GitHubApp = self
+            .github_app
+            .as_deref()
+            .ok_or_else(|| not_read("this server has no GitHub App configured"))?;
+        let installation_id = bound_installation_id(&self.db, project_id)
+            .await
+            .map_err(|error: DbError| not_read(error))?
+            .ok_or_else(|| not_read("the project has no GitHub App installation"))?;
+        app.code_reader(ConversationRepository {
+            installation_id: &installation_id,
+            organization_name: repository.organization_name.as_deref().unwrap_or_default(),
+            repository_name: repository.repository_name.as_deref().unwrap_or_default(),
+        })
+        .await
+        .map_err(not_read)
+    }
+}
+
+impl HostReader<'_> {
+    /// The repository's branch names that start with `search`, at most `limit`.
+    pub(crate) async fn branch_names(
+        &mut self,
+        search: &str,
+        limit: usize,
+    ) -> Result<CodeHostBranchNames, NotRead> {
+        match &mut self.host {
+            Host::GitHub(reader) => reader.branch_names(search, limit).await.map_err(not_read),
+            Host::Connection(api) => api.branch_names(search, limit).await.map_err(not_read),
+        }
+    }
+
+    /// Whether the repository has the branch `name` now.
+    pub(crate) async fn has_branch(&mut self, name: &str) -> Result<bool, NotRead> {
+        match &mut self.host {
+            Host::GitHub(reader) => reader.has_branch(name).await.map_err(not_read),
+            Host::Connection(api) => api.has_branch(name).await.map_err(not_read),
+        }
+    }
+
+    /// The repository's files at `reference`: a branch, or a commit.
+    pub(crate) async fn tree(&mut self, reference: &str) -> Result<Tree, NotRead> {
+        let key = (self.repository_id, reference.to_string());
+        if let Some(tree) = self.trees.get(&key) {
+            return Ok(tree);
+        }
+        let paths = match &mut self.host {
+            Host::GitHub(reader) => reader
+                .tree_paths(reference)
+                .await
+                .map_err(not_read)?
+                .ok_or_else(|| not_read(format!("GitHub has no {reference} in it")))?,
+            Host::Connection(api) => api.tree_paths(reference).await.map_err(not_read)?,
+        };
+        let tree = Arc::new(paths);
+        self.trees.keep(key, Arc::clone(&tree));
+        Ok(tree)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_list_of_files_makes_room_for_a_new_one() {
+        let cache = TreeCache::default();
+        let id = Uuid::from_u128(1);
+        for number in 0..=MAX_TREES_KEPT {
+            cache.keep(
+                (id, format!("b{number}")),
+                Arc::new(vec![format!("f{number}")]),
+            );
+        }
+        assert!(cache.get(&(id, "b0".to_string())).is_none());
+        assert_eq!(
+            cache.get(&(id, format!("b{MAX_TREES_KEPT}"))),
+            Some(Arc::new(vec![format!("f{MAX_TREES_KEPT}")]))
+        );
+        assert!(cache.get(&(Uuid::from_u128(2), "b1".to_string())).is_none());
+    }
+}

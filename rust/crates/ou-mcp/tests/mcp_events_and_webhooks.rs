@@ -1024,3 +1024,20 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
 
     Ok(())
 }
+
+/// What an event says may be in any language, right after a word that starts a token too.
+#[test]
+fn text_in_any_language_is_kept_by_the_redaction() {
+    for text in [
+        "oumcp_€€€€€€€€€€€€",
+        "oumcp_aé bcdefghijklmnopqrstuvwxyz",
+        "oumcp_привет, это не токен",
+        "Служба недоступна: sk-привет, AKIAпривет, ghp_привет, eyJпривет",
+    ] {
+        assert_eq!(scrub_secrets_from_text(text), text);
+    }
+    assert!(
+        !scrub_secrets_from_text("токен oumcp_at_abcdefghijklmnopqrstuvwxyz, проверьте")
+            .contains("abcdefghijklmnop")
+    );
+}

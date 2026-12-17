@@ -21,10 +21,15 @@
 //!   (`GitHubRunReply`).
 //! - [`github_run_outcome_sweep`]: the sweep of `AIAgent:ReportGitHubRunOutcomes` that
 //!   delivers those answers (`GitHubRunOutcomeSweep`).
+//! - [`live`]: a run's change announced to its open pages as it happens (`CodeTaskLive`).
+//! - [`on_its_way`]: one fix at a time of the same problem (`CodeFixOnItsWay`), and
+//!   [`fix_budget`]: the day's limits of incidents' and alerts' fixes (`FixRunBudget`).
 //! - [`pull_request_record`]: a pull request a worker opened itself, recorded on its run
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
 //!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
+//! - [`reviewers`]: the code owners of what a fix changes, asked to review its pull request
+//!   (`CodeOwnersResolver`).
 //! - [`run_outcome`]: what a worker says a run's turn ended with, read and held to a length
 //!   (`CodeTaskOutcomeReader`).
 //! - `task_number`: the number a code task is cited by
@@ -40,9 +45,13 @@ pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
+pub mod fix_budget;
+pub mod live;
+pub mod on_its_way;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
+pub mod reviewers;
 pub mod run_outcome;
 pub mod runner_token;
 pub(crate) mod task_number;

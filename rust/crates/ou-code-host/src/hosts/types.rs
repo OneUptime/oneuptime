@@ -54,6 +54,44 @@ pub struct CodeHostRepositoryPage {
     pub has_more: bool,
 }
 
+/// The most branch names one read answers.
+pub const MAX_BRANCH_NAMES: usize = 100;
+
+/// A repository's branch names (`CodeHostBranchNames`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostBranchNames {
+    /// The names, in the server's order.
+    pub names: Vec<String>,
+    /// Whether they are every branch that matches: when not, a picker searches on the server
+    /// rather than among them.
+    pub is_complete: bool,
+}
+
+/// The paths of the files a Git server's tree lists: folders and submodules are none.
+pub fn read_blob_paths(entries: &[Value]) -> impl Iterator<Item = String> + '_ {
+    entries
+        .iter()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("blob"))
+        .filter_map(|entry| entry.get("path").and_then(Value::as_str))
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+}
+
+/// A file's base64 contents as text, with the line breaks some servers wrap it in taken out
+/// (`decodeBase64Text`): none for a binary file (a NUL byte), or what is not base64.
+pub fn decode_base64_text(encoded: &str) -> Option<String> {
+    use base64::Engine as _;
+    let compact: String = encoded
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.contains('\0')).then_some(text)
+}
+
 /// What a server says about itself (`CodeHostServerInfo`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeHostServerInfo {

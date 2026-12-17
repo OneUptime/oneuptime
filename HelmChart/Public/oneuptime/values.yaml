@@ -5403,10 +5403,17 @@ cloudMarketplace:
   # https://<host>/api/marketplace/google-cloud/events.
   googleCloud:
     providerId:
+    # The service account's JSON key, as downloaded or base64-encoded.
+    serviceAccountKey:
+    serviceName:
+    usageMetric:
     pubSubServiceAccountEmail:
     # Optional: default to the host and to the push endpoint's URL.
     signupAudience:
     pubSubAudience:
+    # existingSecret:
+    #   name: "google-cloud-marketplace-secret"
+    #   serviceAccountKeyKey: serviceAccountKey
   # Vercel Marketplace native integration (Integration Console). Base URL:
   # https://<host>/api/marketplace/vercel. Redirect Login URL:
   # https://<host>/identity/vercel/sso. Webhook URL:
