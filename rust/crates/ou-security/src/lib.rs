@@ -14,6 +14,7 @@ mod node_env;
 mod node_text;
 pub mod normalized_event;
 pub mod rate_limit;
+pub mod record_reading;
 pub mod sigma;
 mod valkey_counters;
 pub mod watchlist;
