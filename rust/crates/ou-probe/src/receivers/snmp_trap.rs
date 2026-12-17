@@ -3,10 +3,10 @@
 //! Decodes incoming SNMP traps and informs using `monitors::snmp`'s BER codec,
 //! maps SNMPv1 generic/enterprise traps to RFC 3584 notification OIDs, validates
 //! SNMPv3 USM credentials with constant-time HMAC checks, sends GetResponse ACKs
-//! for InformRequests, applies per-source rate limiting, and batches forwards to
+//! for InformRequests, applies the probe's limit a minute, and batches forwards to
 //! `POST /probe/snmp-trap/batch`.
 
-use crate::client::ProbeApiClient;
+use crate::client::{ProbeApiClient, SnmpTrapBatchAnswer};
 use crate::monitors::snmp::{
     decode_hex_engine_id, decode_snmp_message, decode_snmp_v3_envelope, decode_snmp_v3_scoped_pdu,
     encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
@@ -15,7 +15,10 @@ use crate::monitors::snmp::{
     SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3PrivProtocol, SnmpVersion, PDU_GET_RESPONSE,
     PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
 };
-use crate::receivers::{normalize_source_ip, PerSourceRateLimiter};
+use crate::receivers::{
+    bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
+    MinuteLimiter,
+};
 use crate::wire::{SnmpSecurityLevel, SnmpTrap, SnmpTrapVarbind};
 use chrono::Utc;
 use ou_runtime::ShutdownSignal;
@@ -30,8 +33,9 @@ use tokio::net::UdpSocket;
 
 /// OID carrying the notification identifier in SNMPv2c/v3 traps (`snmpTrapOID.0`).
 pub const SNMP_TRAP_OID_VARBIND: &str = "1.3.6.1.6.3.1.1.4.1.0";
-/// Maximum buffered traps awaiting batch forward.
-pub const MAX_BUFFERED_SNMP_TRAPS: usize = 1000;
+/// Traps held waiting for OneUptime, at least: the limit a minute when it is more
+/// (`MAX_SNMP_TRAPS_WAITING_TO_FORWARD`).
+pub const MAX_BUFFERED_SNMP_TRAPS: usize = 2000;
 /// Maximum traps sent per HTTP batch request.
 pub const SNMP_TRAP_FLUSH_BATCH_SIZE: usize = 50;
 
@@ -446,28 +450,34 @@ pub fn parse_trap_datagram(
     })
 }
 
-/// Stateful UDP SNMP Trap & Inform receiver with per-source rate limiting and batch forwarding.
+/// Stateful UDP SNMP Trap & Inform receiver with the probe's limit a minute and batch forwarding.
 #[derive(Debug, Clone)]
 pub struct SnmpTrapReceiver {
     client: ProbeApiClient,
-    limiter: Arc<PerSourceRateLimiter>,
+    limiter: Arc<MinuteLimiter>,
     v3_users: Arc<Mutex<HashMap<String, Vec<SnmpV3TrapUser>>>>,
     buffer: Arc<Mutex<VecDeque<SnmpTrap>>>,
     max_buffer: usize,
     flush_batch_size: usize,
+    /// Held while a flush runs: a flush asked for meanwhile has nothing to add.
+    flushing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SnmpTrapReceiver {
-    /// Creates a new `SnmpTrapReceiver`.
+    /// Creates a new `SnmpTrapReceiver`, which forwards `rate_limit_per_minute` traps a minute at
+    /// most, whoever sends them, and holds as many waiting for OneUptime, 2,000 at least
+    /// (`maxWaiting` of Node's `SnmpTrapForwarder`).
     pub fn new(client: ProbeApiClient, rate_limit_per_minute: u32) -> Self {
-        let per_source = (rate_limit_per_minute / 2).max(1);
+        let limiter = MinuteLimiter::new(rate_limit_per_minute);
+        let max_buffer = MAX_BUFFERED_SNMP_TRAPS.max(limiter.limit_per_minute() as usize);
         Self {
             client,
-            limiter: Arc::new(PerSourceRateLimiter::new(rate_limit_per_minute, per_source)),
+            limiter: Arc::new(limiter),
             v3_users: Arc::new(Mutex::new(HashMap::new())),
             buffer: Arc::new(Mutex::new(VecDeque::new())),
-            max_buffer: MAX_BUFFERED_SNMP_TRAPS,
+            max_buffer,
             flush_batch_size: SNMP_TRAP_FLUSH_BATCH_SIZE,
+            flushing: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -492,19 +502,41 @@ impl SnmpTrapReceiver {
     }
 
     /// Handles a single incoming UDP datagram, returning an optional Inform ACK packet.
+    ///
+    /// A datagram spends a slot of the probe's limit a minute before it is read: reading an
+    /// SNMPv3 trap derives its user's keys, and the limit is what bounds that work. Node
+    /// counted the traps it forwarded, and bounded the key derivations apart.
     pub fn ingest_datagram(&self, datagram: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
         let src = normalize_source_ip(peer.ip());
-        if !self.limiter.allow(&src) {
+        let admission = self.limiter.take();
+        if admission.dropped_last_minute > 0 {
+            tracing::warn!(
+                "SNMP trap receiver dropped {} traps in the last minute (rate limit: {}/min)",
+                admission.dropped_last_minute,
+                self.limiter.limit_per_minute()
+            );
+        }
+        if !admission.allowed {
             return None;
         }
         let users_snapshot = self.v3_users.lock().clone();
         match parse_trap_datagram(datagram, &src, &users_snapshot) {
             Ok(parsed) => {
-                let mut buf = self.buffer.lock();
-                if buf.len() >= self.max_buffer {
-                    let _ = buf.pop_front();
+                let shed = {
+                    let mut buf = self.buffer.lock();
+                    let mut shed = 0usize;
+                    while buf.len() >= self.max_buffer && buf.pop_front().is_some() {
+                        shed += 1;
+                    }
+                    buf.push_back(parsed.trap);
+                    shed
+                };
+                if shed > 0 {
+                    tracing::warn!(
+                        "SNMP trap receiver: more than {} traps were waiting for OneUptime, so the oldest {shed} were not forwarded.",
+                        self.max_buffer
+                    );
                 }
-                buf.push_back(parsed.trap);
                 parsed.inform_ack_packet
             }
             Err(reason) => {
@@ -514,9 +546,16 @@ impl SnmpTrapReceiver {
         }
     }
 
-    /// Flushes all currently buffered traps to OneUptime in batches.
+    /// Flushes all currently buffered traps to OneUptime in batches. A batch that is not stored
+    /// is logged, and the next one gets its own tries; the error says the last one lost. A
+    /// OneUptime without the batch route is sent the traps one at a time, each with its own
+    /// tries.
     pub async fn flush(&self) -> Result<usize, String> {
+        let Ok(_flushing) = self.flushing.try_lock() else {
+            return Ok(0);
+        };
         let mut total_sent = 0usize;
+        let mut lost = None;
         loop {
             let batch: Vec<SnmpTrap> = {
                 let mut buf = self.buffer.lock();
@@ -527,19 +566,54 @@ impl SnmpTrapReceiver {
                 break;
             }
             let n = batch.len();
-            self.client
-                .send_snmp_trap_batch(&batch)
-                .await
-                .map_err(|e| e.to_string())?;
-            total_sent += n;
+            match forward_with_retries(|| self.client.send_snmp_trap_batch_route(&batch)).await {
+                Ok(SnmpTrapBatchAnswer::Taken) => total_sent += n,
+                Ok(SnmpTrapBatchAnswer::NoBatchRoute) => {
+                    for trap in &batch {
+                        match forward_with_retries(|| self.client.send_snmp_trap(trap)).await {
+                            Ok(()) => total_sent += 1,
+                            Err(failure) => {
+                                let line = format!(
+                                    "SNMP trap forward failed: OneUptime did not record the trap {} from {}: {failure}.",
+                                    trap.trap_oid, trap.source_ip_address
+                                );
+                                tracing::error!("{line}");
+                                lost = Some(line);
+                            }
+                        }
+                    }
+                }
+                Err(failure) => {
+                    let line = format!(
+                        "SNMP trap forward failed: OneUptime did not record a batch of {n} trap(s): {failure}."
+                    );
+                    tracing::error!("{line}");
+                    lost = Some(line);
+                }
+            }
         }
-        Ok(total_sent)
+        match lost {
+            Some(line) => Err(line),
+            None => Ok(total_sent),
+        }
     }
 
     /// Runs the UDP listener and periodic flush loop until `shutdown` fires.
     pub async fn run_on_socket(
         self,
         socket: UdpSocket,
+        flush_interval: Duration,
+        shutdown: ShutdownSignal,
+    ) {
+        self.run_on_sockets(vec![socket], flush_interval, shutdown)
+            .await;
+    }
+
+    /// Runs the receiver on `sockets` (a port's IPv4 and IPv6 sockets) and a periodic flush,
+    /// until `shutdown` fires. An inform is acknowledged on the socket it came in on.
+    pub async fn run_on_sockets(
+        self,
+        sockets: Vec<UdpSocket>,
         flush_interval: Duration,
         shutdown: ShutdownSignal,
     ) {
@@ -558,7 +632,11 @@ impl SnmpTrapReceiver {
                         let _ = self.flush().await;
                     }
                 }
-                res = socket.recv_from(&mut buf) => self.on_recv(&socket, res, &buf).await,
+                (index, res) = recv_from_any(&sockets, &mut buf) => {
+                    if let Some(socket) = sockets.get(index) {
+                        self.on_recv(socket, res, &buf).await;
+                    }
+                }
             }
         }
     }
@@ -580,6 +658,19 @@ impl SnmpTrapReceiver {
             }
         }
     }
+}
+
+/// The receiver's sockets on `port`: `BIND_HOST`'s, and IPv6 beside it when that is every IPv4
+/// address. Says in the log why IPv6 did not open.
+pub async fn bind_trap_port(bind_host: &str, port: u16) -> std::io::Result<Vec<UdpSocket>> {
+    let addresses = ListenAddresses::of(bind_host, port)?;
+    let (sockets, ipv6_error) = bind_udp(addresses).await?;
+    if let Some(error) = ipv6_error {
+        tracing::warn!(
+            "SNMP trap receiver could not bind udp6 port {port} ({error}); this host may not have IPv6. Traps sent over IPv4 are still received."
+        );
+    }
+    Ok(sockets)
 }
 
 #[cfg(test)]
@@ -892,19 +983,18 @@ mod tests {
 
     #[tokio::test]
     async fn flush_reports_a_rejected_upload() -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, _) = spawn_ingest_collector(
-            TRAP_BATCH_ROUTE,
-            "snmpTraps",
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )
-        .await?;
+        let (base_url, _) =
+            spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::BAD_REQUEST).await?;
         let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
         assert!(receiver
             .ingest_datagram(&v2c_trap(1)?, "10.0.0.1:162".parse()?)
             .is_none());
         assert_eq!(receiver.buffered_count(), 1);
         let err = receiver.flush().await.err().ok_or("flush should fail")?;
-        assert!(err.contains("500"), "{err}");
+        assert_eq!(
+            err,
+            "SNMP trap forward failed: OneUptime did not record a batch of 1 trap(s): OneUptime answered HTTP 400."
+        );
         Ok(())
     }
 
@@ -1224,5 +1314,120 @@ mod tests {
             users[2].priv_config,
             Some((SnmpV3PrivProtocol::Des, "priv-3".to_string()))
         );
+    }
+
+    #[test]
+    fn one_sender_may_take_the_whole_limit_and_a_full_queue_says_what_it_dropped(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (logs, _guard) = crate::test_support::capture_logs();
+        let receiver = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 2);
+        let switch: SocketAddr = "10.0.0.1:162".parse()?;
+        let router: SocketAddr = "10.0.0.2:162".parse()?;
+        receiver.ingest_datagram(&v2c_trap(1)?, switch);
+        receiver.ingest_datagram(&v2c_trap(2)?, switch);
+        receiver.ingest_datagram(&v2c_trap(3)?, router);
+        assert_eq!(receiver.buffered_count(), 2);
+        assert_eq!(receiver.limiter.dropped_total(), 1);
+
+        // Traps waiting for OneUptime: 2,000 at least, the limit a minute when it is more.
+        assert_eq!(receiver.max_buffer, MAX_BUFFERED_SNMP_TRAPS);
+        let busy = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 5000);
+        assert_eq!(busy.max_buffer, 5000);
+        // A queue OneUptime has not taken for minutes: its oldest go, and the log says so.
+        let mut stuck = SnmpTrapReceiver::new(probe_client("http://127.0.0.1:9")?, 100);
+        stuck.max_buffer = 3;
+        for request_id in 0..4 {
+            stuck.ingest_datagram(&v2c_trap(request_id)?, router);
+        }
+        assert_eq!(stuck.buffered_count(), 3);
+        assert_eq!(
+            logs.count(
+                "SNMP trap receiver: more than 3 traps were waiting for OneUptime, so the oldest 1 were not forwarded."
+            ),
+            1
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_oneuptime_without_the_batch_route_is_sent_each_trap_with_its_own_tries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let singles = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let app = axum::Router::new()
+            .route(
+                TRAP_BATCH_ROUTE,
+                axum::routing::post(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/probe-ingest/probe/snmp-trap",
+                axum::routing::post({
+                    let singles = Arc::clone(&singles);
+                    move |body: axum::Json<Value>| {
+                        let singles = Arc::clone(&singles);
+                        async move {
+                            let mut singles = singles.lock();
+                            singles.push(body.0);
+                            // The second trap is refused: the others still go.
+                            if singles.len() == 2 {
+                                StatusCode::BAD_REQUEST
+                            } else {
+                                StatusCode::OK
+                            }
+                        }
+                    }
+                }),
+            );
+        let addr = crate::test_support::serve(app).await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&format!("http://{addr}"))?, 100);
+        for request_id in 1..=3 {
+            receiver.ingest_datagram(&v2c_trap(request_id)?, "10.0.0.1:162".parse()?);
+        }
+        let err = receiver.flush().await.err().ok_or("a trap was refused")?;
+        assert!(
+            err.contains("OneUptime did not record the trap 1.3.6.1.6.3.1.1.5.3 from 10.0.0.1"),
+            "{err}"
+        );
+        assert_eq!(singles.lock().len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_trap_from_an_ipv6_sender_is_heard_beside_ipv4_ones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(port) = crate::test_support::port_free_on_both_loopbacks() else {
+            eprintln!("skipped: this host has no IPv6 loopback");
+            return Ok(());
+        };
+        let (base_url, received) =
+            spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
+        let sockets = bind_trap_port("0.0.0.0", port).await?;
+        assert_eq!(sockets.len(), 2);
+        let shutdown = ShutdownController::new();
+        let sig = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            receiver
+                .run_on_sockets(sockets, Duration::from_millis(40), sig)
+                .await;
+        });
+
+        UdpSocket::bind("127.0.0.1:0")
+            .await?
+            .send_to(&v2c_trap(1)?, ("127.0.0.1", port))
+            .await?;
+        let ipv6_sender = UdpSocket::bind("[::1]:0").await?;
+        ipv6_sender.send_to(&v2c_trap(2)?, ("::1", port)).await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
+
+        let mut senders: Vec<String> = received
+            .lock()
+            .iter()
+            .map(|trap| trap["sourceIpAddress"].as_str().unwrap_or("").to_string())
+            .collect();
+        senders.sort();
+        assert_eq!(senders, vec!["127.0.0.1", "::1"]);
+        Ok(())
     }
 }
