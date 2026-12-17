@@ -48,6 +48,7 @@ use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
     validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
@@ -1176,7 +1177,12 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
 /// resource retention validation hooks via `register_additional` (`#14435` / `#14439`).
 pub fn register_telemetry_validation_hooks(
     registry: &mut PgHookRegistry,
+    pool: Option<PgPool>,
 ) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "TelemetryIngestionTeamLabelBudget",
+        Arc::new(TeamLabelBudgetHooks::new(pool)),
+    )?;
     registry.register_additional(
         "LogScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),
@@ -1295,7 +1301,7 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
-    register_telemetry_validation_hooks(registry)?;
+    register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())

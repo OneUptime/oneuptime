@@ -637,7 +637,7 @@ async fn an_update_is_checked_in_each_project_it_writes() -> TestResult {
     );
 
     // A rule's group is one on the rule's status page.
-    let rule = |page: &str| json!({ "statusPageId": page, "statusPageGroupId": OTHER_PAGE_GROUP });
+    let rule = |page: &str| json!({ "statusPageId": page, "statusPageGroupId": OTHER_PAGE_GROUP, "monitorNamePattern": ".*" });
     assert_eq!(
         create_check(&service, "StatusPageMonitorRule", rule(PAGE), &owner).await?,
         refused("The group this rule adds monitors to belongs to a different status page. Pick a group on the status page the rule is for.")
@@ -698,12 +698,12 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
         ("ServiceLevelObjectiveErrorBudgetPolicyTier", json!({ "incidentLabels": [{ "_id": LABEL }] }), &owner, Ok(())),
         ("ServiceLevelObjectiveBurnRateRule", json!({ "serviceLevelObjectiveId": MISSING, "alertLabels": [MISSING] }), &root, Ok(())),
         // A status page rule's page alone; a group no project holds, where there is no project.
-        ("StatusPageMonitorRule", json!({ "statusPageId": PAGE }), &owner, Ok(())),
-        ("StatusPageMonitorGroupRule", json!({ "statusPageId": PAGE, "statusPageGroupId": MISSING }), &root, Ok(())),
+        ("StatusPageMonitorRule", json!({ "statusPageId": PAGE, "monitorNamePattern": ".*" }), &owner, Ok(())),
+        ("StatusPageMonitorGroupRule", json!({ "statusPageId": PAGE, "statusPageGroupId": MISSING, "monitorGroupNamePattern": ".*" }), &root, Ok(())),
         // SSO teams: none, or one given alone.
         ("ProjectSSO", json!({}), &owner, Ok(())),
         ("ProjectOIDC", json!({ "teams": TEAM }), &owner, Ok(())),
-        ("TeamComplianceSetting", json!({ "incidentSeverities": [INCIDENT_SEVERITY], "alertSeverities": [{ "_id": ALERT_SEVERITY }] }), &owner, Ok(())),
+        ("TeamComplianceSetting", json!({ "teamId": TEAM, "ruleType": "HasNotificationCallMethod", "incidentSeverities": [INCIDENT_SEVERITY], "alertSeverities": [{ "_id": ALERT_SEVERITY }] }), &owner, Ok(())),
         ("DatabaseServerEndpoint", json!({ "databaseServerId": DATABASE }), &owner, Ok(())),
         // An import rule's templates, as the person may read them; OneUptime needs a project.
         ("NetworkDeviceAutoImportRule", json!({ "monitorTemplateId": MONITOR_TEMPLATE, "oidTemplateId": OID_TEMPLATE }), &owner, Ok(())),
@@ -733,10 +733,21 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
         ("VMwareHealthRuleOverride", json!({}), &owner, Ok(())),
         ("KubernetesCluster", json!({}), &owner, Ok(())),
         ("NetworkSiteAssignmentRule", json!({}), &owner, Ok(())),
-        ("StatusPageMonitorRule", json!({}), &owner, Ok(())),
+        (
+            "StatusPageMonitorRule",
+            json!({}),
+            &owner,
+            refused("Status Page ID is required to create a status page monitor rule."),
+        ),
         ("MonitorProbe", json!({}), &owner, Ok(())),
         ("TelemetryIngestionTeamLabelBudget", json!({ "teamId": MISSING }), &nowhere, Ok(())),
-        ("TeamComplianceSetting", json!({ "incidentSeverities": [MISSING] }), &nowhere, Ok(())),
+        // A compliance rule is a team's of a project, before any of its severities is read.
+        (
+            "TeamComplianceSetting",
+            json!({ "teamId": TEAM, "ruleType": "HasNotificationCallMethod", "incidentSeverities": [MISSING] }),
+            &nowhere,
+            refused("Project ID is required."),
+        ),
         ("AlertEpisodeMember", json!({ "alertEpisodeId": MISSING }), &nowhere, Ok(())),
         ("IncidentAlert", json!({ "incidentId": MISSING }), &nowhere, Ok(())),
         ("Host", json!({ "collectionProbeId": THEIR_PROBE }), &nowhere, Ok(())),
