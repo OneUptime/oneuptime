@@ -1085,13 +1085,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Made a project's first saved trace view its default and took the default away from its other views when another became the default.",
     },
     NotPortedHook {
-        table: "User",
-        when: &[When::Update],
-        gap: Gap::Partial,
-        issue: 14859,
-        missing: "Emailed the link that confirms a new address, and told an account's owner when their password, address or profile was changed.",
-    },
-    NotPortedHook {
         table: "UserNotificationEmailRollupSetting",
         when: &[When::Create],
         gap: Gap::Partial,
