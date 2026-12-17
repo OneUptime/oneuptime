@@ -10,6 +10,9 @@ use crate::governance::{
     AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::investigation_report::{
+    build_branded_report, humanize_tool_name, not_started_reason, ReasonSource, ReportCitation,
+};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::pipelines::{ConfidenceSignal, InvestigationTldr};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
@@ -340,32 +343,94 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
         }
     };
 
-    // Build real evidence rows from actual tool executions (never fake hardcoded objects!).
+    // The run's activity, as Node's engine records each tool call: its start with the
+    // arguments, then its end - completed with the citation it minted (`C1`…), which the report
+    // cites and the card's evidence re-runs, or failed with why. Written when the run ends, at
+    // the times the calls ran.
     let mut evidence: Vec<Value> = Vec::new();
+    let mut citations: Vec<ReportCitation> = Vec::new();
     let mut seq = 1i32;
     for exec in &result.tool_executions {
-        let ev = json!({
-            "kind": "tool_execution",
-            "toolName": exec.name,
-            "success": exec.success,
-            "rowCount": exec.row_count,
-            "durationMs": exec.duration_ms,
-            "errorMessage": exec.error_message,
-        });
-        let _ = insert_ai_run_event(
+        let started_at = DateTime::<Utc>::from_timestamp_millis(exec.started_at_ms)
+            .filter(|_| exec.started_at_ms > 0)
+            .unwrap_or_else(Utc::now);
+        let ended_at = started_at
+            + chrono::Duration::milliseconds(i64::try_from(exec.duration_ms).unwrap_or(0));
+        let arguments = Value::Object(exec.arguments.clone());
+        let _ = insert_tool_call_event(
             pool,
-            project_id,
-            run_id,
-            seq,
-            "ToolCallCompleted",
-            Some(&exec.name),
-            Some(&ev),
+            ToolCallEvent {
+                project_id,
+                run_id,
+                sequence: seq,
+                event_type: "ToolCallStarted",
+                tool_name: &exec.name,
+                tool_arguments: Some(&arguments),
+                result_summary: None,
+                citation_id: None,
+                created_at: started_at,
+            },
         )
         .await;
         seq += 1;
         if exec.success {
-            evidence.push(ev);
+            let citation_id = format!("C{}", citations.len() + 1);
+            let row_count = exec.row_count.unwrap_or(0);
+            let summary = json!({
+                "rowCount": row_count,
+                "durationInMs": exec.duration_ms,
+            });
+            let _ = insert_tool_call_event(
+                pool,
+                ToolCallEvent {
+                    project_id,
+                    run_id,
+                    sequence: seq,
+                    event_type: "ToolCallCompleted",
+                    tool_name: &exec.name,
+                    tool_arguments: Some(&arguments),
+                    result_summary: Some(&summary),
+                    citation_id: Some(&citation_id),
+                    created_at: ended_at,
+                },
+            )
+            .await;
+            citations.push(ReportCitation {
+                id: citation_id.clone(),
+                tool_name: exec.name.clone(),
+                label: humanize_tool_name(&exec.name),
+                row_count: u64::try_from(row_count).unwrap_or(u64::MAX),
+            });
+            evidence.push(json!({
+                "kind": "tool_execution",
+                "citationId": citation_id,
+                "toolName": exec.name,
+                "success": true,
+                "rowCount": exec.row_count,
+                "durationMs": exec.duration_ms,
+            }));
+        } else {
+            let summary = json!({
+                "durationInMs": exec.duration_ms,
+                "errorMessage": exec.error_message,
+            });
+            let _ = insert_tool_call_event(
+                pool,
+                ToolCallEvent {
+                    project_id,
+                    run_id,
+                    sequence: seq,
+                    event_type: "ToolCallFailed",
+                    tool_name: &exec.name,
+                    tool_arguments: None,
+                    result_summary: Some(&summary),
+                    citation_id: None,
+                    created_at: ended_at,
+                },
+            )
+            .await;
         }
+        seq += 1;
     }
 
     // A run a limit stopped says so in its activity, as a warning: which limit, and where to
@@ -433,16 +498,16 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
     )
     .await;
 
-    // Post investigation summary onto the Incident/Alert feed and populate rootCause if empty.
-    // A run a limit stopped says so under its analysis, with the link to the setting.
-    let mut feed_md = format!(
-        "**OneUptime AI Investigation Summary**\n\n{}\n\n{}",
-        tldr_summary, result.content
+    // The report, posted to the incident's or alert's feed as its root cause analysis (Node's
+    // `buildBrandedMarkdown` and `RootCause` feed item), which the investigation card shows. A
+    // run a limit stopped says so under its analysis, with the link to the setting.
+    let feed_md = build_branded_report(
+        &result.content,
+        result.stop_note.as_deref(),
+        &citations,
+        result.tool_call_count,
+        Some(result.model_name.as_str()),
     );
-    if let Some(stop_note) = result.stop_note.as_deref() {
-        feed_md.push_str("\n\n");
-        feed_md.push_str(stop_note);
-    }
     let remediation_handoff_settled = match subject_kind {
         "incident" => {
             let _ = sqlx::query(
@@ -456,12 +521,11 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
             .bind(completed_at)
             .execute(pool)
             .await;
-            post_remediation_feed(
+            post_root_cause_feed(
                 pool,
                 project_id,
-                Some(subject_id),
-                None,
-                Some(run_id),
+                InvestigationSubject::Incident(subject_id),
+                run_id,
                 &feed_md,
                 completed_at,
             )
@@ -484,12 +548,11 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
             .bind(completed_at)
             .execute(pool)
             .await;
-            post_remediation_feed(
+            post_root_cause_feed(
                 pool,
                 project_id,
-                None,
-                Some(subject_id),
-                Some(run_id),
+                InvestigationSubject::Alert(subject_id),
+                run_id,
                 &feed_md,
                 completed_at,
             )
@@ -783,6 +846,94 @@ async fn insert_ai_run_event(
     Ok(())
 }
 
+/// One tool call's event of a run's activity, as Node's engine writes it.
+#[derive(Debug, Clone, Copy)]
+struct ToolCallEvent<'a> {
+    project_id: Uuid,
+    run_id: Uuid,
+    sequence: i32,
+    event_type: &'a str,
+    tool_name: &'a str,
+    tool_arguments: Option<&'a Value>,
+    result_summary: Option<&'a Value>,
+    citation_id: Option<&'a str>,
+    created_at: DateTime<Utc>,
+}
+
+async fn insert_tool_call_event(
+    pool: &PgPool,
+    event: ToolCallEvent<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "AIRunEvent" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "aiRunId",
+               "sequence", "eventType", "toolName", "toolArguments", "resultSummary",
+               "contentPayload", "citationId"
+           )
+           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, $8, $9, $9, $10)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(event.created_at)
+    .bind(event.project_id)
+    .bind(event.run_id)
+    .bind(event.sequence)
+    .bind(event.event_type)
+    .bind(event.tool_name)
+    .bind(event.tool_arguments)
+    .bind(event.result_summary)
+    .bind(event.citation_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The incident or alert an investigation's report is posted to.
+#[derive(Debug, Clone, Copy)]
+enum InvestigationSubject {
+    Incident(Uuid),
+    Alert(Uuid),
+}
+
+/// Posts a run's report to its incident's or alert's feed as the root cause analysis
+/// (`createIncidentFeedItem` / `createAlertFeedItem` with `RootCause`, Blue500 and the run).
+async fn post_root_cause_feed(
+    pool: &PgPool,
+    project_id: Uuid,
+    subject: InvestigationSubject,
+    run_id: Uuid,
+    markdown: &str,
+    now: DateTime<Utc>,
+) {
+    let (table, subject_column, type_column, subject_id) = match subject {
+        InvestigationSubject::Incident(id) => {
+            ("IncidentFeed", "incidentId", "incidentFeedEventType", id)
+        }
+        InvestigationSubject::Alert(id) => ("AlertFeed", "alertId", "alertFeedEventType", id),
+    };
+    let sql = format!(
+        r#"INSERT INTO "{table}" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "{subject_column}",
+               "feedInfoInMarkdown", "{type_column}", "displayColor", "postedAt", "aiRunId"
+           )
+           VALUES ($1, $2, $2, 1, $3, $4, $5, 'RootCause', '{ROOT_CAUSE_FEED_COLOR}', $2, $6)"#
+    );
+    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(Uuid::new_v4())
+        .bind(now)
+        .bind(project_id)
+        .bind(subject_id)
+        .bind(markdown)
+        .bind(run_id)
+        .execute(pool)
+        .await
+    {
+        tracing::error!("AI: failed to post the investigation report of run {run_id}: {err}");
+    }
+}
+
+/// The color of a root cause analysis on a feed (Node's `Blue500`).
+const ROOT_CAUSE_FEED_COLOR: &str = "#3b82f6";
+
 /// Extracts up to `max_items` ruled-out causes from a markdown investigation report.
 pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -1065,7 +1216,7 @@ pub async fn trigger_investigation_on_create(
                 pool,
                 is_incident,
                 subject_id,
-                "not_matched_by_investigation_rule",
+                "no_investigation_rule_matched",
                 "Did not match any enabled AI investigation rule.",
                 now,
             )
@@ -1196,18 +1347,21 @@ async fn skip_with_decision(
     reason: &str,
     now: DateTime<Utc>,
 ) -> Result<InvestigationTriggerOutcome, String> {
-    let table = if is_incident { "Incident" } else { "Alert" };
-    let decision = json!({
-        "code": code,
-        "reason": reason,
-        "at": now.to_rfc3339(),
-    });
+    let (table, kind) = if is_incident {
+        ("Incident", "incident")
+    } else {
+        ("Alert", "alert")
+    };
+    // Recorded as Node records it (`InvestigationEligibility.recordSkipped`): the reason the
+    // investigation card shows, never over the first decision, and without touching when the
+    // record was last updated.
+    let decision = not_started_reason(code, kind, ReasonSource::Recorded, now);
     let sql = format!(
-        r#"UPDATE "{table}" SET "aiInvestigationDecision" = $1, "updatedAt" = $2 WHERE "_id" = $3 AND "deletedAt" IS NULL"#
+        r#"UPDATE "{table}" SET "aiInvestigationDecision" = $1
+            WHERE "_id" = $2 AND "aiInvestigationDecision" IS NULL AND "deletedAt" IS NULL"#
     );
     let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&decision)
-        .bind(now)
         .bind(subject_id)
         .execute(pool)
         .await;
