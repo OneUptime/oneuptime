@@ -22,11 +22,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_auth::HttpProtocol;
 use ou_code_host::github::app::slugify_app_name;
-use ou_code_host::github::command::{parse_github_command, GitHubCommand, GitHubCommandSurface};
+use ou_code_host::webhooks::{self, WebhookRepository};
 use ou_crypto::{decrypt_with_rotation, timing_safe_equal};
 use ou_db_ch::{
     build_deployment_status_change_entry, build_release_change_entry,
@@ -66,10 +66,6 @@ const CODE_HOST_DELIVERY_DEDUPE_PREFIX: &str = "code-host-webhook-delivery-";
 const DEPLOYMENT_STATUS_DEDUPE_PREFIX: &str = "github-deployment-status-event-";
 const RELEASE_DEDUPE_PREFIX: &str = "github-release-event-";
 const DELIVERY_DEDUPE_TTL_SECS: u64 = 6 * 60 * 60;
-
-/// What people type after the "@" to address OneUptime on GitLab, Forgejo and Gitea
-/// (`DEFAULT_CODE_HOST_MENTION_HANDLE`).
-const DEFAULT_CODE_HOST_MENTION_HANDLE: &str = "oneuptime";
 
 /// Redirect error codes matching Node's `ConnectCallbackError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,7 +438,7 @@ pub async fn handle_install_url(
     let callback_url = format!("{}/api/github/auth/callback", base_origin(state));
     let install_url = format!(
         "https://github.com/apps/{}/installations/new?state={}&redirect_uri={}",
-        encode_uri_component(slug),
+        encode_uri_component(&slug),
         encode_uri_component(&oauth_state),
         encode_uri_component(&callback_url)
     );
@@ -990,9 +986,26 @@ async fn release_dedupe_key(state: &CoreDomainState, prefix: &str, id: &str) {
     }
 }
 
-/// What Code does with one of GitHub's events once its signature verified and it was not read
-/// before (Node's `GitHubWebhookHandler`): a comment that mentions the App, an issue handed
-/// to it, a pull request that changed, or its CI. The server wires `ou_ai::code_webhooks`.
+/// A GitLab, Forgejo or Gitea delivery whose secret or signature verified against its
+/// repository's.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifiedCodeHostDelivery<'a> {
+    /// The server it came from.
+    pub provider: CodeHostWebhookProvider,
+    /// The repository's row.
+    pub code_repository_id: Uuid,
+    /// The event it says it is.
+    pub event: &'a str,
+    /// Its id, when the server gave one.
+    pub delivery_id: Option<&'a str>,
+    /// Its body.
+    pub payload: &'a Value,
+}
+
+/// What Code does with one of a code host's events once its signature verified and it was not
+/// read before (Node's `GitHubWebhookHandler` and `CodeHostWebhookHandler`): a comment that
+/// mentions OneUptime, an issue handed to it, a pull request that changed, or its CI. The
+/// server wires `ou_ai::code_webhooks`.
 #[async_trait]
 pub trait CodeWebhookHandler: Send + Sync {
     /// The GitHub App's slug, as GitHub says it: what people type after the "@", and what its
@@ -1006,6 +1019,12 @@ pub trait CodeWebhookHandler: Send + Sync {
         event: &str,
         delivery_id: Option<&str>,
         payload: &Value,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError>;
+
+    /// What a GitLab, Forgejo or Gitea `delivery` comes to, as [`Self::handle_github_event`].
+    async fn handle_code_host_event(
+        &self,
+        delivery: VerifiedCodeHostDelivery<'_>,
     ) -> Result<GitHubWebhookHandlingResult, DomainError>;
 }
 
@@ -1352,9 +1371,10 @@ pub fn compute_code_host_hmac_sha256(raw_body: &[u8], secret: &str) -> Option<St
     Some(hex::encode(mac.finalize().into_bytes()))
 }
 
-/// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures
-/// across `X-Forgejo-Signature`, `X-Gitea-Signature`, and `X-Hub-Signature-256`.
-/// Fails closed if `raw_body` is empty, `secret` is empty, or no signature verifies.
+/// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures: every one the
+/// delivery carries among `X-Forgejo-Signature`, `X-Gitea-Signature` and
+/// `X-Hub-Signature-256` must be its body's, so a forged one is never passed by for another.
+/// Fails closed if `raw_body` is empty, `secret` is empty, or it carries none.
 pub fn verify_forgejo_webhook_signature(
     headers: &HeaderMap,
     raw_body: &[u8],
@@ -1369,50 +1389,51 @@ pub fn verify_forgejo_webhook_signature(
     let Some(expected_hex) = compute_code_host_hmac_sha256(raw_body, secret) else {
         return false;
     };
-    let check_candidate = |raw_sig: &str, require_prefix: bool| -> bool {
+    let is_expected = |raw_sig: &str, require_prefix: bool| -> bool {
         let trimmed = raw_sig.trim();
-        let hex_part = if let Some(rest) = trimmed
-            .strip_prefix("sha256=")
-            .or_else(|| trimmed.strip_prefix("SHA256="))
-        {
-            rest
-        } else if require_prefix {
-            return false;
-        } else {
-            trimmed
+        let has_prefix = trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sha256="));
+        let hex_part = match trimmed.get(7..) {
+            Some(rest) if has_prefix => rest,
+            _ if require_prefix => return false,
+            _ => trimmed,
         };
         if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
         timing_safe_equal(&hex_part.to_ascii_lowercase(), &expected_hex)
     };
-
-    for (header_name, require_prefix) in [
+    let carried: Vec<(&str, bool)> = [
         ("x-forgejo-signature", false),
         ("x-gitea-signature", false),
         ("x-hub-signature-256", true),
-    ] {
-        if let Some(sig) = headers
-            .get(header_name)
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.trim().is_empty())
-        {
-            if check_candidate(sig, require_prefix) {
-                return true;
-            }
-        }
-    }
-    false
+    ]
+    .into_iter()
+    .filter_map(|(name, require_prefix)| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|signature| !signature.trim().is_empty())
+            .map(|signature| (signature, require_prefix))
+    })
+    .collect();
+    !carried.is_empty()
+        && carried
+            .into_iter()
+            .all(|(signature, require_prefix)| is_expected(signature, require_prefix))
 }
 
-#[derive(Debug, Clone)]
-struct CodeHostPayloadRepoRef {
-    external_id: Option<String>,
-    org_name: Option<String>,
-    repo_name: Option<String>,
-    web_url: Option<String>,
-}
+/// The most rows of one repository tried for a delivery
+/// (`MAX_CONNECTED_REPOSITORY_CANDIDATES`): more than one project may have connected it, each
+/// with its own secret.
+const MAX_CONNECTED_REPOSITORY_CANDIDATES: i64 = 10;
 
+/// What of a repository's row a delivery is verified with.
+const CANDIDATE_COLUMNS: &str = r#""_id", "organizationName", "repositoryName", "repositoryUrl",
+    "gitLabProjectId", "secretToken""#;
+
+/// A repository with a webhook secret, which a delivery may be about.
 #[derive(Debug, Clone)]
 struct CandidateCodeRepositoryRow {
     id: Uuid,
@@ -1421,83 +1442,93 @@ struct CandidateCodeRepositoryRow {
     repository_url: Option<String>,
     gitlab_project_id: Option<String>,
     secret_token: String,
-    commands_enabled: bool,
 }
 
-fn extract_code_host_repo_ref(
+impl CandidateCodeRepositoryRow {
+    fn read(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let text = |column: &str| -> Result<String, sqlx::Error> {
+            Ok(row
+                .try_get::<Option<String>, _>(column)?
+                .unwrap_or_default())
+        };
+        Ok(Self {
+            id: row.try_get("_id")?,
+            organization_name: text("organizationName")?,
+            repository_name: text("repositoryName")?,
+            repository_url: row.try_get("repositoryUrl")?,
+            gitlab_project_id: row
+                .try_get::<Option<String>, _>("gitLabProjectId")?
+                .filter(|id| !id.trim().is_empty()),
+            secret_token: text("secretToken")?,
+        })
+    }
+}
+
+/// The rows a delivery may be about (`findCandidateRepositories`): the one its address names,
+/// else those of the project or path its payload does - the oldest connection first. One
+/// without a webhook secret is none: nothing could verify the delivery.
+async fn candidate_repositories(
+    pool: &sqlx::PgPool,
     provider: CodeHostWebhookProvider,
-    payload: &Value,
-) -> Option<CodeHostPayloadRepoRef> {
-    match provider {
-        CodeHostWebhookProvider::GitLab => {
-            let proj = payload.get("project").and_then(Value::as_object)?;
-            let external_id = proj.get("id").and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(str::to_string))
-            });
-            let path_with_ns = proj
-                .get("path_with_namespace")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let (org_name, repo_name) = match path_with_ns.and_then(|p| p.rsplit_once('/')) {
-                Some((org, repo)) => (Some(org.to_string()), Some(repo.to_string())),
-                None => (
-                    proj.get("namespace")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    proj.get("name").and_then(Value::as_str).map(str::to_string),
-                ),
-            };
-            let web_url = proj
-                .get("web_url")
-                .or_else(|| proj.get("http_url"))
-                .or_else(|| payload.get("repository").and_then(|r| r.get("homepage")))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            Some(CodeHostPayloadRepoRef {
-                external_id,
-                org_name,
-                repo_name,
-                web_url,
-            })
-        }
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
-            let repo = payload.get("repository").and_then(Value::as_object)?;
-            let external_id = repo.get("id").and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(str::to_string))
-            });
-            let full_name = repo
-                .get("full_name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let (org_name, repo_name) = match full_name.and_then(|p| p.rsplit_once('/')) {
-                Some((org, name)) => (Some(org.to_string()), Some(name.to_string())),
-                None => (
-                    repo.get("owner")
-                        .and_then(|o| o.get("login").or_else(|| o.get("username")))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    repo.get("name").and_then(Value::as_str).map(str::to_string),
-                ),
-            };
-            let web_url = repo
-                .get("html_url")
-                .or_else(|| repo.get("clone_url"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            Some(CodeHostPayloadRepoRef {
-                external_id,
-                org_name,
-                repo_name,
-                web_url,
-            })
+    code_repository_id: Option<&str>,
+    payload_repository: Option<&WebhookRepository>,
+) -> Result<Vec<CandidateCodeRepositoryRow>, sqlx::Error> {
+    // A repository on Gitea is kept as Forgejo's, whose API it has.
+    let hosts: &[&str] = match provider {
+        CodeHostWebhookProvider::GitLab => &["GitLab"],
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => &["Forgejo", "Gitea"],
+    };
+    let of = |condition: &str| {
+        sqlx::AssertSqlSafe(format!(
+            r#"SELECT {CANDIDATE_COLUMNS} FROM "CodeRepository"
+               WHERE "repositoryHostedAt" = ANY($1) AND "deletedAt" IS NULL
+                 AND COALESCE("secretToken", '') <> '' AND {condition}
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT {MAX_CONNECTED_REPOSITORY_CANDIDATES}"#
+        ))
+    };
+    let read = |rows: Vec<sqlx::postgres::PgRow>| {
+        rows.iter()
+            .map(CandidateCodeRepositoryRow::read)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    if let Some(id) = code_repository_id {
+        let Ok(id) = Uuid::parse_str(id.trim()) else {
+            return Ok(Vec::new());
+        };
+        return read(
+            sqlx::query(of(r#""_id" = $2"#))
+                .bind(hosts)
+                .bind(id)
+                .fetch_all(pool)
+                .await?,
+        );
+    }
+    let Some(named) = payload_repository else {
+        return Ok(Vec::new());
+    };
+    if let (CodeHostWebhookProvider::GitLab, Some(project_id)) =
+        (provider, named.external_id.as_deref())
+    {
+        let by_project = sqlx::query(of(r#""gitLabProjectId" = $2"#))
+            .bind(hosts)
+            .bind(project_id)
+            .fetch_all(pool)
+            .await?;
+        if !by_project.is_empty() {
+            return read(by_project);
         }
     }
+    read(
+        sqlx::query(of(
+            r#"LOWER("organizationName") = LOWER($2) AND LOWER("repositoryName") = LOWER($3)"#,
+        ))
+        .bind(hosts)
+        .bind(&named.organization_name)
+        .bind(&named.repository_name)
+        .fetch_all(pool)
+        .await?,
+    )
 }
 
 fn url_origin(raw: Option<&str>) -> Option<String> {
@@ -1510,51 +1541,33 @@ fn url_origin(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Whether a delivery's repository is `candidate` (`doesRepositoryMatchPayload`): on the same
+/// server, and the same GitLab project, or of the same path.
 fn code_repo_matches_payload(
     provider: CodeHostWebhookProvider,
     candidate: &CandidateCodeRepositoryRow,
-    payload_repo: &CodeHostPayloadRepoRef,
+    named: &WebhookRepository,
 ) -> bool {
-    if let (Some(p_orig), Some(s_orig)) = (
-        url_origin(payload_repo.web_url.as_deref()),
+    if let (Some(payload_origin), Some(stored_origin)) = (
+        url_origin(named.web_url.as_deref()),
         url_origin(candidate.repository_url.as_deref()),
     ) {
-        if p_orig != s_orig {
+        if payload_origin != stored_origin {
             return false;
         }
     }
-    if provider == CodeHostWebhookProvider::GitLab {
-        if let (Some(stored_gid), Some(payload_gid)) = (
-            candidate
-                .gitlab_project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-            payload_repo
-                .external_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
-            return stored_gid == payload_gid;
-        }
-    }
-    match (
-        payload_repo.org_name.as_deref(),
-        payload_repo.repo_name.as_deref(),
+    if let (CodeHostWebhookProvider::GitLab, Some(stored), Some(said)) = (
+        provider,
+        candidate.gitlab_project_id.as_deref(),
+        named.external_id.as_deref(),
     ) {
-        (Some(p_org), Some(p_repo)) => {
-            candidate
-                .organization_name
-                .trim()
-                .eq_ignore_ascii_case(p_org.trim())
-                && candidate
-                    .repository_name
-                    .trim()
-                    .eq_ignore_ascii_case(p_repo.trim())
-        }
-        _ => true,
+        return stored.trim() == said.trim();
     }
+    let same = |stored: &str, said: &str| {
+        !stored.trim().is_empty() && stored.trim().eq_ignore_ascii_case(said.trim())
+    };
+    same(&candidate.organization_name, &named.organization_name)
+        && same(&candidate.repository_name, &named.repository_name)
 }
 
 fn decrypt_repo_secret(state: &CoreDomainState, raw: &str) -> String {
@@ -1567,35 +1580,12 @@ fn decrypt_repo_secret(state: &CoreDomainState, raw: &str) -> String {
     .unwrap_or_else(|_| trimmed.to_string())
 }
 
-fn is_code_host_bot_user(login: &str, user_obj: Option<&Value>) -> bool {
-    if let Some(u) = user_obj {
-        if u.get("bot").and_then(Value::as_bool) == Some(true)
-            || u.get("is_bot").and_then(Value::as_bool) == Some(true)
-            || u.get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("bot"))
-        {
-            return true;
-        }
-    }
-    let lower = login.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    matches!(
-        lower.as_str(),
-        "ghost" | "support-bot" | "alert-bot" | "gitlab-bot"
-    ) || lower.ends_with("[bot]")
-        || lower.ends_with("-bot")
-}
-
 /// `POST /api/{gitlab,forgejo,gitea}/webhook[/{codeRepositoryId}]` (`#14455` Finding 5).
 ///
 /// Authenticates each incoming webhook against the connected `"CodeRepository"`'s
 /// encrypted `secretToken` (`X-Gitlab-Token` for GitLab; HMAC-SHA256 over exact raw
-/// body bytes for Forgejo/Gitea), fails closed when unconfigured or invalid, deduplicates
-/// deliveries in Valkey/cache, updates tracked pull/merge request states, and parses
-/// `@oneuptime` commands.
+/// body bytes for Forgejo/Gitea), fails closed when unconfigured or invalid, and hands a
+/// delivery read for the first time to Code ([`CodeWebhookHandler::handle_code_host_event`]).
 pub async fn handle_code_host_webhook(
     state: &CoreDomainState,
     provider: CodeHostWebhookProvider,
@@ -1643,374 +1633,140 @@ pub async fn handle_code_host_webhook(
         ))
     })?;
 
-    let payload_repo = extract_code_host_repo_ref(provider, &payload);
+    let refused = || {
+        DomainError::BadData(
+            if provider == CodeHostWebhookProvider::GitLab {
+                "Invalid webhook token."
+            } else {
+                "Invalid webhook signature."
+            }
+            .to_string(),
+        )
+    };
     let Some(pool) = state.store.pg_pool() else {
-        return Err(DomainError::BadData(
-            if provider == CodeHostWebhookProvider::GitLab {
-                "Invalid webhook token.".to_string()
-            } else {
-                "Invalid webhook signature.".to_string()
-            },
-        ));
+        return Err(refused());
     };
-
-    let host_values: &[&str] = match provider {
-        CodeHostWebhookProvider::GitLab => &["GitLab"],
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => &["Forgejo", "Gitea"],
+    let named = match provider {
+        CodeHostWebhookProvider::GitLab => webhooks::gitlab::repository(&payload),
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
+            webhooks::forgejo::repository(&payload)
+        }
     };
-
-    let rows = if let Some(raw_repo_id) = code_repository_id {
-        let repo_uuid = Uuid::parse_str(raw_repo_id.trim())
-            .map_err(|_| DomainError::BadData("Invalid codeRepositoryId.".to_string()))?;
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "organizationName", "repositoryName",
-                      "repositoryUrl", "gitLabProjectId", "secretToken",
-                      COALESCE("isGitHubCommandsEnabled", true) AS "commandsEnabled"
-               FROM "CodeRepository"
-               WHERE "_id" = $1
-                 AND "repositoryHostedAt" = ANY($2)
-                 AND "deletedAt" IS NULL
-                 AND "secretToken" IS NOT NULL
-                 AND "secretToken" <> ''"#,
-        )
-        .bind(repo_uuid)
-        .bind(host_values)
-        .fetch_all(pool)
+    let header = |names: &[&str]| -> Option<&str> {
+        names.iter().find_map(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+    };
+    let candidates = candidate_repositories(pool, provider, code_repository_id, named.as_ref())
         .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?
-    } else {
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "organizationName", "repositoryName",
-                      "repositoryUrl", "gitLabProjectId", "secretToken",
-                      COALESCE("isGitHubCommandsEnabled", true) AS "commandsEnabled"
-               FROM "CodeRepository"
-               WHERE "repositoryHostedAt" = ANY($1)
-                 AND "deletedAt" IS NULL
-                 AND "secretToken" IS NOT NULL
-                 AND "secretToken" <> ''
-               LIMIT 250"#,
-        )
-        .bind(host_values)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?
-    };
-
-    let mut matched: Option<CandidateCodeRepositoryRow> = None;
-    for row in rows {
-        let candidate = CandidateCodeRepositoryRow {
-            id: row
-                .try_get("_id")
-                .map_err(|e| DomainError::Internal(e.to_string()))?,
-            organization_name: row.try_get("organizationName").unwrap_or_default(),
-            repository_name: row.try_get("repositoryName").unwrap_or_default(),
-            repository_url: row.try_get("repositoryUrl").ok().flatten(),
-            gitlab_project_id: row.try_get("gitLabProjectId").ok().flatten(),
-            secret_token: row
-                .try_get::<Option<String>, _>("secretToken")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            commands_enabled: row.try_get("commandsEnabled").unwrap_or(true),
-        };
-        if let Some(ref p_repo) = payload_repo {
-            if !code_repo_matches_payload(provider, &candidate, p_repo) {
-                continue;
+        .map_err(|error| DomainError::Internal(error.to_string()))?;
+    let repository_id = candidates
+        .into_iter()
+        .filter(|candidate| {
+            named
+                .as_ref()
+                .is_none_or(|named| code_repo_matches_payload(provider, candidate, named))
+        })
+        .find(|candidate| {
+            let secret = decrypt_repo_secret(state, &candidate.secret_token);
+            match provider {
+                CodeHostWebhookProvider::GitLab => {
+                    let token = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
+                    verify_gitlab_webhook_token(token, Some(&secret))
+                }
+                CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
+                    verify_forgejo_webhook_signature(headers, &body, Some(&secret))
+                }
             }
-        }
-        let secret = decrypt_repo_secret(state, &candidate.secret_token);
-        let verified = match provider {
-            CodeHostWebhookProvider::GitLab => {
-                let tok = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
-                verify_gitlab_webhook_token(tok, Some(&secret))
-            }
-            CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
-                verify_forgejo_webhook_signature(headers, &body, Some(&secret))
-            }
-        };
-        if verified {
-            matched = Some(candidate);
-            break;
-        }
-    }
+        })
+        .map(|candidate| candidate.id)
+        .ok_or_else(refused)?;
 
-    let Some(repo) = matched else {
-        return Err(DomainError::BadData(
-            if provider == CodeHostWebhookProvider::GitLab {
-                "Invalid webhook token.".to_string()
-            } else {
-                "Invalid webhook signature.".to_string()
-            },
-        ));
+    let (event, delivery_id) = match provider {
+        CodeHostWebhookProvider::GitLab => (
+            header(&["x-gitlab-event"])
+                .or_else(|| payload.get("object_kind").and_then(Value::as_str))
+                .unwrap_or("unknown"),
+            header(&["x-gitlab-event-uuid"]),
+        ),
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => (
+            header(&["x-forgejo-event", "x-gitea-event", "x-github-event"]).unwrap_or("unknown"),
+            header(&[
+                "x-forgejo-delivery",
+                "x-gitea-delivery",
+                "x-github-delivery",
+            ]),
+        ),
     };
-
-    let event_name = match provider {
-        CodeHostWebhookProvider::GitLab => headers
-            .get("x-gitlab-event")
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| payload.get("object_kind").and_then(Value::as_str))
-            .unwrap_or("unknown"),
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => headers
-            .get("x-forgejo-event")
-            .or_else(|| headers.get("x-gitea-event"))
-            .or_else(|| headers.get("x-github-event"))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("unknown"),
-    };
-    let delivery_id = match provider {
-        CodeHostWebhookProvider::GitLab => headers
-            .get("x-gitlab-event-uuid")
-            .and_then(|v| v.to_str().ok()),
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => headers
-            .get("x-forgejo-delivery")
-            .or_else(|| headers.get("x-gitea-delivery"))
-            .or_else(|| headers.get("x-github-delivery"))
-            .and_then(|v| v.to_str().ok()),
-    };
-
-    if let Some(did) = delivery_id.filter(|s| !s.trim().is_empty()) {
-        let dedupe_key = format!("{}:{}:{did}", provider.slug(), repo.id);
-        if !claim_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, &dedupe_key).await {
-            return Ok(Json(json!({
-                "success": true,
-                "message": "Webhook received",
-                "provider": provider.label(),
-                "codeRepositoryId": repo.id.to_string(),
-                "handled": false,
-                "outcome": "duplicate-delivery",
-            })));
-        }
-    }
-
-    let _ = state
-        .store
-        .record_github_webhook(
-            &format!("{}:{event_name}", provider.slug()),
-            payload.clone(),
-        )
-        .await;
-
-    let (handled, outcome) =
-        process_verified_code_host_event(pool, provider, &repo, event_name, &payload).await;
-
+    let outcome = handle_verified_code_host_event(
+        state,
+        VerifiedCodeHostDelivery {
+            provider,
+            code_repository_id: repository_id,
+            event,
+            delivery_id,
+            payload: &payload,
+        },
+    )
+    .await;
     Ok(Json(json!({
         "success": true,
         "message": "Webhook received",
         "provider": provider.label(),
-        "codeRepositoryId": repo.id.to_string(),
-        "handled": handled,
-        "outcome": outcome,
+        "codeRepositoryId": repository_id.to_string(),
+        "handled": outcome.handled,
+        "outcome": outcome.outcome,
     })))
 }
 
-async fn process_verified_code_host_event(
-    pool: &sqlx::PgPool,
-    provider: CodeHostWebhookProvider,
-    repo: &CandidateCodeRepositoryRow,
-    event_name: &str,
-    payload: &Value,
-) -> (bool, String) {
-    match provider {
-        CodeHostWebhookProvider::GitLab => {
-            let kind = payload
-                .get("object_kind")
-                .and_then(Value::as_str)
-                .unwrap_or(event_name);
-            match kind {
-                "merge_request" => {
-                    let attrs = payload.get("object_attributes");
-                    let mr_iid = attrs.and_then(|a| a.get("iid")).and_then(Value::as_i64);
-                    let action = attrs
-                        .and_then(|a| a.get("action"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let state_str = match action {
-                        "merge" => Some("merged"),
-                        "close" => Some("closed"),
-                        "open" | "reopen" | "update" => Some("open"),
-                        _ => None,
-                    };
-                    if let (Some(iid), Some(pr_state)) = (mr_iid, state_str) {
-                        return tracked_pr_state_written(
-                            update_tracked_pr_state(pool, repo.id, iid, pr_state).await,
-                            repo,
-                            format!("merge-request-{action}"),
-                        );
-                    }
-                    (false, "merge-request-ignored".to_string())
-                }
-                "note" => {
-                    let user = payload.get("user");
-                    let login = user
-                        .and_then(|u| u.get("username").or_else(|| u.get("name")))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if is_code_host_bot_user(login, user) {
-                        return (false, "bot-comment-ignored".to_string());
-                    }
-                    if !repo.commands_enabled {
-                        return (false, "commands-disabled".to_string());
-                    }
-                    let note_body = payload
-                        .get("object_attributes")
-                        .and_then(|a| a.get("note"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let surface = if payload.get("merge_request").is_some() {
-                        GitHubCommandSurface::PullRequest
-                    } else {
-                        GitHubCommandSurface::Issue
-                    };
-                    if let Some(cmd) =
-                        parse_github_command(note_body, DEFAULT_CODE_HOST_MENTION_HANDLE, surface)
-                    {
-                        return command_not_acted_on(provider, repo, &cmd);
-                    }
-                    (false, "note-no-command".to_string())
-                }
-                "pipeline" => {
-                    let status = payload
-                        .get("object_attributes")
-                        .and_then(|a| a.get("status"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    // Node records the pipeline's result on the fix's pull request
-                    // (`CodeHostWebhookHandler`); this server does not yet (#14464), and
-                    // says so rather than that it handled it.
-                    (false, format!("pipeline-{status}-not-recorded"))
-                }
-                _ => (false, format!("event-{kind}-ignored")),
-            }
+/// What a verified delivery comes to, read once (`CodeHostWebhookHandler.handleEvent`): a
+/// redelivery is not read again, and one that failed is, as its fence is released. Never
+/// fails.
+async fn handle_verified_code_host_event(
+    state: &CoreDomainState,
+    delivery: VerifiedCodeHostDelivery<'_>,
+) -> GitHubWebhookHandlingResult {
+    let fence = delivery.delivery_id.map(|id| {
+        format!(
+            "{}:{}:{id}",
+            delivery.provider.slug(),
+            delivery.code_repository_id
+        )
+    });
+    if let Some(fence) = fence.as_deref() {
+        if !claim_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, fence).await {
+            return GitHubWebhookHandlingResult::not_handled("duplicate-delivery");
         }
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => match event_name {
-            "pull_request" => {
-                let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-                let pr_num = payload
-                    .get("number")
-                    .or_else(|| payload.get("pull_request").and_then(|p| p.get("number")))
-                    .and_then(Value::as_i64);
-                let merged = payload
-                    .get("pull_request")
-                    .and_then(|p| p.get("merged"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let pr_state = match action {
-                    "closed" if merged => Some("merged"),
-                    "closed" => Some("closed"),
-                    "opened" | "reopened" | "synchronized" | "synchronize" => Some("open"),
-                    _ => None,
-                };
-                if let (Some(num), Some(st)) = (pr_num, pr_state) {
-                    return tracked_pr_state_written(
-                        update_tracked_pr_state(pool, repo.id, num, st).await,
-                        repo,
-                        format!("pull-request-{action}"),
-                    );
-                }
-                (false, "pull-request-ignored".to_string())
-            }
-            "issue_comment" | "pull_request_comment" => {
-                let sender = payload
-                    .get("comment")
-                    .and_then(|c| c.get("user"))
-                    .or_else(|| payload.get("sender"));
-                let login = sender
-                    .and_then(|u| u.get("login").or_else(|| u.get("username")))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if is_code_host_bot_user(login, sender) {
-                    return (false, "bot-comment-ignored".to_string());
-                }
-                if !repo.commands_enabled {
-                    return (false, "commands-disabled".to_string());
-                }
-                let comment_body = payload
-                    .get("comment")
-                    .and_then(|c| c.get("body"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let is_pr = payload.get("is_pull").and_then(Value::as_bool) == Some(true)
-                    || payload
-                        .get("issue")
-                        .and_then(|i| i.get("pull_request"))
-                        .is_some_and(|v| !v.is_null());
-                let surface = if is_pr {
-                    GitHubCommandSurface::PullRequest
-                } else {
-                    GitHubCommandSurface::Issue
-                };
-                if let Some(cmd) =
-                    parse_github_command(comment_body, DEFAULT_CODE_HOST_MENTION_HANDLE, surface)
-                {
-                    return command_not_acted_on(provider, repo, &cmd);
-                }
-                (false, "comment-no-command".to_string())
-            }
-            other => (false, format!("event-{other}-ignored")),
-        },
     }
-}
-
-/// A command asked of OneUptime in a GitLab, Forgejo or Gitea comment: Node starts the work
-/// and answers in the conversation (`CodeHostWebhookHandler`); this server does not act on
-/// one yet (#14464), so it never says it handled it - it says so, and logs it for whoever
-/// runs it.
-fn command_not_acted_on(
-    provider: CodeHostWebhookProvider,
-    repo: &CandidateCodeRepositoryRow,
-    command: &GitHubCommand,
-) -> (bool, String) {
-    tracing::warn!(
-        code_repository_id = %repo.id,
-        "A {} comment asked OneUptime to {:?}; this server does not act on commands in {} comments yet (#14464), so nothing was started.",
-        provider.label(),
-        command.command_type,
-        provider.label(),
-    );
-    (false, "command-not-acted-on".to_string())
-}
-
-/// A pull (or merge) request's new state, handled only once it is written on a fix pull
-/// request OneUptime tracks (as Node's `recordFixPullRequestEvent`); one it does not track
-/// is not handled.
-fn tracked_pr_state_written(
-    written: Result<u64, sqlx::Error>,
-    repo: &CandidateCodeRepositoryRow,
-    outcome: String,
-) -> (bool, String) {
-    match written {
-        Ok(0) => (false, "pull-request-not-tracked".to_string()),
-        Ok(_) => (true, outcome),
+    let _ = state
+        .store
+        .record_github_webhook(
+            &format!("{}:{}", delivery.provider.slug(), delivery.event),
+            delivery.payload.clone(),
+        )
+        .await;
+    let Some(code) = state.code_webhooks.as_ref() else {
+        return GitHubWebhookHandlingResult::not_handled("code-not-served");
+    };
+    match code.handle_code_host_event(delivery).await {
+        Ok(outcome) => outcome,
         Err(error) => {
             tracing::error!(
-                code_repository_id = %repo.id,
-                "Could not record a pull request's state from its webhook: {error}"
+                code_repository_id = %delivery.code_repository_id,
+                "Failed to handle {} webhook ({}): {error}",
+                delivery.provider.label(),
+                delivery.delivery_id.unwrap_or("no-delivery-id")
             );
-            (false, "error".to_string())
+            if let Some(fence) = fence.as_deref() {
+                release_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, fence).await;
+            }
+            GitHubWebhookHandlingResult::not_handled("error")
         }
     }
-}
-
-async fn update_tracked_pr_state(
-    pool: &sqlx::PgPool,
-    code_repository_id: Uuid,
-    pr_number: i64,
-    pr_state: &str,
-) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        r#"UPDATE "AIAgentTaskPullRequest"
-           SET "pullRequestState" = $1,
-               "updatedAt" = NOW()
-           WHERE "codeRepositoryId" = $2
-             AND "pullRequestNumber" = $3
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(pr_state)
-    .bind(code_repository_id)
-    .bind(pr_number as i32)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected())
 }
 
 // ============================================================================

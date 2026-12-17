@@ -14,7 +14,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::replies::{GitHubCommentKind, GitHubReaction, ReplyError};
 use ou_code_host::github::app::GitHubApp;
-use ou_code_host::github::reply_composer;
+use ou_code_host::github::reply_composer::{self, PULL_REQUEST};
 use ou_code_host::github::write_failure::judge;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -438,6 +438,7 @@ pub async fn compose_outcome_body(
         "NoFixFound" => reply_composer::no_change_proposed(run.error_message.as_deref(), run_url),
         "Completed" => reply_composer::completed(
             &context.github.command_type,
+            PULL_REQUEST,
             run_url,
             &build_result_lines(pool, run, context).await?,
         ),

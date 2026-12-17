@@ -90,8 +90,8 @@ pub const CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE: &str = "This OneUptime ser
 pub const CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE: &str = "This OneUptime server does not read a repository's branches from its Git server yet, so it cannot check that the branch you picked is there. Leave the branch out, and the task starts from the repository's main branch.";
 
 /// `CODE_TASK_LIMITS.maxMessageLength` and `maxTitleLength`.
-const MAX_MESSAGE_LENGTH: usize = 10_000;
-const MAX_TITLE_LENGTH: usize = 120;
+pub(crate) const MAX_MESSAGE_LENGTH: usize = 10_000;
+pub(crate) const MAX_TITLE_LENGTH: usize = 120;
 
 /// The lock a task's next turn is made under (`REPLY_LOCK_NAMESPACE`), and how long it lasts.
 const TURN_LOCK_NAMESPACE: &str = "CodeTaskRuns.turn";

@@ -19,7 +19,7 @@ use ou_domain_core::github::{
 use ou_domain_core::{
     build_router, CodeWebhookHandler, CoreDomainConfig, CoreDomainState, DomainError,
     GitHubAppConfig, GitHubWebhookHandlingResult, InMemoryGitHubClient, PgCoreStore,
-    BROWSER_BINDING_COOKIE_NAME,
+    VerifiedCodeHostDelivery, BROWSER_BINDING_COOKIE_NAME,
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_testkit::or_skip;
@@ -78,6 +78,28 @@ impl CodeWebhookHandler for RecordingCode {
             "queued",
             Some(Uuid::new_v4().to_string()),
         ))
+    }
+
+    async fn handle_code_host_event(
+        &self,
+        delivery: VerifiedCodeHostDelivery<'_>,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push((
+                format!(
+                    "{}:{}:{}",
+                    delivery.provider.label(),
+                    delivery.code_repository_id,
+                    delivery.event
+                ),
+                delivery.delivery_id.map(str::to_string),
+                delivery.payload.clone(),
+            ));
+        }
+        if delivery.payload.get("fails").is_some() {
+            return Err(DomainError::Internal("GitLab is down".to_string()));
+        }
+        Ok(GitHubWebhookHandlingResult::handled("queued", None))
     }
 }
 
@@ -655,6 +677,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     );
     state.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
     state.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
+    let code = Arc::new(RecordingCode::default());
+    state.code_webhooks = Some(Arc::clone(&code) as Arc<dyn CodeWebhookHandler>);
     let app = build_router(Arc::new(state));
 
     // 1. GitLab missing token -> 400.
@@ -680,7 +704,7 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_missing.status(), StatusCode::BAD_REQUEST);
 
-    // 2. GitLab valid token -> 200 and parses @oneuptime command.
+    // 2. GitLab valid token -> 200, and handed to Code for the repository it is of.
     let gl_dlv = format!("gl-uuid-{run_tag}");
     let resp_gl = app
         .clone()
@@ -698,9 +722,20 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     assert_eq!(resp_gl.status(), StatusCode::OK);
     let gl_json: Value = serde_json::from_slice(&resp_gl.into_body().collect().await?.to_bytes())?;
     assert_eq!(gl_json["success"], json!(true));
-    // The command is read, and not acted on: never said to be handled (#14464).
-    assert_eq!(gl_json["handled"], json!(false));
-    assert_eq!(gl_json["outcome"], json!("command-not-acted-on"));
+    assert_eq!(gl_json["handled"], json!(true));
+    assert_eq!(gl_json["outcome"], json!("queued"));
+    assert_eq!(
+        gl_json["codeRepositoryId"],
+        json!(gitlab_repo_id.to_string())
+    );
+    let seen = code.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, format!("GitLab:{gitlab_repo_id}:Note Hook"));
+    assert_eq!(seen[0].1.as_deref(), Some(gl_dlv.as_str()));
+    assert_eq!(
+        seen[0].2["object_attributes"]["note"],
+        json!("@oneuptime explain the retry logic")
+    );
 
     // Duplicate delivery deduplicated.
     let resp_gl_dup = app
@@ -721,65 +756,58 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         serde_json::from_slice(&resp_gl_dup.into_body().collect().await?.to_bytes())?;
     assert_eq!(gl_dup_json["outcome"], json!("duplicate-delivery"));
 
-    // A merge request's new state is handled once written on a fix merge request OneUptime
-    // tracks; one it does not track is not handled, and nothing is written.
-    let tracked_mr_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AIAgentTaskPullRequest"
-           ("_id", "projectId", "codeRepositoryId", "pullRequestNumber", "pullRequestState", "title", "version")
-           VALUES ($1, $2, $3, 12, 'open', 'Fix the retry', 1)"#,
-    )
-    .bind(tracked_mr_id)
-    .bind(project_id)
-    .bind(gitlab_repo_id)
-    .execute(&pool)
-    .await?;
-    let mut mr_answers = Vec::new();
-    for (iid, delivery) in [(12, "gl-mr-tracked"), (13, "gl-mr-untracked")] {
-        let mr_body = serde_json::to_vec(&json!({
-            "object_kind": "merge_request",
-            "project": { "id": 7742, "path_with_namespace": "acme-group/payments" },
-            "user": { "username": "dev-alice", "bot": false },
-            "object_attributes": { "iid": iid, "action": "merge" }
-        }))?;
+    assert_eq!(code.seen().len(), 1, "a redelivery is not handed on");
+
+    // One Code could not deal with is answered as an error, and read again when it is sent
+    // again.
+    let failing = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "fails": true,
+        "project": { "id": 7742, "path_with_namespace": "acme-group/payments" },
+    }))?;
+    for _ in 0..2 {
         let answer = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/api/gitlab/webhook/{gitlab_repo_id}"))
+                    .uri("/api/gitlab/webhook")
                     .header("content-type", "application/json")
                     .header("x-gitlab-token", gitlab_secret)
-                    .header("x-gitlab-event", "Merge Request Hook")
-                    .header("x-gitlab-event-uuid", format!("{delivery}-{run_tag}"))
-                    .body(Body::from(mr_body))?,
+                    .header("x-gitlab-event-uuid", format!("gl-fails-{run_tag}"))
+                    .body(Body::from(failing.clone()))?,
             )
             .await?;
         assert_eq!(answer.status(), StatusCode::OK);
         let answer: Value =
             serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
-        mr_answers.push((answer["handled"].clone(), answer["outcome"].clone()));
+        assert_eq!(answer["outcome"], json!("error"));
     }
-    assert_eq!(
-        mr_answers,
-        vec![
-            (json!(true), json!("merge-request-merge")),
-            (json!(false), json!("pull-request-not-tracked")),
-        ]
-    );
-    let tracked_state: String = sqlx::query_scalar(
-        r#"SELECT "pullRequestState" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
-    )
-    .bind(tracked_mr_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(tracked_state, "merged");
-    let untracked_rows: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "pullRequestNumber" = 13"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(untracked_rows, 0);
+    assert_eq!(code.seen().len(), 3);
+    // The secret of one project's repository verifies no delivery of another's.
+    let another = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": { "id": 9, "path_with_namespace": "acme-group/other" },
+    }))?;
+    for uri in [
+        "/api/gitlab/webhook".to_string(),
+        format!("/api/gitlab/webhook/{gitlab_repo_id}"),
+        "/api/gitlab/webhook/not-an-id".to_string(),
+    ] {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("content-type", "application/json")
+                    .header("x-gitlab-token", gitlab_secret)
+                    .body(Body::from(another.clone()))?,
+            )
+            .await?;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{uri}");
+    }
+    assert_eq!(code.seen().len(), 3);
 
     // 3. Forgejo & Gitea valid HMAC-SHA256 -> 200; wrong signature -> 400.
     let fj_body = serde_json::to_vec(&json!({
@@ -813,6 +841,23 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_fj_bad.status(), StatusCode::BAD_REQUEST);
 
+    // Every signature a delivery carries must be its body's: a forged one is not passed by
+    // for another that verifies.
+    let resp_fj_forged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/forgejo/webhook")
+                .header("content-type", "application/json")
+                .header("x-forgejo-signature", "0".repeat(64))
+                .header("x-gitea-signature", &fj_sig)
+                .header("x-forgejo-event", "issue_comment")
+                .body(Body::from(fj_body.clone()))?,
+        )
+        .await?;
+    assert_eq!(resp_fj_forged.status(), StatusCode::BAD_REQUEST);
+
     let resp_fj = app
         .clone()
         .oneshot(
@@ -828,8 +873,7 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         .await?;
     assert_eq!(resp_fj.status(), StatusCode::OK);
     let fj_json: Value = serde_json::from_slice(&resp_fj.into_body().collect().await?.to_bytes())?;
-    assert_eq!(fj_json["handled"], json!(false));
-    assert_eq!(fj_json["outcome"], json!("command-not-acted-on"));
+    assert_eq!(fj_json["outcome"], json!("queued"));
 
     let resp_gt = app
         .clone()
@@ -847,14 +891,24 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     assert_eq!(resp_gt.status(), StatusCode::OK);
     let gt_json: Value = serde_json::from_slice(&resp_gt.into_body().collect().await?.to_bytes())?;
     assert_eq!(gt_json["provider"], json!("Gitea"));
-    assert_eq!(gt_json["handled"], json!(false));
-    assert_eq!(gt_json["outcome"], json!("command-not-acted-on"));
+    assert_eq!(gt_json["outcome"], json!("queued"));
+    let seen: Vec<String> = code
+        .seen()
+        .into_iter()
+        .skip(3)
+        .map(|(event, _, _)| event)
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            format!("Forgejo:{forgejo_repo_id}:issue_comment"),
+            format!("Gitea:{forgejo_repo_id}:issue_comment"),
+        ]
+    );
 
     // Clean up dedupe keys.
     for key in [
         format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:{gl_dlv}"),
-        format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:gl-mr-tracked-{run_tag}"),
-        format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:gl-mr-untracked-{run_tag}"),
         format!("code-host-webhook-delivery-forgejo:{forgejo_repo_id}:fj-dlv-{run_tag}"),
         format!("code-host-webhook-delivery-gitea:{forgejo_repo_id}:gt-dlv-{run_tag}"),
     ] {

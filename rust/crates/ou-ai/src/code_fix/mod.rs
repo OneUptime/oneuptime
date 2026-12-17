@@ -7,6 +7,8 @@
 //!   with each answer (`CodeFixAgentCompletion`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
 //!   host (`CodeFixPullRequestOpener`).
+//! - [`code_host_run_reply`]: how a run started from a comment on GitLab, Forgejo or Gitea
+//!   answers its conversation when it ends.
 //! - [`fix_pull_request_read`]: what was read of one of its pull requests on its host,
 //!   written to its row with what follows from it (`FixPullRequestRead`).
 //! - [`github_deliveries`]: whether GitHub's webhooks reach this server
@@ -27,6 +29,7 @@
 //!   token (`CodeHostRunnerToken`, and `AIAgentDataAPI.getGitHubRunnerTokenScope`).
 
 pub mod agent_completion;
+pub mod code_host_run_reply;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;
 pub mod github_review;

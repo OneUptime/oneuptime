@@ -32,7 +32,7 @@ use ou_code_host::github::app::{bot_login, slugify_app_name, GitHubApp};
 use ou_code_host::github::command::{
     parse_github_command, GitHubCommand, GitHubCommandSurface, GitHubCommandType,
 };
-use ou_code_host::github::reply_composer;
+use ou_code_host::github::reply_composer::{self, PULL_REQUEST};
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::server_products::{product_off_message, ProductKey};
 use serde_json::Value;
@@ -486,7 +486,7 @@ impl CodeWebhooks {
             context
                 .reply(&reply_composer::unsupported_on_surface(
                     command.command_type,
-                    "pull request",
+                    PULL_REQUEST,
                 ))
                 .await;
             return Ok(WebhookOutcome::handled("unsupported-on-surface"));
@@ -542,7 +542,9 @@ impl CodeWebhooks {
                 Ok(WebhookOutcome::handled("cancel"))
             }
             _ => {
-                context.reply(&reply_composer::help(app_slug)).await;
+                context
+                    .reply(&reply_composer::help(app_slug, PULL_REQUEST, true))
+                    .await;
                 Ok(WebhookOutcome::handled("help"))
             }
         }
@@ -680,6 +682,7 @@ impl CodeWebhooks {
         };
         let body = reply_composer::acknowledgement(
             command.command_type.as_str(),
+            PULL_REQUEST,
             &build_run_url(&self.dashboard_url, context.repository.project_id, run_id),
             &command.instruction,
             context.repository.project_name.as_deref(),
@@ -1088,7 +1091,10 @@ impl CodeWebhooks {
     }
 
     /// Makes the sweep read `rows` on its next run.
-    async fn mark_due_for_read(&self, rows: &[FixPullRequestRow]) -> Result<(), AiError> {
+    pub(super) async fn mark_due_for_read(
+        &self,
+        rows: &[FixPullRequestRow],
+    ) -> Result<(), AiError> {
         let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
         sqlx::query(
             r#"UPDATE "AIAgentTaskPullRequest"

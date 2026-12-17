@@ -45,8 +45,8 @@ pub use custom_domains::{
     LiveDnsChecker, LiveDnsResolver, LiveDomainVerifier,
 };
 pub use github::{
-    CodeWebhookHandler, ConnectCallbackError, GitHubWebhookHandlingResult, LiveGitHubClient,
-    WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
+    CodeHostWebhookProvider, CodeWebhookHandler, ConnectCallbackError, GitHubWebhookHandlingResult,
+    LiveGitHubClient, VerifiedCodeHostDelivery, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
 pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;

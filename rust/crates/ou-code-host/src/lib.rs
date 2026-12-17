@@ -16,6 +16,8 @@
 //!   the guarded transport with a repository's own credentials.
 //! - [`minted_tokens`]: the short-lived GitLab tokens a code fix pushes with, and their
 //!   revocation (`CodeRepositoryMintedTokens`).
+//! - [`webhooks`]: GitLab's, Forgejo's and Gitea's webhooks, read into one shape
+//!   (`GitLabWebhookParser`, `ForgejoWebhookParser`).
 //!
 //! What reads and writes OneUptime's database is built only with the `server` feature,
 //! on by default. Without it, only the Git-server clients are built, as the Runner links
@@ -42,6 +44,9 @@ pub mod hosts;
 
 #[cfg(feature = "server")]
 pub mod minted_tokens;
+
+#[cfg(feature = "server")]
+pub mod webhooks;
 
 /// The table `name`, which is in the schema this release carries.
 #[cfg(feature = "server")]

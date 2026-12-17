@@ -90,6 +90,46 @@ pub struct CodeHostPullRequestStatus {
     pub ci: Option<CodeHostCiSummary>,
 }
 
+/// A pull (or merge) request, as a command on it is carried out
+/// (`CodeHostPullRequestDetails`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostPullRequestDetails {
+    /// Its number in the repository (GitLab's `iid`).
+    pub number: i64,
+    /// Its title.
+    pub title: String,
+    /// Whether it is open.
+    pub is_open: bool,
+    /// Whether it is merged.
+    pub is_merged: bool,
+    /// Whether it is a draft.
+    pub is_draft: bool,
+    /// Its page.
+    pub html_url: String,
+    /// Who opened it.
+    pub author_login: String,
+    /// The server's id for them.
+    pub author_id: String,
+    /// Its head commit.
+    pub head_sha: String,
+    /// Its branch.
+    pub head_ref_name: String,
+    /// The branch it is to be merged into.
+    pub base_ref_name: String,
+    /// Whether its branch is in another repository, or is no branch at all: nothing can be
+    /// pushed to it.
+    pub is_from_fork: bool,
+}
+
+/// A comment as the server answers one it wrote (`CodeHostComment`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostComment {
+    /// The server's id for it.
+    pub comment_id: i64,
+    /// Its page.
+    pub html_url: String,
+}
+
 /// A text the server sent, or `""` (`CodeHostText.readString`).
 pub fn read_string(raw: Option<&Value>) -> String {
     raw.and_then(Value::as_str).unwrap_or_default().to_string()

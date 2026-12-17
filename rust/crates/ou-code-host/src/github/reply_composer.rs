@@ -48,14 +48,18 @@ pub fn quote_instruction(instruction: &str) -> String {
         .join("\n")
 }
 
-/// What the App is doing for a command (`describeCommand`), by its `GitHubCommandType`.
-pub fn describe_command(command_type: &str) -> &'static str {
+/// GitHub's word for a pull request, and Forgejo's and Gitea's.
+pub const PULL_REQUEST: &str = "pull request";
+
+/// What OneUptime is doing for a command (`describeCommand`), by its `GitHubCommandType`;
+/// `term` is the host's word for a pull request.
+pub fn describe_command(command_type: &str, term: &str) -> String {
     match command_type {
-        "Review" => "reviewing this pull request",
-        "ProductionReview" => "reviewing this pull request against production",
-        "Revise" => "revising this pull request",
-        "Implement" => "working on this issue",
-        _ => "on it",
+        "Review" => format!("reviewing this {term}"),
+        "ProductionReview" => format!("reviewing this {term} against production"),
+        "Revise" => format!("revising this {term}"),
+        "Implement" => "working on this issue".to_string(),
+        _ => "on it".to_string(),
     }
 }
 
@@ -64,6 +68,7 @@ pub fn describe_command(command_type: &str) -> &'static str {
 /// to - a repository can be connected to more than one, and the App acts for one of them.
 pub fn acknowledgement(
     command_type: &str,
+    term: &str,
     run_url: &str,
     instruction: &str,
     project_name: Option<&str>,
@@ -71,7 +76,7 @@ pub fn acknowledgement(
     let quoted = quote_instruction(instruction);
     let mut parts: Vec<String> = vec![format!(
         "🤖 **On it** — {}.",
-        describe_command(command_type)
+        describe_command(command_type, term)
     )];
     if !quoted.is_empty() {
         parts.push(format!("\nYou asked:\n{quoted}"));
@@ -93,9 +98,9 @@ pub fn acknowledgement(
 /// The run finished and made something (`completed`). `result_lines` are written in as
 /// they are, so they must be this crate's own sentences, pull request numbers and
 /// addresses - never a person's or a model's words, which belong in [`quote_instruction`].
-pub fn completed(command_type: &str, run_url: &str, result_lines: &[String]) -> String {
+pub fn completed(command_type: &str, term: &str, run_url: &str, result_lines: &[String]) -> String {
     let mut lines: Vec<String> = vec![
-        format!("✅ **Done** — {}.", describe_command(command_type)),
+        format!("✅ **Done** — {}.", describe_command(command_type, term)),
         String::new(),
     ];
     lines.extend(result_lines.iter().cloned());
@@ -186,42 +191,51 @@ pub fn cancelled(cancelled_count: usize) -> String {
     .join("\n")
 }
 
-/// What can be asked on GitHub (`help`). The commands are shown in fenced blocks on purpose:
-/// the parser reads no mention in one, so it is safe to print a mention of the App in a
-/// comment the App posts.
-pub fn help(app_slug: &str) -> String {
-    [
+/// What can be asked (`help`, and `composeHelpReply` for the hosts that call a pull request a
+/// merge request): `handle` is what people type after the "@", `term` the host's word for a
+/// pull request, and `takes_issues` whether an issue can be handed over by assigning or
+/// labelling it, as on GitHub. The commands are shown in fenced blocks on purpose: the parser
+/// reads no mention in one, so it is safe to print a mention of OneUptime in its own comment.
+///
+/// Not among them: `production review`, which this server does not carry out yet.
+pub fn help(handle: &str, term: &str, takes_issues: bool) -> String {
+    let mut lines = vec![
         "\u{1f44b} **Here is what you can ask me to do.**".to_string(),
         String::new(),
-        "On a **pull request**:".to_string(),
+        format!("On a **{term}**:"),
         String::new(),
         "```text".to_string(),
-        format!("@{app_slug} review"),
-        format!("@{app_slug} production review"),
-        format!("@{app_slug} revise this \u{2014} the retry loop should back off exponentially"),
+        format!("@{handle} review"),
+        format!("@{handle} revise this \u{2014} the retry loop should back off exponentially"),
         "```".to_string(),
         String::new(),
         "On an **issue**:".to_string(),
         String::new(),
         "```text".to_string(),
-        format!("@{app_slug} implement this"),
-        format!("@{app_slug} fix this, but keep the public API unchanged"),
+        format!("@{handle} implement this"),
+        format!("@{handle} fix this, but keep the public API unchanged"),
         "```".to_string(),
         String::new(),
         "Anywhere:".to_string(),
         String::new(),
         "```text".to_string(),
-        format!("@{app_slug} status"),
-        format!("@{app_slug} cancel"),
+        format!("@{handle} status"),
+        format!("@{handle} cancel"),
         "```".to_string(),
         String::new(),
-        "You can also assign an issue to me, or add the repository's OneUptime trigger label to it, and I will pick it up.".to_string(),
-        String::new(),
-        "A few things worth knowing: I only take commands from people with write access to this repository, I never merge anything, and I open pull requests for a human to review.".to_string(),
+    ];
+    if takes_issues {
+        lines.extend([
+            "You can also assign an issue to me, or add the repository's OneUptime trigger label to it, and I will pick it up.".to_string(),
+            String::new(),
+        ]);
+    }
+    lines.extend([
+        format!("A few things worth knowing: I only take commands from people with write access to this repository, I never merge anything, and I open {term}s for a human to review."),
         String::new(),
         SIGNATURE.to_string(),
-    ]
-    .join("\n")
+    ]);
+    lines.join("\n")
 }
 
 /// What is being worked on in this thread (`status`). The descriptions are written in as
@@ -349,6 +363,7 @@ mod tests {
         assert_eq!(
             completed(
                 "Implement",
+                PULL_REQUEST,
                 RUN,
                 &["Opened #41 — https://github.com/acme/web/pull/41".to_string()]
             ),
@@ -385,13 +400,19 @@ mod tests {
     #[test]
     fn an_acknowledgement_quotes_the_ask_and_names_the_project() {
         assert_eq!(
-            acknowledgement("Review", RUN, "@oneuptime review this", Some("Shop")),
+            acknowledgement(
+                "Review",
+                PULL_REQUEST,
+                RUN,
+                "@oneuptime review this",
+                Some("Shop")
+            ),
             format!(
                 "🤖 **On it** — reviewing this pull request.\n\nYou asked:\n> @oneuptime review this\n\nI will update this comment when I am done. [Follow along in OneUptime]({RUN}) (project **Shop**).\n\n{SIGNATURE}"
             )
         );
         assert_eq!(
-            acknowledgement("Help", RUN, " ", None),
+            acknowledgement("Help", PULL_REQUEST, RUN, " ", None),
             format!(
                 "🤖 **On it** — on it.\n\nI will update this comment when I am done. [Follow along in OneUptime]({RUN}).\n\n{SIGNATURE}"
             )
@@ -459,9 +480,13 @@ mod tests {
 
     #[test]
     fn the_help_shows_its_commands_only_in_fenced_blocks() {
-        let text = help("oneuptime-ai");
-        assert!(text.contains("\n```text\n@oneuptime-ai review\n@oneuptime-ai production review\n"));
+        let text = help("oneuptime-ai", PULL_REQUEST, true);
+        assert!(text.contains(
+            "On a **pull request**:\n\n```text\n@oneuptime-ai review\n@oneuptime-ai revise this"
+        ));
         assert!(text.contains("\n```text\n@oneuptime-ai status\n@oneuptime-ai cancel\n```\n"));
+        assert!(text.contains("You can also assign an issue to me"));
+        assert!(!text.contains("production review"));
         assert_eq!(
             super::super::command::parse_github_command(
                 &text,
@@ -470,16 +495,20 @@ mod tests {
             ),
             None
         );
+        let on_gitlab = help("oneuptime", "merge request", false);
+        assert!(on_gitlab.contains("On a **merge request**:"));
+        assert!(on_gitlab.contains("I open merge requests for a human to review."));
+        assert!(!on_gitlab.contains("assign an issue"));
     }
 
     #[test]
     fn nothing_written_holds_a_live_mention_of_the_app() {
         let mention = "@oneuptime implement this\n@oneuptime review";
         for text in [
-            acknowledgement("Implement", RUN, mention, None),
+            acknowledgement("Implement", PULL_REQUEST, RUN, mention, None),
             no_change_proposed(Some(mention), RUN),
             failed(Some(mention), RUN),
-            completed("Revise", RUN, &[]),
+            completed("Revise", "merge request", RUN, &[]),
             cancelled_run(RUN),
             refusal(mention),
             cancelled(3),
@@ -489,9 +518,12 @@ mod tests {
             assert!(mentions_only_in_quotes(&text), "{text}");
         }
         assert_eq!(
-            describe_command("ProductionReview"),
+            describe_command("ProductionReview", PULL_REQUEST),
             "reviewing this pull request against production"
         );
-        assert_eq!(describe_command("Revise"), "revising this pull request");
+        assert_eq!(
+            describe_command("Revise", "merge request"),
+            "revising this merge request"
+        );
     }
 }

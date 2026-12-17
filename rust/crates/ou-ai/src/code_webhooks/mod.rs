@@ -5,6 +5,8 @@
 //! - [`github`]: GitHub's events - a comment that mentions the App, an issue handed to it, a
 //!   pull request that merged, closed or got new commits, and its CI.
 //! - [`github_runs`]: the runs those start, and cancel (`GitHubAgentTaskTrigger`).
+//! - [`code_host`]: GitLab's, Forgejo's and Gitea's events (`CodeHostWebhookHandler`).
+//! - [`code_host_runs`]: the runs those start, and cancel.
 //!
 //! Kept out of the route on purpose. The route's job is the signature and a 200; this is the
 //! decision tree, and one that can only be exercised through an HTTP request does not get
@@ -18,6 +20,8 @@
 //!   which gets a reaction and no comment: a reply would make the App a comment-poster any
 //!   GitHub account can drive.
 
+pub mod code_host;
+pub mod code_host_runs;
 pub mod github;
 pub mod github_runs;
 
@@ -33,6 +37,7 @@ use uuid::Uuid;
 
 use crate::code_fix::fix_pull_request_read::FixPullRequestReads;
 use crate::code_fix::github_deliveries::GitHubDeliveries;
+use crate::code_fix::pull_request_opener::CodeHosts;
 
 /// Where the name the installation goes by is read, when it has one of its own
 /// (`EnterpriseEdition.getProductBranding().productName`).
@@ -75,7 +80,8 @@ impl WebhookOutcome {
 }
 
 /// What Code handles webhooks with: the database, the OneUptime GitHub App when one is
-/// configured, the cache every replica shares, and where the Dashboard is.
+/// configured, the connections GitLab, Forgejo and Gitea are reached through, the cache every
+/// replica shares, and where the Dashboard is.
 #[derive(Clone)]
 pub struct CodeWebhooks {
     pool: PgPool,
@@ -83,6 +89,7 @@ pub struct CodeWebhooks {
     cache: Arc<dyn CacheBackend>,
     deliveries: GitHubDeliveries,
     github_app: Option<Arc<GitHubApp>>,
+    code_hosts: Option<CodeHosts>,
     /// The App's display name (`GITHUB_APP_NAME`), its slug's fallback.
     github_app_name: Option<String>,
     /// Where the Dashboard is (`https://host/dashboard`).
@@ -118,6 +125,7 @@ impl CodeWebhooks {
             pool,
             cache,
             github_app: None,
+            code_hosts: None,
             github_app_name: None,
             dashboard_url: dashboard_url.into().trim_end_matches('/').to_string(),
             product_name: None,
@@ -131,6 +139,14 @@ impl CodeWebhooks {
     pub fn with_github_app(mut self, github_app: Arc<GitHubApp>, name: Option<String>) -> Self {
         self.github_app = Some(github_app);
         self.github_app_name = name.filter(|name| !name.trim().is_empty());
+        self
+    }
+
+    /// Reaches GitLab, Forgejo and Gitea through `code_hosts`: each repository's connection.
+    /// Without them, a comment there cannot be answered, and asks nothing.
+    #[must_use]
+    pub fn with_code_hosts(mut self, code_hosts: CodeHosts) -> Self {
+        self.code_hosts = Some(code_hosts);
         self
     }
 
