@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 工作階段設定
 
-OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
+設定了 `DATABASE_LOCK_TIMEOUT_MS` 和 `DATABASE_DISABLE_JIT` 時，OneUptime 在連線時會向 PostgreSQL 要求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的連線集區工具（例如你自己的 PgBouncer）丟棄了它們，因此查詢可能會無止境地等待鎖定。
 
 :::tabs
 @tab Docker Compose

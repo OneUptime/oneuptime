@@ -406,7 +406,7 @@ Démarrez le réplica, ou corrigez son adresse, puis exécutez `helm upgrade`. P
 
 ### Paramètres de session PostgreSQL
 
-OneUptime demande `lock_timeout` et `jit=off` à PostgreSQL quand il se connecte. Un pooler de connexions placé devant PostgreSQL, comme votre propre PgBouncer, les a supprimés : une requête peut donc attendre un verrou sans fin.
+Si `DATABASE_LOCK_TIMEOUT_MS` et `DATABASE_DISABLE_JIT` sont définis, OneUptime demande `lock_timeout` et `jit=off` à PostgreSQL quand il se connecte. Un pooler de connexions placé devant PostgreSQL, comme votre propre PgBouncer, les a supprimés : une requête peut donc attendre un verrou sans fin.
 
 :::tabs
 @tab Docker Compose

@@ -8495,11 +8495,13 @@ describe("day2ConfigFindings", () => {
       notReadSettingOf,
     } = require("../../Scripts/Install/ConfigSettings");
     const notRead = [
-      "DATABASE_STATEMENT_TIMEOUT_MS",
-      "VALKEY_CONNECT_TIMEOUT_MS",
+      "DATABASE_QUERY_TIMEOUT_MS",
+      "FLUENT_LOGS_CONCURRENCY",
     ].filter((name) => {
       return notReadSettingOf(name);
     });
+
+    expect(notRead).toHaveLength(2);
 
     for (const name of notRead) {
       expect(day2ConfigFindings(settingsOf([`${name}=30s`]))).toEqual([]);

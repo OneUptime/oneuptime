@@ -5393,7 +5393,7 @@ describe("the runtime checks, in every process (#12772)", () => {
     const answering: InstallationHealthFacts = healthyFacts({
       runtimeConfig: {
         isTlsVerifyDisabled: true,
-        invalidEnvVars: ["DATABASE_QUERY_TIMEOUT_MS"],
+        invalidEnvVars: ["DATABASE_STATEMENT_TIMEOUT_MS"],
       },
     });
 
@@ -5408,7 +5408,7 @@ describe("the runtime checks, in every process (#12772)", () => {
     ).toEqual([
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.InsecureTlsBypass]
         .words,
-      "Invalid environment variable values fell back to defaults: DATABASE_QUERY_TIMEOUT_MS.",
+      "Invalid environment variable values fell back to defaults: DATABASE_STATEMENT_TIMEOUT_MS.",
     ]);
 
     // A process in development says nothing of a shipped secret.

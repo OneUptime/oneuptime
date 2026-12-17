@@ -62,7 +62,7 @@ const PerformanceSettings: SettingGroupDefinition = {
           "Fan-in telemetry writer (per container). Batches all telemetry ClickHouse",
           "inserts into a handful of large INSERTs so ingestion can scale without",
           "exploding ClickHouse insert concurrency. Defaults shown below match the code.",
-          "Rows buffered per table before a flush is forced.",
+          "Most rows one ClickHouse insert of a table carries.",
         ],
       },
     },

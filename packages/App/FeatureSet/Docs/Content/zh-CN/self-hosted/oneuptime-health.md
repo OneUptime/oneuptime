@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 会话设置
 
-OneUptime 在连接时会向 PostgreSQL 请求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的连接池代理（例如你自己的 PgBouncer）丢弃了它们，因此查询可能会无休止地等待锁。
+设置了 `DATABASE_LOCK_TIMEOUT_MS` 和 `DATABASE_DISABLE_JIT` 时，OneUptime 在连接时会向 PostgreSQL 请求 `lock_timeout` 和 `jit=off`。PostgreSQL 前面的连接池代理（例如你自己的 PgBouncer）丢弃了它们，因此查询可能会无休止地等待锁。
 
 :::tabs
 @tab Docker Compose

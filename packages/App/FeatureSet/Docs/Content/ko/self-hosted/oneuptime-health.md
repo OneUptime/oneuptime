@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### PostgreSQL 세션 설정
 
-OneUptime은 연결할 때 PostgreSQL에 `lock_timeout`과 `jit=off`를 요청합니다. PostgreSQL 앞에 있는 연결 풀러(직접 운영하는 PgBouncer 등)가 이를 버렸기 때문에, 쿼리가 잠금을 끝없이 기다릴 수 있습니다.
+`DATABASE_LOCK_TIMEOUT_MS`와 `DATABASE_DISABLE_JIT`가 설정되어 있으면, OneUptime은 연결할 때 PostgreSQL에 `lock_timeout`과 `jit=off`를 요청합니다. PostgreSQL 앞에 있는 연결 풀러(직접 운영하는 PgBouncer 등)가 이를 버렸기 때문에, 쿼리가 잠금을 끝없이 기다릴 수 있습니다.
 
 :::tabs
 @tab Docker Compose

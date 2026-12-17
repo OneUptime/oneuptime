@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### تنظیمات نشست PostgreSQL
 
-OneUptime هنگام اتصال، `lock_timeout` و `jit=off` را از PostgreSQL می‌خواهد. یک تجمیع‌کنندهٔ اتصال جلوی PostgreSQL، مانند PgBouncer خودتان، آن‌ها را حذف کرده است، پس یک پرس‌وجو می‌تواند بی‌پایان منتظر یک قفل بماند.
+وقتی `DATABASE_LOCK_TIMEOUT_MS` و `DATABASE_DISABLE_JIT` تنظیم شده باشند، OneUptime هنگام اتصال، `lock_timeout` و `jit=off` را از PostgreSQL می‌خواهد. یک تجمیع‌کنندهٔ اتصال جلوی PostgreSQL، مانند PgBouncer خودتان، آن‌ها را حذف کرده است، پس یک پرس‌وجو می‌تواند بی‌پایان منتظر یک قفل بماند.
 
 :::tabs
 @tab Docker Compose

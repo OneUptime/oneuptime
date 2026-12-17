@@ -406,7 +406,7 @@ Starten Sie das Replikat oder korrigieren Sie seine Adresse, und führen Sie dan
 
 ### Sitzungseinstellungen von PostgreSQL
 
-OneUptime fordert von PostgreSQL beim Verbinden `lock_timeout` und `jit=off` an. Ein Connection-Pooler vor PostgreSQL, etwa Ihr eigener PgBouncer, hat sie verworfen, sodass eine Abfrage endlos auf eine Sperre warten kann.
+Sind `DATABASE_LOCK_TIMEOUT_MS` und `DATABASE_DISABLE_JIT` gesetzt, fordert OneUptime von PostgreSQL beim Verbinden `lock_timeout` und `jit=off` an. Ein Connection-Pooler vor PostgreSQL, etwa Ihr eigener PgBouncer, hat sie verworfen, sodass eine Abfrage endlos auf eine Sperre warten kann.
 
 :::tabs
 @tab Docker Compose

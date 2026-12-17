@@ -27,15 +27,10 @@ import path from "path";
  *     project requires, is checked even when the setting has that value
  *     already (SsoRequirementChanges.beforeProjectUpdate /
  *     beforeServerUpdate);
- *   - the app cancels a statement it stops waiting for, and closes its
- *     connection (Common/Server/Infrastructure/Postgres/
- *     CancelOnTimeoutClient); behind PgBouncer, the statement timeout the
- *     app relies on when the cancel cannot reach the database is set on the
- *     app's database role (HelmChart/Docs/Postgres.md): a change to who can
- *     sign in whose write got no answer is held until it would have been
- *     cancelled (ProjectSsoProviderChanges.giveBackAfterFailedWrite); and
- *     PgBouncer gives up on a statement still in its queue before the app
- *     does (pgbouncer.queryWaitTimeoutSeconds).
+ *   - the app does not cut off a statement on its side yet (#14725), so
+ *     behind PgBouncer the backend's statement timeout is set on the app's
+ *     database role (HelmChart/Docs/Postgres.md); and PgBouncer gives up on
+ *     a statement still in its queue (pgbouncer.queryWaitTimeoutSeconds).
  *
  * Markdown is not compiled, so nothing else notices a guide that falls
  * behind. Other languages follow in the translated docs catch-up.
@@ -352,19 +347,17 @@ describe("the Postgres operations guide", () => {
     .readFileSync(path.join(REPO_ROOT, "../HelmChart/Docs/Postgres.md"), "utf8")
     .replace(/\s+/g, " ");
 
-  it("says the app cancels a statement it stops waiting for, and never hands its connection on", () => {
+  it("says the app does not cut off a statement on its side, so only the backend's statement timeout ends one", () => {
     expect(page).toContain(
-      "When the app stops waiting for a statement (`DATABASE_QUERY_TIMEOUT_MS`, 35 seconds by default) it cancels it on the database",
+      "OneUptime does not cut off a long statement on its side yet (#14725): a statement runs until it ends, or until the backend's `statement_timeout` ends it",
     );
-    expect(page).toContain(
-      "A transaction the statement was part of is rolled back with that connection, so a write the app reported as failed is never committed later by the next request to borrow the connection.",
-    );
+    expect(page).not.toContain("DATABASE_QUERY_TIMEOUT_MS");
   });
 
-  it("says behind the pooler the statement timeout the app relies on when the cancel cannot reach is set on its database role, and why", () => {
+  it("says behind the pooler the statement timeout is set on the app's database role, and why", () => {
     expect(page).toContain("#### Statement timeout behind the pooler");
     expect(page).toContain(
-      "A cancel cannot reach the database once the connection to it is gone - a network partition, a pooler restarting. Only the backend's `statement_timeout` (`DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default) ends such a statement",
+      "The app asks for that timeout on each connection when `DATABASE_STATEMENT_TIMEOUT_MS` is set (none by default). Behind PgBouncer - the chart's, or a managed pooled endpoint that drops startup parameters too - the request never reaches the database, so set the timeout on the role the app connects as",
     );
     expect(page).toContain(
       `ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s';`,
@@ -374,13 +367,13 @@ describe("the Postgres operations guide", () => {
     );
   });
 
-  it("says PgBouncer gives up on a queued statement before the app does, and why", () => {
+  it("says PgBouncer gives up on a queued statement before it can start long after it was sent, and why", () => {
     expect(page).toContain("#### Statements queued in the pooler");
     expect(page).toContain(
       "PgBouncer cannot cancel a statement still waiting in its own queue for a free server connection",
     );
     expect(page).toContain(
-      "`pgbouncer.queryWaitTimeoutSeconds` (PgBouncer's `query_wait_timeout`, 30 seconds by default, below the app's 35)",
+      "`pgbouncer.queryWaitTimeoutSeconds` (PgBouncer's `query_wait_timeout`, 30 seconds by default)",
     );
     expect(page).toContain(
       "With your own PgBouncer, or a managed pooled endpoint, set its `query_wait_timeout` the same way.",

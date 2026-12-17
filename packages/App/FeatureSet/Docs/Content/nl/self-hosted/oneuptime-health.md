@@ -406,7 +406,7 @@ Start de replica, of corrigeer het adres ervan, en voer daarna `helm upgrade` ui
 
 ### PostgreSQL-sessie-instellingen
 
-OneUptime vraagt PostgreSQL bij het verbinden om `lock_timeout` en `jit=off`. Een connection pooler vóór PostgreSQL, zoals uw eigen PgBouncer, heeft ze laten vallen, dus een query kan eindeloos op een lock wachten.
+Met `DATABASE_LOCK_TIMEOUT_MS` en `DATABASE_DISABLE_JIT` ingesteld vraagt OneUptime PostgreSQL bij het verbinden om `lock_timeout` en `jit=off`. Een connection pooler vóór PostgreSQL, zoals uw eigen PgBouncer, heeft ze laten vallen, dus een query kan eindeloos op een lock wachten.
 
 :::tabs
 @tab Docker Compose

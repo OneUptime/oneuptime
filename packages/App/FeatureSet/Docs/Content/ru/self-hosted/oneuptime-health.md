@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### Настройки сессии PostgreSQL
 
-При подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
+Если заданы `DATABASE_LOCK_TIMEOUT_MS` и `DATABASE_DISABLE_JIT`, при подключении OneUptime запрашивает у PostgreSQL `lock_timeout` и `jit=off`. Пулер подключений перед PostgreSQL, например ваш собственный PgBouncer, отбросил их, поэтому запрос может ждать блокировку бесконечно.
 
 :::tabs
 @tab Docker Compose

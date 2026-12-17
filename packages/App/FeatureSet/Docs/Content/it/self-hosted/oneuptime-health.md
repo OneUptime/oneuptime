@@ -406,7 +406,7 @@ Avvia la replica, o correggi il suo indirizzo, poi esegui `helm upgrade`. Per sm
 
 ### Impostazioni di sessione PostgreSQL
 
-OneUptime chiede a PostgreSQL `lock_timeout` e `jit=off` quando si connette. Un pooler di connessioni davanti a PostgreSQL, come un tuo PgBouncer, li ha scartati, quindi una query può attendere un lock all'infinito.
+Con `DATABASE_LOCK_TIMEOUT_MS` e `DATABASE_DISABLE_JIT` impostati, OneUptime chiede a PostgreSQL `lock_timeout` e `jit=off` quando si connette. Un pooler di connessioni davanti a PostgreSQL, come un tuo PgBouncer, li ha scartati, quindi una query può attendere un lock all'infinito.
 
 :::tabs
 @tab Docker Compose
