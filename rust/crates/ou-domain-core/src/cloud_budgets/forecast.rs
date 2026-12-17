@@ -247,7 +247,11 @@ pub fn add_months(month: &str, count: i64) -> String {
     let year: i64 = month.get(0..4).and_then(|y| y.parse().ok()).unwrap_or(1970);
     let number: i64 = month.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
     let total = year * 12 + (number - 1) + count;
-    format!("{:04}-{:02}", total.div_euclid(12), total.rem_euclid(12) + 1)
+    format!(
+        "{:04}-{:02}",
+        total.div_euclid(12),
+        total.rem_euclid(12) + 1
+    )
 }
 
 /// `getCloudCostMonthDays`.
@@ -295,8 +299,17 @@ pub fn fit_trend(points: &[(f64, f64)]) -> (f64, f64) {
             }
         }
     }
-    let slope = if slopes.is_empty() { 0.0 } else { median(&slopes) };
-    let intercept = median(&points.iter().map(|(x, y)| y - slope * x).collect::<Vec<_>>());
+    let slope = if slopes.is_empty() {
+        0.0
+    } else {
+        median(&slopes)
+    };
+    let intercept = median(
+        &points
+            .iter()
+            .map(|(x, y)| y - slope * x)
+            .collect::<Vec<_>>(),
+    );
     (slope, intercept)
 }
 
@@ -306,7 +319,12 @@ pub fn spread(errors: &[f64]) -> f64 {
         return MIN_SPREAD;
     }
     let center = median(errors);
-    let deviation = median(&errors.iter().map(|e| (e - center).abs()).collect::<Vec<_>>());
+    let deviation = median(
+        &errors
+            .iter()
+            .map(|e| (e - center).abs())
+            .collect::<Vec<_>>(),
+    );
     MIN_SPREAD.max(1.4826 * deviation)
 }
 
@@ -439,7 +457,10 @@ pub fn forecast(
                         .iter()
                         .zip(ratios.iter())
                         .map(|((_, _, month), ratio)| {
-                            (month.get(5..7).unwrap_or_default().to_string(), ratio / mean)
+                            (
+                                month.get(5..7).unwrap_or_default().to_string(),
+                                ratio / mean,
+                            )
                         })
                         .collect(),
                 );
@@ -477,7 +498,10 @@ pub fn forecast(
     let spread = spread(&errors);
     let quantile = quantile(n as i64 - 2);
     let mean_x = (n as f64 - 1.0) / 2.0;
-    let sum_of_squares: f64 = points.iter().map(|(x, _)| (x - mean_x) * (x - mean_x)).sum();
+    let sum_of_squares: f64 = points
+        .iter()
+        .map(|(x, _)| (x - mean_x) * (x - mean_x))
+        .sum();
     for ahead in 1..=months_ahead {
         let month = add_months(current.month, ahead);
         // This month is x = n; the first month ahead x = n + 1.

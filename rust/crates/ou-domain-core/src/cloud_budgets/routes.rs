@@ -622,14 +622,7 @@ async fn forecast_route(
     .await?;
     if rule_fields(&read.rules).contains(&Field::App) {
         // The days an app's billed resources are read over: the history's.
-        let window = check_window(
-            BudgetPeriod::Month,
-            1,
-            0.0,
-            PlanSplit::None,
-            None,
-            today,
-        );
+        let window = check_window(BudgetPeriod::Month, 1, 0.0, PlanSplit::None, None, today);
         read.facts.apps = read_app_facts(&state.pool, client, &read, &window, today)
             .await
             .map_err(budget_failed)?;

@@ -150,12 +150,14 @@ fn months_back(day: NaiveDate, count: u32) -> NaiveDate {
 
 async fn seed_project(pool: &PgPool, name: &str) -> Result<Uuid, AnyError> {
     let id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#)
-        .bind(id)
-        .bind(name)
-        .bind(format!("p-{}", id.simple()))
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(format!("p-{}", id.simple()))
+    .execute(pool)
+    .await?;
     Ok(id)
 }
 
@@ -182,6 +184,27 @@ async fn seed_budget(
     Ok(id)
 }
 
+/// A cost view of the project's with one group in it, and the group's id.
+async fn seed_cost_group(pool: &PgPool, project_id: Uuid) -> Result<Uuid, AnyError> {
+    let view = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
+        .bind(view)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+    let group = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+    )
+    .bind(group)
+    .bind(project_id)
+    .bind(view)
+    .execute(pool)
+    .await?;
+    Ok(group)
+}
+
 fn close(value: &Value, expected: f64) -> bool {
     value
         .as_f64()
@@ -204,7 +227,13 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     // Four full months of 300, 310, 320 and 330 a month, and 10 a day this month so far.
     let mut rows = Vec::new();
     for (back, amount) in [(4u32, 300.0), (3, 310.0), (2, 320.0), (1, 330.0)] {
-        rows.push(cost_row(project, account, months_back(today, back), "Amazon EC2", amount));
+        rows.push(cost_row(
+            project,
+            account,
+            months_back(today, back),
+            "Amazon EC2",
+            amount,
+        ));
     }
     let mut day = this_month;
     while day <= today {
@@ -216,7 +245,8 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     rows.push(cost_row(other, Uuid::new_v4(), today, "Amazon EC2", 5000.0));
     insert_costs(&clickhouse, &rows).await?;
     let budget = seed_budget(&pool, project, "allAccounts", None).await?;
-    let group_budget = seed_budget(&pool, project, "costGroup", Some(Uuid::new_v4())).await?;
+    let group = seed_cost_group(&pool, project).await?;
+    let group_budget = seed_budget(&pool, project, "costGroup", Some(group)).await?;
 
     let resolver = Arc::new(InMemoryAuthResolver::new(SIGNING));
     resolver.add_project(ProjectAuthState {
@@ -248,29 +278,50 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     assert_eq!(page["currency"], "USD");
     assert_eq!(page["basis"], "billed");
     assert_eq!(page["period"]["period"], "month");
-    assert_eq!(page["period"]["months"], json!([this_month.format("%Y-%m").to_string()]));
+    assert_eq!(
+        page["period"]["months"],
+        json!([this_month.format("%Y-%m").to_string()])
+    );
     assert_eq!(page["window"]["isPlanMonth"], false);
     assert!(close(&page["amount"], 1000.0), "{page}");
     assert!(close(&page["spentThisMonth"], 10.0 * days_so_far), "{page}");
-    assert!(close(&page["spentThisPeriod"], 10.0 * days_so_far), "{page}");
+    assert!(
+        close(&page["spentThisPeriod"], 10.0 * days_so_far),
+        "{page}"
+    );
     assert_eq!(page["plannedToDate"], Value::Null);
     let days = page["days"].as_array().cloned().unwrap_or_default();
     assert_eq!(days.len(), today.day() as usize);
-    assert!(days.iter().all(|day| close(&day["amount"], 10.0)), "{days:?}");
+    assert!(
+        days.iter().all(|day| close(&day["amount"], 10.0)),
+        "{days:?}"
+    );
     let history = page["history"].as_array().cloned().unwrap_or_default();
     assert_eq!(history.len(), 4, "{history:?}");
     assert!(close(&history[0]["amount"], 300.0), "{history:?}");
     assert!(close(&history[3]["amount"], 330.0), "{history:?}");
     assert_eq!(page["forecast"]["method"], "trend");
     assert_eq!(page["forecast"]["monthsOfHistory"], 4);
-    let months = page["forecast"]["months"].as_array().cloned().unwrap_or_default();
+    let months = page["forecast"]["months"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(months.len(), 4 + 1 + 12, "{months:?}");
     assert_eq!(months[4]["kind"], "current");
     assert_eq!(months[5]["kind"], "forecast");
-    assert!(months[5]["low"].as_f64() < months[5]["amount"].as_f64(), "{months:?}");
-    assert!(months[5]["high"].as_f64() > months[5]["amount"].as_f64(), "{months:?}");
+    assert!(
+        months[5]["low"].as_f64() < months[5]["amount"].as_f64(),
+        "{months:?}"
+    );
+    assert!(
+        months[5]["high"].as_f64() > months[5]["amount"].as_f64(),
+        "{months:?}"
+    );
     assert_eq!(page["topServices"][0]["service"], "Amazon EC2");
-    assert!(close(&page["topServices"][0]["amount"], 8.0 * days_so_far), "{page}");
+    assert!(
+        close(&page["topServices"][0]["amount"], 8.0 * days_so_far),
+        "{page}"
+    );
     assert_eq!(page["months"][0]["kind"], "current");
 
     // A scope's forecast: three months ahead, and a what-if from the second of them.
@@ -286,19 +337,32 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     assert_eq!(status, StatusCode::OK, "{plain}");
     assert_eq!(plain["scope"], "allAccounts");
     assert_eq!(plain["currency"], "USD");
-    let plain_months = plain["forecast"]["months"].as_array().cloned().unwrap_or_default();
+    let plain_months = plain["forecast"]["months"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(plain_months.len(), 4 + 1 + 3, "{plain_months:?}");
     let what_if = json!({
         "scope": "allAccounts", "basis": "billed", "monthsAhead": 3,
         "growth": {"percent": 20, "fromMonth": next(2)},
     });
-    let (status, grown) = post(&router, "/cloud-budget/forecast", &viewer, project, what_if).await?;
+    let (status, grown) =
+        post(&router, "/cloud-budget/forecast", &viewer, project, what_if).await?;
     assert_eq!(status, StatusCode::OK, "{grown}");
-    let grown_months = grown["forecast"]["months"].as_array().cloned().unwrap_or_default();
+    let grown_months = grown["forecast"]["months"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(grown["forecast"]["growth"]["percent"], 20);
-    assert_eq!(grown_months[5]["amount"], plain_months[5]["amount"], "the first month ahead is as forecast");
+    assert_eq!(
+        grown_months[5]["amount"], plain_months[5]["amount"],
+        "the first month ahead is as forecast"
+    );
     let scaled = plain_months[6]["amount"].as_f64().unwrap_or_default() * 1.2;
-    assert!(close(&grown_months[6]["amount"], (scaled * 100.0).round() / 100.0), "{grown_months:?}");
+    assert!(
+        close(&grown_months[6]["amount"], (scaled * 100.0).round() / 100.0),
+        "{grown_months:?}"
+    );
     let (status, refused) = post(
         &router,
         "/cloud-budget/forecast",
@@ -314,7 +378,10 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     let (status, refused) = post(&router, &group_spend, &viewer, project, json!({})).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     let message = refused["message"].as_str().unwrap_or_default();
-    assert!(message.starts_with(COST_GROUP_FIGURES_NOT_SERVED), "{message}");
+    assert!(
+        message.starts_with(COST_GROUP_FIGURES_NOT_SERVED),
+        "{message}"
+    );
     assert!(message.contains("#14581"), "{message}");
     let (status, refused) = post(
         &router,

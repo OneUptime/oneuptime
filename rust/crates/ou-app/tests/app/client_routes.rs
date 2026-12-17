@@ -128,7 +128,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14468: cloud cost.
+    // #14468: cloud cost. The routes of #14581 and #14597 are served but for a cost group's
+    // or a cost view's figures, which they refuse (ou_app::not_ported).
+    ("POST", "/api/cloud-budget/forecast", "#14581"),
+    ("POST", "/api/cloud-budget/{}/spend", "#14581"),
     ("POST", "/api/cloud-cost-group/{}/spend", "#14597"),
     ("POST", "/api/cloud-cost-report/{}/preview", "#14597"),
     ("POST", "/api/cloud-cost-report/{}/send-copy", "#14597"),
