@@ -611,8 +611,8 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         assert!(msg.contains(expected_substring), "{data_source_id}: {msg}");
     }
 
-    // An upload from a tool no reader is ported for yet is refused, naming
-    // the issue that tracks it, before anything is kept.
+    // An upload is read before anything is kept: a file that is not an
+    // Uptime Kuma backup is refused in Node's words.
     let refused_upload = send_json(
         &router,
         Method::POST,
@@ -624,7 +624,7 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
     assert_eq!(refused_upload.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         refused_upload.json()?["message"],
-        "OneUptime cannot import from Uptime Kuma yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473."
+        "This file is not an Uptime Kuma backup: it has no list of monitors."
     );
 
     // Asked directly, `NotServed` still refuses as before.
