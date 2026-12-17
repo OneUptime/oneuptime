@@ -18,6 +18,7 @@ mod private_refresh;
 mod provider_pages;
 mod refresh;
 mod saml_issuer;
+mod second_step_enrolment;
 mod sign_in_again;
 mod sign_in_answers;
 mod sign_in_methods;

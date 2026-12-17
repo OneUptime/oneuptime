@@ -1045,6 +1045,10 @@ impl IdentityStore for TwinStore {
             .await
     }
 
+    async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
+        self.ready().await?.is_user_managed_by_sso(user).await
+    }
+
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError> {
         self.ready().await?.user_projects(user_id).await
     }

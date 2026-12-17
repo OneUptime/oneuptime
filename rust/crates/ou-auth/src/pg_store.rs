@@ -2830,6 +2830,31 @@ impl IdentityStore for PgIdentityStore {
             .collect())
     }
 
+    /// The projects' rule in one read (`SsoManagedSignIn.readProjects`): every
+    /// membership counts, an invitation not accepted yet included, and a
+    /// project that no longer exists counts for nothing.
+    async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
+        if user.is_master_admin {
+            return Ok(false);
+        }
+        if self.get_global_settings().await?.is_sso_required {
+            return Ok(true);
+        }
+        let Some(user) = id_of(&user.id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT COALESCE(bool_and(COALESCE(p."requireSsoForLogin", false)
+                   AND COALESCE(p."manageSignInWithSso", false)), false)
+               FROM "TeamMember" m INNER JOIN "Project" p ON p."_id" = m."projectId"
+               WHERE m."userId" = $1 AND m."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     async fn has_any_project_membership(
         &self,
         project_id: &str,
