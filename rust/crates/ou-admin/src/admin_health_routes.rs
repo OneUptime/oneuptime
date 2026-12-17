@@ -851,7 +851,7 @@ pub(crate) async fn read_process_fleet(
     let own = crate::process_registry::running().map(|registry| registry.own_view(now));
     crate::process_registry::read_fleet(
         valkey,
-        &crate::process_registry::ProcessRegistryKeys::default(),
+        state.process_registry_keys(),
         own,
         now,
         crate::health_catalogue::install_kind_name(state.health_settings().install_kind),

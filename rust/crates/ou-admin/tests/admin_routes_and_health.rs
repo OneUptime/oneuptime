@@ -112,6 +112,12 @@ fn base_admin_state(pool: PgPool) -> AdminState {
             installation_health: None,
         },
     )
+    // Keys of this state's own: a test reads no process another one left in
+    // the Valkey every test shares (#14998).
+    .with_process_registry_keys(ou_admin::process_registry::ProcessRegistryKeys {
+        views: format!("ou-admin-test:{}:process-registry:views", Uuid::new_v4()),
+        boots: format!("ou-admin-test:{}:process-registry:boots", Uuid::new_v4()),
+    })
 }
 
 async fn send(
@@ -606,11 +612,13 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let unchecked = ah_body["unchecked"]
         .as_array()
         .ok_or("expected unchecked")?;
-    assert!(unchecked.iter().any(|u| u["check"] == "enterprise-license"
-        && u["words"] == "Could not be checked: {{error}}"
-        && u["sentence"]
-            == "Could not be checked: this OneUptime release does not make this check yet"
-        && u["title"].as_str().is_some_and(|t| !t.is_empty())));
+    assert!(unchecked
+        .iter()
+        .any(|u| u["check"] == "notification-delivery"
+            && u["words"] == "Could not be checked: {{error}}"
+            && u["sentence"]
+                == "Could not be checked: this OneUptime release does not make this check yet"
+            && u["title"].as_str().is_some_and(|t| !t.is_empty())));
     assert!(unchecked
         .iter()
         .all(|u| !checked.contains(&u["check"].as_str().unwrap_or_default())));

@@ -670,6 +670,12 @@ fn executor_deps_watching(
                 &composition.env,
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_license_source(Some(Arc::new(
+            crate::licensing::health::HealthLicense::new(
+                composition.database.licensing(),
+                crate::billing_enabled(&composition.env),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
