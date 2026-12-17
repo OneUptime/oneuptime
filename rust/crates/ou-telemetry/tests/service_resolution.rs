@@ -1543,3 +1543,82 @@ async fn issue_14129_otlp_unexplained_500_attaches_validated_request_id_referenc
     }
     Ok(())
 }
+
+/// A database a collector reports, as discovery finds or creates it.
+fn collector_database(
+    identifier: &str,
+) -> ou_telemetry::service_resolution::NonServiceResourceSpec<'_> {
+    ou_telemetry::service_resolution::NonServiceResourceSpec {
+        kind: ou_telemetry::service_resolution::NonServiceResourceKind::DatabaseServer,
+        identifier,
+        rum_client_kind: None,
+        os_type: None,
+        os_version: None,
+        host_id: None,
+        host_type: Some("postgresql"),
+        sdk_language: None,
+        agent_version: None,
+    }
+}
+
+#[tokio::test]
+async fn a_project_gets_no_more_discovered_databases_than_database_server_auto_create_budget(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let env = ou_config::EnvSource::from_pairs([("DATABASE_SERVER_AUTO_CREATE_BUDGET", "2")]);
+    let budget =
+        ou_telemetry::auto_create_budget::database_server_auto_create_budget(&env, &mut Vec::new());
+    assert_eq!(budget, 2);
+    let store = PgTelemetryServiceStore::new(h.pool.clone()).with_database_server_budget(budget);
+    // A database added by hand, and one archived, do not count.
+    for (name, manual, archived) in [("by-hand", true, false), ("archived", false, true)] {
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServer" ("projectId", name, slug, "databaseIdentifier", "dbSystem", "discoverySource", "isArchived", version)
+               VALUES ($1::uuid, $2, $2, $2, 'postgresql', $3, $4, 1)"#,
+        )
+        .bind(&h.project_id)
+        .bind(name)
+        .bind(if manual { "manual" } else { "collector" })
+        .bind(archived)
+        .execute(&h.pool)
+        .await?;
+    }
+    let first = store
+        .find_or_create_resource(&h.project_id, &collector_database("db-1"))
+        .await?;
+    let second = store
+        .find_or_create_resource(&h.project_id, &collector_database("db-2"))
+        .await?;
+    assert!(first.is_some() && second.is_some());
+    // At its budget: no new row, and the ones it has are still found.
+    let third = store
+        .find_or_create_resource(&h.project_id, &collector_database("db-3"))
+        .await?;
+    assert!(third.is_none());
+    let again = store
+        .find_or_create_resource(&h.project_id, &collector_database("db-1"))
+        .await?;
+    assert!(again.is_some());
+    let made: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM "DatabaseServer" WHERE "projectId" = $1::uuid AND "discoverySource" = 'collector' AND "isArchived" = false"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(made, 2);
+
+    // 0 creates none, Node's 500 by default.
+    let off = PgTelemetryServiceStore::new(h.pool.clone()).with_database_server_budget(0);
+    assert!(off
+        .find_or_create_resource(&h.project_id, &collector_database("db-4"))
+        .await?
+        .is_none());
+    assert_eq!(
+        ou_telemetry::auto_create_budget::database_server_auto_create_budget(
+            &ou_config::EnvSource::new(),
+            &mut Vec::new()
+        ),
+        500
+    );
+    Ok(())
+}
