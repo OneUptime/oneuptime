@@ -4158,9 +4158,16 @@ fn add_months_tz(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
     let new_month0 = total_months.rem_euclid(12) as u32;
     let max_day = days_in_month(new_year, new_month0 + 1);
     let new_day = dt.day().min(max_day);
-    let naive = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day)
-        .unwrap_or_else(|| dt.date_naive())
-        .and_time(dt.time());
+    let Some(date) = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day) else {
+        // More months than the calendar holds: the first or the last time OneUptime keeps.
+        let end = if months < 0 {
+            ou_tz::EARLIEST
+        } else {
+            ou_tz::latest()
+        };
+        return end.with_timezone(&dt.timezone());
+    };
+    let naive = date.and_time(dt.time());
     dt.timezone()
         .from_local_datetime(&naive)
         .earliest()
