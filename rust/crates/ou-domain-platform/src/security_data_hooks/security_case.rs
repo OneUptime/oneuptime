@@ -48,7 +48,9 @@ const ASSIGNED_TEAM_KEYS: [&str; 2] = ["assignedToTeamId", "assignedToTeam"];
 /// What an update a playbook made carries as its name (`SECURITY_CASE_PLAYBOOK_NAME_KEY`).
 pub const PLAYBOOK_NAME_KEY: &str = "playbookName";
 /// Where an update carries OneUptime's stamps from `on_before_update` to `on_update_permitted`.
-const STAMPS_KEY: &str = "securityCaseStamps";
+/// Only this hook writes it: `on_before_update` drops a request's first, and the API never hands
+/// a request's one on, as its name begins with `__`.
+const STAMPS_KEY: &str = "__ou_security_case_stamps";
 
 /// Stamps `key` with `value` unless the update writes it already.
 fn stamp_once(data: &PgRow, stamps: &mut Map<String, Value>, key: &str, value: Value) {
@@ -798,6 +800,8 @@ impl ModelHooks for SecurityCaseHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the stamps it writes a stage later: never the request.
+        update_by.misc_data_props.remove(STAMPS_KEY);
         let new_status_id = relation_id::read_consistent(&update_by.data, &STATUS_KEYS, "Status")?;
         if let Some(ref sid) = new_status_id {
             update_by
