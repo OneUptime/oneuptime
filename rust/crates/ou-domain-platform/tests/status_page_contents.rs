@@ -1182,3 +1182,52 @@ async fn a_status_page_read_in_british_columbia_starts_its_days_at_its_midnight(
     })
     .await
 }
+
+/// "Show history in days" takes any number, such as 999999999 for "for ever": the page shows all
+/// there is.
+#[tokio::test]
+async fn a_history_of_any_number_of_days_is_shown() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let pool = store.pool().ok_or("a database")?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentHistoryInDays" = $2, "showEpisodeHistoryInDays" = $2,
+                   "showAnnouncementHistoryInDays" = $2, "showScheduledEventHistoryInDays" = $2,
+                   "showUptimeHistoryInDays" = $2, "reportDataInDays" = $2,
+                   "showIncidentsOnStatusPage" = TRUE, "showEpisodesOnStatusPage" = TRUE
+               WHERE _id = $1"#,
+        )
+        .bind(Uuid::parse_str(&world.page)?)
+        .bind(i32::MAX)
+        .execute(pool)
+        .await?;
+
+        for list in [
+            "overview",
+            "incidents",
+            "episodes",
+            "announcements",
+            "scheduled-maintenance-events",
+        ] {
+            let uri = format!("/api/status-page/{list}/{}", world.page);
+            let answer = send(&router, Method::POST, &uri, &[], None).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{list}");
+            if list == "announcements" {
+                let titles: Vec<Value> = answer.json()?["announcements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|announcement| announcement["title"].clone())
+                    .collect();
+                assert_eq!(titles, ["Maintenance window moved", "Old news"]);
+            }
+        }
+        // What the page's summary, badges and feeds are made from.
+        store.status_page_content(&world.page).await?;
+        Ok(())
+    })
+    .await
+}

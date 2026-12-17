@@ -952,6 +952,9 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `AZURE_MARKETPLACE_CLIENT_ID` |  | text |  | `cloudMarketplace.azure.clientId` | npm start / helm upgrade |
 | `AZURE_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.azure.clientSecret` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID` | Google Cloud Marketplace (integrated SaaS). | text |  | `cloudMarketplace.googleCloud.providerId` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` |  | a secret |  | `cloudMarketplace.googleCloud.serviceAccountKey` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` |  | text |  | `cloudMarketplace.googleCloud.serviceName` | npm start / helm upgrade |
+| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` |  | text |  | `cloudMarketplace.googleCloud.usageMetric` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL` |  | text |  | `cloudMarketplace.googleCloud.pubSubServiceAccountEmail` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE` | Optional. | text |  | `cloudMarketplace.googleCloud.signupAudience` | npm start / helm upgrade |
 | `GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE` |  | text |  | `cloudMarketplace.googleCloud.pubSubAudience` | npm start / helm upgrade |
@@ -1130,9 +1133,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
-| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` | OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512). | `cloudMarketplace.googleCloud.serviceAccountKey`, `cloudMarketplace.googleCloud.existingSecret.name` | 18.7.0 |
-| `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.serviceName` | 18.7.0 |
-| `GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.usageMetric` | 18.7.0 |
 | `INBOUND_EMAIL_PROVIDER` | SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose. | `inboundEmail.provider` | 18.7.0 |
 | `INCOMING_REQUEST_INGEST_COALESCE_ENABLED` | OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207). |  | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |

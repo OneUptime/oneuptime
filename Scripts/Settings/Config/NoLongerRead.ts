@@ -528,27 +528,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1000"],
     },
     {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
-      why: "OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: [
-        "cloudMarketplace.googleCloud.serviceAccountKey",
-        "cloudMarketplace.googleCloud.existingSecret.name",
-      ],
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
-      why: "OneUptime does not report usage to Google Cloud Marketplace yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: ["cloudMarketplace.googleCloud.serviceName"],
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
-      why: "OneUptime does not report usage to Google Cloud Marketplace yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: ["cloudMarketplace.googleCloud.usageMetric"],
-    },
-    {
       name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
       why: "OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440).",
       lastShippedIn: "18.7.0",

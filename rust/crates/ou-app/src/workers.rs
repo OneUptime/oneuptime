@@ -20,6 +20,7 @@
 //! as long as the process lives.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,10 +40,11 @@ use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
     CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
@@ -107,9 +109,9 @@ use ou_workers::queues::QueueName;
 use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
-    DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
-    PgQueueBackend, RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError,
-    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
+    DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
+    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
@@ -364,15 +366,11 @@ pub async fn start_with_auth(
         pg_runbook.store(),
     ));
 
-    // The jobs that queue an automatic investigation ask the project's AI service first.
     let deps = executor_deps_watching(
         composition,
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
-    )
-    .with_investigation_admission(Arc::new(AiInvestigationAdmission(
-        Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>
-    )));
+    );
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -397,6 +395,22 @@ pub async fn start_with_auth(
             cache: Arc::clone(&cache),
         }),
     );
+    // The queue of OneUptime AI's runs, and what waits for its turn in it.
+    let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
+        pool: pool.clone(),
+        project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+        server_products: server_products.clone(),
+        drafter: Arc::new(PostmortemDrafter::new(
+            pool.clone(),
+            composition.database.service(),
+            Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            crate::keys::encryption_secret(env),
+        )),
+        is_drafting: Arc::default(),
+    });
+    for job in AI_RUN_QUEUE_JOBS {
+        executors.register_job(job, Arc::clone(&run_queue));
+    }
     executors.register_job(
         AI_INSIGHT_SCAN_JOB_NAME,
         Arc::new(AiInsightScanExecutor {
@@ -405,13 +419,14 @@ pub async fn start_with_auth(
                 Some(composition.datastores.clickhouse.clone()),
                 server_products.clone(),
                 Some(Arc::clone(&cache)),
-            ),
+            )
+            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
         }),
     );
     executors.register_job(
         SYNC_PULL_REQUEST_STATES_JOB_NAME,
         Arc::new(SyncPullRequestStatesExecutor {
-            sync: pull_request_sync(composition),
+            sync: pull_request_sync(composition, Arc::clone(&ai_service)),
         }),
     );
     // GitLab, Forgejo and Gitea are reached through each repository's connection and the
@@ -680,25 +695,6 @@ fn executor_deps_watching(
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
         deps
-    }
-}
-
-/// Answers the worker jobs' question before they queue an automatic investigation (the cost
-/// gates of Node's `InvestigationQueue.enqueue`) through the project's AI service.
-struct AiInvestigationAdmission(Arc<dyn ou_ai::ProjectLlm>);
-
-#[async_trait]
-impl InvestigationAdmission for AiInvestigationAdmission {
-    async fn queueing_must_skip(
-        &self,
-        project_id: Uuid,
-        incident_id: Option<Uuid>,
-        alert_id: Option<Uuid>,
-    ) -> Option<(String, String)> {
-        self.0
-            .queueing_must_skip(project_id, incident_id, alert_id)
-            .await
-            .map(|skip| (skip.code.to_string(), skip.reason))
     }
 }
 
@@ -1144,6 +1140,99 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
     }
 }
 
+/// The jobs of the queue of OneUptime AI's runs (#14466).
+const AI_RUN_QUEUE_JOBS: [&str; 4] = [
+    "AIChat:InvestigateAfterDailyLimitReset",
+    "AIChat:InvestigateAfterRuleWait",
+    "AIChat:ProcessQueuedInvestigations",
+    "AIChat:TimeoutStuckRuns",
+];
+
+/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
+/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
+/// records that waited - for an AI rule's wait, or for the project's daily limit - are
+/// investigated after the checks a new one gets (`ou_ai::run_queue`,
+/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
+/// written beside it.
+#[derive(Debug)]
+struct AiRunQueueExecutor {
+    pool: PgPool,
+    project_llm: Arc<dyn ProjectLlm>,
+    server_products: ServerProducts,
+    drafter: Arc<PostmortemDrafter>,
+    /// Whether this server is writing drafts now.
+    is_drafting: Arc<AtomicBool>,
+}
+
+impl AiRunQueueExecutor {
+    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
+    /// model: one batch at a time on this server, and each draft by one server.
+    async fn write_postmortem_drafts(&self) {
+        let is_off = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::Incidents)
+            .await
+            .is_some();
+        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let drafter = Arc::clone(&self.drafter);
+        let is_drafting = Arc::clone(&self.is_drafting);
+        tokio::spawn(async move {
+            if let Err(error) = drafter.write_wanted().await {
+                tracing::error!("AI: could not write the postmortem drafts: {error}");
+            }
+            is_drafting.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiRunQueueExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let starter = ou_ai::InvestigationStarter {
+            pool: &self.pool,
+            project_llm: Some(self.project_llm.as_ref()),
+            server_products: Some(&self.server_products),
+        };
+        let done = match spec.name {
+            "AIChat:TimeoutStuckRuns" => {
+                let now = Utc::now();
+                let silent_since =
+                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
+                // A code fix's Runner settles on its own terms: a branch may be pushed.
+                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
+                    &self.pool,
+                    now,
+                    silent_since,
+                )
+                .await?;
+                ou_ai::settle_stale_runs(&self.pool)
+                    .await
+                    .map(|settled| settled + code_fixes)
+            }
+            "AIChat:ProcessQueuedInvestigations" => {
+                self.write_postmortem_drafts().await;
+                ou_ai::process_queued_runs(&self.pool).await
+            }
+            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
+            "AIChat:InvestigateAfterDailyLimitReset" => {
+                ou_ai::catch_up_after_daily_limit(&starter).await
+            }
+            other => Err(format!("{other} is no job of the AI run queue.")),
+        }
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: done,
+            summary: format!("{}: {done} record(s)", spec.name),
+        })
+    }
+}
+
 /// Catalog job name of AI Insights' scan (#14466 finding 6).
 pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
 
@@ -1177,7 +1266,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
         let text = match &summary.skipped {
             Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
             None => format!(
-                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, suppressed {}, dropped by the cap {}",
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
                 spec.name,
                 summary.projects_scanned,
                 if summary.stopped_early {
@@ -1188,6 +1277,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
                 summary.created,
                 summary.refreshed,
                 summary.routed,
+                summary.triages,
                 summary.suppressed,
                 summary.dropped_by_cap
             ),
@@ -1202,8 +1292,13 @@ impl DomainJobExecutor for AiInsightScanExecutor {
 /// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
 /// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
 /// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
-/// connection, behind the egress guard the code fixes' pull requests are opened through.
-fn pull_request_sync(composition: &Composition) -> PullRequestSync {
+/// connection, behind the egress guard the code fixes' pull requests are opened through. The
+/// failing CI of one still open is repaired, within the day's AI limits as `ai_service` counts
+/// them.
+fn pull_request_sync(
+    composition: &Composition,
+    ai_service: Arc<ou_ai::AiService>,
+) -> PullRequestSync {
     let env = &composition.env;
     let mut warnings = Vec::new();
     let block_private = crate::features::code_hosts_block_private_addresses(env, &mut warnings);
@@ -1221,11 +1316,16 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
     .with_deliveries(GitHubDeliveries::new(
         composition.datastores.cache_backend(),
+    ))
+    .with_ci_repairs(crate::code_webhooks::ci_repairs(
+        env,
+        &composition.datastores,
+        &composition.database,
+        composition.datastores.atomic_cache(),
+        Some(ai_service),
+        crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
     ));
-    if let Some(github_app) = ou_ai::GitHubApp::from_settings(
-        env.get_non_empty("GITHUB_APP_ID").as_deref(),
-        env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
-    ) {
+    if let Some(github_app) = crate::features::github_app(env) {
         sync = sync.with_github_app(Arc::new(github_app));
     }
     sync

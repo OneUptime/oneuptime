@@ -2141,8 +2141,11 @@ pub struct DataSourceQueryRequest<'a> {
     pub end_date: DateTime<Utc>,
     /// Optional positive step in seconds.
     pub step_in_seconds: Option<u64>,
-    /// Optional validated narrowing service IDs (`<= 100`).
+    /// Only these services of the built-in project metrics: those the caller may read, of
+    /// those the request names (`None` reads every service).
     pub service_ids: Option<&'a [String]>,
+    /// The services of the built-in project metrics the caller is blocked from.
+    pub excluded_service_ids: Option<&'a [String]>,
     /// Optional validated narrowing series labels (`<= 100`).
     pub series_labels: Option<&'a Map<String, Value>>,
 }
