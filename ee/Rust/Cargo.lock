@@ -2588,6 +2588,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
@@ -3248,6 +3249,26 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "ou-security-connectors"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "http",
+ "ou-http-kit",
+ "ou-log-redaction",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",

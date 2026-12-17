@@ -409,9 +409,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityEntityRisk:Refresh" | "SecurityEntityRisk:RecomputeProject" => {
                 domain_jobs::refresh_security_entity_risk(&self.deps, ctx).await?
             }
-            "SecurityEvents:PollSecurityEventConnections"
-            | "SecurityEvents:RunSecurityEventConnection"
-            | "SecurityEvents:EraseUsers"
+            "SecurityEvents:EraseUsers"
             | "SecurityEvents:ForwardSecurityEvents"
             | "SecurityEvents:ScanLogsForSecurityEvents"
             | "SecurityEvents:ScanTelemetryForSecurityEvents" => {

@@ -55,6 +55,13 @@ pub fn connector(
         Provider::CrowdStrikeFalcon => {
             Arc::new(crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport))
         }
+        // A product that sends its alerts is never polled: only its test is asked of it here.
+        other if other.definition().alerts_are_pushed() => {
+            return Err(ConnectorError::new(format!(
+                "{} connections are not tested by this OneUptime server yet.",
+                other.definition().title
+            )))
+        }
         other => {
             return Err(ConnectorError::new(format!(
                 "{} is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.",

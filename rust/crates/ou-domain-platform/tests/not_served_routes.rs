@@ -820,17 +820,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         ),
     ];
     for uri in [
-        "/api/security-event-connection/test".to_string(),
-        "/api/security-event-connection/field-choices".to_string(),
-        format!("/api/security-event-connection/{id}/run"),
-    ] {
-        routes.push(for_members(
-            &uri,
-            Some("Project Owners, Project Admins, and Security Admins can run connection diagnostics."),
-            "Running connection diagnostics is not served by this OneUptime server yet.",
-        ));
-    }
-    for uri in [
         "/api/security-case/entity-activity",
         "/api/security-case/connections",
         "/api/security-case/connections/telemetry",
