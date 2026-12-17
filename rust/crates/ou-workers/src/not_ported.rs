@@ -203,11 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14597,
         "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
     ),
-    not_run(
-        "Cloud:WatchCloudTags",
-        14468,
-        "Checked resources against tag watches and told people about changes; nothing here checks them.",
-    ),
     partial(
         "CloudConnection:Read",
         14468,
@@ -236,7 +231,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects table sizes from PostgreSQL, MySQL and ClickHouse only, with no checks, metrics or schema changes, and fails every other kind of store.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, keeps no sample of failing rows, and adds new tables past a project's free ones where watched tables are charged.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
@@ -498,11 +493,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    partial(
-        "NetworkAlertPolicy:ReconcilePolicies",
-        14515,
-        "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
-    ),
     not_run(
         "NetworkControllerConnection:AddDevices",
         14515,
@@ -516,32 +506,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "NetworkDeviceDiscovery:ProcessAutoImportRules",
         14515,
-        "Imports discovered hosts, but a rule with no conditions imports every host where Node imported none, and exclusions are wrongly limited to ping.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        14515,
-        "Requeues due recurring scans, but never rescues scans silent for two hours and does not say why pending scans were not taken.",
+        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
     ),
     partial(
         "NetworkDeviceDiscovery:SweepDiscoveryImports",
         14515,
-        "Fails every import quiet for 30 minutes; Node resumed stalled imports up to a cap and said what was kept.",
+        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
     ),
-    not_run(
+    partial(
         "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
         14515,
-        "Copied vendor, model and inventory from discovered devices onto monitored devices; the job here copied nothing.",
-    ),
-    not_run(
-        "NetworkSite:RecomputeStaleRollups",
-        14515,
-        "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
-    ),
-    not_run(
-        "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
-        14513,
-        "Gave responders rules for severities created in the last hour; the job here copied rules onto every severity a person had none for, re-adding rules people removed.",
+        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
         "OnCallDutyPolicy:WeeklyReadinessDigest",
@@ -551,17 +526,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
-    ),
-    partial(
-        "OnCallDutySchedule:SendShiftReminders",
-        14513,
-        "Reminds only each schedule's next person, by plain email; Node worked out every upcoming shift across layers and used each person's notification settings.",
-    ),
-    partial(
-        "OnCallDutySchedule:TellLayerChanges",
-        14513,
-        "Refreshes the roster and tells its people as a hand-off does; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
+        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -757,11 +722,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryUsage:MeterTelemetryUsage",
-        14517,
-        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",

@@ -492,6 +492,7 @@ impl PgOnCallStore {
         schedule_id: Uuid,
         timezone: Option<&str>,
         layers: &[StoredScheduleLayer],
+        hold: bool,
     ) -> Result<(), DomainError> {
         let layer_ids: Vec<Uuid> = layers
             .iter()
@@ -581,7 +582,11 @@ impl PgOnCallStore {
             }
         }
         // `ScheduleLayerChanges.hold`: Node's workers tell who is on call once the change
-        // is quiet (`OnCallDutySchedule:TellLayerChanges`).
+        // is quiet (`OnCallDutySchedule:TellLayerChanges`). A save of the Layers page holds
+        // nothing: it is told at once (`ScheduleLayersSave`).
+        if !hold {
+            return Ok(());
+        }
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule" SET "shiftConfigVersion" = "shiftConfigVersion" + 1,
                    "rosterRefreshDueAt" = now() + make_interval(secs => $2), "updatedAt" = now(),
@@ -1604,6 +1609,7 @@ impl OnCallStore for PgOnCallStore {
             id,
             schedule.timezone.as_deref(),
             &schedule.layers,
+            true,
         )
         .await?;
         tx.commit().await.map_err(failed)
@@ -1641,7 +1647,15 @@ impl OnCallStore for PgOnCallStore {
                 SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
             ));
         }
-        Self::write_layers(&mut tx, project_id, id, timezone.as_deref(), &new_layers).await?;
+        Self::write_layers(
+            &mut tx,
+            project_id,
+            id,
+            timezone.as_deref(),
+            &new_layers,
+            false,
+        )
+        .await?;
         tx.commit().await.map_err(failed)?;
         let saved = self
             .get_schedule(schedule_id)

@@ -60,6 +60,7 @@ use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_markdown::fit::convert_markdown_tables_for_slack;
+use ou_model_hooks::subscriber_templates::{fill_placeholders, is_custom_field_variable};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_settings::EmailServer;
@@ -646,65 +647,45 @@ fn convert_inline_markdown_to_slack(line: &str) -> String {
     out
 }
 
-/// Compiles a plain-text custom subscriber template (`{{ key }}`) without HTML escaping.
+/// Compiles a plain-text custom subscriber template (`{{ key }}`) without HTML escaping (Node's
+/// `SubscriberNotificationTemplateCompiler.compileTemplate`).
 pub fn compile_plain_template(template: &str, vars: &Map<String, Value>) -> String {
-    render_simple_placeholders(template, vars, false, &HashSet::new())
+    fill_placeholders(template, |name| variable_text(vars, name))
 }
 
 /// Compiles a custom email HTML body template (`{{ key }}`), HTML-escaping plain
 /// values while inserting `safe_html_keys` verbatim (matching Node's
-/// `compileEmailBodyTemplate`).
+/// `compileEmailBodyTemplate`). The custom fields' values are HTML already: escaped text, or the
+/// HTML a rich text field was rendered to (`CustomFieldTemplateValues::html_by_key`).
 pub fn compile_email_body_template(
     template: &str,
     vars: &Map<String, Value>,
     safe_html_keys: &HashSet<&str>,
 ) -> String {
-    render_simple_placeholders(template, vars, true, safe_html_keys)
-}
-
-fn render_simple_placeholders(
-    template: &str,
-    vars: &Map<String, Value>,
-    escape_html: bool,
-    safe_html_keys: &HashSet<&str>,
-) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 2..];
-        let Some(close) = after_open.find("}}") else {
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let key = after_open[..close].trim();
-        let val = lookup_var_path(vars, key);
-        if let Some(val_str) = val {
-            if escape_html && !safe_html_keys.contains(key) {
-                out.push_str(&safe_html_escape(&val_str));
+    fill_placeholders(template, |name| {
+        variable_text(vars, name).map(|text| {
+            if safe_html_keys.contains(name) || is_custom_field_variable(name) {
+                text
             } else {
-                out.push_str(&val_str);
+                safe_html_escape(&text)
             }
-        }
-        rest = &after_open[close + 2..];
-    }
-    out.push_str(rest);
-    out
+        })
+    })
 }
 
-fn lookup_var_path(vars: &Map<String, Value>, path: &str) -> Option<String> {
-    if let Some(v) = vars.get(path) {
-        return value_to_string(v);
+/// What a template variable says: empty for one without a value, none for a name that is no
+/// variable of this message, whose placeholder is left as written. A custom field is reached by
+/// its path (`incident.customFields.<key>`, or the older `customFields.<key>`).
+fn variable_text(vars: &Map<String, Value>, name: &str) -> Option<String> {
+    let value = vars.get(name).or_else(|| {
+        let mut parts = name.split('.');
+        let first = vars.get(parts.next()?)?;
+        parts.try_fold(first, |value, part| value.get(part))
+    })?;
+    match value {
+        Value::Null => Some(String::new()),
+        other => value_to_string(other),
     }
-    let mut cursor: Option<&Value> = None;
-    for (idx, part) in path.split('.').enumerate() {
-        cursor = if idx == 0 {
-            vars.get(part)
-        } else {
-            cursor.and_then(|v| v.get(part))
-        };
-    }
-    cursor.and_then(value_to_string)
 }
 
 fn value_to_string(v: &Value) -> Option<String> {
@@ -5968,6 +5949,52 @@ mod tests {
 
         let plain = compile_plain_template("SMS: {{ incidentTitle }}", &vars);
         assert_eq!(plain, "SMS: <script>alert(1)</script>");
+    }
+
+    /// A custom template sends what Node's compiler filled, and nothing else: the placeholders
+    /// whose names are letters, digits, underscores and dots - which are the ones read when it is
+    /// saved, to ask whether its writer may read the incident records it places.
+    #[test]
+    fn a_custom_template_is_filled_only_where_its_placeholders_are_read() {
+        let mut vars = Map::new();
+        let fields =
+            json!({ "on_call": "Sam &amp; Kim", "On Call": "Sam & Kim", "on-call": "Sam" });
+        vars.insert("incidentTitle".to_string(), json!("Outage"));
+        vars.insert("postedAt".to_string(), Value::Null);
+        vars.insert("customFields".to_string(), fields.clone());
+        vars.insert("incident".to_string(), json!({ "customFields": fields }));
+
+        for left in [
+            "{{customFields.On Call}}",
+            "{{incident.customFields.On Call}}",
+            "{{ incident.customFields.on-call }}",
+            // No variable of this message, and no text of its own.
+            "{{episodeTitle}}",
+            "{{customFields}}",
+            "{{incident.customFields}}",
+        ] {
+            assert_eq!(compile_plain_template(left, &vars), left);
+            assert_eq!(
+                compile_email_body_template(left, &vars, &HashSet::new()),
+                left
+            );
+        }
+        // A variable without a value is empty.
+        assert_eq!(
+            compile_plain_template("{{incidentTitle}}{{postedAt}}.", &vars),
+            "Outage."
+        );
+        // A custom field's value is HTML already, so it is not escaped a second time.
+        for name in ["incident.customFields.on_call", "customFields.on_call"] {
+            assert_eq!(
+                compile_email_body_template(
+                    &format!("<b>{{{{{name}}}}}</b>"),
+                    &vars,
+                    &HashSet::new()
+                ),
+                "<b>Sam &amp; Kim</b>"
+            );
+        }
     }
 
     #[test]

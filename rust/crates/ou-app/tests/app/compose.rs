@@ -69,20 +69,26 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
     Ok(found)
 }
 
+/// What the machine the tests run on can have to fix, which a test cannot
+/// set: the ClickHouse every test shares has less room than the limit, or
+/// the tests running now hold nearly every connection of the PostgreSQL
+/// they share.
+const OF_THE_SHARED_MACHINE: [&str; 2] = ["clickhouse-disk", "postgres-connections"];
+
 /// `/status/health` answers "ok": OneUptime Health finds nothing to fix.
-/// The one thing a test cannot set is the machine it runs on: when the
-/// ClickHouse every test shares has less room than the limit
-/// (`clickhouse-disk`), the server is "degraded", as any server is, and that
-/// is the answer checked; anything else to fix fails, named.
+/// Where all it finds is the machine's ([`OF_THE_SHARED_MACHINE`]), the
+/// server is "degraded", as any server is, and that is the answer checked;
+/// anything else to fix fails, named.
 async fn assert_health_ok(router: &axum::Router, host: &str, health: &Answer) -> TestResult {
     if health.status == 200 {
         assert_eq!(health.json()?, json!({"status": "ok"}));
         return Ok(());
     }
     let found = fixes_found(router, host).await?;
-    if found == ["clickhouse-disk"] {
+    let is_of_the_machine = |id: &String| OF_THE_SHARED_MACHINE.contains(&id.as_str());
+    if !found.is_empty() && found.iter().all(is_of_the_machine) {
         eprintln!(
-            "This machine's ClickHouse disk is nearly full: /status/health is \"degraded\", as it is on any server."
+            "This machine's datastores are nearly full ({found:?}): /status/health is \"degraded\", as it is on any server."
         );
         assert_eq!(health.status, 503);
         assert_eq!(health.json()?, json!({"status": "degraded"}));
@@ -93,6 +99,23 @@ async fn assert_health_ok(router: &axum::Router, host: &str, health: &Answer) ->
         health.status, health.body
     )
     .into())
+}
+
+/// This process recorded, lately, that OneUptime is receiving data.
+async fn receiving_is_recorded(pool: &sqlx::PgPool) -> TestResult {
+    const LATELY_SQL: &str = r#"SELECT COUNT(*) FROM "InstanceReceivingPeriod"
+        WHERE "lastReceivingAt" >= now() - interval '2 minutes'"#;
+    for _ in 0..100 {
+        if sqlx::query_scalar::<_, i64>(LATELY_SQL)
+            .fetch_one(pool)
+            .await?
+            > 0
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("no process recorded that OneUptime is receiving data".into())
 }
 
 #[test]
@@ -655,6 +678,9 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     // The jobs that run as the server starts may be queued already.
     let queue = get(router, "/worker/metrics/queue-size", &[]).await?;
     assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);
+    // It records that it receives data, from when its routes are mounted: the
+    // time no process did is held against nobody's monitor.
+    receiving_is_recorded(&pool).await?;
     // /status/health runs live PgInstallationHealthFindings rather than returning unknown.
     let health = get(router, "/status/health", &[]).await?;
     assert_health_ok(router, "oneuptime.example.com", &health).await?;
