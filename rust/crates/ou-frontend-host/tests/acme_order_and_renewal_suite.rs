@@ -2,10 +2,8 @@
 //! - Real RFC 8555 ACME v2 HTTP-01 and DNS-01 issuance against a local mock ACME v2 CA
 //! - Live PostgreSQL `"AcmeChallenge"` / `"AcmeCertificate"` persistence & cleanup (`PgAcmeStorage`)
 //! - External Account Binding (EAB) verification and `badNonce` automatic retry
-//! - Time-advancing proportional certificate renewal (`CertificateLifetime`: 90d & 24h short-lived)
 //! - Why an order failed: the CA's problem, or how the request that got no answer went
 //! - Uploaded custom domain certificate & key validation (`UploadedCertificate`)
-//! - `acme-dns` and AWS SigV4 Route53 DNS-01 providers.
 //! - Account keys as Node had them: RSA (RS256) as well as P-256 (ES256), from
 //!   `LETS_ENCRYPT_ACCOUNT_KEY` in base64 or from the account key record, every request's JWS
 //!   checked by the mock CA; private keys stored encrypted with `ENCRYPTION_SECRET`, and the
@@ -19,8 +17,9 @@ use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
     ECDSA_P384_SHA384_FIXED, RSA_PKCS1_2048_8192_SHA256,
 };
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, head, post};
 use axum::{Json, Router};
@@ -32,27 +31,26 @@ use ou_admin::certificates::{
     CertificateRows, EncryptionSecrets, PgCertificateRows, ACME_ACCOUNT_KEY_RECORD_DOMAIN,
 };
 use ou_frontend_host::acme::{
-    build_p256_csr_der, certificate_needs_renewal, generate_p256_key_pair_pem,
-    proportional_lead_time, validate_uploaded_custom_domain_certificate, AcmeDns01Provider,
+    build_p256_csr_der, generate_p256_key_pair_pem, validate_uploaded_custom_domain_certificate,
     AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, AcmeProblemDetails, AcmeStorage,
-    EnsureCertificateOutcome, InMemoryAcmeStorage, PgAcmeStorage,
-    ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE, ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE,
-    ACCOUNT_KEY_UNREADABLE_MESSAGE, ACME_ACCOUNT_KEY_RECORD_CERTIFICATE, DEFAULT_RENEWAL_LEAD_DAYS,
-    UPLOADED_CERTIFICATE_EXPIRED_MESSAGE, UPLOADED_CERTIFICATE_MISSING_MESSAGE,
-    UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE, UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
-    UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE, UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
-    UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
+    InMemoryAcmeStorage, PgAcmeStorage, ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE,
+    ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE, ACCOUNT_KEY_UNREADABLE_MESSAGE,
+    ACME_ACCOUNT_KEY_RECORD_CERTIFICATE, UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
+    UPLOADED_CERTIFICATE_MISSING_MESSAGE, UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
+    UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE, UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
+    UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE, UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
 };
 use ou_frontend_host::acme_order_error::{describe, OrderErrorFacts};
+use ou_frontend_host::dns01::{AcmeDnsProvider, AcmeDnsRecord};
 use ou_frontend_host::testing::{lets_encrypt_account_key_setting, Pages, Store};
 use ou_frontend_host::tls::{
-    acme_dns01_txt_value, compile_certified_key, generate_self_signed_with_window,
-    parse_certificate_ndjson, AcmeChallengeStore, AcmeConfig, CertificateSource, Dns01Provider,
-    Route53Dns01Provider, SniCertResolver,
+    compile_certified_key, generate_self_signed_with_window, parse_certificate_ndjson,
+    AcmeChallengeStore, AcmeConfig, CertificateSource, SniCertResolver,
 };
 use ou_http_kit::ProxyConfig;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -362,7 +360,8 @@ struct MockAcmeState {
     cert_lifetime: Mutex<ChronoDuration>,
     /// Optional verifier checking HTTP-01 challenge in live PG / memory store.
     http01_store: Option<Arc<AcmeChallengeStore>>,
-    /// Optional verifier checking DNS-01 TXT value recorded by mock DNS provider.
+    /// The TXT records the test's DNS provider added, by name, which a DNS-01 challenge is
+    /// checked against.
     dns01_records: Arc<Mutex<HashMap<String, String>>>,
     orders: Mutex<HashMap<String, MockOrder>>,
     /// Each account's public JWK, by the account's URL (the `kid` of its requests).
@@ -373,6 +372,32 @@ struct MockAcmeState {
     jws_algs: Mutex<Vec<String>>,
     /// Requests refused because their JWS does not verify.
     refused_jws: AtomicUsize,
+    /// What it is too busy for: a path's beginning, the status it answers once in place of what
+    /// is asked there, and its `Retry-After`.
+    busy: Mutex<Vec<(&'static str, StatusCode, Option<&'static str>)>>,
+}
+
+/// Answers a request the server is too busy for ([`MockAcmeState::busy`]), each once.
+async fn mock_busy(State(st): State<Arc<MockAcmeState>>, request: Request, next: Next) -> Response {
+    let refusal = {
+        let mut busy = st.busy.lock();
+        busy.iter()
+            .position(|(path, ..)| request.uri().path().starts_with(path))
+            .map(|found| busy.remove(found))
+    };
+    let Some((_, status, retry_after)) = refusal else {
+        return next.run(request).await;
+    };
+    let mut headers = HeaderMap::new();
+    if let Some(retry_after) = retry_after {
+        headers.insert(header::RETRY_AFTER, HeaderValue::from_static(retry_after));
+    }
+    let problem = json!({
+        "type": "urn:ietf:params:acme:error:rateLimited",
+        "detail": "Service busy; retry later.",
+        "status": status.as_u16(),
+    });
+    (status, headers, Json(problem)).into_response()
 }
 
 impl MockAcmeState {
@@ -649,14 +674,30 @@ async fn mock_authz(
         .into_response()
 }
 
+/// What the TXT record of a DNS-01 challenge must hold (RFC 8555 8.4), for the P-256 account
+/// key `jwk`.
+fn expected_txt_value(jwk: &Value, token: &str) -> String {
+    let text = |name: &str| jwk[name].as_str().unwrap_or_default();
+    let canonical = format!(
+        r#"{{"crv":"{}","kty":"{}","x":"{}","y":"{}"}}"#,
+        text("crv"),
+        text("kty"),
+        text("x"),
+        text("y")
+    );
+    let thumbprint = BASE64_URL.encode(Sha256::digest(canonical.as_bytes()));
+    BASE64_URL.encode(Sha256::digest(format!("{token}.{thumbprint}").as_bytes()))
+}
+
 async fn mock_challenge(
     State(st): State<Arc<MockAcmeState>>,
     AxumPath((id, kind)): AxumPath<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Err(refusal) = st.verified_signer(&body, false) {
-        return refusal;
-    }
+    let account = match st.verified_signer(&body, false) {
+        Ok(account) => account,
+        Err(refusal) => return refusal,
+    };
     let mut headers = HeaderMap::new();
     headers.insert("replay-nonce", st.next_nonce());
     let forced = st.forced_challenge_problem.lock().clone();
@@ -685,8 +726,12 @@ async fn mock_challenge(
             });
         }
     } else if kind == "dns-01" {
-        let present = st.dns01_records.lock().contains_key(&ord.domain);
-        if present {
+        let found = st
+            .dns01_records
+            .lock()
+            .get(&format!("_acme-challenge.{}", ord.domain))
+            .cloned();
+        if found == Some(expected_txt_value(&account, &ord.token)) {
             ord.authz_status = "valid".to_string();
             ord.order_status = "ready".to_string();
         } else {
@@ -829,6 +874,7 @@ async fn spawn_mock_acme_server(
         account_jwks: Mutex::new(Vec::new()),
         jws_algs: Mutex::new(Vec::new()),
         refused_jws: AtomicUsize::new(0),
+        busy: Mutex::new(Vec::new()),
     });
     let app = Router::new()
         .route("/directory", get(mock_directory))
@@ -840,6 +886,7 @@ async fn spawn_mock_acme_server(
         .route("/finalize/{id}", post(mock_finalize))
         .route("/order/{id}", post(mock_order_poll))
         .route("/cert/{id}", post(mock_cert))
+        .layer(from_fn_with_state(Arc::clone(&state), mock_busy))
         .with_state(Arc::clone(&state));
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -847,40 +894,34 @@ async fn spawn_mock_acme_server(
     Ok((base_url, state))
 }
 
-#[derive(Debug)]
-struct RecordingDns01Provider {
+/// A DNS provider that keeps the records it is asked to add where the mock CA reads them.
+#[derive(Debug, Default)]
+struct RecordingDns {
     records: Arc<Mutex<HashMap<String, String>>>,
-    deleted: Arc<Mutex<Vec<String>>>,
+    removed: Mutex<Vec<AcmeDnsRecord>>,
+    /// What it refuses to add a record with.
+    refusing: Mutex<Option<String>>,
 }
 
 #[async_trait::async_trait]
-impl Dns01Provider for RecordingDns01Provider {
-    async fn create_txt_record(
-        &self,
-        domain: &str,
-        txt_value: &str,
-    ) -> Result<String, ou_frontend_host::tls::TlsError> {
+impl AcmeDnsProvider for RecordingDns {
+    fn title(&self) -> &'static str {
+        "Recording DNS"
+    }
+
+    async fn add_txt_record(&self, record: &AcmeDnsRecord) -> Result<(), String> {
+        if let Some(refusal) = self.refusing.lock().clone() {
+            return Err(refusal);
+        }
         self.records
             .lock()
-            .insert(domain.to_string(), txt_value.to_string());
-        Ok(format!("rec-{domain}"))
+            .insert(record.name.clone(), record.value.clone());
+        Ok(())
     }
 
-    async fn verify_txt_record(
-        &self,
-        domain: &str,
-        txt_value: &str,
-    ) -> Result<bool, ou_frontend_host::tls::TlsError> {
-        Ok(self.records.lock().get(domain).map(String::as_str) == Some(txt_value))
-    }
-
-    async fn delete_txt_record(
-        &self,
-        domain: &str,
-        record_id: &str,
-    ) -> Result<(), ou_frontend_host::tls::TlsError> {
-        self.records.lock().remove(domain);
-        self.deleted.lock().push(record_id.to_string());
+    async fn remove_txt_record(&self, record: &AcmeDnsRecord) -> Result<(), String> {
+        self.records.lock().remove(&record.name);
+        self.removed.lock().push(record.clone());
         Ok(())
     }
 }
@@ -890,7 +931,7 @@ impl Dns01Provider for RecordingDns01Provider {
 // ============================================================================
 
 #[tokio::test]
-async fn live_pg_http01_issuance_cleanup_and_time_advancing_renewal() -> TestResult {
+async fn live_pg_http01_issuance_cleanup_and_renewal() -> TestResult {
     let t0 = Utc::now();
     let challenges = Arc::new(AcmeChallengeStore::new());
     let dns_records = Arc::new(Mutex::new(HashMap::new()));
@@ -932,16 +973,11 @@ async fn live_pg_http01_issuance_cleanup_and_time_advancing_renewal() -> TestRes
     };
 
     let domain = "status.customer.example";
-    let lead = ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS);
 
     // 1. Initial issuance via HTTP-01 (with badNonce retry + EAB JWS verified by mock CA).
-    let outcome1 = executor
-        .ensure_certificate_for_domain(domain, storage.as_ref(), lead, false, t0, &opts)
+    let cert1 = executor
+        .issue_certificate(domain, storage.as_ref(), &opts)
         .await?;
-    let cert1 = match outcome1 {
-        EnsureCertificateOutcome::Issued(c) => c,
-        other => return Err(format!("expected Issued, got {other:?}").into()),
-    };
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 1);
     assert!(
         ca.seen_eab.lock().is_some(),
@@ -1030,24 +1066,11 @@ async fn live_pg_http01_issuance_cleanup_and_time_advancing_renewal() -> TestRes
         );
     }
 
-    // 2. Time advances +30 days (60 days left > 30d lead): StillValid, NO new ACME order!
-    let t_plus_30d = t0 + ChronoDuration::days(30);
-    let outcome2 = executor
-        .ensure_certificate_for_domain(domain, storage.as_ref(), lead, false, t_plus_30d, &opts)
+    // 2. Ordered again 65 days later, as a renewal is: the new one takes its place.
+    *ca.ca_now.lock() = t0 + ChronoDuration::days(65);
+    let cert2 = executor
+        .issue_certificate(domain, storage.as_ref(), &opts)
         .await?;
-    assert!(matches!(outcome2, EnsureCertificateOutcome::StillValid(_)));
-    assert_eq!(ca.order_count.load(Ordering::SeqCst), 1);
-
-    // 3. Time advances +65 days (25 days left <= 30d lead): Renewed automatically!
-    let t_plus_65d = t0 + ChronoDuration::days(65);
-    *ca.ca_now.lock() = t_plus_65d;
-    let outcome3 = executor
-        .ensure_certificate_for_domain(domain, storage.as_ref(), lead, false, t_plus_65d, &opts)
-        .await?;
-    let cert2 = match outcome3 {
-        EnsureCertificateOutcome::Renewed(c) => c,
-        other => return Err(format!("expected Renewed at +65d, got {other:?}").into()),
-    };
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 2);
     assert!(
         cert2.expires_at > cert1.expires_at,
@@ -1092,95 +1115,57 @@ async fn live_pg_http01_issuance_cleanup_and_time_advancing_renewal() -> TestRes
     Ok(())
 }
 
+/// A name with a DNS provider is proved with its TXT record alone, which is removed again: no
+/// HTTP-01 challenge is kept anywhere. One the provider does not add fails the order with its
+/// words, before the CA is asked to look.
 #[tokio::test]
-async fn short_lived_certificate_renews_proportionally_and_dns01_cleans_up_txt() -> TestResult {
-    let t0 = Utc::now();
+async fn a_name_is_proved_over_dns_and_its_record_is_removed() -> TestResult {
     let challenges = Arc::new(AcmeChallengeStore::new());
     let dns_records = Arc::new(Mutex::new(HashMap::new()));
-    let deleted = Arc::new(Mutex::new(Vec::new()));
-    let dns_provider = Arc::new(RecordingDns01Provider {
+    let dns = Arc::new(RecordingDns {
         records: Arc::clone(&dns_records),
-        deleted: Arc::clone(&deleted),
+        ..RecordingDns::default()
     });
-
-    // 24-hour short-lived cert (like step-ca): 30d/90d = 1/3 -> proportional lead = 8 hours.
+    // The CA would find no HTTP-01 challenge.
     let (base_url, ca) = spawn_mock_acme_server(
-        None,
+        Some(Arc::clone(&challenges)),
         Arc::clone(&dns_records),
-        t0,
+        Utc::now(),
         ChronoDuration::hours(24),
     )
     .await?;
-
     let executor = AcmeOrderExecutor::with_custom_client(
-        AcmeConfig {
-            directory_url: format!("{base_url}/directory"),
-            ..AcmeConfig::default()
-        },
+        mock_config(&base_url),
         reqwest::Client::new(),
         (*challenges).clone(),
-        Some(dns_provider),
+        Some(dns.clone()),
     );
     let storage = InMemoryAcmeStorage::new();
-    let opts = AcmeOrderOptions {
-        poll_interval: Duration::from_millis(10),
-        max_poll_attempts: 10,
-    };
-    let lead = ChronoDuration::days(30);
-
-    // Issue via DNS-01 and verify TXT record was deleted after completion.
     let issued = executor
-        .ensure_certificate_for_domain("internal.corp.example", &storage, lead, false, t0, &opts)
+        .issue_certificate("internal.corp.example", &storage, &fast_options())
         .await?;
-    assert!(matches!(issued, EnsureCertificateOutcome::Issued(_)));
+    compile_certified_key(&issued.certificate_pem, &issued.private_key_pem)?;
+    assert!(dns_records.lock().is_empty());
+    let removed = dns.removed.lock().clone();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].name, "_acme-challenge.internal.corp.example");
+
+    *dns.refusing.lock() = Some("Recording DNS refused to add the TXT record.".to_string());
+    let refused = executor
+        .issue_certificate("internal.corp.example", &storage, &fast_options())
+        .await
+        .err()
+        .ok_or("an order without its record")?;
     assert!(
-        dns_records.lock().is_empty(),
-        "TXT record must be cleaned up"
+        matches!(refused, AcmeOrderError::NotOrdered(_)),
+        "{refused:?}"
     );
-    assert_eq!(deleted.lock().len(), 1);
-
-    // At +10h (14h remaining > ~8h proportional lead): still valid.
-    let still = executor
-        .ensure_certificate_for_domain(
-            "internal.corp.example",
-            &storage,
-            lead,
-            false,
-            t0 + ChronoDuration::hours(10),
-            &opts,
-        )
-        .await?;
-    assert!(matches!(still, EnsureCertificateOutcome::StillValid(_)));
-
-    // At +17h (7h remaining < ~8h proportional lead): renewed!
-    let t17 = t0 + ChronoDuration::hours(17);
-    *ca.ca_now.lock() = t17;
-    let renewed = executor
-        .ensure_certificate_for_domain("internal.corp.example", &storage, lead, false, t17, &opts)
-        .await?;
-    assert!(matches!(renewed, EnsureCertificateOutcome::Renewed(_)));
+    assert_eq!(
+        refused.to_string(),
+        "Recording DNS refused to add the TXT record."
+    );
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 2);
-
-    // Direct unit check on proportional_lead_time math.
-    let eff = proportional_lead_time(
-        ChronoDuration::days(30),
-        Some(t0),
-        t0 + ChronoDuration::hours(24),
-    );
-    assert_eq!(eff, ChronoDuration::hours(8));
-    assert!(!certificate_needs_renewal(
-        Some(t0),
-        t0 + ChronoDuration::hours(24),
-        ChronoDuration::days(30),
-        t0 + ChronoDuration::hours(12),
-    ));
-    assert!(certificate_needs_renewal(
-        Some(t0),
-        t0 + ChronoDuration::hours(24),
-        ChronoDuration::days(30),
-        t0 + ChronoDuration::hours(16),
-    ));
-
+    assert_eq!(dns.removed.lock().len(), 2);
     Ok(())
 }
 
@@ -1286,6 +1271,67 @@ async fn a_failed_order_keeps_the_acme_servers_problem_or_how_the_request_went()
         said.message,
         format!("OneUptime could not reach the ACME server 127.0.0.1 directly, without a proxy: the connection was refused (ECONNREFUSED). Check ACME_DIRECTORY_URL ({directory_url}), and let this server make HTTPS requests to 127.0.0.1.")
     );
+    Ok(())
+}
+
+/// A server too busy for a request is asked again twice, as Node asked it, with a nonce of its
+/// own each time: an order goes through a busy moment. One that stays busy fails the order, and
+/// one that says to come back much later is a rate limit, said at once.
+#[tokio::test]
+async fn a_server_busy_for_a_moment_is_asked_again() -> TestResult {
+    let challenges = Arc::new(AcmeChallengeStore::new());
+    let (base_url, ca) = spawn_mock_acme_server(
+        Some(Arc::clone(&challenges)),
+        Arc::default(),
+        Utc::now(),
+        ChronoDuration::days(90),
+    )
+    .await?;
+    let executor = AcmeOrderExecutor::with_custom_client(
+        mock_config(&base_url),
+        reqwest::Client::new(),
+        (*challenges).clone(),
+        None,
+    );
+    let storage = InMemoryAcmeStorage::new();
+    let busy = StatusCode::SERVICE_UNAVAILABLE;
+    let order = || async {
+        executor
+            .issue_certificate("status.example.com", &storage, &fast_options())
+            .await
+    };
+
+    *ca.busy.lock() = vec![
+        ("/directory", busy, None),
+        ("/directory", StatusCode::BAD_GATEWAY, None),
+        ("/new-nonce", busy, None),
+        ("/new-order", busy, None),
+        ("/new-order", StatusCode::TOO_MANY_REQUESTS, Some("0")),
+        ("/finalize", busy, None),
+    ];
+    order().await?;
+    assert!(ca.busy.lock().is_empty());
+    assert_eq!(ca.order_count.load(Ordering::SeqCst), 1);
+    assert_eq!(ca.refused_jws.load(Ordering::SeqCst), 0);
+
+    *ca.busy.lock() = vec![("/new-order", busy, None); 3];
+    let given_up = order().await.err().ok_or("the server stayed busy")?;
+    assert!(
+        matches!(&given_up, AcmeOrderError::Refused { problem, .. } if problem.detail == "Service busy; retry later."),
+        "{given_up:?}"
+    );
+    assert!(ca.busy.lock().is_empty());
+
+    let limit = ("/new-order", StatusCode::TOO_MANY_REQUESTS, Some("3600"));
+    *ca.busy.lock() = vec![limit; 2];
+    let limited = order().await.err().ok_or("the account's rate limit")?;
+    let AcmeOrderError::Refused { retry_after, .. } = &limited else {
+        return Err(format!("expected the rate limit, got {limited:?}").into());
+    };
+    let wait = retry_after.ok_or("when to come back")? - Utc::now();
+    assert!(wait > ChronoDuration::minutes(59), "{wait}");
+    assert_eq!(ca.busy.lock().len(), 1);
+    assert_eq!(ca.order_count.load(Ordering::SeqCst), 1);
     Ok(())
 }
 
@@ -1448,97 +1494,6 @@ fn uploaded_custom_domain_certificate_validation_checks_key_domain_chain_and_val
     let (csr_der, key_pem) = build_p256_csr_der("status.example.com")?;
     assert!(extract_spki_from_csr(&csr_der).is_ok());
     assert!(key_pem.contains("BEGIN PRIVATE KEY"));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn acme_dns_and_sigv4_route53_providers_send_expected_requests() -> TestResult {
-    let seen_acme_dns = Arc::new(Mutex::new(None::<(String, String, Value)>));
-    let seen_r53_headers = Arc::new(Mutex::new(None::<(String, String)>));
-
-    let s1 = Arc::clone(&seen_acme_dns);
-    let s2 = Arc::clone(&seen_r53_headers);
-    let app = Router::new()
-        .route(
-            "/update",
-            post(move |headers: HeaderMap, Json(body): Json<Value>| {
-                let s1 = Arc::clone(&s1);
-                async move {
-                    let user = headers
-                        .get("x-api-user")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    let key = headers
-                        .get("x-api-key")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    *s1.lock() = Some((user, key, body));
-                    StatusCode::OK
-                }
-            }),
-        )
-        .route(
-            "/2013-04-01/hostedzone/{zone}/rrset/",
-            post(move |headers: HeaderMap| {
-                let s2 = Arc::clone(&s2);
-                async move {
-                    let auth = headers
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    let date = headers
-                        .get("x-amz-date")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    *s2.lock() = Some((auth, date));
-                    StatusCode::OK
-                }
-            }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", listener.local_addr()?);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    // 1. acme-dns provider
-    let acme_dns = AcmeDns01Provider::new(&base, "user-uuid", "secret-pass", "sub-1234")?;
-    let txt = acme_dns01_txt_value("token.thumbprint");
-    acme_dns
-        .create_txt_record("status.example.com", &txt)
-        .await?;
-    assert!(
-        acme_dns
-            .verify_txt_record("status.example.com", &txt)
-            .await?
-    );
-    acme_dns
-        .delete_txt_record("status.example.com", "sub-1234")
-        .await?;
-    let captured = seen_acme_dns.lock().clone().ok_or("acme-dns not called")?;
-    assert_eq!(captured.0, "user-uuid");
-    assert_eq!(captured.1, "secret-pass");
-    assert_eq!(captured.2["subdomain"], "sub-1234");
-    assert_eq!(captured.2["txt"], txt);
-
-    // 2. Route53 SigV4 provider includes SignedHeaders=host;x-amz-date and x-amz-date header
-    let r53 = Route53Dns01Provider::new("Z123", "AKIAEXAMPLE", "secretkey", Some(base))?;
-    r53.create_txt_record("status.example.com", &txt).await?;
-    let (auth, amz_date) = seen_r53_headers
-        .lock()
-        .clone()
-        .ok_or("route53 not called")?;
-    assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/"));
-    assert!(
-        auth.contains("/us-east-1/route53/aws4_request, SignedHeaders=host;x-amz-date, Signature=")
-    );
-    assert_eq!(amz_date.len(), 16);
-    assert!(amz_date.ends_with('Z'));
 
     Ok(())
 }
@@ -1731,7 +1686,7 @@ async fn the_account_key_node_stored_encrypted_signs_orders_and_is_never_replace
 
 /// Keys stored before they were kept encrypted - a certificate's and the account's, in plaintext
 /// until the `EncryptLetsEncryptKeys` migration reaches them - read as themselves, and stay so;
-/// and a certificate whose key cannot be decrypted is still renewed when it is due.
+/// and a certificate whose key cannot be decrypted is still renewed.
 #[tokio::test]
 async fn keys_stored_in_plaintext_before_read_as_themselves() -> TestResult {
     let Some(pages) = Pages::new(Store::Postgres).await? else {
@@ -1793,20 +1748,6 @@ async fn keys_stored_in_plaintext_before_read_as_themselves() -> TestResult {
         (*challenges).clone(),
         None,
     );
-    let lead = ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS);
-    let still = executor
-        .ensure_certificate_for_domain(
-            "legacy.customer.example",
-            &storage,
-            lead,
-            false,
-            now,
-            &fast_options(),
-        )
-        .await?;
-    assert_eq!(still.certificate().private_key_pem, legacy.private_key_pem);
-    assert!(matches!(still, EnsureCertificateOutcome::StillValid(_)));
-    assert_eq!(ca.order_count.load(Ordering::SeqCst), 0);
 
     // The plaintext account key signs a new order and stays as it was stored.
     let issued = executor
@@ -1833,8 +1774,8 @@ async fn keys_stored_in_plaintext_before_read_as_themselves() -> TestResult {
     );
 
     // A key no secret of this server opens (stored under another ENCRYPTION_SECRET) does not
-    // hold up the certificate's renewal, as Node renewed without reading the key: it is renewed
-    // when due, and the renewal's key is stored encrypted under this server's secret.
+    // hold up the certificate's renewal, as Node renewed without reading the key: the renewal's
+    // key is stored encrypted under this server's secret.
     let due = generate_self_signed_with_window(
         "due.customer.example",
         &["due.customer.example"],
@@ -1861,20 +1802,12 @@ async fn keys_stored_in_plaintext_before_read_as_themselves() -> TestResult {
     assert_eq!(unreadable.private_key_pem, "");
     assert_eq!(unreadable.certificate_pem, due.certificate_pem);
     let renewed = executor
-        .ensure_certificate_for_domain(
-            "due.customer.example",
-            &storage,
-            lead,
-            false,
-            now,
-            &fast_options(),
-        )
+        .issue_certificate("due.customer.example", &storage, &fast_options())
         .await?;
-    assert!(matches!(renewed, EnsureCertificateOutcome::Renewed(_)));
     let stored_key = stored_certificate_key(&pool, "due.customer.example").await?;
     assert_eq!(
         secrets.decrypt(Some(stored_key))?.as_deref(),
-        Some(renewed.certificate().private_key_pem.as_str())
+        Some(renewed.private_key_pem.as_str())
     );
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 2);
     Ok(())

@@ -4,9 +4,14 @@
 //! challenge the server keeps for each and issues a real certificate; the certificate is kept
 //! where the ingress reads it. Nothing reaches Let's Encrypt.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::extract::{Path, Query};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::certificates::{CertificateRows, EncryptionSecrets, PgCertificateRows};
 use ou_admin::tls_certificates::{read_certificate_order_failure, TlsCertificateSettings};
@@ -27,14 +32,17 @@ use ou_domain_core::custom_domain_certificates::reach::{DnsLookup, DomainReach};
 use ou_domain_core::custom_domains::DnsLookupAnswer;
 use ou_domain_core::state::CustomDomainKind;
 use ou_frontend_host::acme::AcmeProblemDetails;
-use ou_frontend_host::acme_testing::{executor_for, ChallengeCheck, MockAcmeServer};
+use ou_frontend_host::acme_testing::{
+    executor_proving_with, ChallengeCheck, MockAcmeServer, TxtRecords,
+};
+use ou_frontend_host::dns01::{AcmeDnsProvider, CloudflareDns};
 use ou_frontend_host::tls::compile_certified_key;
 use ou_workers::catalog::{core_job_catalog, DomainExecutorRegistry, InMemoryDomainExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -89,6 +97,75 @@ impl DnsLookup for NoRecords {
     }
 }
 
+/// Cloudflare's API, as far as a DNS-01 challenge asks it: the zone `acme.test`, and its TXT
+/// records, where the certificate authority looks them up.
+struct FakeCloudflare {
+    url: String,
+    records: TxtRecords,
+    /// What it refuses a record with.
+    refusing: Arc<Mutex<Option<Value>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeCloudflare {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FakeCloudflare {
+    async fn start() -> std::io::Result<Self> {
+        let records = TxtRecords::default();
+        let refusing: Arc<Mutex<Option<Value>>> = Arc::default();
+        let zones = |Query(query): Query<HashMap<String, String>>| async move {
+            let found = query.get("name").is_some_and(|name| name == "acme.test");
+            let zones = if found {
+                json!([{ "id": "zone-1", "name": "acme.test" }])
+            } else {
+                json!([])
+            };
+            Json(json!({ "success": true, "result": zones }))
+        };
+        let (added, refused) = (Arc::clone(&records), Arc::clone(&refusing));
+        let add = move |Json(record): Json<Value>| {
+            let (added, refused) = (Arc::clone(&added), Arc::clone(&refused));
+            async move {
+                if let Some(errors) = refused.lock().clone() {
+                    let answer = json!({ "success": false, "errors": errors });
+                    return (StatusCode::FORBIDDEN, Json(answer));
+                }
+                let text = |name: &str| record[name].as_str().unwrap_or_default().to_string();
+                added.lock().insert(text("name"), text("content"));
+                let answer = json!({ "success": true, "result": { "id": text("name") } });
+                (StatusCode::OK, Json(answer))
+            }
+        };
+        let removed = Arc::clone(&records);
+        let remove = move |Path(id): Path<String>| {
+            let removed = Arc::clone(&removed);
+            async move {
+                removed.lock().remove(&id);
+                Json(json!({ "success": true }))
+            }
+        };
+        let app = Router::new()
+            .route("/zones", get(zones))
+            .route("/zones/zone-1/dns_records", post(add))
+            .route("/zones/zone-1/dns_records/{id}", delete(remove));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Self {
+            url,
+            records,
+            refusing,
+            task,
+        })
+    }
+}
+
 struct Installation {
     pool: PgPool,
     cache: Arc<LocalCacheBackend>,
@@ -98,7 +175,18 @@ struct Installation {
 }
 
 impl Installation {
+    /// One that orders from the ACME server at `directory_url`, and proves every name on
+    /// port 80.
     fn new(pool: PgPool, directory_url: String) -> Self {
+        Self::proving_host_with(pool, directory_url, None)
+    }
+
+    /// The same, its own host proved over DNS through `cloudflare`.
+    fn proving_host_with(
+        pool: PgPool,
+        directory_url: String,
+        cloudflare: Option<&FakeCloudflare>,
+    ) -> Self {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
         let reach = Arc::new(Reaching::default());
         let mut env = EnvSource::new();
@@ -108,11 +196,25 @@ impl Installation {
         env.set("ENCRYPTION_SECRET", SECRET);
         env.set("HOST", HOST);
         env.set("PROVISION_SSL", "true");
+        if cloudflare.is_some() {
+            env.set("ACME_DNS_PROVIDER", "cloudflare");
+            env.set("ACME_DNS_CLOUDFLARE_API_TOKEN", "token-1");
+        }
         let host = TlsCertificateSettings::from_env(&env);
+        let cloudflare = cloudflare.map(|fake| fake.url.clone());
         let authority = AcmeAuthority::with_executor(
             env,
             pool.clone(),
-            Arc::new(move |_env: &EnvSource, _over_dns: bool| Ok(executor_for(&directory_url))),
+            Arc::new(move |_env: &EnvSource, may_prove_over_dns: bool| {
+                let dns = match cloudflare.as_ref().filter(|_| may_prove_over_dns) {
+                    Some(url) => Some(
+                        Arc::new(CloudflareDns::new("token-1")?.with_api(url.clone()))
+                            as Arc<dyn AcmeDnsProvider>,
+                    ),
+                    None => None,
+                };
+                Ok(executor_proving_with(&directory_url, dns))
+            }),
         );
         let orders = CertificateOrders::new(
             pool.clone(),
@@ -382,5 +484,52 @@ async fn hosts_certificate_is_ordered_as_every_other_and_its_failure_kept() -> T
         .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
         .await?;
     assert_eq!(ca.ordered_domains().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosts_name_is_proved_through_its_dns_provider_with_port_80_closed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cloudflare = FakeCloudflare::start().await?;
+    // The CA finds nothing on port 80: the TXT record is all it has.
+    let ca = MockAcmeServer::start(ChallengeCheck::Dns(Arc::clone(&cloudflare.records))).await?;
+    let installation =
+        Installation::proving_host_with(pool.clone(), ca.directory_url(), Some(&cloudflare));
+
+    // A token that may not add the record: the reason is kept, where OneUptime Health reads it.
+    *cloudflare.refusing.lock() =
+        Some(json!([{ "code": 10000, "message": "Authentication error" }]));
+    let refused = installation.run_job(ENSURE_PRIMARY_HOST_CERTIFICATE).await;
+    assert!(refused.is_err());
+    let kept = read_certificate_order_failure(installation.cache.as_ref(), HOST)
+        .await
+        .ok_or("the failure was not kept")?;
+    assert_eq!(
+        kept.error,
+        "Cloudflare refused to add the TXT record _acme-challenge.oneuptime.acme.test: Authentication error (10000). Check ACME_DNS_CLOUDFLARE_API_TOKEN: an API token of the Cloudflare account whose zone holds HOST, with Zone > Zone > Read and Zone > DNS > Edit for that zone."
+    );
+    assert!(ca.validated_domains().is_empty());
+
+    // One that may: the certificate is issued, and the record removed again.
+    *cloudflare.refusing.lock() = None;
+    installation
+        .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .await?;
+    assert_eq!(ca.validated_domains(), vec![HOST.to_string()]);
+    assert!(cloudflare.records.lock().is_empty());
+    let rows = PgCertificateRows::new(pool, EncryptionSecrets::new(SECRET, None));
+    let certificate = rows
+        .acme_certificate_of(HOST)
+        .await?
+        .ok_or("no certificate kept")?;
+    compile_certified_key(
+        &certificate.certificate.ok_or("the certificate is empty")?,
+        &certificate.key.ok_or("the key is empty")?,
+    )?;
+    assert!(
+        read_certificate_order_failure(installation.cache.as_ref(), HOST)
+            .await
+            .is_none()
+    );
     Ok(())
 }

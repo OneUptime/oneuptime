@@ -34,6 +34,7 @@ use ou_domain_core::LiveDnsResolver;
 use ou_domain_platform::custom_domain_readiness::create_proof;
 use ou_frontend_host::acme::{AcmeOrderExecutor, AcmeOrderOptions};
 use ou_frontend_host::acme_order_error::{describe, unexpected, OrderErrorFacts};
+use ou_frontend_host::dns01;
 use ou_http_kit::ProxyConfig;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
@@ -106,13 +107,9 @@ impl AcmeAuthority {
     /// The DNS provider `domain` is proved through: `HOST`'s, when `ACME_DNS_PROVIDER` names
     /// one (`AcmeDnsChallenge.providerTitle`).
     fn dns_provider_of(&self, domain: &str) -> Option<&'static str> {
-        let provider = self.env.get_non_empty("ACME_DNS_PROVIDER")?;
-        match provider.trim().to_ascii_lowercase().as_str() {
-            "cloudflare" => Some("Cloudflare"),
-            "route53" => Some("Amazon Route 53"),
-            _ => None,
-        }
-        .filter(|_| self.is_primary_host(domain))
+        self.is_primary_host(domain)
+            .then(|| dns01::provider_title(&self.env))
+            .flatten()
     }
 
     /// The outbound proxy this server's requests go through.
@@ -142,7 +139,8 @@ impl CertificateAuthority for AcmeAuthority {
             Some(provider) => OrderLimit {
                 timeout: DNS_ORDER_TIMEOUT,
                 what_to_check: format!(
-                    "Check that {provider} serves the TXT record _acme-challenge.{domain} for DNS-01 validation."
+                    "Check that {provider} serves the TXT record {} for DNS-01 validation.",
+                    dns01::record_name_for(domain)
                 ),
             },
             None => OrderLimit::default(),

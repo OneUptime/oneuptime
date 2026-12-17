@@ -29,9 +29,9 @@ use ou_frontend_host::spa::{
 };
 use ou_frontend_host::testing::{Page, Pages, Store};
 use ou_frontend_host::tls::{
-    acme_dns01_record_name, acme_dns01_txt_value, normalize_hostname, parse_ssl_ecdh_curve,
-    AcmeChallengeStore, AcmeConfig, IngressReadiness, KeyExchangeGroup, SniCertResolver,
-    TlsAccessLogFields, TlsPolicy, TlsProtocolPolicy, TrustedProxyAllowlist,
+    normalize_hostname, parse_ssl_ecdh_curve, AcmeChallengeStore, AcmeConfig, IngressReadiness,
+    KeyExchangeGroup, SniCertResolver, TlsAccessLogFields, TlsPolicy, TlsProtocolPolicy,
+    TrustedProxyAllowlist,
 };
 use ou_frontend_host::{
     build_ingress_router, build_otlp_grpc_h2c_router, FrontendHostServer, FrontendHostState,
@@ -114,7 +114,7 @@ fn tls_policy_pqc_sni_acme_and_proxy_allowlist() -> TestResult {
     assert!(allow.is_trusted(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     assert!(!allow.is_trusted(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))));
 
-    // ACME config, challenge store & DNS-01 helpers
+    // ACME config & challenge store
     let acme_cfg = AcmeConfig::default();
     assert!(acme_cfg.validate().is_ok());
     assert!(acme_cfg.uses_lets_encrypt_budget());
@@ -123,11 +123,6 @@ fn tls_policy_pqc_sni_acme_and_proxy_allowlist() -> TestResult {
     assert_eq!(store.get("tok-1").as_deref(), Some("tok-1.keyauth"));
     store.remove("tok-1");
     assert!(store.get("tok-1").is_none());
-    assert_eq!(
-        acme_dns01_record_name("status.acme.test"),
-        "_acme-challenge.status.acme.test"
-    );
-    assert!(!acme_dns01_txt_value("tok-1.keyauth").is_empty());
 
     Ok(())
 }

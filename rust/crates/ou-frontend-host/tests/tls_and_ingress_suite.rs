@@ -99,28 +99,6 @@ impl ServerCertVerifier for AcceptAnyCertForTest {
     }
 }
 
-#[derive(Debug)]
-struct MockDns01Provider {
-    verify_result: bool,
-    deleted: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Dns01Provider for MockDns01Provider {
-    async fn create_txt_record(&self, _domain: &str, _txt_value: &str) -> Result<String, TlsError> {
-        Ok("rec-mock-1".to_string())
-    }
-
-    async fn verify_txt_record(&self, _domain: &str, _txt_value: &str) -> Result<bool, TlsError> {
-        Ok(self.verify_result)
-    }
-
-    async fn delete_txt_record(&self, _domain: &str, _record_id: &str) -> Result<(), TlsError> {
-        self.deleted.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-}
-
 #[test]
 fn tls_policy_pqc_groups_and_custom_kx_exchange() -> TestResult {
     // Protocol policy edge cases
@@ -500,7 +478,7 @@ fn x509_own_cert_validation_findings_and_sni_resolver() -> TestResult {
 }
 
 #[tokio::test]
-async fn ndjson_sync_acme_client_dns01_and_proxy_protocol() -> TestResult {
+async fn ndjson_sync_acme_settings_and_proxy_protocol() -> TestResult {
     // 1. Mock NDJSON certificate sync server (200 -> 304 -> 500)
     let cert_pair = generate_self_signed_placeholder("sync.acme.test")?;
     let line = serde_json::to_string(&json!({
@@ -535,39 +513,6 @@ async fn ndjson_sync_acme_client_dns01_and_proxy_protocol() -> TestResult {
         .route(
             "/api/ingress/fail",
             get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        // Mock Cloudflare DNS-01 endpoints
-        .route(
-            "/cf/zones/{zone}/dns_records",
-            post(|| async {
-                (
-                    StatusCode::OK,
-                    axum::Json(json!({"result": {"id": "cf-rec-1"}})),
-                )
-            })
-            .get(|| async {
-                let expected = acme_dns01_txt_value("keyauth-cf");
-                (
-                    StatusCode::OK,
-                    axum::Json(json!({"result": [{"content": expected}]})),
-                )
-            }),
-        )
-        .route(
-            "/cf/zones/{zone}/dns_records/{id}",
-            delete(|| async { StatusCode::OK }),
-        )
-        // Mock Route53 DNS-01 endpoints
-        .route(
-            "/r53/2013-04-01/hostedzone/{zone}/rrset/",
-            post(|| async { (StatusCode::OK, "<ChangeInfo/>") }),
-        )
-        .route(
-            "/r53/2013-04-01/hostedzone/{zone}/rrset",
-            get(|| async {
-                let expected = acme_dns01_txt_value("keyauth-r53");
-                (StatusCode::OK, format!("<Value>\"{expected}\"</Value>"))
-            }),
         );
 
     let mock_listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -611,7 +556,7 @@ async fn ndjson_sync_acme_client_dns01_and_proxy_protocol() -> TestResult {
     .await
     .is_err());
 
-    // 2. ACME config validation, EAB JWS, cooldown, peer lock, DNS-01 mock + CF + Route53
+    // 2. ACME config validation
     let bad_http = AcmeConfig {
         directory_url: "http://insecure.example/directory".to_string(),
         ..Default::default()
@@ -623,86 +568,6 @@ async fn ndjson_sync_acme_client_dns01_and_proxy_protocol() -> TestResult {
         ..Default::default()
     };
     assert!(half_eab.validate().is_err());
-
-    let eab_cfg = AcmeConfig {
-        directory_url: "https://acme-v02.api.letsencrypt.org/directory".to_string(),
-        eab_kid: Some("kid-1".to_string()),
-        eab_hmac_key: Some("c2VjcmV0a2V5".to_string()),
-        ..Default::default()
-    };
-    let deleted_cnt = Arc::new(AtomicUsize::new(0));
-    let dns_mock = Arc::new(MockDns01Provider {
-        verify_result: true,
-        deleted: Arc::clone(&deleted_cnt),
-    });
-    let lock = Arc::new(LocalCacheBackend::new(1024));
-    let acme = AcmeClient::new(
-        eab_cfg,
-        AcmeChallengeStore::new(),
-        lock.clone(),
-        Some(dns_mock),
-    )?;
-    assert!(acme.config().uses_lets_encrypt_budget());
-    assert!(acme.challenges().get("none").is_none());
-    let jws = acme.build_eab_jws(r#"{"kty":"EC"}"#)?;
-    assert!(jws.is_some());
-
-    let t0 = Instant::now();
-    let (dec1, lease1) = acme.try_begin_order("alpha.acme.test", t0).await?;
-    assert_eq!(dec1, AcmeOrderDecision::Proceed);
-    assert!(lease1.is_some());
-    // Same domain within 15m -> InCooldownWindow
-    let (dec_cool, _) = acme
-        .try_begin_order("alpha.acme.test", t0 + Duration::from_secs(60))
-        .await?;
-    assert_eq!(dec_cool, AcmeOrderDecision::InCooldownWindow);
-    // Peer-locked domain -> LockedByPeer
-    let _peer_lease = lock
-        .acquire("acme:order:locked.acme.test", Duration::from_secs(60))
-        .await?;
-    let (dec_lock, _) = acme.try_begin_order("locked.acme.test", t0).await?;
-    assert_eq!(dec_lock, AcmeOrderDecision::LockedByPeer);
-    // Invalid domain
-    assert!(acme.try_begin_order("not valid!", t0).await.is_err());
-
-    // DNS-01 lifecycle with mock, Cloudflare, and Route53
-    assert!(acme.run_dns01_lifecycle("host.acme.test", "ka-1").await?);
-    assert_eq!(deleted_cnt.load(Ordering::Relaxed), 1);
-
-    let cf = CloudflareDns01Provider::new("zone-1", "tok-1", Some(format!("{base}/cf")))?;
-    let cf_acme = AcmeClient::new(
-        AcmeConfig::default(),
-        AcmeChallengeStore::new(),
-        Arc::new(LocalCacheBackend::new(1024)),
-        Some(Arc::new(cf)),
-    )?;
-    assert!(
-        cf_acme
-            .run_dns01_lifecycle("cf.acme.test", "keyauth-cf")
-            .await?
-    );
-
-    let r53 = Route53Dns01Provider::new(
-        "Z123",
-        "AKIAEXAMPLE",
-        "secret-key",
-        Some(format!("{base}/r53")),
-    )?;
-    let r53_acme = AcmeClient::new(
-        AcmeConfig::default(),
-        AcmeChallengeStore::new(),
-        Arc::new(LocalCacheBackend::new(1024)),
-        Some(Arc::new(r53)),
-    )?;
-    assert!(
-        r53_acme
-            .run_dns01_lifecycle("r53.acme.test", "keyauth-r53")
-            .await?
-    );
-    assert_eq!(
-        acme_dns01_record_name("*.wild.acme.test"),
-        "_acme-challenge.wild.acme.test"
-    );
 
     mock_task.abort();
 
