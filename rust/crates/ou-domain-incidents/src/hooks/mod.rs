@@ -13,6 +13,7 @@ mod incident_templates;
 mod incidents;
 mod lifecycle;
 mod oncall;
+mod paging;
 mod postmortem_hooks;
 mod public_notes;
 mod records;
@@ -42,6 +43,7 @@ pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::js;
+use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -74,8 +76,13 @@ pub struct IncidentsHookDeps {
     /// the "Created" notification a new one holds for its owners, let go once they are in.
     /// Without it, no incident or alert can be created.
     pub postgres: Option<PgPool>,
-    /// Installation encryption secret for private-title episode grouping HMAC keys.
+    /// Installation encryption secret for private-title episode grouping HMAC keys, and for
+    /// the workspace tokens an on-call run's live chat message is edited with.
     pub encryption_secret: String,
+    /// The secret it replaces during a rotation (`ENCRYPTION_SECRET_PREVIOUS`).
+    pub previous_encryption_secret: Option<String>,
+    /// Where the Dashboard is, for the links the on-call feed entries hold.
+    pub dashboard_url: DashboardUrl,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
     /// The project's AI service, once the server hands it over. A new incident's or alert's
@@ -103,6 +110,8 @@ impl IncidentsHookDeps {
             billing_enabled,
             postgres: None,
             encryption_secret: String::new(),
+            previous_encryption_secret: None,
+            dashboard_url: DashboardUrl::default(),
             postmortem_markdown_reader: None,
             project_llm: ou_ai::ProjectLlmRelay::new(),
         }
@@ -120,6 +129,20 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_encryption_secret(mut self, secret: impl Into<String>) -> Self {
         self.encryption_secret = secret.into();
+        self
+    }
+
+    /// These deps, with `secret` the encryption secret the current one replaces.
+    #[must_use]
+    pub fn with_previous_encryption_secret(mut self, secret: Option<String>) -> Self {
+        self.previous_encryption_secret = secret;
+        self
+    }
+
+    /// These deps, with the Dashboard at `dashboard_url`.
+    #[must_use]
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = dashboard_url;
         self
     }
 
@@ -148,6 +171,7 @@ pub fn register_model_hooks(
     incident_templates::register(registry)?;
     incidents::register(registry, deps)?;
     oncall::register(registry, deps)?;
+    paging::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
     shift_reminder_logs::register(registry)?;
@@ -315,7 +339,7 @@ fn now_text() -> String {
 /// The moment `value` holds as Node's `OneUptimeDate.fromString` reads it: text, trimmed, with
 /// its offset or, without one, in UTC (the server's clock), or a `Date`/`DateTime` on the
 /// wire; `None` for anything else, as Node's invalid date.
-fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
+pub(crate) fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
     let text = match value {
         Value::String(text) => text.as_str(),
         Value::Object(wire)

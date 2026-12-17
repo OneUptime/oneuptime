@@ -4,6 +4,7 @@
 //! to `POST /probe/network-flow`.
 
 use crate::client::ProbeApiClient;
+use crate::receivers::flow_address_namer::FlowAddressNamer;
 use crate::receivers::{normalize_source_ip, PerSourceRateLimiter};
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use chrono::{DateTime, Utc};
@@ -750,17 +751,23 @@ pub struct NetFlowReceiver {
     limiter: Arc<PerSourceRateLimiter>,
     decoder: Arc<Mutex<FlowDatagramDecoder>>,
     aggregator: Arc<Mutex<FlowAggregator>>,
+    namer: Arc<FlowAddressNamer>,
 }
 
 impl NetFlowReceiver {
-    /// Creates a new `NetFlowReceiver`.
-    pub fn new(client: ProbeApiClient, rate_limit_per_minute: u32) -> Self {
+    /// Creates a new `NetFlowReceiver`, whose flows' addresses `namer` names.
+    pub fn new(
+        client: ProbeApiClient,
+        rate_limit_per_minute: u32,
+        namer: Arc<FlowAddressNamer>,
+    ) -> Self {
         let per_source = (rate_limit_per_minute / 2).max(1);
         Self {
             client,
             limiter: Arc::new(PerSourceRateLimiter::new(rate_limit_per_minute, per_source)),
             decoder: Arc::new(Mutex::new(FlowDatagramDecoder::new())),
             aggregator: Arc::new(Mutex::new(FlowAggregator::new(MAX_BUFFERED_FLOW_RECORDS))),
+            namer,
         }
     }
 
@@ -792,17 +799,26 @@ impl NetFlowReceiver {
         }
     }
 
-    /// Flushes all aggregated flow conversations to `POST /probe/network-flow`.
+    /// Flushes all aggregated flow conversations to `POST /probe/network-flow`, with the names
+    /// known for their addresses. The busiest addresses without one are looked up meanwhile,
+    /// and named from a later batch on.
     pub async fn flush(&self) -> Result<usize, String> {
+        let forwarded = self.forward().await;
+        self.namer.pump();
+        forwarded
+    }
+
+    async fn forward(&self) -> Result<usize, String> {
         let mut total = 0usize;
         loop {
             let batch = self.aggregator.lock().drain(FLOW_FLUSH_BATCH_SIZE);
             if batch.is_empty() {
                 break;
             }
+            self.namer.note(&batch);
             let n = batch.len();
             self.client
-                .send_network_flow_batch(&batch)
+                .send_network_flow_batch(&batch, &self.namer.names_for(&batch))
                 .await
                 .map_err(|e| e.to_string())?;
             total += n;
@@ -852,11 +868,85 @@ impl NetFlowReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
+    use crate::receivers::flow_address_namer::FlowNameSettings;
+    use crate::test_support::{
+        decode_json_body, dns_name, dns_question, dns_reply, joined, probe_client, serve,
+        spawn_ingest_collector, FakeDns,
+    };
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
+    use serde_json::{json, Value};
 
     const FLOW_ROUTE: &str = "/probe-ingest/probe/network-flow";
+
+    /// A namer that looks nothing up.
+    fn nameless() -> Arc<FlowAddressNamer> {
+        FlowAddressNamer::new(FlowNameSettings {
+            is_enabled: false,
+            looks_up_private_addresses: false,
+            lookups_per_minute: 0,
+            servers: Vec::new(),
+        })
+    }
+
+    /// #14538: a batch carries the names known for its addresses, and the others are looked up
+    /// meanwhile, for the next one.
+    #[tokio::test]
+    async fn a_batch_carries_the_dns_names_known_for_its_addresses(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every address is fs01.corp.example, whose own address is 10.0.0.5.
+        let dns = FakeDns::start(|query| {
+            let (record_type, data) = if dns_question(query).ends_with(".in-addr.arpa") {
+                (12, dns_name("fs01.corp.example"))
+            } else {
+                (1, vec![10, 0, 0, 5])
+            };
+            Some(dns_reply(query, 0, &[(None, record_type, 60, data)]))
+        })
+        .await?;
+        let forwarded: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let kept = Arc::clone(&forwarded);
+        let app = axum::Router::new().route(
+            FLOW_ROUTE,
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                    kept.lock().push(decode_json_body(&headers, &body));
+                    StatusCode::OK
+                },
+            ),
+        );
+        let base_url = format!("http://{}", serve(app).await?);
+        let namer = FlowAddressNamer::new(FlowNameSettings {
+            is_enabled: true,
+            looks_up_private_addresses: true,
+            lookups_per_minute: 300,
+            servers: vec![dns.address],
+        });
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, namer);
+        let exporter: SocketAddr = "10.0.0.1:2055".parse()?;
+        receiver.ingest_datagram(&build_netflow_v5_sample(50001, 10), exporter);
+        receiver.flush().await?;
+        // Both addresses are asked about, and only the one the name points back to has it.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while dns.queries().len() < 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        })
+        .await?;
+        receiver.ingest_datagram(&build_netflow_v5_sample(50001, 10), exporter);
+        receiver.flush().await?;
+        let names: Vec<Value> = forwarded
+            .lock()
+            .iter()
+            .map(|body| body["addressNames"].clone())
+            .collect();
+        assert_eq!(
+            names,
+            [Value::Null, json!({"10.0.0.5": "fs01.corp.example"})]
+        );
+        Ok(())
+    }
 
     fn build_netflow_v5_sample(src_port: u16, octets: u32) -> Vec<u8> {
         let mut pkt = vec![0u8; 24 + 48];
@@ -1045,7 +1135,7 @@ mod tests {
         // Live UDP collector + batch forwarder test
         let (base_url, received) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
-        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 1000);
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 1000, nameless());
         let udp = UdpSocket::bind("127.0.0.1:0").await?;
         let udp_addr = udp.local_addr()?;
 
@@ -1606,7 +1696,7 @@ mod tests {
     fn receiver_counts_nothing_for_malformed_or_rate_limited_datagrams(
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Budget of one datagram per source per minute.
-        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 2);
+        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 2, nameless());
         let peer: SocketAddr = "10.0.0.1:2055".parse()?;
         assert_eq!(receiver.ingest_datagram(&[0, 99, 0, 1], peer), 0);
         assert_eq!(receiver.limiter.dropped_total(), 0);
@@ -1622,7 +1712,7 @@ mod tests {
         let (base_url, _) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::INTERNAL_SERVER_ERROR)
                 .await?;
-        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100);
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
         receiver
             .aggregator
             .lock()
@@ -1637,7 +1727,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, received) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
-        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100);
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
         for i in 0..FLOW_FLUSH_BATCH_SIZE - 1 {
             let ip = format!("10.1.{}.{}", i / 256, i % 256);
             receiver

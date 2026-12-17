@@ -127,6 +127,22 @@ pub(crate) fn cap_attempt_timeout(timeout: Duration, reserve: Duration) -> Durat
     .unwrap_or(timeout)
 }
 
+/// A wait within an attempt that has started (`MonitorCheckBudget.capToTimeLeftInMs`), such as
+/// an SSL check's second handshake or its revocation lookup: `timeout`, or what is left for the
+/// step's attempts when that is less, but never under a second. Unlike [`cap_attempt_timeout`]
+/// it starts no attempt: a retry still weighs the whole attempt.
+pub(crate) fn cap_to_time_left(timeout: Duration) -> Duration {
+    with_state(|cell| {
+        let left = whole_ms(
+            cell.get()
+                .attempts_deadline
+                .saturating_duration_since(Instant::now()),
+        );
+        timeout.min(left.max(MIN_ATTEMPT_TIMEOUT))
+    })
+    .unwrap_or(timeout)
+}
+
 /// Whether there is time for a retry (`MonitorCheckBudget.hasTimeForRetry`): what is left after
 /// the pause holds another attempt as long as the last one, and at least a second.
 pub(crate) fn has_time_for_retry() -> bool {
