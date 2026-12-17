@@ -376,6 +376,36 @@ impl World {
         .bind(record_id)
         .fetch_one(&self.pool)
         .await?;
+        self.run_job(
+            "RecordCreatedFollowUp",
+            FollowUpHandlerKind::RecordCreated,
+            payload,
+        )
+        .await
+    }
+
+    /// Runs the job that tells an episode's channels of a record a grouping rule added to it, as
+    /// the worker runs it.
+    async fn run_members_added(&self, episode_id: &str, record_id: &str) -> TestResult {
+        let payload: Value = sqlx::query_scalar(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp' AND "payload"->>'jobName' = 'EpisodeMembersAddedPost'
+                 AND "payload"->'data'->>'episodeId' ILIKE $1
+                 AND "payload"->'data'->'recordIds' @> jsonb_build_array($2::text)"#,
+        )
+        .bind(episode_id)
+        .bind(record_id)
+        .fetch_one(&self.pool)
+        .await?;
+        self.run_job(
+            "EpisodeMembersAddedPost",
+            FollowUpHandlerKind::EpisodeMembersAdded,
+            payload,
+        )
+        .await
+    }
+
+    async fn run_job(&self, job: &str, kind: FollowUpHandlerKind, payload: Value) -> TestResult {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
         let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
             .with_env(EnvSource::from_pairs([
@@ -383,9 +413,9 @@ impl World {
                 ("HTTP_PROTOCOL", "https"),
             ]))
             .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
-        let consumer = RecordCreatedFollowUpConsumer::new(deps, FollowUpHandlerKind::RecordCreated);
+        let consumer = RecordCreatedFollowUpConsumer::new(deps, kind);
         let ctx = WorkerJobContext::new(
-            "RecordCreatedFollowUp",
+            job,
             QueueName::RecordCreatedFollowUp,
             payload,
             JobDeadline::none(),
@@ -748,5 +778,33 @@ async fn an_episode_a_grouping_rule_opens_opens_its_channel_with_its_created_car
     let card = posts.first().ok_or("no Created card")?;
     assert_eq!(card["channel"], "C1", "{card}");
     assert!(words(card).contains(&title), "{}", words(card));
+
+    // The next incident the rule groups joins the episode, and its channel is told.
+    let posted = world.sent("chat.postMessage").len();
+    let next = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down again", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    let joined: String = sqlx::query_scalar(
+        r#"SELECT "incidentEpisodeId"::text FROM "IncidentEpisodeMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&next)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(joined, episode);
+    world.run_members_added(&episode, &next).await?;
+    let posts = world.sent_soon("chat.postMessage", posted + 1).await;
+    assert!(
+        posts[posted..].iter().any(|post| {
+            let said = words(post);
+            post["channel"] == "C1"
+                && said.contains("added to episode")
+                && said.contains("Checkout down again")
+        }),
+        "{posts:?}"
+    );
     Ok(())
 }

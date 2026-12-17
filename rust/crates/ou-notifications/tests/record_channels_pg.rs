@@ -1025,6 +1025,16 @@ async fn microsoft_teams_channels_are_opened_posted_in_and_tell_who_is_on_call()
             "data": { "action": "AcknowledgeIncident", "actionValue": incident.id },
         })
     );
+    // A line about a change opens with who made it: Ana, who connected no Microsoft Teams
+    // account, by her name as the Dashboard links it (#14709).
+    world.forget_calls();
+    let mut owner = WorkspaceMessage::new(incident.clone(), "👤 Added **Bo** as the owner.");
+    owner.update_kinds = Some(vec![WorkspaceUpdateKind::Owners]);
+    owner.author_user_id = Some(ana.to_string());
+    assert_eq!(world.engine.post_message(&owner).await.len(), 1);
+    let said = world.sent("POST /v3/conversations/")[0]["attachments"][0]["content"].to_string();
+    assert!(said.contains("👤 [Ana Lee]("), "{said}");
+    assert!(said.contains(") added **Bo** as the owner."), "{said}");
     // Edited where it is, as the record moves on.
     world.move_to(&incident, "Resolved").await?;
     world.engine.refresh_announcement_card(&incident).await;
