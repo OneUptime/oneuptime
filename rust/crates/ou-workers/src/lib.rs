@@ -13,6 +13,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
 pub mod job_failures;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;

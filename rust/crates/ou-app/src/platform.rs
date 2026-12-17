@@ -35,6 +35,7 @@ use crate::enterprise::EnterpriseBranding;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::rule_runs::RecordRuleRuns;
 
 /// What keeps the on-call user groups in step for the schedule page's card:
 /// the records' service with every table's hooks, Slack, the server's
@@ -110,6 +111,10 @@ where
     )
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
+    .with_rule_runs(Arc::new(RecordRuleRuns::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+    )))
     .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
     .with_workspace_bot_posts(workspace_bot_posts_with(
         context.datastores.postgres.clone(),

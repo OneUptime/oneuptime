@@ -61,16 +61,8 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
-    ("POST", "/api/notification/whatsapp/connect", "#14411"),
-    ("POST", "/api/notification/whatsapp/generate-webhook-token", "#14411"),
-    ("POST", "/api/notification/whatsapp/templates-status", "#14411"),
-    ("POST", "/api/notification/whatsapp/test", "#14411"),
-    ("POST", "/api/notification/whatsapp/verify-connection", "#14411"),
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
-    ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
-    ("POST", "/api/telemetry/scrub-rule-value-counts", "#14411"),
-    ("POST", "/api/telemetry/scrub-rules-hiding-addresses", "#14411"),
     ("POST", "/api/telemetry/traces/drop-filter-impact", "#14411"),
     ("GET", "/api/workspace-channel-members/alert-episode/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/alert-episode/{}/add", "#14411"),
@@ -83,9 +75,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("GET", "/api/workspace-channel-members/scheduled-maintenance/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/scheduled-maintenance/{}/add", "#14411"),
     ("POST", "/api/workspace-notification-rule/test/{}", "#14411"),
-    ("POST", "/notification/call/test", "#14411"),
     ("GET", "/notification/server-aws-identity", "#14411"),
-    ("POST", "/notification/sms/test", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
     ("ANY", "/api/service-knowledge/{}", "#14411"),
     ("POST", "/api/telemetry-ai/fix", "#14411"),
@@ -96,6 +86,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
+    ("POST", "/api/ai-investigation/create-profile-fix-task", "#14464"),
+    ("POST", "/api/ai-investigation/create-telemetry-improvement-task", "#14464"),
+    ("POST", "/api/ai-investigation/profile-fix-suggestion", "#14464"),
+    ("POST", "/api/ai-investigation/telemetry-improvement-suggestion", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
@@ -242,8 +236,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
-    // #14518: other routes that refuse (ou_app::not_ported).
-    ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
     // #14672: Setup Health, which refuses an answer a check it does not work
     // out yet would change (ou_app::not_ported).
     ("ANY", "/api/setup-health", "#14672"),

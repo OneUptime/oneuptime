@@ -2,12 +2,12 @@
 //! InstanceHealth, ServerAlerts, Maintenance (HardDelete), Platform, Workflow,
 //! Runbook, Runner, Certificates, and Integrations (13 domains, 68 core jobs).
 //!
-//! The `run_on_startup` jobs in these domains (`CoreSSL:EnsurePrimaryHostCertificate`,
-//! `CredentialsAtRest:EncryptInPlace`, `PresentedKeys:ProtectAtRest`,
-//! `ShownImages:RecordMissedDuringUpgrade`) execute purely against local
-//! Postgres/env with zero outbound internet calls and finish in milliseconds on
-//! an empty baseline database. `InstanceUpdate:CheckForNewVersion` also runs on
-//! startup, as Node's did: it asks GitHub (`LATEST_RELEASE_CHECK_URL`,
+//! The `run_on_startup` jobs in these domains (`CredentialsAtRest:EncryptInPlace`,
+//! `PresentedKeys:ProtectAtRest`, `ShownImages:RecordMissedDuringUpgrade`) execute purely
+//! against local Postgres/env with zero outbound internet calls and finish in milliseconds
+//! on an empty baseline database. (`CoreSSL:EnsurePrimaryHostCertificate`, which orders
+//! `HOST`'s certificate, is `ou_domain_core`'s.) `InstanceUpdate:CheckForNewVersion` also runs
+//! on startup, as Node's did: it asks GitHub (`LATEST_RELEASE_CHECK_URL`,
 //! `SECURITY_ADVISORIES_CHECK_URL`) at most once in 12 hours, and not within 60
 //! minutes of any try, unless `DISABLE_UPDATE_CHECK` is set (see
 //! [`crate::update_check`]).
@@ -259,10 +259,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
                 run.moved().saturating_add(swept)
             }
-            // Certificates (includes run_on_startup CoreSSL:EnsurePrimaryHostCertificate)
-            "CoreSSL:EnsurePrimaryHostCertificate" => {
-                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
-            }
+            // Certificates
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
             }

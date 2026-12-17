@@ -12,6 +12,7 @@
 
 mod edition_gate;
 mod features;
+pub mod health;
 mod marketplace;
 mod release;
 mod response;
