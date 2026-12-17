@@ -75,11 +75,11 @@ fn describe(target_type: &str, id: &str) -> String {
     }
 }
 
-fn is_guid(value: &str) -> bool {
+pub(crate) fn is_guid(value: &str) -> bool {
     uuid::Uuid::parse_str(value.trim()).is_ok() && value.trim().len() == 36
 }
 
-fn is_tenant(value: &str) -> bool {
+pub(crate) fn is_tenant(value: &str) -> bool {
     let value = value.trim();
     if is_guid(value) {
         return true;
