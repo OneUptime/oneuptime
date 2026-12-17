@@ -389,9 +389,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "get_change_details",
     "get_ai_investigation",
     "query_ai_insights",
-    "query_telemetry_resources",
-    "query_resource_telemetry",
-    "query_containers",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",
