@@ -130,7 +130,9 @@ async fn a_rules_count_is_what_the_ingest_counted_in_the_last_week() -> TestResu
         counted(&project, &service, "1.1", 900, now - Duration::days(9)),
         counted(&other_project, &service, "1.2", 900, last),
     ];
-    ch.insert_json_rows("ScrubRuleValueCountV1", &rows).await?;
+    let written: Vec<String> = rows.iter().map(Value::to_string).collect();
+    ch.insert_json_each_row_bytes("ScrubRuleValueCountV1Local", written.join("\n").as_bytes())
+        .await?;
 
     let owner = Uuid::new_v4().to_string();
     let owner = user_headers(&owner, &project);
