@@ -819,7 +819,7 @@ pub fn owned_only_team_ids(
 
 /// What a refusal calls the records `model` takes its owners from: its first parent's plural name
 /// (Node's `CreateScopePermission.getOwnedParentPluralName`).
-fn parents_plural_name(model: &OwnedThrough) -> &'static str {
+pub(crate) fn parents_plural_name(model: &OwnedThrough) -> &'static str {
     model
         .parents
         .first()
@@ -1008,7 +1008,7 @@ impl PgService {
     /// `owned_parent_ids` - a parent they are to own once the create it comes with is saved - or,
     /// where the model keeps them for the project, the project itself. No parent at all is let
     /// through only where records of no parent belong to the project.
-    async fn is_owned_parent(
+    pub(crate) async fn is_owned_parent(
         &self,
         model: &OwnedThrough,
         parent_id: Option<String>,
