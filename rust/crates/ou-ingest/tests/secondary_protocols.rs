@@ -1447,6 +1447,51 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         StatusCode::OK
     );
 
+    // Only a table this server writes its rows to, named exactly: Node answers 503 for any other
+    // name, and nothing is written.
+    for table in [
+        "LogItemV3Local",
+        "LogItemV4",
+        "logitemv3",
+        "system.users",
+        "LogItemV3 (body) VALUES",
+        "LogItemV3 SELECT * FROM LogItemV3 --",
+    ] {
+        for (content_type, body) in [
+            (
+                "application/json",
+                json!({ "tableName": table, "rows": [{ "body": "from-writer" }] }).to_string(),
+            ),
+            (
+                "application/x-ndjson",
+                format!(
+                    "{}\n{{\"body\":\"ndjson-writer\"}}\n",
+                    json!({ "tableName": table })
+                ),
+            ),
+        ] {
+            let (st, _, b) = send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/telemetry-writer/insert")
+                    .header("clusterkey", "cluster-secret-key-xyz")
+                    .header("content-type", content_type)
+                    .body(Body::from(body))?,
+            )
+            .await?;
+            assert_eq!(
+                st,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{table} {content_type}"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&b)?["message"],
+                format!("Unknown analytics table: {table}. If this writer pod is mid-rolling-upgrade, retries will succeed once it runs the newer image.")
+            );
+        }
+    }
+
     // Saturated inflight gate -> 429 & shedCount increments
     state.shedding.set_writer_limits(0, 100);
     assert_eq!(
