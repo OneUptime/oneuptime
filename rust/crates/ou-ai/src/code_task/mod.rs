@@ -5,10 +5,9 @@
 //!   repositories a member reads, with what their tasks are doing.
 //! - `POST /code-task/list`, `/summaries`, `/get/:taskId`, `/turns/:taskId`,
 //!   `/progress/:taskId`: tasks and their conversations, held to the runs the reader may read.
-//! - `POST /code-task/branches/:repositoryId` and `/source-links`: answered up to where they
-//!   need to read the repository from its Git server, which this server does not do yet -
-//!   there they say so ([`CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE`],
-//!   [`CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE`]).
+//! - `POST /code-task/branches/:repositoryId` and `/source-links`: a repository's branches,
+//!   for the person picking where a task starts, and where a stack frame's file lives in the
+//!   project's code, read from its Git server ([`host`], [`source_links`]).
 //! - `POST /code-task/create`, `/reply/:taskId`, `/retry/:taskId`, `/retry-many` and
 //!   `/stop/:taskId`: a person asks AI in a repository, replies to a task, asks a failed or
 //!   stopped request again, or stops the turn at work ([`writes`]) - refused while the server
@@ -32,6 +31,7 @@ pub(crate) mod context;
 mod filter;
 mod fix_runs;
 pub(crate) mod gate;
+mod host;
 mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
@@ -39,6 +39,7 @@ mod reads;
 mod routes;
 pub(crate) mod runner;
 mod runners;
+mod source_links;
 mod writes;
 
 pub(crate) use present::is_valid_branch_name;
@@ -57,6 +58,7 @@ use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
+use ou_code_host::github::app::GitHubApp;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
@@ -65,6 +67,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::billing::AiBilling;
+use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
 
@@ -80,15 +83,15 @@ pub use gate::{
     CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use routes::{
-    CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE,
-    CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE,
+    CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
+    CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
 };
 pub use writes::{
-    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE,
-    CODE_TASK_BUSY_MESSAGE, CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE,
-    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE,
-    CODE_TASK_STOP_REFUSED_MESSAGE, CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
-    CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE, CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
+    CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
+    CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
 
 /// A request made by no one, to a route that needs someone
@@ -123,6 +126,12 @@ pub struct CodeTaskApiState {
     /// Whether global Runners stay out of repositories reached with their connection's own
     /// token (OneUptime Cloud, `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
     keeps_connection_tokens_off_global_runners: bool,
+    /// The OneUptime GitHub App, which GitHub's repositories are read through.
+    github_app: Option<Arc<GitHubApp>>,
+    /// What every other repository's Git server is read through: its connection.
+    code_hosts: Option<CodeHosts>,
+    /// The lists of files read lately, for stack frames' links.
+    trees: Arc<host::TreeCache>,
 }
 
 impl CodeTaskApiState {
@@ -150,7 +159,23 @@ impl CodeTaskApiState {
             counters: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
+            github_app: None,
+            code_hosts: None,
+            trees: Arc::default(),
         }
+    }
+
+    /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.
+    pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
+        self.github_app = Some(app);
+        self
+    }
+
+    /// Reads the repositories of GitLab, Forgejo, Gitea and Git servers through their
+    /// connections, with `code_hosts`.
+    pub fn with_code_hosts(mut self, code_hosts: CodeHosts) -> Self {
+        self.code_hosts = Some(code_hosts);
+        self
     }
 
     /// Reads which products are switched off from `server_products` (the server's own,

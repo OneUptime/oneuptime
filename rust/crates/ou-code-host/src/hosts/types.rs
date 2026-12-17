@@ -67,6 +67,16 @@ pub struct CodeHostBranchNames {
     pub is_complete: bool,
 }
 
+/// The paths of the files a Git server's tree lists: folders and submodules are none.
+pub fn read_blob_paths(entries: &[Value]) -> impl Iterator<Item = String> + '_ {
+    entries
+        .iter()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("blob"))
+        .filter_map(|entry| entry.get("path").and_then(Value::as_str))
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+}
+
 /// A file's base64 contents as text, with the line breaks some servers wrap it in taken out
 /// (`decodeBase64Text`): none for a binary file (a NUL byte), or what is not base64.
 pub fn decode_base64_text(encoded: &str) -> Option<String> {

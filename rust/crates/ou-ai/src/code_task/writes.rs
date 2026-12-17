@@ -41,13 +41,13 @@ use sqlx::types::Json as SqlJson;
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::access::{connection_summaries, Repository};
+use super::access::Repository;
 use super::context::{carried_records, read_list, ContextBuilder};
 use super::present::{
     is_js_space, is_valid_branch_name, js_trim, read_request, state_of, utf16_len, utf16_prefix,
 };
 use super::reads::{Turn, CODE_FIX};
-use super::routes::{param, read_ids, readable_task};
+use super::routes::{assert_branch_exists, param, read_ids, readable_task};
 use super::{
     answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
     wire, CodeTaskApiState,
@@ -84,10 +84,6 @@ pub const CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE: &str =
 
 /// What Try again on a fix OneUptime started answers: this server does not ask one again yet.
 pub const CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot ask a fix OneUptime started again yet: it does not run the checks that keep the same fix from being asked twice. Reply with what you want AI to do instead.";
-
-/// What a request that picks a branch other than the main one is told where Node reads the
-/// branch from the Git server first: this server does not read Git servers yet.
-pub const CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE: &str = "This OneUptime server does not read a repository's branches from its Git server yet, so it cannot check that the branch you picked is there. Leave the branch out, and the task starts from the repository's main branch.";
 
 /// `CODE_TASK_LIMITS.maxMessageLength` and `maxTitleLength`.
 pub(crate) const MAX_MESSAGE_LENGTH: usize = 10_000;
@@ -698,21 +694,12 @@ pub(crate) async fn create(
         let picked_branch = read_branch(body.get("branch"))?;
         let context = read_context(&state, &props, project_id, body.get("context")).await?;
         // The branch the task starts from, when the person picked one other than the main
-        // branch: Node checks it is on the Git server now. A repository whose server OneUptime
-        // does not reach is checked by its Runner, which stops when the branch is not there;
-        // for any other, this server cannot check it, and says so.
+        // branch: it must be on the repository's Git server now, or the Runner would start from
+        // another.
         let base_branch =
             picked_branch.filter(|branch| Some(branch) != repository.main_branch_name.as_ref());
-        if base_branch.is_some() {
-            let summaries = connection_summaries(&state.db, project_id, &[repository.id]).await?;
-            if summaries
-                .get(&repository.id)
-                .is_none_or(|summary| summary.is_reachable_from_server)
-            {
-                return Err(DbError::BadData(
-                    CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE.to_string(),
-                ));
-            }
+        if let Some(branch) = &base_branch {
+            assert_branch_exists(&state, project_id, &repository, branch).await?;
         }
         let mut request = json!({ "message": message, "context": context });
         if let (Some(branch), Some(object)) = (&base_branch, request.as_object_mut()) {

@@ -339,6 +339,22 @@ impl CodeHosts {
     }
 }
 
+impl CodeHosts {
+    /// As [`Self::connection_api`], for reading the repository's code alone, which a plain Git
+    /// repository's server answers too (`CodeHostAccess.getReader`).
+    pub(crate) async fn reader(
+        &self,
+        repository_id: Uuid,
+    ) -> Result<Option<CodeHostConnectionApi>, ou_db_pg::DbError> {
+        CodeHostConnectionApi::for_reading(
+            Arc::clone(&self.db),
+            Arc::clone(&self.transport),
+            repository_id,
+        )
+        .await
+    }
+}
+
 impl fmt::Debug for CodeHosts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodeHosts")

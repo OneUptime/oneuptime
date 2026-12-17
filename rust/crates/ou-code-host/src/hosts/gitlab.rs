@@ -13,8 +13,8 @@ use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
 use super::types::{
-    decode_base64_text, is_commit_sha, positive_integer, read_id, read_moment, read_string,
-    CodeHostAccount, CodeHostBranchNames, CodeHostComment, CodeHostOpenedPullRequest,
+    decode_base64_text, is_commit_sha, positive_integer, read_blob_paths, read_id, read_moment,
+    read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment, CodeHostOpenedPullRequest,
     CodeHostPullRequestDetails, CodeHostPullRequestStatus, CodeHostRepository,
     CodeHostRepositoryPage, MAX_BRANCH_NAMES,
 };
@@ -27,6 +27,9 @@ pub const GITLAB_TOKEN_SCOPE_HINT: &str = "The token needs the api and write_rep
 
 /// GitLab's largest page (`GITLAB_PAGE_SIZE`).
 pub const GITLAB_PAGE_SIZE: i64 = 100;
+
+/// The pages of a project's tree read (`MAX_TREE_PAGES`).
+const MAX_TREE_PAGES: usize = 100;
 
 /// The longest description GitLab keeps on a project access token.
 const MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH: usize = 255;
@@ -285,6 +288,59 @@ impl GitLabApi {
             names,
             is_complete: !has_next_page && entries.len() < limit,
         })
+    }
+
+    /// Whether the project has the branch `name` now (`getBranch`).
+    pub async fn has_branch(&self, project: &str, name: &str) -> Result<bool, CodeHostHttpError> {
+        let path = format!(
+            "{}/repository/branches/{}",
+            project_path(project),
+            crate::js::encode_uri_component(name)
+        );
+        match self.client.get_json(&path, Vec::new()).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every file in the project at `reference`, by its path (`getTreePaths`), read a page at
+    /// a time: each page names the next. Cut at [`MAX_TREE_PAGES`].
+    pub async fn tree_paths(
+        &self,
+        project: &str,
+        reference: &str,
+    ) -> Result<Vec<String>, CodeHostHttpError> {
+        let mut paths = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..MAX_TREE_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!("{}/repository/tree", project_path(project)),
+                    vec![
+                        ("ref", Some(reference.into())),
+                        ("recursive", Some(true.into())),
+                        ("per_page", Some(GITLAB_PAGE_SIZE.into())),
+                        ("pagination", Some("keyset".into())),
+                        ("page_token", page_token.take().map(Into::into)),
+                    ],
+                )
+                .await?;
+            let entries = match &answer.json {
+                Some(Value::Array(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            paths.extend(read_blob_paths(entries));
+            page_token = answer
+                .headers
+                .get("link")
+                .and_then(|link| next_page_token(link));
+            if page_token.is_none() || entries.is_empty() {
+                break;
+            }
+        }
+        Ok(paths)
     }
 
     /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
@@ -830,6 +886,19 @@ fn read_member_access_level(member: Option<&Value>) -> i64 {
     super::types::js_number(member.and_then(|member| member.get("access_level")))
         .filter(|level| level.is_finite())
         .map_or(-1, |level| level as i64)
+}
+
+/// The `page_token` of the next page a `Link` header names (`readNextPageToken`).
+fn next_page_token(link: &str) -> Option<String> {
+    let next = link
+        .split(',')
+        .find(|part| part.contains(r#"rel="next""#))?;
+    let address = next.split_once('<')?.1.split_once('>')?.0;
+    reqwest::Url::parse(address)
+        .ok()?
+        .query_pairs()
+        .find(|(key, value)| key == "page_token" && !value.is_empty())
+        .map(|(_, value)| value.into_owned())
 }
 
 /// Whether a role may push to the project: Developer or more (`canPush`).

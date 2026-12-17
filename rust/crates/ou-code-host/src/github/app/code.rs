@@ -8,7 +8,9 @@ use serde_json::Value;
 use super::conversation::ConversationRepository;
 use super::{encode, GitHubApp, GitHubAppError};
 use crate::hosts::address::encode_path;
-use crate::hosts::types::{decode_base64_text, CodeHostBranchNames, MAX_BRANCH_NAMES};
+use crate::hosts::types::{
+    decode_base64_text, read_blob_paths, CodeHostBranchNames, MAX_BRANCH_NAMES,
+};
 
 /// The permissions a repository's code is read with.
 pub const CODE_READ_PERMISSIONS: &[(&str, &str)] = &[("contents", "read"), ("metadata", "read")];
@@ -140,6 +142,34 @@ impl CodeReader<'_> {
         let is_complete = names.len() <= limit;
         names.truncate(limit);
         Ok(CodeHostBranchNames { names, is_complete })
+    }
+
+    /// Whether the repository has the branch `name` now (`getBranch`).
+    pub async fn has_branch(&self, name: &str) -> Result<bool, GitHubAppError> {
+        let found = self
+            .get(&format!("/branches/{}", encode(name)), "the branch")
+            .await?;
+        Ok(found.is_some())
+    }
+
+    /// Every file in the repository at `reference`, by its path (`getRepositoryTreePaths`);
+    /// none when GitHub knows no such branch or commit. A very large repository's list is cut
+    /// by GitHub.
+    pub async fn tree_paths(&self, reference: &str) -> Result<Option<Vec<String>>, GitHubAppError> {
+        let path = format!("/git/trees/{}?recursive=1", encode(reference));
+        let Some(answer) = self.get(&path, "the files").await? else {
+            return Ok(None);
+        };
+        if answer.get("truncated") == Some(&Value::Bool(true)) {
+            tracing::warn!(
+                "GitHub's list of the files of {} is cut: the repository is very large, so a file may not be found in it.",
+                self.repository_name
+            );
+        }
+        let tree = answer.get("tree").and_then(Value::as_array);
+        Ok(Some(
+            read_blob_paths(tree.map(Vec::as_slice).unwrap_or_default()).collect(),
+        ))
     }
 
     /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there

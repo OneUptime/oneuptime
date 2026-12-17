@@ -14,10 +14,10 @@ use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
 use super::types::{
-    decode_base64_text, is_commit_sha, js_number, positive_integer, read_id, read_moment,
-    read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment, CodeHostOpenedPullRequest,
-    CodeHostPullRequestDetails, CodeHostPullRequestStatus, CodeHostRepository,
-    CodeHostRepositoryPage, CodeHostServerInfo, MAX_BRANCH_NAMES,
+    decode_base64_text, is_commit_sha, js_number, positive_integer, read_blob_paths, read_id,
+    read_moment, read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment,
+    CodeHostOpenedPullRequest, CodeHostPullRequestDetails, CodeHostPullRequestStatus,
+    CodeHostRepository, CodeHostRepositoryPage, CodeHostServerInfo, MAX_BRANCH_NAMES,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::code_owners::CodeOwnerReviewers;
@@ -29,6 +29,12 @@ pub const FORGEJO_TOKEN_SCOPE_HINT: &str = "The token needs read and write acces
 
 /// Forgejo's and Gitea's largest page (`FORGEJO_PAGE_SIZE`).
 pub const FORGEJO_PAGE_SIZE: i64 = 50;
+
+/// The files of one page of a repository's tree (`TREE_PAGE_SIZE`).
+const TREE_PAGE_SIZE: i64 = 1000;
+
+/// The pages of a repository's tree read (`MAX_TREE_PAGES`).
+const MAX_TREE_PAGES: i64 = 100;
 
 /// The pages of branches looked through for a name (`MAX_BRANCH_PAGES`).
 const MAX_BRANCH_PAGES: i64 = 6;
@@ -266,6 +272,64 @@ impl ForgejoApi {
         }
         names.truncate(limit);
         Ok(CodeHostBranchNames { names, is_complete })
+    }
+
+    /// Whether the repository has the branch `branch` now (`getBranch`).
+    pub async fn has_branch(
+        &self,
+        owner: &str,
+        name: &str,
+        branch: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let path = format!(
+            "{}/branches/{}",
+            repository_path(owner, name),
+            encode_path(branch)
+        );
+        match self.client.get_json(&path, Vec::new()).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every file in the repository at `reference`, by its path (`getTreePaths`), read a page
+    /// at a time. Cut at [`MAX_TREE_PAGES`].
+    pub async fn tree_paths(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+    ) -> Result<Vec<String>, CodeHostHttpError> {
+        let mut paths = Vec::new();
+        for page in 1..=MAX_TREE_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!(
+                        "{}/git/trees/{}",
+                        repository_path(owner, name),
+                        crate::js::encode_uri_component(reference)
+                    ),
+                    vec![
+                        ("recursive", Some(true.into())),
+                        ("page", Some(page.into())),
+                        ("per_page", Some(TREE_PAGE_SIZE.into())),
+                    ],
+                )
+                .await?;
+            let body = answer.json.unwrap_or(Value::Null);
+            let tree = body
+                .get("tree")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            paths.extend(read_blob_paths(tree));
+            if body.get("truncated") != Some(&Value::Bool(true)) || tree.is_empty() {
+                break;
+            }
+        }
+        Ok(paths)
     }
 
     /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there

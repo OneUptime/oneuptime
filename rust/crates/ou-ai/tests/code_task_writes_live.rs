@@ -17,18 +17,19 @@ use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState,
-    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE,
-    CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
-    CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
-    CODE_TASK_STOP_REFUSED_MESSAGE, CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
-    CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE, CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
+    CODE_TASK_BUSY_MESSAGE, CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE,
+    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
 use ou_ai::{
-    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger,
+    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger, GitHubApp,
     LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
     LlmType,
 };
@@ -223,6 +224,196 @@ async fn harness_with(
 
 async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     harness_with(|state, _| state).await
+}
+
+/// GitHub's API, with the repository acme/web: its branches, its files at `main` and at the
+/// commit `abc1234`, and everything it was asked.
+#[derive(Clone, Default)]
+struct FakeGitHub {
+    asked: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+
+impl FakeGitHub {
+    /// Serves it, and answers the App that asks it.
+    async fn serve(&self) -> Result<GitHubApp, Box<dyn std::error::Error>> {
+        async fn github(
+            axum::extract::State(github): axum::extract::State<FakeGitHub>,
+            method: Method,
+            uri: axum::http::Uri,
+        ) -> (StatusCode, axum::Json<Value>) {
+            let asked = uri.path_and_query().map_or("", |asked| asked.as_str());
+            github.asked.lock().push(asked.to_string());
+            let found = match (method.as_str(), asked) {
+                ("POST", "/app/installations/4242/access_tokens") => {
+                    json!({ "token": "ghs-code" })
+                }
+                ("GET", "/repos/acme/web/branches?per_page=100") => {
+                    json!([{ "name": "develop" }, { "name": "main" }, { "name": "bad..name" }])
+                }
+                ("GET", "/repos/acme/web/git/matching-refs/heads/release/") => {
+                    json!([{ "ref": "refs/heads/release/2" }])
+                }
+                ("GET", "/repos/acme/web/branches/release%2F2") => {
+                    json!({ "name": "release/2" })
+                }
+                ("GET", "/repos/acme/web/git/trees/main?recursive=1") => json!({
+                    "tree": [
+                        { "type": "blob", "path": "src/cart.ts" },
+                        { "type": "tree", "path": "src" },
+                        { "type": "blob", "path": "src/orders/parser.ts" },
+                    ],
+                }),
+                ("GET", "/repos/acme/web/git/trees/abc1234?recursive=1") => {
+                    json!({ "tree": [{ "type": "blob", "path": "lib/cart.ts" }] })
+                }
+                _ => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({ "message": "Not Found" })),
+                    )
+                }
+            };
+            (StatusCode::OK, axum::Json(found))
+        }
+
+        let router = Router::new().fallback(github).with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+            .map_err(|_| "could not make an RSA key")?;
+        let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> =
+            aws_lc_rs::encoding::AsDer::as_der(&key).map_err(|_| "could not encode the key")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der.as_ref())
+        );
+        Ok(GitHubApp::new("10001", pem).with_api_base(format!("http://{address}")))
+    }
+}
+
+#[tokio::test]
+async fn a_repositorys_branches_are_listed_and_a_task_starts_from_one_that_is_there() -> TestResult
+{
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _| state.with_github_app(Arc::clone(&app))).await?
+    );
+    let branches = format!("/code-task/branches/{REPO_WEB}");
+
+    // The main branch first, and nothing Git would not take as a branch's name.
+    let (status, listed) = h.post(&branches, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed,
+        json!({ "branches": ["main", "develop"], "defaultBranch": "main", "isComplete": true })
+    );
+    let (_, found) = h
+        .post(&branches, &h.owner, json!({ "search": "release/" }))
+        .await?;
+    assert_eq!(
+        found,
+        json!({ "branches": ["release/2"], "defaultBranch": "main", "isComplete": true })
+    );
+    let (status, refused) = h.post(&branches, &h.viewer, json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["error"], json!(CODE_TASK_ASK_REFUSED_MESSAGE));
+
+    // A task starts from a branch that is there, and its Runner is told so; one that is gone
+    // starts nothing.
+    let before = h.count_runs().await?;
+    let ask = |branch: &str| json!({ "repositoryId": REPO_WEB, "message": "Fix the cart", "branch": branch });
+    let (status, gone) = h
+        .post("/code-task/create", &h.owner, ask("release/9"))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(gone["error"], json!(CODE_TASK_BRANCH_NOT_FOUND_MESSAGE));
+    assert_eq!(h.count_runs().await?, before);
+    let (status, started) = h
+        .post("/code-task/create", &h.owner, ask("release/2"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let task_id = started["taskId"].as_str().ok_or("no task")?;
+    let request: Value = sqlx::query_scalar(
+        r#"SELECT "taskContext" -> 'request' FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(request["baseBranch"], json!("release/2"), "{request}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stack_frame_links_to_its_line_in_the_repository_that_holds_it() -> TestResult {
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _| state.with_github_app(Arc::clone(&app))).await?
+    );
+    let frames = json!([
+        { "fileName": "/app/src/orders/parser.ts", "lineNumber": 14 },
+        { "fileName": "/app/node_modules/express/index.js", "lineNumber": 3 },
+        { "fileName": "/app/src/gone.ts", "lineNumber": 1 },
+    ]);
+    let (status, found) = h
+        .post(
+            "/code-task/source-links",
+            &h.viewer,
+            json!({ "frames": frames }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(
+        found,
+        json!({ "links": [{
+            "fileName": "/app/src/orders/parser.ts",
+            "lineNumber": 14,
+            "repositoryId": REPO_WEB,
+            "repositoryName": "web",
+            "path": "src/orders/parser.ts",
+            "url": "https://github.com/acme/web/blob/main/src/orders/parser.ts#L14",
+        }] })
+    );
+
+    // The commit that runs is read first: the file was elsewhere then.
+    let cart = json!([{ "fileName": "/app/lib/cart.ts" }]);
+    let (_, pinned) = h
+        .post(
+            "/code-task/source-links",
+            &h.viewer,
+            json!({ "frames": cart, "commitSha": "ABC1234" }),
+        )
+        .await?;
+    assert_eq!(
+        pinned["links"][0]["url"],
+        json!("https://github.com/acme/web/blob/abc1234/lib/cart.ts"),
+        "{pinned}"
+    );
+    assert_eq!(pinned["links"][0]["isCommitPinned"], json!(true));
+    // One GitHub does not have is read on the main branch instead, which the link says.
+    let (_, fell_back) = h
+        .post(
+            "/code-task/source-links",
+            &h.viewer,
+            json!({ "frames": frames, "commitSha": "fffffff" }),
+        )
+        .await?;
+    assert_eq!(fell_back["links"][0]["ref"], json!("main"), "{fell_back}");
+    assert_eq!(fell_back["links"][0]["isCommitPinned"], json!(false));
+
+    // A repository's files are read once for an hour, not for every page.
+    let reads = github
+        .asked
+        .lock()
+        .iter()
+        .filter(|asked| asked.contains("/git/trees/main"))
+        .count();
+    assert_eq!(reads, 1);
+    Ok(())
 }
 
 /// What a request was answered: its status, headers and JSON.
@@ -485,8 +676,8 @@ async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], json!(CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE));
-    // A branch other than the main one is checked on the Git server first, which this
-    // server does not read yet: refused, saying so.
+    // A branch other than the main one is checked on the Git server first, which a server
+    // with no GitHub App cannot ask: refused, saying so.
     let (status, body) = h
         .post(
             "/code-task/create",
@@ -495,7 +686,7 @@ async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], json!(CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE));
+    assert_eq!(body["error"], json!(CODE_TASK_BRANCHES_UNREADABLE_MESSAGE));
     let (status, body) = h
         .post(
             "/code-task/create",
