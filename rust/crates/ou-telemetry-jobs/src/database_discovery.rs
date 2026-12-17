@@ -24,7 +24,9 @@ use ou_databases::resolver::{ADDRESS_ATTRIBUTES, PORT_ATTRIBUTES, SYSTEM_ATTRIBU
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::service::Slug;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GREEN_500};
+use ou_model_hooks::feed::{
+    create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GREEN_500,
+};
 use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
 use sqlx::types::{JsonValue, Uuid};
@@ -145,7 +147,13 @@ impl DatabaseDiscoverySettings {
         let mut warnings = Vec::new();
         let default_min_calls = i64::try_from(DEFAULT_MIN_CALLS).unwrap_or(i64::MAX);
         let min_calls = env
-            .parse_int(MIN_CALLS_SETTING, default_min_calls, None, None, &mut warnings)
+            .parse_int(
+                MIN_CALLS_SETTING,
+                default_min_calls,
+                None,
+                None,
+                &mut warnings,
+            )
             .max(1);
         let auto_create_budget = env
             .parse_int(
@@ -244,10 +252,7 @@ fn query_span_sql() -> String {
 
 /// `toDateTime64('…', 9)` of `at`.
 fn date_time_sql(at: DateTime<Utc>) -> String {
-    format!(
-        "toDateTime64('{}', 9)",
-        at.format("%Y-%m-%d %H:%M:%S%.9f")
-    )
+    format!("toDateTime64('{}', 9)", at.format("%Y-%m-%d %H:%M:%S%.9f"))
 }
 
 /// `buildDatabaseEndpointSql`: one row per engine, address, port, instance and as much of
@@ -492,7 +497,10 @@ async fn mark_endpoint_matched(deps: &ExecutorDeps, owner: &EndpointOwner, now: 
         return;
     }
     let refresh_before = now - ChronoDuration::seconds(ENDPOINT_MATCH_REFRESH_SECONDS);
-    if owner.last_matched_at.is_some_and(|matched| matched > refresh_before) {
+    if owner
+        .last_matched_at
+        .is_some_and(|matched| matched > refresh_before)
+    {
         return;
     }
     if let Err(error) =
@@ -578,10 +586,14 @@ async fn database_link(
     {
         Ok(link) => link,
         Err(error) => {
-            tracing::warn!("DatabaseServerService: could not read database {id} for its feed: {error}");
+            tracing::warn!(
+                "DatabaseServerService: could not read database {id} for its feed: {error}"
+            );
             FeedMarkdown::template(
                 &["[Database](", ")"],
-                &[MarkdownArg::Text(&DATABASE_PAGE.link(&dashboard, &project, &record))],
+                &[MarkdownArg::Text(
+                    &DATABASE_PAGE.link(&dashboard, &project, &record),
+                )],
             )
         }
     }
@@ -602,7 +614,9 @@ async fn record_sighting(deps: &ExecutorDeps, id: Uuid, now: DateTime<Utc>) {
     .execute(&deps.pool)
     .await
     {
-        tracing::warn!("DatabaseServerService: could not record a sighting of database {id}: {error}");
+        tracing::warn!(
+            "DatabaseServerService: could not record a sighting of database {id}: {error}"
+        );
     }
 }
 
@@ -818,11 +832,12 @@ async fn create_row(
 /// `deleteOrphanedDatabaseServer`: a row made here that lost its endpoint, removed before
 /// anybody saw it.
 async fn delete_orphan(deps: &ExecutorDeps, project_id: Uuid, id: Uuid) {
-    if let Err(error) = sqlx::query(r#"DELETE FROM "DatabaseServer" WHERE _id = $1 AND "projectId" = $2"#)
-        .bind(id)
-        .bind(project_id)
-        .execute(&deps.pool)
-        .await
+    if let Err(error) =
+        sqlx::query(r#"DELETE FROM "DatabaseServer" WHERE _id = $1 AND "projectId" = $2"#)
+            .bind(id)
+            .bind(project_id)
+            .execute(&deps.pool)
+            .await
     {
         tracing::warn!("DatabaseServerService: could not delete orphaned database {id}: {error}");
     }
@@ -1085,8 +1100,13 @@ mod tests {
         ] {
             assert!(sql.contains(part), "{part} in {sql}");
         }
-        assert!(endpoint_sql(&project, at("2026-09-24T09:45:00Z"), at("2026-09-24T10:00:00Z"), 0)
-            .contains("LIMIT 1"));
+        assert!(endpoint_sql(
+            &project,
+            at("2026-09-24T09:45:00Z"),
+            at("2026-09-24T10:00:00Z"),
+            0
+        )
+        .contains("LIMIT 1"));
     }
 
     #[test]
@@ -1107,12 +1127,18 @@ mod tests {
                 auto_create_budget: 500
             }
         );
-        let set = read(&[(MIN_CALLS_SETTING, " 25 "), (AUTO_CREATE_BUDGET_SETTING, "7")]);
+        let set = read(&[
+            (MIN_CALLS_SETTING, " 25 "),
+            (AUTO_CREATE_BUDGET_SETTING, "7"),
+        ]);
         assert_eq!((set.min_calls, set.auto_create_budget), (25, 7));
         // Below the least, the least: 0 calls is 1, and a budget below 0 makes no database.
         let low = read(&[(MIN_CALLS_SETTING, "0"), (AUTO_CREATE_BUDGET_SETTING, "-5")]);
         assert_eq!((low.min_calls, low.auto_create_budget), (1, 0));
-        let junk = read(&[(MIN_CALLS_SETTING, "many"), (AUTO_CREATE_BUDGET_SETTING, "1.5")]);
+        let junk = read(&[
+            (MIN_CALLS_SETTING, "many"),
+            (AUTO_CREATE_BUDGET_SETTING, "1.5"),
+        ]);
         assert_eq!((junk.min_calls, junk.auto_create_budget), (10, 500));
     }
 

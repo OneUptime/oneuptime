@@ -256,7 +256,11 @@ pub fn resolve_endpoint_rows(rows: &[EndpointRow]) -> Vec<DiscoveredEndpoint> {
         members.sort_by(|a, b| busiest_first((&a.key, a.calls), (&b.key, b.calls)));
         let primary_index = cluster
             .as_ref()
-            .and_then(|host| members.iter().position(|member| member.endpoint.host == *host))
+            .and_then(|host| {
+                members
+                    .iter()
+                    .position(|member| member.endpoint.host == *host)
+            })
             .unwrap_or(0);
         if primary_index >= members.len() {
             continue;
@@ -373,7 +377,10 @@ mod tests {
         // Without its cluster, the name means a database only where it is called from.
         short.caller_cluster = String::new();
         let found = resolve_endpoint_rows(&[short]);
-        assert_eq!(formatted(&found), vec!["orders-db.shop.svc.cluster.local:5432"]);
+        assert_eq!(
+            formatted(&found),
+            vec!["orders-db.shop.svc.cluster.local:5432"]
+        );
         assert_eq!(found[0].scope, Scope::Local);
 
         let found = resolve_endpoint_rows(&[row("postgresql", "postgres")]);
@@ -411,7 +418,11 @@ mod tests {
         ]
         .iter()
         .map(|address| row("postgresql", address))
-        .chain(["", "   "].iter().map(|system| row(system, "orders.example.com")))
+        .chain(
+            ["", "   "]
+                .iter()
+                .map(|system| row(system, "orders.example.com")),
+        )
         .collect();
         assert_eq!(resolve_endpoint_rows(&rows), Vec::new());
     }
@@ -431,7 +442,13 @@ mod tests {
         let found = resolve_endpoint_rows(&[
             with_calls(row("postgresql", "orders.example.com"), 10),
             with_calls(row("postgres", "ORDERS.example.com:5432"), 5),
-            with_calls(row("postgresql", "postgresql://app:pw@orders.example.com/orders"), 7),
+            with_calls(
+                row(
+                    "postgresql",
+                    "postgresql://app:pw@orders.example.com/orders",
+                ),
+                7,
+            ),
         ]);
         assert_eq!(formatted(&found), vec!["orders.example.com:5432"]);
         assert_eq!(found[0].calls, 22);
@@ -553,21 +570,19 @@ mod tests {
         ]);
         assert_eq!(
             formatted(&found),
-            vec!["c.example.com:5432", "a.example.com:5432", "b.example.com:5432"]
+            vec![
+                "c.example.com:5432",
+                "a.example.com:5432",
+                "b.example.com:5432"
+            ]
         );
     }
 
     #[test]
     fn a_managed_cluster_s_members_are_one_database_named_after_the_cluster() {
         let found = resolve_endpoint_rows(&[
-            with_calls(
-                row("mongodb", "orders-shard-00-01.abcde.mongodb.net"),
-                40,
-            ),
-            with_calls(
-                row("mongodb", "orders-shard-00-00.abcde.mongodb.net"),
-                30,
-            ),
+            with_calls(row("mongodb", "orders-shard-00-01.abcde.mongodb.net"), 40),
+            with_calls(row("mongodb", "orders-shard-00-00.abcde.mongodb.net"), 30),
             with_calls(row("mongodb", "orders.abcde.mongodb.net"), 1),
         ]);
         assert_eq!(found.len(), 1);

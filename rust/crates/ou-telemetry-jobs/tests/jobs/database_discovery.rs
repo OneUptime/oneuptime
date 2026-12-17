@@ -67,7 +67,10 @@ fn calls(
 
 /// A PostgreSQL call's attributes.
 fn postgres(address: &str) -> Vec<(&str, &str)> {
-    vec![("db.system.name", "postgresql"), ("server.address", address)]
+    vec![
+        ("db.system.name", "postgresql"),
+        ("server.address", address),
+    ]
 }
 
 /// A MongoDB call's attributes.
@@ -166,7 +169,8 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     let now = Utc::now();
     let a_minute_ago = now - Duration::minutes(1);
 
-    let billing = seed_database(&pool, project, "manual", "billing-db.example.com:5432", "").await?;
+    let billing =
+        seed_database(&pool, project, "manual", "billing-db.example.com:5432", "").await?;
     let archived = seed_database(
         &pool,
         project,
@@ -178,19 +182,61 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
 
     let mut spans = Vec::new();
     // Busy, named by host: made.
-    spans.extend(calls(project, a_minute_ago, 12, "SELECT orders", &postgres("Orders-DB.example.com")));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        12,
+        "SELECT orders",
+        &postgres("Orders-DB.example.com"),
+    ));
     // Nine queries and the pool's connects around them: not busy enough.
-    spans.extend(calls(project, a_minute_ago, 9, "SELECT quiet", &postgres("quiet.example.com")));
-    spans.extend(calls(project, a_minute_ago, 5, "pg-pool.connect", &postgres("quiet.example.com")));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        9,
+        "SELECT quiet",
+        &postgres("quiet.example.com"),
+    ));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        5,
+        "pg-pool.connect",
+        &postgres("quiet.example.com"),
+    ));
     // An address says nothing stable of which server it is.
-    spans.extend(calls(project, a_minute_ago, 20, "SELECT ip", &postgres("203.0.113.5")));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        20,
+        "SELECT ip",
+        &postgres("203.0.113.5"),
+    ));
     // A real user monitoring client's calls never add a database.
     let mut from_a_browser = postgres("browser-db.example.com");
     from_a_browser.push(("resource.oneuptime.rum.client.kind", "web"));
-    spans.extend(calls(project, a_minute_ago, 20, "SELECT rum", &from_a_browser));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        20,
+        "SELECT rum",
+        &from_a_browser,
+    ));
     // Owned already: seen, not made again; one discovery archived: restored.
-    spans.extend(calls(project, a_minute_ago, 2, "SELECT billing", &postgres("billing-db.example.com")));
-    spans.extend(calls(project, a_minute_ago, 2, "SELECT reports", &postgres("reports-db.example.com:5432")));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        2,
+        "SELECT billing",
+        &postgres("billing-db.example.com"),
+    ));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        2,
+        "SELECT reports",
+        &postgres("reports-db.example.com:5432"),
+    ));
     // A service's short name from inside a cluster: its full name there.
     let mut short = vec![
         ("db.system", "postgresql"),
@@ -204,14 +250,35 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     ]);
     spans.extend(calls(project, a_minute_ago, 15, "SELECT stock", &short));
     // A managed cluster's members are one database, named after the cluster.
-    spans.extend(calls(project, a_minute_ago, 8, "find", &mongo("orders-shard-00-00.abcde.mongodb.net")));
-    spans.extend(calls(project, a_minute_ago, 6, "find", &mongo("orders-shard-00-01.abcde.mongodb.net")));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        8,
+        "find",
+        &mongo("orders-shard-00-00.abcde.mongodb.net"),
+    ));
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        6,
+        "find",
+        &mongo("orders-shard-00-01.abcde.mongodb.net"),
+    ));
     // Outside the window: not read.
-    spans.extend(calls(project, now - Duration::hours(2), 50, "SELECT old", &postgres("old-db.example.com")));
+    spans.extend(calls(
+        project,
+        now - Duration::hours(2),
+        50,
+        "SELECT old",
+        &postgres("old-db.example.com"),
+    ));
     insert_spans(&ch, &spans).await?;
 
     let seen = run(&deps, &ch, project, now, &SETTINGS).await;
-    assert_eq!(seen, 5, "orders, billing, reports, inventory and the mongo cluster");
+    assert_eq!(
+        seen, 5,
+        "orders, billing, reports, inventory and the mongo cluster"
+    );
 
     let rows = sqlx::query(
         r#"SELECT _id, name, "databaseIdentifier", "dbSystem", "serverAddress", "serverPort",
@@ -238,17 +305,31 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     );
     let row_of = |identifier: &str| {
         rows.iter()
-            .find(|row| row.try_get::<String, _>("databaseIdentifier").ok().as_deref() == Some(identifier))
+            .find(|row| {
+                row.try_get::<String, _>("databaseIdentifier")
+                    .ok()
+                    .as_deref()
+                    == Some(identifier)
+            })
             .ok_or_else(|| format!("no row {identifier}"))
     };
 
     let orders = row_of("postgresql|orders-db.example.com:5432")?;
     let orders_id: Uuid = orders.try_get("_id")?;
-    assert_eq!(orders.try_get::<String, _>("name")?, "PostgreSQL orders-db.example.com:5432");
+    assert_eq!(
+        orders.try_get::<String, _>("name")?,
+        "PostgreSQL orders-db.example.com:5432"
+    );
     assert_eq!(orders.try_get::<String, _>("dbSystem")?, "postgresql");
-    assert_eq!(orders.try_get::<String, _>("serverAddress")?, "orders-db.example.com");
+    assert_eq!(
+        orders.try_get::<String, _>("serverAddress")?,
+        "orders-db.example.com"
+    );
     assert_eq!(orders.try_get::<Option<i32>, _>("serverPort")?, Some(5432));
-    assert_eq!(orders.try_get::<String, _>("discoverySource")?, CLIENT_SPANS);
+    assert_eq!(
+        orders.try_get::<String, _>("discoverySource")?,
+        CLIENT_SPANS
+    );
     let orders_seen: Option<DateTime<Utc>> = orders.try_get("lastSeenAt")?;
     assert!(orders_seen.is_some_and(|seen| seen > now - Duration::minutes(1)));
 
@@ -260,9 +341,17 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     .fetch_all(&pool)
     .await?;
     assert_eq!(endpoints.len(), 1);
-    assert_eq!(endpoints[0].try_get::<String, _>("endpoint")?, "orders-db.example.com:5432");
+    assert_eq!(
+        endpoints[0].try_get::<String, _>("endpoint")?,
+        "orders-db.example.com:5432"
+    );
     assert!(endpoints[0].try_get::<bool, _>("isPrimary")?);
-    assert_eq!(endpoints[0].try_get::<Option<String>, _>("source")?.as_deref(), Some("auto"));
+    assert_eq!(
+        endpoints[0]
+            .try_get::<Option<String>, _>("source")?
+            .as_deref(),
+        Some("auto")
+    );
 
     let created: Vec<String> = sqlx::query_scalar(
         r#"SELECT "feedInfoInMarkdown" FROM "DatabaseServerFeed"
@@ -277,12 +366,19 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
         "{}",
         created[0]
     );
-    assert!(created[0].contains(&format!("/dashboard/{project}/databases/{orders_id}")), "{}", created[0]);
+    assert!(
+        created[0].contains(&format!("/dashboard/{project}/databases/{orders_id}")),
+        "{}",
+        created[0]
+    );
 
     // The database a person added is seen, and keeps what they gave it.
     let billing_row = row_of("postgresql|billing-db.example.com:5432")?;
     assert_eq!(billing_row.try_get::<Uuid, _>("_id")?, billing);
-    assert_eq!(billing_row.try_get::<String, _>("discoverySource")?, "manual");
+    assert_eq!(
+        billing_row.try_get::<String, _>("discoverySource")?,
+        "manual"
+    );
     let billing_seen: Option<DateTime<Utc>> = billing_row.try_get("lastSeenAt")?;
     assert!(billing_seen.is_some_and(|seen| seen > now - Duration::minutes(1)));
 
@@ -290,7 +386,9 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     let reports = row_of("postgresql|reports-db.example.com:5432")?;
     assert_eq!(reports.try_get::<Uuid, _>("_id")?, archived);
     assert!(!reports.try_get::<bool, _>("isArchived")?);
-    assert!(reports.try_get::<Option<DateTime<Utc>>, _>("autoArchivedAt")?.is_none());
+    assert!(reports
+        .try_get::<Option<DateTime<Utc>>, _>("autoArchivedAt")?
+        .is_none());
     let restored: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DatabaseServerFeed"
            WHERE "databaseServerId" = $1 AND "databaseServerFeedEventType" = 'DatabaseServerRestored'"#,
@@ -317,20 +415,25 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     assert_eq!(
         aliases,
         vec![
-            ("orders-shard-00-00.abcde.mongodb.net:27017".to_string(), true),
-            ("orders-shard-00-01.abcde.mongodb.net:27017".to_string(), false),
+            (
+                "orders-shard-00-00.abcde.mongodb.net:27017".to_string(),
+                true
+            ),
+            (
+                "orders-shard-00-01.abcde.mongodb.net:27017".to_string(),
+                false
+            ),
         ]
     );
 
     // A second run makes nothing more and writes no second Created item.
     let again = run(&deps, &ch, project, now, &SETTINGS).await;
     assert_eq!(again, 5);
-    let databases: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#,
-    )
-    .bind(project)
-    .fetch_one(&pool)
-    .await?;
+    let databases: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(databases, 5);
     let created_items: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DatabaseServerFeed"
@@ -351,10 +454,29 @@ async fn past_its_budget_a_project_gets_no_new_database_but_its_own_are_seen() -
     let project = seed_project(&pool).await?;
     let now = Utc::now();
     let a_minute_ago = now - Duration::minutes(1);
-    let owned = seed_database(&pool, project, CLIENT_SPANS, "billing-db.example.com:5432", "").await?;
+    let owned = seed_database(
+        &pool,
+        project,
+        CLIENT_SPANS,
+        "billing-db.example.com:5432",
+        "",
+    )
+    .await?;
 
-    let mut spans = calls(project, a_minute_ago, 12, "SELECT orders", &postgres("orders-db.example.com"));
-    spans.extend(calls(project, a_minute_ago, 12, "SELECT billing", &postgres("billing-db.example.com")));
+    let mut spans = calls(
+        project,
+        a_minute_ago,
+        12,
+        "SELECT orders",
+        &postgres("orders-db.example.com"),
+    );
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        12,
+        "SELECT billing",
+        &postgres("billing-db.example.com"),
+    ));
     insert_spans(&ch, &spans).await?;
 
     // One discovered database already fills a budget of one; a budget of nothing makes none.
@@ -364,10 +486,11 @@ async fn past_its_budget_a_project_gets_no_new_database_but_its_own_are_seen() -
             auto_create_budget: budget,
         };
         assert_eq!(run(&deps, &ch, project, now, &settings).await, 1);
-        let ids: Vec<Uuid> = sqlx::query_scalar(r#"SELECT _id FROM "DatabaseServer" WHERE "projectId" = $1"#)
-            .bind(project)
-            .fetch_all(&pool)
-            .await?;
+        let ids: Vec<Uuid> =
+            sqlx::query_scalar(r#"SELECT _id FROM "DatabaseServer" WHERE "projectId" = $1"#)
+                .bind(project)
+                .fetch_all(&pool)
+                .await?;
         assert_eq!(ids, vec![owned]);
     }
 
@@ -381,7 +504,13 @@ async fn past_its_budget_a_project_gets_no_new_database_but_its_own_are_seen() -
     let project_two = seed_project(&pool).await?;
     insert_spans(
         &ch,
-        &calls(project_two, a_minute_ago, 12, "SELECT orders", &postgres("orders-db.example.com")),
+        &calls(
+            project_two,
+            a_minute_ago,
+            12,
+            "SELECT orders",
+            &postgres("orders-db.example.com"),
+        ),
     )
     .await?;
     let strict = DatabaseDiscoverySettings {
