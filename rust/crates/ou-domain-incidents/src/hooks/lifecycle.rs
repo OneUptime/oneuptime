@@ -5,6 +5,7 @@
 
 use super::feeds::{self, FeedRecordKind};
 use super::records::add_owners;
+use super::role_feed_text::RoleCause;
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, moment_of, now_text, object, project_of,
     refuse, table, IncidentsHookDeps,
@@ -379,10 +380,16 @@ pub(crate) async fn run_incident_state_change_follow_ups(
     }
 
     // 2. Auto-assign Incident Commander (primary IncidentRole) when a person moves the state.
+    let state_name = states
+        .iter()
+        .find(|state| state.id.eq_ignore_ascii_case(&state_str))
+        .map(|state| state.name.as_str())
+        .unwrap_or_default();
     if had_before {
         if let Some(uid) = actor_user_id.filter(|s| !s.is_empty()) {
             if let Err(err) =
-                auto_assign_incident_commander(ctx, pool, project_id, incident_id, uid).await
+                auto_assign_incident_commander(ctx, pool, project_id, incident_id, uid, state_name)
+                    .await
             {
                 tracing::error!(
                     project_id = %project_id,
@@ -961,6 +968,7 @@ async fn auto_assign_incident_commander(
     project_id: Uuid,
     incident_id: Uuid,
     user_id: &str,
+    state_name: &str,
 ) -> Result<(), DbError> {
     let Ok(user_uuid) = Uuid::parse_str(user_id) else {
         return Ok(());
@@ -1032,9 +1040,13 @@ async fn auto_assign_incident_commander(
         ("userId", json!(user_id)),
         ("incidentRoleId", json!(primary_role_id.to_string())),
     ]);
-    ctx.service
-        .create(member_table, row, &InteractionProps::root(), Vec::new())
-        .await?;
+    // OneUptime gives the role, not the person: the incident's feed says why.
+    let mut create_by = CreateBy::new(row, InteractionProps::root());
+    create_by.misc_data_props = RoleCause::StateChange {
+        state_name: state_name.to_string(),
+    }
+    .to_misc();
+    ctx.service.create_with(member_table, create_by).await?;
     Ok(())
 }
 
