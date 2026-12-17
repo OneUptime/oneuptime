@@ -11,6 +11,10 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ExceptionAssignmentNotice, UserNotificationService};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use ou_db_ch::{
+    format_clickhouse_datetime, ChParamType, ParamOptions, QuerySettings, Statement,
+    TimeoutOverflowMode,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -153,7 +157,11 @@ impl DomainJobExecutor for TelemetryExecutor {
                 reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
             }
             "Llm:EvaluateLlmCostBudgets" => {
-                evaluate_llm_cost_budgets(&self.deps, &ctx.deadline).await?
+                return crate::executors::llm_budgets::evaluate_llm_cost_budgets(
+                    &self.deps,
+                    &ctx.deadline,
+                )
+                .await;
             }
             "LlmObservability:PullDueConnections" => {
                 pull_due_llm_connections(&self.deps, &ctx.deadline).await?
@@ -240,7 +248,7 @@ async fn clickhouse_on_cluster_clause(
 
 /// Ensures derived/internal metric names exist in PostgreSQL `"MetricType"` so they
 /// appear immediately in Metrics discovery, pickers, and dashboards (#14437).
-async fn ensure_metric_type_catalog_entries(
+pub(crate) async fn ensure_metric_type_catalog_entries(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     entries: &[(&str, Option<&str>, Option<&str>)],
@@ -354,7 +362,7 @@ async fn fetch_project_metric_retention_days(pool: &sqlx::PgPool, project_id: Uu
         .unwrap_or(DEFAULT_METRIC_RETENTION_DAYS)
 }
 
-async fn insert_derived_metric_rows(
+pub(crate) async fn insert_derived_metric_rows(
     ch: &ou_db_ch::ClickHouseClient,
     rows: &[Value],
 ) -> Result<u64, String> {
@@ -1375,6 +1383,81 @@ fn ch_trace_agg_expr(agg_type: &str) -> (&'static str, bool) {
     }
 }
 
+/// A condition or a column of a rule's query, with the rule's own text bound as
+/// its parameters, never written into the SQL.
+fn bound_text(before: &str, value: &str, after: &str) -> Statement {
+    let mut part = Statement::from_sql(before);
+    part.push_text_param(value, ParamOptions::plain());
+    part.push_sql(after);
+    part
+}
+
+/// `attributes[<key>]`, the key bound.
+fn attribute_of(key: &str) -> Statement {
+    bound_text("attributes[", key, "]")
+}
+
+/// `attributes[<key>] = <value>`, both bound.
+fn attribute_is(key: &str, value: &str) -> Statement {
+    let mut part = attribute_of(key);
+    part.push_sql(" = ");
+    part.push_text_param(value, ParamOptions::plain());
+    part
+}
+
+/// `parts` one after another with `separator` between them.
+fn chained(parts: &[Statement], separator: &str) -> Statement {
+    let mut out = Statement::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            out.push_sql(separator);
+        }
+        out.append(part);
+    }
+    out
+}
+
+/// The rows of the rule's project in `[window_start, window_end)`, by `time_column`.
+fn rule_window(
+    project_id: Uuid,
+    time_column: &str,
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> Vec<Statement> {
+    let bound = |before: String, ty: ChParamType, value: String| {
+        let mut part = Statement::from_sql(before);
+        part.push_param(ty, value);
+        part
+    };
+    vec![
+        bound(
+            "projectId = ".to_string(),
+            ChParamType::String,
+            project_id.to_string(),
+        ),
+        bound(
+            format!("{time_column} >= "),
+            ChParamType::DateTime,
+            format_clickhouse_datetime(window_start),
+        ),
+        bound(
+            format!("{time_column} < "),
+            ChParamType::DateTime,
+            format_clickhouse_datetime(window_end),
+        ),
+        Statement::from_sql("retentionDate >= now()"),
+    ]
+}
+
+/// What a recording rule's query is held to: it only reads, for 30 seconds.
+fn rule_query_settings() -> QuerySettings {
+    QuerySettings {
+        max_execution_time_secs: Some(30),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        ..QuerySettings::default()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn evaluate_log_recording_rule(
     ch: &ou_db_ch::ClickHouseClient,
@@ -1386,11 +1469,6 @@ async fn evaluate_log_recording_rule(
     window_end: DateTime<Utc>,
     retention_days: i64,
 ) -> Result<(Vec<Value>, Option<String>), String> {
-    let pid_str = project_id.to_string();
-    let s_str = window_start.format("%Y-%m-%d %H:%M:%S").to_string();
-    let e_str = window_end.format("%Y-%m-%d %H:%M:%S").to_string();
-    let db = ch.database();
-
     let agg_type = def
         .and_then(|d| d.get("aggregationType"))
         .and_then(Value::as_str)
@@ -1420,37 +1498,31 @@ async fn evaluate_log_recording_rule(
         })
         .unwrap_or_default();
 
-    let mut where_clauses = vec![
-        format!("projectId = '{pid_str}'"),
-        format!("time >= '{s_str}'"),
-        format!("time < '{e_str}'"),
-        "retentionDate >= now()".to_string(),
-    ];
+    let mut conditions = rule_window(project_id, "time", window_start, window_end);
 
     if let Some(filter) = def.and_then(|d| d.get("filter")).and_then(Value::as_object) {
-        if let Some(svc_ids) = filter.get("telemetryServiceIds").and_then(Value::as_array) {
-            let ids: Vec<String> = svc_ids
-                .iter()
+        let texts_of = |name: &str| -> Vec<String> {
+            filter
+                .get(name)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .take(100)
-                .map(|s| format!("'{}'", escape_ch_lit(s)))
-                .collect();
-            if !ids.is_empty() {
-                where_clauses.push(format!("primaryEntityId IN ({})", ids.join(", ")));
-            }
-        }
-        if let Some(sevs) = filter.get("severityTexts").and_then(Value::as_array) {
-            let vals: Vec<String> = sevs
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("'{}'", escape_ch_lit(s)))
-                .collect();
-            if !vals.is_empty() {
-                where_clauses.push(format!("severityText IN ({})", vals.join(", ")));
+                .map(ToString::to_string)
+                .collect()
+        };
+        for (column, field) in [
+            ("primaryEntityId", "telemetryServiceIds"),
+            ("severityText", "severityTexts"),
+        ] {
+            let values = texts_of(field);
+            if !values.is_empty() {
+                let mut part = Statement::from_sql(format!("{column} IN "));
+                part.push_text_in_list(&values, false);
+                conditions.push(part);
             }
         }
         if let Some(body_sub) = filter
@@ -1459,9 +1531,10 @@ async fn evaluate_log_recording_rule(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            where_clauses.push(format!(
-                "positionCaseInsensitive(body, '{}') > 0",
-                escape_ch_lit(body_sub)
+            conditions.push(bound_text(
+                "positionCaseInsensitive(body, ",
+                body_sub,
+                ") > 0",
             ));
         }
         if let Some(attr_filters) = filter.get("attributeFilters").and_then(Value::as_array) {
@@ -1471,11 +1544,7 @@ async fn evaluate_log_recording_rule(
                     let v = obj.get("value").and_then(Value::as_str);
                     if let (Some(key), Some(val)) = (k, v) {
                         if is_safe_attr_key(key) {
-                            where_clauses.push(format!(
-                                "attributes['{}'] = '{}'",
-                                escape_ch_lit(key),
-                                escape_ch_lit(val)
-                            ));
+                            conditions.push(attribute_is(key, val));
                         }
                     }
                 }
@@ -1483,47 +1552,54 @@ async fn evaluate_log_recording_rule(
         }
     }
 
-    let agg_expr = if agg_type == "Count" {
-        "toFloat64(count())".to_string()
-    } else if let Some(vattr) = value_attr {
-        let num_expr = format!("toFloat64OrNull(attributes['{}'])", escape_ch_lit(vattr));
-        where_clauses.push(format!("isNotNull({num_expr})"));
-        match agg_type {
-            "Sum" => format!("toFloat64(sum({num_expr}))"),
-            "Avg" => format!("toFloat64(avg({num_expr}))"),
-            "Min" => format!("toFloat64(min({num_expr}))"),
-            "Max" => format!("toFloat64(max({num_expr}))"),
-            "P50" => format!("toFloat64(quantile(0.5)({num_expr}))"),
-            "P75" => format!("toFloat64(quantile(0.75)({num_expr}))"),
-            "P90" => format!("toFloat64(quantile(0.9)({num_expr}))"),
-            "P95" => format!("toFloat64(quantile(0.95)({num_expr}))"),
-            "P99" => format!("toFloat64(quantile(0.99)({num_expr}))"),
-            _ => "toFloat64(count())".to_string(),
+    let aggregate = match value_attr {
+        Some(attribute) if agg_type != "Count" => {
+            let number = |before: &str, after: &str| {
+                let mut part = Statement::from_sql(format!("{before}toFloat64OrNull("));
+                part.append(&attribute_of(attribute));
+                part.push_sql(&format!("){after}"));
+                part
+            };
+            conditions.push(number("isNotNull(", ")"));
+            match agg_type {
+                "Sum" => number("toFloat64(sum(", "))"),
+                "Avg" => number("toFloat64(avg(", "))"),
+                "Min" => number("toFloat64(min(", "))"),
+                "Max" => number("toFloat64(max(", "))"),
+                "P50" => number("toFloat64(quantile(0.5)(", "))"),
+                "P75" => number("toFloat64(quantile(0.75)(", "))"),
+                "P90" => number("toFloat64(quantile(0.9)(", "))"),
+                "P95" => number("toFloat64(quantile(0.95)(", "))"),
+                "P99" => number("toFloat64(quantile(0.99)(", "))"),
+                _ => Statement::from_sql("toFloat64(count())"),
+            }
         }
-    } else {
-        "toFloat64(count())".to_string()
+        _ => Statement::from_sql("toFloat64(count())"),
     };
 
-    let mut select_cols = vec![
-        "toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch".to_string(),
-        format!("{agg_expr} AS val"),
-        "count() AS series_cnt".to_string(),
-    ];
+    let mut statement = Statement::from_sql(
+        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, ",
+    );
+    statement.append(&aggregate);
+    statement.push_sql(" AS val, count() AS series_cnt");
     let mut group_cols = vec!["bucket_epoch".to_string()];
     for (idx, gk) in group_by.iter().enumerate() {
-        select_cols.push(format!("attributes['{}'] AS g{idx}", escape_ch_lit(gk)));
+        statement.push_sql(", ");
+        statement.append(&attribute_of(gk));
+        statement.push_sql(&format!(" AS g{idx}"));
         group_cols.push(format!("g{idx}"));
     }
-
-    let sql = format!(
-        "SELECT {} FROM {db}.LogItemV3 WHERE {} GROUP BY {} ORDER BY bucket_epoch ASC, series_cnt DESC",
-        select_cols.join(", "),
-        where_clauses.join(" AND "),
+    statement.push_sql(" FROM ");
+    statement.push_identifier(ch.database());
+    statement.push_sql(".LogItemV3 WHERE ");
+    statement.append(&chained(&conditions, " AND "));
+    statement.push_sql(&format!(
+        " GROUP BY {} ORDER BY bucket_epoch ASC, series_cnt DESC",
         group_cols.join(", ")
-    );
+    ));
 
     let rows = ch
-        .query_readonly_json_rows::<Value>(&sql, 30)
+        .query_readonly_statement_json_values(&statement, &rule_query_settings())
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1599,11 +1675,6 @@ async fn evaluate_metric_or_trace_recording_rule(
     window_end: DateTime<Utc>,
     retention_days: i64,
 ) -> Result<(Vec<Value>, Option<String>), String> {
-    let pid_str = project_id.to_string();
-    let s_str = window_start.format("%Y-%m-%d %H:%M:%S").to_string();
-    let e_str = window_end.format("%Y-%m-%d %H:%M:%S").to_string();
-    let db = ch.database();
-
     let sources = def
         .and_then(|d| d.get("sources"))
         .and_then(Value::as_array)
@@ -1654,8 +1725,22 @@ async fn evaluate_metric_or_trace_recording_rule(
             .unwrap_or("A")
             .to_string();
 
-        let sql = match source_kind {
-            RecordingRuleSource::Metrics => {
+        let filter_attribute = match (
+            src_obj
+                .get("filterAttributeKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|k| is_safe_attr_key(k)),
+            src_obj
+                .get("filterAttributeValue")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty()),
+        ) {
+            (Some(key), Some(value)) => Some((key, value)),
+            _ => None,
+        };
+        let (table, time_column, aggregate, conditions) =
+            if matches!(source_kind, RecordingRuleSource::Metrics) {
                 let metric_name = src_obj
                     .get("metricName")
                     .and_then(Value::as_str)
@@ -1665,53 +1750,20 @@ async fn evaluate_metric_or_trace_recording_rule(
                     .get("aggregationType")
                     .and_then(Value::as_str)
                     .unwrap_or("Sum");
-                let agg_expr = ch_metric_agg_expr(agg_type);
-                let mut where_parts = vec![
-                    format!("projectId = '{pid_str}'"),
-                    format!("time >= '{s_str}'"),
-                    format!("time < '{e_str}'"),
-                    "retentionDate >= now()".to_string(),
-                ];
+                let mut conditions = rule_window(project_id, "time", window_start, window_end);
                 if !metric_name.is_empty() {
-                    where_parts.push(format!("name = '{}'", escape_ch_lit(metric_name)));
+                    conditions.push(bound_text("name = ", metric_name, ""));
                 }
-                if let (Some(fk), Some(fv)) = (
-                    src_obj
-                        .get("filterAttributeKey")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|k| is_safe_attr_key(k)),
-                    src_obj
-                        .get("filterAttributeValue")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty()),
-                ) {
-                    where_parts.push(format!(
-                        "attributes['{}'] = '{}'",
-                        escape_ch_lit(fk),
-                        escape_ch_lit(fv)
-                    ));
+                if let Some((key, value)) = filter_attribute {
+                    conditions.push(attribute_is(key, value));
                 }
-                if let Some(ref gk) = group_by_attr {
-                    format!(
-                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, \
-                         attributes['{}'] AS gval, {agg_expr} AS val \
-                         FROM {db}.MetricItemV3 WHERE {} \
-                         GROUP BY bucket_epoch, gval ORDER BY bucket_epoch ASC",
-                        escape_ch_lit(gk),
-                        where_parts.join(" AND ")
-                    )
-                } else {
-                    format!(
-                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(time))) AS bucket_epoch, \
-                         '' AS gval, {agg_expr} AS val \
-                         FROM {db}.MetricItemV3 WHERE {} \
-                         GROUP BY bucket_epoch ORDER BY bucket_epoch ASC",
-                        where_parts.join(" AND ")
-                    )
-                }
-            }
-            RecordingRuleSource::Traces => {
+                (
+                    "MetricItemV3",
+                    "time",
+                    ch_metric_agg_expr(agg_type),
+                    conditions,
+                )
+            } else {
                 let agg_type = src_obj
                     .get("aggregationType")
                     .and_then(Value::as_str)
@@ -1719,14 +1771,9 @@ async fn evaluate_metric_or_trace_recording_rule(
                 let (agg_expr, force_errors) = ch_trace_agg_expr(agg_type);
                 let only_errors = force_errors
                     || src_obj.get("onlyErrors").and_then(Value::as_bool) == Some(true);
-                let mut where_parts = vec![
-                    format!("projectId = '{pid_str}'"),
-                    format!("startTime >= '{s_str}'"),
-                    format!("startTime < '{e_str}'"),
-                    "retentionDate >= now()".to_string(),
-                ];
+                let mut conditions = rule_window(project_id, "startTime", window_start, window_end);
                 if only_errors {
-                    where_parts.push("statusCode = 2".to_string());
+                    conditions.push(Statement::from_sql("statusCode = 2"));
                 }
                 if let Some(regex) = src_obj
                     .get("spanNameRegex")
@@ -1734,7 +1781,7 @@ async fn evaluate_metric_or_trace_recording_rule(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    where_parts.push(format!("match(name, '{}')", escape_ch_lit(regex)));
+                    conditions.push(bound_text("match(name, ", regex, ")"));
                 }
                 if let Some(kind) = src_obj
                     .get("spanKind")
@@ -1742,74 +1789,46 @@ async fn evaluate_metric_or_trace_recording_rule(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    where_parts.push(format!("kind = '{}'", escape_ch_lit(kind)));
+                    conditions.push(bound_text("kind = ", kind, ""));
                 }
                 let mut seen_attr_keys = HashSet::new();
-                if let Some(arr) = src_obj.get("filterAttributes").and_then(Value::as_array) {
-                    for af in arr.iter().take(10) {
-                        if let Some(ao) = af.as_object() {
-                            if let (Some(k), Some(v)) = (
-                                ao.get("key")
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|k| is_safe_attr_key(k)),
-                                ao.get("value").and_then(Value::as_str),
-                            ) {
-                                if seen_attr_keys.insert(k.to_string()) {
-                                    where_parts.push(format!(
-                                        "attributes['{}'] = '{}'",
-                                        escape_ch_lit(k),
-                                        escape_ch_lit(v)
-                                    ));
-                                }
-                            }
-                        }
+                let listed = src_obj
+                    .get("filterAttributes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .take(10)
+                    .filter_map(|entry| {
+                        let key = entry
+                            .get("key")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|k| is_safe_attr_key(k))?;
+                        Some((key, entry.get("value").and_then(Value::as_str)?))
+                    });
+                for (key, value) in listed.chain(filter_attribute) {
+                    if seen_attr_keys.insert(key) {
+                        conditions.push(attribute_is(key, value));
                     }
                 }
-                if let (Some(fk), Some(fv)) = (
-                    src_obj
-                        .get("filterAttributeKey")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|k| is_safe_attr_key(k)),
-                    src_obj
-                        .get("filterAttributeValue")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty()),
-                ) {
-                    if seen_attr_keys.insert(fk.to_string()) {
-                        where_parts.push(format!(
-                            "attributes['{}'] = '{}'",
-                            escape_ch_lit(fk),
-                            escape_ch_lit(fv)
-                        ));
-                    }
-                }
+                ("SpanItemV3", "startTime", agg_expr, conditions)
+            };
 
-                if let Some(ref gk) = group_by_attr {
-                    format!(
-                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(startTime))) AS bucket_epoch, \
-                         attributes['{}'] AS gval, {agg_expr} AS val \
-                         FROM {db}.SpanItemV3 WHERE {} \
-                         GROUP BY bucket_epoch, gval ORDER BY bucket_epoch ASC",
-                        escape_ch_lit(gk),
-                        where_parts.join(" AND ")
-                    )
-                } else {
-                    format!(
-                        "SELECT toInt64(toUnixTimestamp(toStartOfMinute(startTime))) AS bucket_epoch, \
-                         '' AS gval, {agg_expr} AS val \
-                         FROM {db}.SpanItemV3 WHERE {} \
-                         GROUP BY bucket_epoch ORDER BY bucket_epoch ASC",
-                        where_parts.join(" AND ")
-                    )
-                }
-            }
-            RecordingRuleSource::Logs => unreachable!(),
+        let mut statement = Statement::from_sql(format!(
+            "SELECT toInt64(toUnixTimestamp(toStartOfMinute({time_column}))) AS bucket_epoch, "
+        ));
+        match group_by_attr {
+            Some(ref key) => statement.append(&attribute_of(key)),
+            None => statement.push_sql("''"),
         };
+        statement.push_sql(&format!(" AS gval, {aggregate} AS val FROM "));
+        statement.push_identifier(ch.database());
+        statement.push_sql(&format!(".{table} WHERE "));
+        statement.append(&chained(&conditions, " AND "));
+        statement.push_sql(" GROUP BY bucket_epoch, gval ORDER BY bucket_epoch ASC");
 
         let rows = ch
-            .query_readonly_json_rows::<Value>(&sql, 30)
+            .query_readonly_statement_json_values(&statement, &rule_query_settings())
             .await
             .map_err(|e| e.to_string())?;
         for r in rows {
@@ -3536,76 +3555,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// Evaluates enabled `LlmCostBudget` rows against today's `LlmLog` spend in
-/// two set-based queries (1 grouped `LlmLog` read + 1 `UNNEST` update) (`#14409`).
-async fn evaluate_llm_cost_budgets(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let budgets: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId"
-           FROM "LlmCostBudget"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if budgets.is_empty() {
-        return Ok(0);
-    }
-
-    let project_ids: Vec<Uuid> = budgets
-        .iter()
-        .map(|(_, pid)| *pid)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let spend_rows: Vec<(Uuid, f64)> = sqlx::query_as(
-        r#"SELECT "projectId", COALESCE(SUM("costInUSDCents"), 0)::float8
-           FROM "LlmLog"
-           WHERE "projectId" = ANY($1::uuid[])
-             AND "deletedAt" IS NULL
-             AND "createdAt" >= date_trunc('day', NOW())
-           GROUP BY "projectId""#,
-    )
-    .bind(&project_ids)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let cents_by_proj: HashMap<Uuid, f64> = spend_rows.into_iter().collect();
-
-    let budget_ids: Vec<Uuid> = budgets.iter().map(|(bid, _)| *bid).collect();
-    let spends_usd: Vec<f64> = budgets
-        .iter()
-        .map(|(_, pid)| cents_by_proj.get(pid).copied().unwrap_or(0.0) / 100.0)
-        .collect();
-
-    let res = sqlx::query(
-        r#"UPDATE "LlmCostBudget" AS b
-           SET "currentDaySpendInUSD" = u.spend_usd::numeric,
-               "spendLastEvaluatedAt" = $3,
-               "updatedAt" = $3
-           FROM UNNEST($1::uuid[], $2::float8[]) AS u(id, spend_usd)
-           WHERE b."_id" = u.id AND b."deletedAt" IS NULL"#,
-    )
-    .bind(&budget_ids)
-    .bind(&spends_usd)
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// How long a connection waits before the next read is tried, after one this server could not
