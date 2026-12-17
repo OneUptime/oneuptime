@@ -671,6 +671,62 @@ nginx:
   proxyProtocol:
     enabled: false
     trustedAddresses: []
+  # host only through a trusted edge: a CDN or proxy such as Cloudflare that
+  # serves host, while status pages and dashboards on custom domains point at
+  # the gateway directly. A CDN guards host only while nobody can go around
+  # it, and the gateway's address takes everyone's connections, so anyone
+  # who connects to it and names host skips the CDN. enabled has the gateway
+  # answer 403 to a request for host (and for its localhost and ingress
+  # names) whose connection comes from anywhere but addresses, extraAddresses
+  # and the private networks the cluster's own pods call from (10.0.0.0/8,
+  # 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7, link-local and
+  # loopback). Custom domains and ports.otlpGrpc take every connection as
+  # before. Off by default.
+  #
+  # The gateway decides by the address each connection reaches it from, never
+  # by a header, so it has to see that address: set
+  # service.externalTrafficPolicy: Local, or proxyProtocol.enabled behind a
+  # load balancer that ends the connection itself. Under Kubernetes' default,
+  # Cluster, every visitor comes from a node's private address and is let in,
+  # which helm install and helm upgrade then say. Not with ingress.enabled or
+  # gatewayApi.enabled: your controller connects from inside the cluster, so
+  # restrict host there instead. Pods whose addresses are not private reach
+  # host through the edge, or go in extraAddresses.
+  #
+  # addresses: Cloudflare's published ranges (https://www.cloudflare.com/ips/),
+  # as of December 2026. Cloudflare adds ranges from time to time, and a
+  # connection from a range missing here is refused: compare this list with
+  # that page when you upgrade, and set addresses yourself to follow it sooner,
+  # or to name another CDN's. extraAddresses go beside addresses, such as a
+  # monitor of your own that checks the gateway directly. IP addresses or CIDR
+  # ranges, IPv4 or IPv6. See "Accept host only through your CDN" in
+  # docs/configuration.md.
+  trustedEdge:
+    enabled: false
+    addresses:
+      - 173.245.48.0/20
+      - 103.21.244.0/22
+      - 103.22.200.0/22
+      - 103.31.4.0/22
+      - 141.101.64.0/18
+      - 108.162.192.0/18
+      - 190.93.240.0/20
+      - 188.114.96.0/20
+      - 197.234.240.0/22
+      - 198.41.128.0/17
+      - 162.158.0.0/15
+      - 104.16.0.0/13
+      - 104.24.0.0/14
+      - 172.64.0.0/13
+      - 131.0.72.0/22
+      - "2400:cb00::/32"
+      - "2606:4700::/32"
+      - "2803:f800::/32"
+      - "2405:b500::/32"
+      - "2405:8100::/32"
+      - "2a06:98c0::/29"
+      - "2c0f:f248::/32"
+    extraAddresses: []
   serverNamesHash:
     bucketSize: ""
     maxSize: ""
@@ -2929,11 +2985,10 @@ sourceMaps:
   # and then silently failing to resolve. Cannot exceed 10000.
   maxMapsPerRelease: 1000
 
-  # Source map files accepted in ONE upload request. CI splits a large release
-  # across several requests. This can only be LOWERED: the request is parsed
-  # before authentication, and the shared 50-file ceiling is the limit an
-  # unauthenticated caller is held to on every route that parses multipart
-  # bodies, so raising it here would not be safe and has no effect.
+  # Source map files accepted in ONE upload request, of source maps and of
+  # dSYMs. CI splits a large release across several requests. This can only
+  # be LOWERED: the shared 50-file ceiling of every route that parses
+  # multipart bodies holds, and a higher value is narrowed to it.
   maxFilesPerRequest: 50
 
   # Largest single .map file accepted, in bytes (50 MiB). Also cannot be
@@ -5403,10 +5458,17 @@ cloudMarketplace:
   # https://<host>/api/marketplace/google-cloud/events.
   googleCloud:
     providerId:
+    # The service account's JSON key, as downloaded or base64-encoded.
+    serviceAccountKey:
+    serviceName:
+    usageMetric:
     pubSubServiceAccountEmail:
     # Optional: default to the host and to the push endpoint's URL.
     signupAudience:
     pubSubAudience:
+    # existingSecret:
+    #   name: "google-cloud-marketplace-secret"
+    #   serviceAccountKeyKey: serviceAccountKey
   # Vercel Marketplace native integration (Integration Console). Base URL:
   # https://<host>/api/marketplace/vercel. Redirect Login URL:
   # https://<host>/identity/vercel/sso. Webhook URL:

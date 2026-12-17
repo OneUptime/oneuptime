@@ -32,6 +32,7 @@ use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
+use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -56,6 +57,26 @@ pub const DEFAULT_PUBSUB_DEDUP_TTL: Duration = Duration::from_secs(3600);
 /// Default TTL for Product Analytics batch deduplication (10 minutes,
 /// matching Node's `DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`).
 pub const DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL: Duration = Duration::from_secs(600);
+
+/// How long a Product Analytics batch id is remembered:
+/// `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`, a whole number of seconds of
+/// 1 or more, else [`DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL`] (Node's
+/// `getProductAnalyticsBatchClaimTtlSeconds`); a value that is no such
+/// number is a warning.
+pub fn product_analytics_batch_claim_ttl(
+    env: &EnvSource,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Duration {
+    let default = DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL.as_secs();
+    let seconds = env.parse_int(
+        "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
+        i64::try_from(default).unwrap_or(i64::MAX),
+        Some(1),
+        None,
+        warnings,
+    );
+    Duration::from_secs(u64::try_from(seconds).unwrap_or(default))
+}
 
 /// Key prefix for Firehose deduplication keys in Valkey.
 pub const FIREHOSE_DEDUP_KEY_PREFIX: &str = "firehose:dedup:";

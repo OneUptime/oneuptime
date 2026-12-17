@@ -8,29 +8,25 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::Router;
-use chrono::{Duration as ChronoDuration, Utc};
 use ou_admin::certificates::EncryptionSecrets;
-use ou_ai::AiService;
+use ou_ai::{AiService, ClosedLoopEventPublisher};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::BillingProvider;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_domain_core::custom_domain_certificates::domains::CnameTargets;
-use ou_domain_core::state::{CoreDomainConfig, CoreDomainState, SslOrderer};
-use ou_domain_core::{build_router_without_webauthn, DomainError, PgCoreStore};
-use ou_frontend_host::acme::{
-    AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, EnsureCertificateOutcome, PgAcmeStorage,
-    DEFAULT_RENEWAL_LEAD_DAYS,
-};
+use ou_domain_core::state::{CoreDomainConfig, CoreDomainState};
+use ou_domain_core::{build_router_without_webauthn, PgCoreStore};
+use ou_frontend_host::acme::{AcmeOrderExecutor, PgAcmeStorage};
 use ou_frontend_host::tls::{
-    AcmeChallengeStore, AcmeConfig, Dns01Provider, Route53Dns01Provider, DEFAULT_ACME_DIRECTORY_URL,
+    AcmeChallengeStore, AcmeConfig, Dns01Provider, Route53Dns01Provider, TlsError,
+    DEFAULT_ACME_DIRECTORY_URL,
 };
-use serde_json::{json, Value};
 use sqlx::PgPool;
 
+use crate::custom_domain_certificates::CertificateParts;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
@@ -38,6 +34,7 @@ use crate::enterprise;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
 /// read their environment.
@@ -97,12 +94,16 @@ where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
     state_with_providers(
-        app, env, datastores, database, edition, auth, cache, None, None,
+        app, env, datastores, database, edition, auth, cache, None, None, None, None,
     )
 }
 
 /// Builds [`CoreDomainState`] wired with optional live Enterprise [`BillingProvider`]
-/// (`#13892`) and [`AiService`]-backed [`LiveImportQueryConverter`] (`#14036`).
+/// (`#13892`) and [`AiService`]-backed [`LiveImportQueryConverter`] (`#14036`). `events` is
+/// told of each failing CI of OneUptime AI's pull requests. For the state the routes are
+/// mounted on, `token_signing_key` is the installation's token signing key: what the Custom
+/// Domains routes check, order and reissue certificates with
+/// ([`crate::custom_domain_certificates`]) signs its own requests with it.
 #[allow(clippy::too_many_arguments)]
 pub fn state_with_providers<C>(
     app: &AppConfig,
@@ -114,6 +115,8 @@ pub fn state_with_providers<C>(
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
+    events: Option<Arc<dyn ClosedLoopEventPublisher>>,
+    token_signing_key: Option<&str>,
 ) -> Arc<CoreDomainState>
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
@@ -135,6 +138,24 @@ where
         Arc::clone(&cache),
         env,
     );
+    core.custom_domains = token_signing_key.map(|key| {
+        CertificateParts {
+            env,
+            pool: datastores.postgres.clone(),
+            service: database.service(),
+            cache: Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            counters: Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+        }
+        .services(key)
+    });
+    let ci_repairs = crate::code_webhooks::ci_repairs(
+        env,
+        datastores,
+        database,
+        Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+        ai_service.clone(),
+        events,
+    );
     let cache_backend: Arc<dyn CacheBackend> = cache;
     core.code_webhooks = Some(crate::code_webhooks::live(
         app,
@@ -143,21 +164,28 @@ where
         database,
         edition,
         Arc::clone(&cache_backend),
+        ci_repairs,
     ));
-    core.savings_mail = Some(Arc::new(crate::mail::mail_service(
+    let mail = Arc::new(crate::mail::mail_service(
         app,
         env,
         database,
         Some(Arc::clone(&cache_backend)),
-    )));
+    ));
+    core.savings_mail = Some(Arc::clone(&mail));
+    core.mail = Some(mail);
+    // Which Enterprise features work now (Node's `isFeatureActive`): by the
+    // license once the Enterprise module hands it over; none without one.
+    if edition.is_enterprise() {
+        core.enterprise_features = Arc::new(LicensedFeatures::new(
+            crate::billing_enabled(env),
+            database.licensing(),
+        ));
+    }
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =
         server_alert_tests(app, env, datastores, database, edition, cache_backend);
-    core.ssl_orderer = Arc::new(PgAcmeSslOrderer::new(
-        datastores.postgres.clone(),
-        env.clone(),
-    ));
     core.billing_provider = billing_provider;
     if let Some(ai) = ai_service {
         core.ai_converter = Arc::new(LiveImportQueryConverter::new(ai));
@@ -223,6 +251,10 @@ where
         cache,
         billing_provider,
         ai_service,
+        context
+            .mcp_broadcaster
+            .map(|broadcaster| crate::ai_events::publisher(Arc::clone(broadcaster))),
+        Some(context.signing_key.active_key()),
     );
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)
@@ -358,83 +390,11 @@ pub(crate) fn build_acme_executor(
     let account_key = env.get_non_empty("LETS_ENCRYPT_ACCOUNT_KEY");
     AcmeOrderExecutor::new(config, AcmeChallengeStore::new(), dns_provider)
         .and_then(|executor| executor.with_account_key_setting(account_key.as_deref()))
-        .map_err(|err| err.to_string())
-}
-
-/// Live [`SslOrderer`] backed by [`AcmeOrderExecutor`] and [`PgAcmeStorage`]
-/// so custom-domain `check-dns` / `order-ssl` / `reissue` routes perform real
-/// RFC 8555 HTTP-01 issuance and persist certificates to PostgreSQL (`#14444`).
-#[derive(Debug, Clone)]
-pub struct PgAcmeSslOrderer {
-    pool: PgPool,
-    env: EnvSource,
-}
-
-impl PgAcmeSslOrderer {
-    /// Creates a PostgreSQL-backed ACME orderer reading ACME settings from `env`.
-    pub fn new(pool: PgPool, env: EnvSource) -> Self {
-        Self { pool, env }
-    }
-
-    async fn run_order(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-        on_demand: bool,
-        force_reissue: bool,
-    ) -> Result<Value, DomainError> {
-        let executor = build_acme_executor(&self.env, false).map_err(DomainError::BadData)?;
-        let storage = acme_storage(self.pool.clone(), &self.env);
-        let outcome = executor
-            .ensure_certificate_for_domain(
-                full_domain,
-                &storage,
-                ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                force_reissue,
-                Utc::now(),
-                &AcmeOrderOptions::default(),
-            )
-            .await
-            .map_err(|err| match err {
-                AcmeOrderError::CaProblem { .. } => DomainError::BadData(err.real_reason()),
-                AcmeOrderError::Tls(_) => DomainError::Internal(err.real_reason()),
-            })?;
-        let cert = outcome.certificate();
-        let status = match outcome {
-            EnsureCertificateOutcome::StillValid(_) => "valid",
-            EnsureCertificateOutcome::Issued(_) => "ordered",
-            EnsureCertificateOutcome::Renewed(_) => "reissued",
-        };
-        Ok(json!({
-            "domainId": domain_id,
-            "domain": cert.domain,
-            "status": status,
-            "onDemand": on_demand,
-            "issuedAt": cert.issued_at.to_rfc3339(),
-            "expiresAt": cert.expires_at.to_rfc3339(),
-        }))
-    }
-}
-
-#[async_trait]
-impl SslOrderer for PgAcmeSslOrderer {
-    async fn order_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-        on_demand: bool,
-    ) -> Result<Value, DomainError> {
-        self.run_order(domain_id, full_domain, on_demand, false)
-            .await
-    }
-
-    async fn reissue_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-    ) -> Result<Value, DomainError> {
-        self.run_order(domain_id, full_domain, true, true).await
-    }
+        .map_err(|err| match err {
+            // A setting's own sentence, which says what to change.
+            TlsError::Acme(sentence) => sentence,
+            other => other.to_string(),
+        })
 }
 
 #[cfg(test)]

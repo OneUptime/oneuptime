@@ -1,9 +1,10 @@
 //! OCSF severities, event classes and categories (`OcsfSeverity.ts`, `OcsfEventClass.ts`).
 
-/// OCSF severity levels, by the names a row stores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// OCSF severity levels, by the names a row stores. One nothing says is `Unknown`, as OCSF's 0 is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OcsfSeverity {
     /// 0.
+    #[default]
     Unknown,
     /// 1.
     Informational,
