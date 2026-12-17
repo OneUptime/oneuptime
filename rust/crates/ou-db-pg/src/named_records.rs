@@ -35,7 +35,7 @@ use crate::record_privacy::{
     should_bypass_record_privacy, ServiceRequest,
 };
 use crate::relation_id;
-use crate::service::{PgRow, PgService};
+use crate::service::{unhooked_root, PgRow, PgService};
 use crate::{extract_uuid, operational_wildcard_for, ScopePredicate};
 use ou_schema_ir::{pg_tables, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -807,11 +807,4 @@ fn query_of(
         query.insert(column.to_string(), json!(project));
     }
     query
-}
-
-/// OneUptime itself, running none of a table's hooks.
-fn unhooked_root() -> InteractionProps {
-    let mut root = InteractionProps::root();
-    root.ignore_hooks = true;
-    root
 }

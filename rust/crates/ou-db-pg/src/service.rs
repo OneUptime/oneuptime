@@ -34,6 +34,7 @@ use crate::record_privacy::{
     PrivateRecordCondition, PrivateRecordKind, RecordReach, ServiceRequest, WriteReach,
     PRIVATE_WRITE_REASON,
 };
+use crate::related_columns::filter_conditions;
 use crate::relation_id;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
@@ -2892,7 +2893,9 @@ fn eval_field_cond(
                 // The related records a filter through a relation to private records matches
                 // are those the caller sees (`record_privacy::relation_conditions`); a level
                 // deeper is no filter of the request's own, whatever its hooks.
-                let seen = relation_conditions(table, key, props, true);
+                let mut seen = relation_conditions(table, key, props, true);
+                // And where they read what it compares (`related_columns::filter_conditions`).
+                seen.extend(filter_conditions(target, nested, props, None));
                 let mut deeper = props.clone();
                 deeper.ignore_hooks = false;
                 return state.tables.get(target.table_name).is_some_and(|trows| {
@@ -3685,7 +3688,8 @@ type RelatedRows<'a> =
     Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
 
 /// The ids of the related records a reader sees, read as `read_rows` reads, which reads them.
-type SeenIds<'a> = Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;
+pub(crate) type SeenIds<'a> =
+    Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;
 
 /// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
 pub struct PgService {
@@ -3776,7 +3780,7 @@ fn parent_named<'a>(
 
 /// OneUptime itself, running none of a table's hooks: how the server reads what decides a
 /// request, as no caller.
-fn unhooked_root() -> InteractionProps {
+pub(crate) fn unhooked_root() -> InteractionProps {
     let mut root = InteractionProps::root();
     root.ignore_hooks = true;
     root
@@ -4018,6 +4022,10 @@ impl PgService {
             DatabaseRequestType::Create,
         )
         .await?;
+        // Node's checkNamedLists: the records it names are ones its creator may read.
+        let named = self
+            .check_records_named_by_create(table, &create_by, None)
+            .await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
@@ -4027,11 +4035,11 @@ impl PgService {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
-                // And after them, when they named another parent.
-                let named = self
+                // And after them, when they named another parent, or other records.
+                let parent_now = self
                     .check_created_under_private_parent(table, &on_create.create_by, parent)
                     .await?;
-                if named != parent {
+                if parent_now != parent {
                     self.check_parents_readable(
                         table,
                         &on_create.create_by.data,
@@ -4040,11 +4048,20 @@ impl PgService {
                     )
                     .await?;
                 }
+                self.check_records_named_by_create(table, &on_create.create_by, Some(&named))
+                    .await?;
                 on_create
             }
             None => handed_back.insert(OnCreate::new(create_by)),
         };
-        // Node's DatabaseService.checkCreateScope, on the record as it will be saved.
+        // Node's checkNamedPrivateRecords and checkCreateScope, on the record as it will be
+        // saved.
+        self.check_named_private_records(
+            table,
+            &on_create.create_by.data,
+            &on_create.create_by.props,
+        )
+        .await?;
         self.check_create_scope_of(
             table,
             &on_create.create_by.data,
@@ -4441,6 +4458,9 @@ impl PgService {
             self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
                 .await?;
         }
+        // And the related records' columns their own read keeps from the caller.
+        self.withhold_related_columns(table, select, props, &mut rows)
+            .await?;
         Ok((rows, plan))
     }
 
@@ -4637,7 +4657,7 @@ impl PgService {
     }
 
     /// Of `ids`, the records of `target` that meet `seen`, read as OneUptime, deleted rows too.
-    fn read_seen_ids<'a>(
+    pub(crate) fn read_seen_ids<'a>(
         &'a self,
         target: &'static PgTableDescriptor,
         ids: Vec<Uuid>,
@@ -5202,6 +5222,11 @@ impl PgService {
                     update_by.limit = page_size(ids.len());
                 }
             }
+            // Node's checkUpdateNamedRecords: the records it names that a row it writes does not
+            // name yet are ones its editor may read.
+            let named = self
+                .check_records_named_by_update(table, &update_by, None)
+                .await?;
             normalize_bytea_base64_for_hooks(table, &mut update_by.data);
             // The records the update names are the project's, before the table's own hook.
             project_references::check_update(ctx, hooks, &mut update_by).await?;
@@ -5219,6 +5244,9 @@ impl PgService {
                 &update_by.props,
             )?;
             self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
+            // And the records the hooks named besides.
+            self.check_records_named_by_update(table, update_by, named.as_ref())
                 .await?;
             (on_update, checked)
         } else {
@@ -5241,6 +5269,8 @@ impl PgService {
             .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
+            self.check_records_named_by_update(table, &update_by, None)
                 .await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
@@ -5972,6 +6002,10 @@ impl PgService {
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
         self.check_parents_readable(table, &create_by.data, props, DatabaseRequestType::Create)
+            .await?;
+        self.check_records_named_by_create(table, &create_by, None)
+            .await?;
+        self.check_named_private_records(table, &create_by.data, props)
             .await?;
         let ctx = HookContext {
             service: self,

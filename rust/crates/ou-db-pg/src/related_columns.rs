@@ -1,10 +1,15 @@
 //! What a read shows of the records it reaches through a relation, beside the columns every
-//! reader of the relation reads (Node's `OwnerOnlyColumnPermission` and `RelatedRecordReach`).
+//! reader of the relation reads (Node's `OwnerOnlyColumnPermission`, `QueryPermission
+//! .checkRelationQueryPermission` and `RelatedRecordReach`).
 //!
+//! - **A relation is followed once**: a select reads a record's own columns and those of the
+//!   records it names, never of the records those name, whose own rules nothing would ask
+//!   ([`check_select_depth`]).
 //! - **A person's own contact details** (`is_owner_only_column`: the phone number, address or
-//!   device a notification method reaches them at) are read through a relation, or filtered by,
-//!   only by a read whose own query is held to the caller's own rows ([`is_held_to_caller`]): the
-//!   related rows are whichever ones that query drags in, so it is the one that decides.
+//!   device a notification method reaches them at) are read through a relation, filtered or
+//!   sorted by, only by a read whose own query is held to the caller's own rows
+//!   ([`check_owner_only_columns`]): the related rows are whichever ones that query drags in, so
+//!   it is the one that decides.
 //! - **A column held to its own read** (`relation_readers: "column-readers"`: a data store's
 //!   sensitivity and risk score, through the data assets in it) is read on the related records
 //!   the caller may read it on themselves ([`related_reach`]): by their grants limited to labels
@@ -15,10 +20,10 @@
 //!
 //! OneUptime itself and a server admin read and filter by everything.
 
-use crate::hooks::FindBy;
 use crate::metadata::{
-    current_user_column, find_column, find_relation, find_table, is_parent_read_optional,
-    operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
+    current_user_column, find_column, find_relation, find_table, is_owner_only_column,
+    is_parent_read_optional, operational_wildcard_for, parent_access_rule, parent_list_rule,
+    target_table_of,
 };
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate};
@@ -27,20 +32,17 @@ use crate::rbac::{
     list_conditions, HeldPermissions, RbacEngine,
 };
 use crate::relation_id;
-use crate::service::{unhooked_root, PgRow, PgService};
+use crate::service::{PgRow, PgService};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
-use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
-
-/// How many related records one lookup asks about.
-const RECORDS_PER_LOOKUP: usize = 1_000;
 
 /// Whether `query` holds a read of `table` to the caller's own rows: it names exactly one user in
 /// the column saying whose a row is, and that user is the caller (Node's
 /// `isQueryPinnedToCurrentUser`). An operator - every user but one, any of a list - never does,
 /// nor does a caller who is no user.
-pub(crate) fn is_held_to_caller(
+fn is_held_to_caller(
     table: &PgTableDescriptor,
     query: &Map<String, Value>,
     props: &InteractionProps,
@@ -57,7 +59,7 @@ pub(crate) fn is_held_to_caller(
 
 /// Why a person's own contact details are not read through a relation of somebody else's row
 /// (`OwnerOnlyColumnPermission.checkRelationSelect`).
-pub(crate) fn owner_only_select_refusal(
+fn owner_only_select_refusal(
     column: &str,
     related: &PgTableDescriptor,
     relation: &str,
@@ -71,7 +73,7 @@ pub(crate) fn owner_only_select_refusal(
 
 /// Why rows are not found by somebody's contact details through a relation
 /// (`OwnerOnlyColumnPermission.checkRelationFilter`).
-pub(crate) fn owner_only_filter_refusal(
+fn owner_only_filter_refusal(
     column: &str,
     related: &PgTableDescriptor,
     relation: &str,
@@ -81,6 +83,133 @@ pub(crate) fn owner_only_filter_refusal(
         "You do not have permissions to query on {column} of {} through {relation} on {}. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.",
         related.singular_name, table.singular_name
     )
+}
+
+/// Refuses a select that reads a relation of a related record: what a caller may see of it is
+/// asked of nobody there (Node's `checkRelationQueryPermission`).
+pub(crate) fn check_select_depth(
+    table: &PgTableDescriptor,
+    select: &Map<String, Value>,
+) -> Result<(), DbError> {
+    let is_deep = select
+        .iter()
+        .filter(|(name, _)| find_relation(table, name).is_some())
+        .filter_map(|(_, related)| related.as_object())
+        .any(|related| {
+            related
+                .values()
+                .any(|column| column.is_object() || column.is_array())
+        });
+    if is_deep {
+        return Err(DbError::BadData(
+            "You cannot query deep relations. Querying deep relations is not supported."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a read of `table` by `props` that shows a person's own contact details through a
+/// relation, or finds or sorts rows by them, unless `query` holds it to the caller's own rows
+/// (Node's `OwnerOnlyColumnPermission`, `SortValidator.checkOwnerOnlySort`): a match, or a place
+/// in an order, says what they are as a select does. The table's own are left out of the rows
+/// that are somebody else's (`ColumnWithholdingPlan`).
+pub(crate) fn check_owner_only_columns(
+    table: &PgTableDescriptor,
+    query: &Map<String, Value>,
+    select: Option<&Map<String, Value>>,
+    sort: Option<&Map<String, Value>>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin || is_held_to_caller(table, query, props) {
+        return Ok(());
+    }
+    for (name, columns) in select.into_iter().flatten() {
+        let related = find_relation(table, name).and_then(target_table_of);
+        let (Some(related), Some(columns)) = (related, columns.as_object()) else {
+            continue;
+        };
+        for (column, selected) in columns {
+            let is_read = !selected.is_null() && *selected != Value::Bool(false);
+            if is_read && is_owner_only_column(related.table_name, column) {
+                let refusal = owner_only_select_refusal(column, related, name, table);
+                return Err(DbError::NotAuthorized(refusal));
+            }
+        }
+    }
+    for name in sort.into_iter().flat_map(Map::keys) {
+        if is_owner_only_column(table.table_name, name) {
+            return Err(DbError::NotAuthorized(format!(
+                "You do not have permissions to sort on - {name}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records."
+            )));
+        }
+    }
+    check_owner_only_filter(table, query)
+}
+
+/// Refuses a filter on `table` by a person's own contact details: by name, among the fields of a
+/// search, in a group of filters, or through a relation, at any depth.
+fn check_owner_only_filter(
+    table: &PgTableDescriptor,
+    filter: &Map<String, Value>,
+) -> Result<(), DbError> {
+    let own = |column: &str| {
+        if !is_owner_only_column(table.table_name, column) {
+            return Ok(());
+        }
+        Err(DbError::NotAuthorized(format!(
+            "You do not have permissions to read {column} on {}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.",
+            table.singular_name
+        )))
+    };
+    for (name, value) in filter {
+        own(name)?;
+        match value.get("_type").and_then(Value::as_str) {
+            Some("MultiSearch") => {
+                let fields = value.get("fields").and_then(Value::as_array);
+                for field in fields.into_iter().flatten().filter_map(Value::as_str) {
+                    own(field)?;
+                }
+            }
+            Some("FilterGroups") => {
+                let groups = value.get("groups").and_then(Value::as_array);
+                for group in groups.into_iter().flatten().filter_map(Value::as_object) {
+                    check_owner_only_filter(table, group)?;
+                }
+            }
+            Some(_) => {}
+            None => {
+                if let Some(related) = find_relation(table, name).and_then(target_table_of) {
+                    check_owner_only_relation_filter((table, name), related, value)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_owner_only_relation_filter(
+    (table, relation): (&PgTableDescriptor, &str),
+    related: &PgTableDescriptor,
+    value: &Value,
+) -> Result<(), DbError> {
+    let filters: Vec<&Map<String, Value>> = match value {
+        Value::Object(filter) => vec![filter],
+        Value::Array(filters) => filters.iter().filter_map(Value::as_object).collect(),
+        _ => Vec::new(),
+    };
+    for filter in filters {
+        for (column, value) in filter {
+            if is_owner_only_column(related.table_name, column) {
+                let refusal = owner_only_filter_refusal(column, related, relation, table);
+                return Err(DbError::NotAuthorized(refusal));
+            }
+            if let Some(deeper) = find_relation(related, column).and_then(target_table_of) {
+                check_owner_only_relation_filter((related, column), deeper, value)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether every reader of a relation to the column's record reads it (Node's
@@ -117,12 +246,16 @@ pub(crate) fn related_reach(
     let Some(through_parent) = parent_reach(related, props, &held) else {
         return vec![ScopePredicate::False];
     };
-    // The table's read and the column's own: a record is read by both.
+    // The table's read and the column's own: a record is read by both, and by neither where the
+    // column's is not held.
     let mut accepted = effective_column_permissions(related, column, read);
     if accepted.is_empty() && !column.has_declared_access_control() {
         accepted = related.read_permissions().to_vec();
     }
     let wildcard = column_wildcard_for(related, read, &accepted);
+    if !held.is_granted_any(&accepted, wildcard) {
+        return vec![ScopePredicate::False];
+    }
     let mut reach = RbacEngine::own_record_scope_predicates(related, props, read, &held);
     let by_column =
         RbacEngine::record_scope_predicates_by(related, props, read, &held, (&accepted, wildcard));
@@ -173,15 +306,19 @@ fn parent_reach(
 
 /// What a filter through a relation to `related` adds beside the caller's own conditions there
 /// (Node's `RelatedRecordReach.addToRelationFilters`): for each column it compares that is no
-/// label of the relation's, the related records the caller reads it on.
+/// label of the relation's, the related records the caller reads it on - by their grants in
+/// `project`, when the read is one of several projects.
 pub(crate) fn filter_conditions(
     related: &PgTableDescriptor,
     filter: &Map<String, Value>,
     props: &InteractionProps,
+    project: Option<Uuid>,
 ) -> Vec<ScopePredicate> {
     if props.is_root || props.is_master_admin {
         return Vec::new();
     }
+    let in_project = project.map(|project| props.pinned_to_tenant(&project.to_string()));
+    let props = in_project.as_ref().unwrap_or(props);
     let mut conditions: Vec<ScopePredicate> = Vec::new();
     for name in filter.keys() {
         let Some(column) = find_column(related, name) else {
@@ -332,7 +469,7 @@ impl PgService {
             let named: Vec<Uuid> = named.into_iter().collect();
             for (reach, columns) in &relation.kept {
                 let reached = self
-                    .records_in_reach(relation.related, reach, &named)
+                    .read_seen_ids(relation.related, named.clone(), reach.clone())
                     .await?;
                 let records = rows
                     .iter_mut()
@@ -347,32 +484,6 @@ impl PgService {
             }
         }
         Ok(())
-    }
-
-    /// Of `ids`, the records of `related` that meet every condition of `reach`, read as OneUptime.
-    async fn records_in_reach(
-        &self,
-        related: &'static PgTableDescriptor,
-        reach: &[ScopePredicate],
-        ids: &[Uuid],
-    ) -> Result<HashSet<Uuid>, DbError> {
-        let mut reached = HashSet::new();
-        if reach.contains(&ScopePredicate::False) {
-            return Ok(reached);
-        }
-        for ids in ids.chunks(RECORDS_PER_LOOKUP) {
-            let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-            let query = Map::from_iter([(
-                "_id".to_string(),
-                json!({ "_type": "Includes", "value": ids }),
-            )]);
-            let mut find = FindBy::new(query, unhooked_root());
-            find.select = Some(Map::from_iter([("_id".to_string(), Value::Bool(true))]));
-            find.narrowed_by = reach.to_vec();
-            let found = self.find_with(related, find).await?.rows;
-            reached.extend(found.iter().filter_map(id_of));
-        }
-        Ok(reached)
     }
 }
 
