@@ -297,6 +297,15 @@ map "$request_method:$uri" $oneuptime_custom_domain_blocked {
     "~*^(GET|HEAD):/(identity|accounts|dashboard|admin|worker|notification|realtime|file|reseller|google|microsoft|sign-in-methods|project-sign-in-methods|sessions|service-provider-login|service-provider-login-oidc|sso-sign-in-confirmation|saml-signing-certificate|idp-login|idp-logout|oidc|oidc-callback|scim|global-sso|global-oidc|global-oidc-callback|global-idp-login|global-idp-logout|status-page-sso|status-page-oidc|status-page-oidc-callback|dashboard-sso|dashboard-oidc|dashboard-oidc-callback|form-sso|form-oidc|form-oidc-callback|vercel|runner-ingest|runbook-agent-ingest|server-monitor|opamp|kubernetes-cost|security-events|session-replay|pyroscope|source-maps|dsyms|fluentd|syslog|services/collector|mcp|oauth|cli|workflow|reference|docs|api-reference|probe)(/|$)" 1;
 }
 
+## With BILLING_ENABLED=true (the hosted product) the plain-HTTP custom-domain
+## server sends every request to https, as its "location /" always did. A
+## blocked request is redirected there too (1), where the HTTPS server's guard
+## refuses it, rather than answered 404 over plain HTTP.
+map "$oneuptime_custom_domain_blocked:${BILLING_ENABLED}" $oneuptime_custom_domain_http_redirect {
+    default                                                     0;
+    "1:true"                                                    1;
+}
+
 # BEGIN primary-internal-host-guard
 ## Internal client addresses allowed to reach the primary server using its
 ## internal aliases (`Host: localhost` or `Host: ingress`) when HOST is set to
@@ -370,6 +379,11 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     # Block control-plane APIs and non-read routes on custom domains over HTTP
     # whenever HOST names a real address (stripped when HOST=localhost/ingress
     # so stock self-hosted installs reached via LAN IP keep working unchanged).
+    # With BILLING_ENABLED=true a blocked request is sent to https first, as
+    # "location /" always sent it: the HTTPS server's guard then refuses it.
+    if ($oneuptime_custom_domain_http_redirect = 1) {
+        return 301 https://$host$request_uri;
+    }
     if ($oneuptime_custom_domain_blocked = 1) {
         return 404;
     }

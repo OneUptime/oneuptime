@@ -82,7 +82,11 @@ function readServers(source) {
     return block !== primary;
   });
 
-  assert.equal(defaults.length, 2, "expected two custom-domain default servers");
+  assert.equal(
+    defaults.length,
+    2,
+    "expected two custom-domain default servers",
+  );
 
   const tls = defaults.find((block) => {
     return getDirectives(block.body, "listen").some((directive) => {
@@ -275,7 +279,10 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   ["POST", "/api/form/custom-domain/follow-up/reply"],
   ["GET", "/api/form/custom-domain/cname-verification/tok"],
   ["POST", "/api/form/private-user/login/00000000-0000-4000-8000-000000000001"],
-  ["POST", "/api/form/private-user/refresh-token/00000000-0000-4000-8000-000000000001"],
+  [
+    "POST",
+    "/api/form/private-user/refresh-token/00000000-0000-4000-8000-000000000001",
+  ],
   // Any-host ingest, ACME, and credential-bearing URLs
   ["POST", "/otlp/v1/traces"],
   ["POST", "/telemetry/v1/logs"],
@@ -369,7 +376,11 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
     "rendered config activates both guards when HOST is a real domain, and strips HTTP/primary guards when HOST is localhost or ingress",
     { skip: scriptSkipReason },
     () => {
-      for (const host of ["oneuptime.com", "oneuptime.example.com:8080", "10.0.0.5"]) {
+      for (const host of [
+        "oneuptime.com",
+        "oneuptime.example.com:8080",
+        "10.0.0.5",
+      ]) {
         const rendered = renderTemplate(baseEnvironment({ HOST: host }));
         const { primary, plain, tls } = readServers(rendered);
 
@@ -387,6 +398,16 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
           plain.body,
           /if\s*\(\$oneuptime_custom_domain_blocked\s*=\s*1\)/,
           `${host}: expected HTTP custom-domain guard`,
+        );
+        /*
+         * With BILLING_ENABLED=true the plain-HTTP server sends a blocked
+         * request to https (as its "location /" always did), where the TLS
+         * server's guard refuses it - never to the app.
+         */
+        assert.match(
+          plain.body,
+          /if\s*\(\$oneuptime_custom_domain_http_redirect\s*=\s*1\)\s*\{\s*return\s+301\s+https:\/\/\$host\$request_uri;\s*\}/,
+          `${host}: expected the billing-mode https redirect for blocked requests`,
         );
         assert.match(
           tls.body,
@@ -486,9 +507,15 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
           ["GET", "/accounts/env.js"],
           ["GET", "/api/form/custom-domain"],
           ["POST", "/api/form/custom-domain/submit"],
-          ["POST", "/api/form/private-user/login/00000000-0000-4000-8000-000000000001"],
+          [
+            "POST",
+            "/api/form/private-user/login/00000000-0000-4000-8000-000000000001",
+          ],
           ["POST", "/status-page-identity-api/login"],
-          ["GET", "/status-page-api/summary/00000000-0000-4000-8000-000000000001"],
+          [
+            "GET",
+            "/status-page-api/summary/00000000-0000-4000-8000-000000000001",
+          ],
           ["POST", "/public-dashboard-api/private-user/login/dash-1"],
           ["POST", "/otlp/v1/traces"],
           ["POST", "/probe-ingest/alive"],
@@ -592,7 +619,12 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
         assert.equal(primaryResponse.status, 200);
 
         // Internal cluster/private client sending Host: localhost or ingress succeeds (200).
-        for (const internalIp of ["127.0.0.1", "10.123.1.226", "172.18.0.5", "192.168.1.20"]) {
+        for (const internalIp of [
+          "127.0.0.1",
+          "10.123.1.226",
+          "172.18.0.5",
+          "192.168.1.20",
+        ]) {
           for (const aliasHost of ["localhost", "ingress"]) {
             const response = await sendRawHttp({
               port: instance.port,
