@@ -127,13 +127,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Asking the project's members to connect their accounts is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-ask-to-connect/:workspaceType",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event/attack-campaigns",
