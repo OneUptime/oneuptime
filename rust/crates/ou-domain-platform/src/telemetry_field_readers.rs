@@ -137,7 +137,11 @@ fn as_stored(value: &Value) -> Value {
 }
 
 fn read_text(value: &Value) -> String {
-    value.as_str().map(str::trim).unwrap_or_default().to_string()
+    value
+        .as_str()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// An id as JSON writes one: its text, or `ObjectID`'s `{ _type, value }`.
@@ -248,7 +252,9 @@ pub fn read_pinned_values(value: &Value) -> Option<Vec<String>> {
         (!texts.is_empty()).then_some(texts)
     }
     match value {
-        Value::String(_) | Value::Number(_) | Value::Bool(_) => as_texts(std::slice::from_ref(value)),
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => {
+            as_texts(std::slice::from_ref(value))
+        }
         Value::Object(record) => {
             let kind = record.get("_type").and_then(Value::as_str)?;
             if !EXACT_OPERATOR_TYPES.contains(&kind) {
@@ -555,6 +561,9 @@ fn exception_monitor_queries(step: &Map<String, Value>) -> Vec<ReadQuery> {
     ]
 }
 
+/// What reads the queries of one kind of monitor step.
+type StepWalker = fn(&Map<String, Value>) -> Vec<ReadQuery>;
+
 /// Every query a monitor's steps keep records by (`findMonitorTelemetryQueries`): each Logs, Traces
 /// and Exceptions step, wherever the steps keep it - the whole value is walked, so a step kept in an
 /// older shape is read too.
@@ -580,13 +589,12 @@ pub fn find_monitor_telemetry_queries(monitor_steps: &Value) -> Vec<ReadQuery> {
             }
             Value::Object(entries) => {
                 for (key, child) in entries {
-                    let read_step: Option<fn(&Map<String, Value>) -> Vec<ReadQuery>> =
-                        match key.as_str() {
-                            "logMonitor" => Some(log_monitor_queries),
-                            "traceMonitor" => Some(trace_monitor_queries),
-                            "exceptionMonitor" => Some(exception_monitor_queries),
-                            _ => None,
-                        };
+                    let read_step: Option<StepWalker> = match key.as_str() {
+                        "logMonitor" => Some(log_monitor_queries),
+                        "traceMonitor" => Some(trace_monitor_queries),
+                        "exceptionMonitor" => Some(exception_monitor_queries),
+                        _ => None,
+                    };
                     if let (Some(read_step), Some(step)) = (read_step, child.as_object()) {
                         queries.extend(read_step(step));
                         continue;
@@ -668,13 +676,17 @@ fn compare_under_query(
     query: &ReadQuery,
     row_fields: &BTreeSet<&'static str>,
 ) -> Truth {
-    let Some(values) = pinned_values_of(&comparison.field, query, row_fields)
-        .filter(|values| !values.is_empty())
+    let Some(values) =
+        pinned_values_of(&comparison.field, query, row_fields).filter(|values| !values.is_empty())
     else {
         return Truth::Unknown;
     };
-    let any_true = values.iter().any(|value| compare_value(&comparison.op, value));
-    let any_false = values.iter().any(|value| !compare_value(&comparison.op, value));
+    let any_true = values
+        .iter()
+        .any(|value| compare_value(&comparison.op, value));
+    let any_false = values
+        .iter()
+        .any(|value| !compare_value(&comparison.op, value));
     match (any_true, any_false) {
         (true, true) => Truth::Unknown,
         (true, false) => Truth::True,
@@ -690,7 +702,9 @@ fn evaluate_under_query(
     match filter {
         CompiledFilter::AlwaysTrue => Truth::True,
         CompiledFilter::AlwaysFalse => Truth::False,
-        CompiledFilter::Comparison(comparison) => compare_under_query(comparison, query, row_fields),
+        CompiledFilter::Comparison(comparison) => {
+            compare_under_query(comparison, query, row_fields)
+        }
         CompiledFilter::And(left, right) => {
             let (left, right) = (
                 evaluate_under_query(left, query, row_fields),
@@ -856,7 +870,7 @@ pub async fn monitor_readers(
     service: &PgService,
     props: &InteractionProps,
     project_id: &str,
-    reaches: &dyn Fn(&ReadQuery) -> bool,
+    reaches: &(dyn Fn(&ReadQuery) -> bool + Sync),
 ) -> ReadersOfKind {
     let Some(table) = find_table("Monitor") else {
         return ReadersOfKind::unchecked();
@@ -970,7 +984,9 @@ mod tests {
     #[test]
     fn a_stored_value_is_read_as_node_reads_it() {
         assert_eq!(
-            read_service_scope(&json!([{ "_type": "ObjectID", "value": SERVICE.to_uppercase() }, SERVICE, "x"])),
+            read_service_scope(
+                &json!([{ "_type": "ObjectID", "value": SERVICE.to_uppercase() }, SERVICE, "x"])
+            ),
             Some(vec![SERVICE.to_string()])
         );
         assert_eq!(read_service_scope(&json!([])), None);
@@ -983,9 +999,14 @@ mod tests {
             Some(vec!["prod".to_string()])
         );
         assert_eq!(read_pinned_values(&json!("{{env}}")), None);
-        assert_eq!(read_pinned_values(&json!({ "_type": "Search", "value": "x" })), None);
+        assert_eq!(
+            read_pinned_values(&json!({ "_type": "Search", "value": "x" })),
+            None
+        );
         assert!(is_partial_filter_value(&json!("api-*")));
-        assert!(is_partial_filter_value(&json!({ "_type": "StartsWith", "value": "a" })));
+        assert!(is_partial_filter_value(
+            &json!({ "_type": "StartsWith", "value": "a" })
+        ));
         assert!(!is_partial_filter_value(&json!(["a", "b"])));
     }
 
@@ -1007,8 +1028,14 @@ mod tests {
         let first = &queries[0];
         assert_eq!(first.signal, Signal::Log);
         assert_eq!(first.service_ids, Some(vec![SERVICE.to_string()]));
-        assert_eq!(first.pinned.get("severityText"), Some(&vec!["Error".to_string(), "Fatal".to_string()]));
-        assert_eq!(first.pinned.get("attributes.env"), Some(&vec!["prod".to_string()]));
+        assert_eq!(
+            first.pinned.get("severityText"),
+            Some(&vec!["Error".to_string(), "Fatal".to_string()])
+        );
+        assert_eq!(
+            first.pinned.get("attributes.env"),
+            Some(&vec!["prod".to_string()])
+        );
         assert!(!first.pinned.contains_key("attributes.user.email"));
         let uses: Vec<(FieldPart, Option<&str>, FieldUse)> = first
             .references
@@ -1019,22 +1046,31 @@ mod tests {
         assert!(uses.contains(&(FieldPart::Attributes, Some("user.email"), FieldUse::Search)));
         assert!(uses.contains(&(FieldPart::Body, None, FieldUse::Search)));
         assert!(uses.contains(&(FieldPart::Attributes, Some("host.name"), FieldUse::GroupBy)));
-        assert_eq!(queries[1].pinned.get("attributes.state"), Some(&vec!["ok".to_string()]));
+        assert_eq!(
+            queries[1].pinned.get("attributes.state"),
+            Some(&vec!["ok".to_string()])
+        );
 
         // Kept as text, an exceptions step reads both the spans and the logs it comes from.
-        let exceptions = Value::String(steps("exceptionMonitor", json!({ "message": "NullPointer" })).to_string());
+        let exceptions = Value::String(
+            steps("exceptionMonitor", json!({ "message": "NullPointer" })).to_string(),
+        );
         let queries = find_monitor_telemetry_queries(&exceptions);
         assert_eq!(
             queries.iter().map(|q| q.signal).collect::<Vec<_>>(),
             vec![Signal::Trace, Signal::Log]
         );
-        assert_eq!(find_monitor_telemetry_queries(&json!("not json")), Vec::new());
+        assert_eq!(
+            find_monitor_telemetry_queries(&json!("not json")),
+            Vec::new()
+        );
     }
 
     #[test]
     fn a_filter_leaves_alone_only_the_queries_it_cannot_match() {
-        let row_fields: BTreeSet<&'static str> =
-            ["severityText", "body", "primaryEntityId"].into_iter().collect();
+        let row_fields: BTreeSet<&'static str> = ["severityText", "body", "primaryEntityId"]
+            .into_iter()
+            .collect();
         let errors_of_prod = find_monitor_telemetry_queries(&steps(
             "logMonitor",
             json!({

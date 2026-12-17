@@ -653,7 +653,11 @@ async fn the_monitors_whose_queries_a_filter_reaches_are_named_or_counted() -> T
     assert_eq!(answer["readers"]["Monitor"]["readers"], json!([]));
 
     // Someone who may write filters but not read monitors sees how many, not which.
-    let writer = member_headers("monitor-readers-writer", &project, "CreateProjectLogDropFilter");
+    let writer = member_headers(
+        "monitor-readers-writer",
+        &project,
+        "CreateProjectLogDropFilter",
+    );
     let (_, answer) = post(&router, LOGS, &writer, ask("body LIKE 'payment'")).await?;
     assert_eq!(
         answer["readers"]["Monitor"],
