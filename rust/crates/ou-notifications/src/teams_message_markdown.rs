@@ -11,6 +11,8 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::Value;
 use url::Url;
 
+use crate::email_words::{replace_html_markup_as, HtmlMarkupReading};
+
 /// What a file or an image is marked with (`ATTACHMENT_MARK`).
 const ATTACHMENT_MARK: &str = "📎 ";
 
@@ -264,70 +266,6 @@ fn card_lines(element: &Value, depth: usize, lines: &mut Vec<String>) {
 // HTML
 // ---------------------------------------------------------------------------
 
-/// A piece of HTML: its words, or one tag (without its angle brackets).
-#[derive(Debug, PartialEq, Eq)]
-enum Token<'a> {
-    Text(&'a str),
-    Tag(&'a str),
-}
-
-/// Splits HTML into its words and its tags. A `<` that starts no tag is text, a comment is
-/// left out, and what `script` and `style` hold is never text.
-fn tokens(html: &str) -> Vec<Token<'_>> {
-    let mut tokens = Vec::new();
-    let mut rest = html;
-    while !rest.is_empty() {
-        let Some(open) = rest.find('<') else {
-            tokens.push(Token::Text(rest));
-            break;
-        };
-        if open > 0 {
-            tokens.push(Token::Text(&rest[..open]));
-        }
-        rest = &rest[open..];
-        if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
-            continue;
-        }
-        let starts_tag = rest[1..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!' || c == '?');
-        let end = starts_tag.then(|| tag_end(rest)).flatten();
-        let Some(end) = end else {
-            tokens.push(Token::Text("<"));
-            rest = &rest[1..];
-            continue;
-        };
-        let tag = &rest[1..end];
-        rest = &rest[end + 1..];
-        tokens.push(Token::Tag(tag));
-        let name = tag_name(tag);
-        if !name.is_end && matches!(name.name.as_str(), "script" | "style") {
-            let close = format!("</{}", name.name);
-            let lower = rest.to_ascii_lowercase();
-            rest = lower.find(&close).map_or("", |at| &rest[at..]);
-        }
-    }
-    tokens
-}
-
-/// Where the tag `html` starts with ends: at its `>`, not one in a quoted value.
-fn tag_end(html: &str) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    for (at, c) in html.char_indices().skip(1) {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == '>' => return Some(at),
-            None => {}
-        }
-    }
-    // A quote never closed: the tag ends at its first `>`.
-    html.find('>')
-}
-
 struct TagName {
     name: String,
     is_end: bool,
@@ -484,8 +422,18 @@ impl Walk<'_> {
 
     fn push_text(&mut self, text: &str) {
         let style = self.style();
+        // A link's words are not joined to the words before it.
+        let starts_link = self
+            .links
+            .last()
+            .is_some_and(|(_, start)| *start == self.inlines.len());
         match self.inlines.last_mut() {
-            Some(last) if last.url.is_none() && last.style == style && !last.is_attachment => {
+            Some(last)
+                if !starts_link
+                    && last.url.is_none()
+                    && last.style == style
+                    && !last.is_attachment =>
+            {
                 last.text.push_str(text);
             }
             _ => self.inlines.push(Inline::text(text, style)),
@@ -706,22 +654,46 @@ impl Walk<'_> {
     }
 }
 
-/// The parts of a message's HTML (`readHtml`). An `<attachment>` element only marks where an
-/// attachment is: what is attached is read from the message itself.
+/// The parts of a message's HTML (`readHtml`), its tags and comments read as Node reads them
+/// ([`replace_html_markup_as`]): one ends at a `>` outside a quoted value, and what `script` and
+/// `style` hold is never text. An `<attachment>` element only marks where an attachment is: what
+/// is attached is read from the message itself.
 fn read_html(html: &str, message_url: Option<&str>) -> Vec<Block> {
+    // Stands for a tag: any in the text already is taken out.
+    const TAG_MARK: char = '\u{e000}';
     let mut walk = Walk {
         message_url,
         ..Walk::default()
     };
+    let mut tags: Vec<String> = Vec::new();
+    let marked = replace_html_markup_as(
+        &html.replace(TAG_MARK, ""),
+        |markup| {
+            tags.push(markup.trim_matches(['<', '>']).to_string());
+            TAG_MARK.to_string()
+        },
+        HtmlMarkupReading {
+            raw_text_elements: true,
+            ..HtmlMarkupReading::default()
+        },
+    );
+    // An attachment that never ends holds nothing: what follows it is the message.
+    let last_attachment_end = tags.iter().rposition(|tag| {
+        let TagName { name, is_end } = tag_name(tag);
+        is_end && name == "attachment"
+    });
     let mut in_attachment = false;
-    for token in tokens(html) {
-        match token {
-            Token::Tag(tag) if tag_name(tag).name == "attachment" => {
-                in_attachment = !tag_name(tag).is_end && !tag.ends_with('/');
-            }
-            _ if in_attachment => {}
-            Token::Text(text) => walk.text(text),
-            Token::Tag(tag) => walk.tag(tag),
+    let mut words = marked.split(TAG_MARK);
+    walk.text(words.next().unwrap_or_default());
+    for (index, (tag, words)) in tags.iter().zip(words).enumerate() {
+        let TagName { name, is_end } = tag_name(tag);
+        if name == "attachment" {
+            in_attachment = !is_end && last_attachment_end.is_some_and(|end| index < end);
+        } else if !in_attachment {
+            walk.tag(tag);
+        }
+        if !in_attachment {
+            walk.text(words);
         }
     }
     walk.end_code();
@@ -1002,10 +974,10 @@ mod tests {
     #[test]
     fn what_somebody_wrote_is_never_markup_in_the_note() {
         // Markdown typed in a chat is text; so is HTML it was sent as.
-        let note = html("<p># not a heading ![x](https://evil.test/x.png) &lt;b&gt;</p>");
-        assert!(!note.starts_with("# "), "{note}");
-        assert!(!note.contains("![x]("), "{note}");
-        assert!(!note.contains("<b>"), "{note}");
+        assert_eq!(
+            html("<p># not a heading ![x](https://evil.test/x.png) &lt;b&gt;</p>"),
+            "\\# not a heading !\\[x\\](https://evil.test/x.png) \\<b>"
+        );
     }
 
     #[test]
@@ -1086,11 +1058,14 @@ mod tests {
 
     #[test]
     fn broken_html_is_read_as_far_as_it_goes() {
-        assert_eq!(html("<p>1 < 2 and <b>bold"), "1 \\< 2 and **bold**");
+        assert_eq!(html("<p>1 &lt; 2 and <b>bold"), "1 \\< 2 and **bold**");
         assert_eq!(
             html("<p>a<!-- hidden --><script>alert(1)</script>b</p>"),
             "ab"
         );
-        assert_eq!(html("<a href='https://acme.test"), "");
+        // A tag that never ends is no tag, and neither is an attachment that never does.
+        let note = html("see <a href='https://acme.test");
+        assert!(!note.contains('<') && note.starts_with("see a "), "{note}");
+        assert_eq!(html("<attachment id=\"1\">still here"), "still here");
     }
 }
