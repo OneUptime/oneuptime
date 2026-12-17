@@ -8,9 +8,8 @@
 //! [`register_network_rule_hooks`] registers them; the label and owner rules' own hooks run
 //! after the hooks every label and owner rule inherits (`ou_model_hooks::label_and_owner_rules`).
 
-pub mod criteria;
+pub mod cidr;
 pub mod naming;
-pub mod patterns;
 pub mod scan_targets;
 
 use async_trait::async_trait;
@@ -20,7 +19,8 @@ use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_model_hooks::js;
+use ou_model_hooks::rule_patterns::{Matched, RulePatternHooks};
+use ou_model_hooks::{js, rule_criteria as criteria, rule_patterns as patterns};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -59,65 +59,22 @@ fn is_valid_uuid(text: &str) -> bool {
         })
 }
 
-// ---------------------------------------------------------------------------
-// Label and owner rules: NetworkDeviceRulePatternValidator
-// ---------------------------------------------------------------------------
-
-/// `NetworkDeviceRulePatternValidator.validateOne`: a device name or description pattern
-/// that is neither a regular expression the matcher can run nor a wildcard is refused.
-fn check_device_rule_pattern(title: &str, pattern: Option<&Value>) -> Result<(), DbError> {
-    let Some(pattern) = pattern.and_then(Value::as_str).filter(|p| !p.is_empty()) else {
-        return Ok(());
-    };
-    if patterns::is_supported_pattern(pattern) {
-        return Ok(());
-    }
-    if let Some(cannot_run) = patterns::cannot_run_message(title, pattern) {
-        return Err(DbError::BadData(cannot_run));
-    }
-    Err(DbError::BadData(format!(
-        "{title} \"{pattern}\" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match a network device. Use a regex such as core-switch-.* or a wildcard such as *0664*."
-    )))
-}
-
-/// `NetworkDeviceRulePatternValidator.validate`, on what a write sends.
-fn check_device_rule_patterns(data: &PgRow) -> Result<(), DbError> {
-    check_device_rule_pattern(
-        "Network Device Name Pattern",
-        data.get("networkDeviceNamePattern"),
-    )?;
-    check_device_rule_pattern(
-        "Network Device Description Pattern",
-        data.get("networkDeviceDescriptionPattern"),
-    )
-}
-
-/// The hooks of `NetworkDeviceLabelRule` and `NetworkDeviceOwnerRule`: a name or description
-/// pattern that can never match is caught when it is written, rather than silently never
-/// labelling a device or adding its owners.
-#[derive(Debug, Default)]
-pub struct NetworkDeviceRulePatternHooks;
-
-#[async_trait]
-impl ModelHooks for NetworkDeviceRulePatternHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        check_device_rule_patterns(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        check_device_rule_patterns(&update_by.data)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
+/// The hooks of `NetworkDeviceLabelRule` and `NetworkDeviceOwnerRule`
+/// (`NetworkDeviceRulePatternValidator`).
+const NETWORK_DEVICE_RULE_PATTERNS: RulePatternHooks = RulePatternHooks {
+    columns: &[
+        ("networkDeviceNamePattern", "Network Device Name Pattern"),
+        (
+            "networkDeviceDescriptionPattern",
+            "Network Device Description Pattern",
+        ),
+    ],
+    matched: Matched {
+        what: "a network device",
+        regex: "core-switch-.*",
+        wildcard: "*0664*",
+    },
+};
 
 // ---------------------------------------------------------------------------
 // Naming rules: NetworkDeviceNamingRuleService.validateRule
@@ -372,7 +329,7 @@ fn check_site_assignment_filter(filter: &Map<String, Value>) -> Result<(), DbErr
                 "Subnet CIDR conditions must use a CIDR match operator.".to_string(),
             ));
         }
-        if !patterns::is_valid_cidr(&value) {
+        if !cidr::is_valid_cidr(&value) {
             return Err(DbError::BadData(format!(
                 "{value} is not a valid IPv4 CIDR (expected e.g. 10.0.0.0/24)."
             )));
@@ -389,10 +346,10 @@ fn check_site_assignment_filter(filter: &Map<String, Value>) -> Result<(), DbErr
             "{operator} is not supported for Hostname Pattern."
         )));
     }
-    if js::length(&value) > patterns::MAX_HOSTNAME_PATTERN_LENGTH {
+    if js::length(&value) > cidr::MAX_HOSTNAME_PATTERN_LENGTH {
         return Err(DbError::BadData(format!(
             "Hostname Pattern cannot exceed {} characters.",
-            patterns::MAX_HOSTNAME_PATTERN_LENGTH
+            cidr::MAX_HOSTNAME_PATTERN_LENGTH
         )));
     }
     Ok(())
@@ -432,7 +389,7 @@ pub fn validate_site_assignment_rule(
             "At least one of Subnet CIDR or Hostname Pattern is required.".to_string(),
         ));
     }
-    if !subnet_cidr.is_empty() && !patterns::is_valid_cidr(&subnet_cidr) {
+    if !subnet_cidr.is_empty() && !cidr::is_valid_cidr(&subnet_cidr) {
         return Err(DbError::BadData(format!(
             "{subnet_cidr} is not a valid IPv4 CIDR (expected e.g. 10.0.0.0/24)."
         )));
@@ -1436,7 +1393,7 @@ impl ModelHooks for NetworkDeviceAutoImportRuleHooks {
 
 /// Registers the network rules', hidden map nodes' and site status history's hooks.
 pub fn register_network_rule_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    let device_rule_patterns: Arc<dyn ModelHooks> = Arc::new(NetworkDeviceRulePatternHooks);
+    let device_rule_patterns: Arc<dyn ModelHooks> = Arc::new(NETWORK_DEVICE_RULE_PATTERNS);
     registry.register("NetworkDeviceLabelRule", Arc::clone(&device_rule_patterns))?;
     registry.register("NetworkDeviceOwnerRule", device_rule_patterns)?;
     registry.register(
@@ -1539,16 +1496,17 @@ mod tests {
 
     #[test]
     fn device_rule_patterns_are_refused_with_nodes_words() {
-        let refused =
-            check_device_rule_patterns(&rule(json!({ "networkDeviceNamePattern": "switch-(01" })));
+        let refused = NETWORK_DEVICE_RULE_PATTERNS
+            .check(&rule(json!({ "networkDeviceNamePattern": "switch-(01" })));
         assert!(
             matches!(&refused, Err(DbError::BadData(m)) if m == "Network Device Name Pattern \"switch-(01\" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match a network device. Use a regex such as core-switch-.* or a wildcard such as *0664*."),
             "{refused:?}"
         );
-        assert!(check_device_rule_patterns(&rule(
-            json!({ "networkDeviceDescriptionPattern": "*0664*" })
-        ))
-        .is_ok());
+        assert!(NETWORK_DEVICE_RULE_PATTERNS
+            .check(&rule(
+                json!({ "networkDeviceDescriptionPattern": "*0664*" })
+            ))
+            .is_ok());
         assert!(is_valid_uuid("550e8400-E29B-41d4-a716-446655440000"));
         assert!(!is_valid_uuid("550e8400e29b41d4a716446655440000"));
     }

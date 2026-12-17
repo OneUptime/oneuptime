@@ -225,6 +225,13 @@ async fn the_rules_that_hide_addresses_are_those_of_records_security_events_read
     let (router, store) = platform_over(&pool, None);
     let project = Uuid::new_v4().to_string();
     let service = Uuid::new_v4().to_string();
+    // A rule of one service names a service of the project.
+    store
+        .seed_row(
+            "Service",
+            json!({ "_id": service, "projectId": project, "name": "checkout" }),
+        )
+        .await?;
     let redacts = seed_rule(
         &store,
         "LogScrubRule",

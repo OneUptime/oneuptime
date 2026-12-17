@@ -10,7 +10,8 @@
 //! it reads now is the same.
 //!
 //! A process reads a key's shared part at most once a second (Node's
-//! `SHARED_READ_TTL_MS`, what Node goes by when it hears no announcements);
+//! `SHARED_READ_TTL_MS`, what Node goes by when it hears no announcements),
+//! or as often as `CACHE_GENERATIONS_SHARED_READ_TTL_MS` says;
 //! while Valkey cannot be read, the part reads as `unreachable`, or
 //! `unreachable:<what it last saw>`, so what was remembered under the
 //! generation before is not served as current. A change is announced on
@@ -30,7 +31,9 @@ use std::time::Duration;
 pub const DEFAULT_GENERATION: &str = "0";
 /// What a key's shared part reads as while Valkey cannot be read.
 pub const UNREACHABLE_GENERATION: &str = "unreachable";
-/// How long a process goes by a shared part it read (`SHARED_READ_TTL_MS`).
+/// How long a process goes by a shared part it read when
+/// `CACHE_GENERATIONS_SHARED_READ_TTL_MS` does not say (`SHARED_READ_TTL_MS`),
+/// and how long it goes by the outage marker, whatever it says.
 pub const SHARED_READ_TTL: Duration = Duration::from_millis(1_000);
 /// The channel a change is announced on (`CacheGenerations.PUBSUB_CHANNEL`).
 pub const CACHE_GENERATIONS_CHANNEL: &str = "oneuptime:cache-generations:bump";
@@ -61,6 +64,9 @@ struct Parts {
 pub struct CacheGenerations {
     namespace: String,
     ttl: Duration,
+    // How long a shared part read from Valkey is gone by
+    // (`getSharedReadTtlMs`: `CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+    shared_read_ttl: Duration,
     description: &'static str,
     cache: Option<Arc<dyn CacheBackend>>,
     pubsub: Option<Arc<dyn PubSubBackend>>,
@@ -96,6 +102,7 @@ impl CacheGenerations {
         Self {
             namespace: namespace.into(),
             ttl,
+            shared_read_ttl: ou_cache::generations::shared_read_ttl(),
             description,
             cache,
             pubsub,
@@ -107,6 +114,13 @@ impl CacheGenerations {
             }),
             changes: AtomicU64::new(0),
         }
+    }
+
+    /// The same, going by a shared part it read for `ttl` rather than what
+    /// the server set (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+    pub fn with_shared_read_ttl(mut self, ttl: Duration) -> Self {
+        self.shared_read_ttl = ttl;
+        self
     }
 
     /// The Valkey key a key's shared part is kept under (`GlobalCache.formatKey`).
@@ -294,7 +308,7 @@ impl CacheGenerations {
         let mut parts = self.parts.lock();
         parts
             .shared
-            .set(key, shared.to_string(), SHARED_READ_TTL, now);
+            .set(key, shared.to_string(), self.shared_read_ttl, now);
         parts.last_seen.set(key, shared.to_string(), self.ttl, now);
     }
 }

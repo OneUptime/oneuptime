@@ -521,8 +521,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// registering its own executor for each of them by name: `ou_ai` keeps the queue of OneUptime
 /// AI's runs, its insight scan reads with its detectors and redaction, its GitHub run
 /// outcomes answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync
-/// reads OneUptime AI's pull requests from their code hosts, and its minted token sweep revokes
-/// the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s cloud
+/// reads OneUptime AI's pull requests from their code hosts, its minted token sweep revokes
+/// the short-lived GitLab tokens code fixes pushed with on GitLab, and its sweep over
+/// OneUptime AI's fixes settles those their runs left undone, `ou_domain_core`'s cloud
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud cost views get a group per value of their
 /// tag or per owner team, its cloud savings make changes in customers' clouds
@@ -550,6 +551,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIChat:TimeoutStuckRuns",
     "AIInsight:ScanForInsights",
     "AlertOwner:SendUnresolvedReminderNotification",
+    "AutoRemediation:SettleStrandedSuggestions",
     "Certificates:NotifyCustomDomainOwners",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
