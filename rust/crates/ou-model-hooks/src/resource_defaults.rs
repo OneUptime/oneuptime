@@ -3077,7 +3077,7 @@ fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(days))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(days)))
 }
 
 fn days_in_month_for_report(year: i32, month: u32) -> u32 {
@@ -3094,7 +3094,7 @@ fn days_in_month_for_report(year: i32, month: u32) -> u32 {
 }
 
 fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
-    let total_months = (dt.year() * 12 + (dt.month0() as i32)) + months;
+    let total_months = (dt.year() * 12 + (dt.month0() as i32)).saturating_add(months);
     let new_year = total_months.div_euclid(12);
     let new_month0 = total_months.rem_euclid(12) as u32;
     let max_day = days_in_month_for_report(new_year, new_month0 + 1);
@@ -3109,7 +3109,7 @@ fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(i64::from(months) * 30))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(i64::from(months) * 30)))
 }
 
 fn parse_report_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
@@ -3150,7 +3150,10 @@ pub fn compute_status_page_send_next_report_by(
 
     for step in 1..=2000i64 {
         let candidate = match interval_type {
-            "Hour" | "Hours" => anchor + ChronoDuration::hours(count.saturating_mul(step)),
+            "Hour" | "Hours" => ou_tz::later(
+                anchor,
+                ChronoDuration::try_hours(count.saturating_mul(step)),
+            ),
             "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
             "Week" | "Weeks" => {
                 add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
