@@ -17,7 +17,7 @@
 //! pattern compiled without captures, as a scrub rule's is. Whether it is a regular expression,
 //! and what it matches, is asked of the sandbox's JavaScript `RegExp`.
 
-use crate::data_observability::js::js_trim;
+use crate::js::trim as js_trim;
 use ou_sandbox::error::SandboxError;
 use ou_sandbox::js::regexp::JsRegExp;
 use std::collections::HashSet;

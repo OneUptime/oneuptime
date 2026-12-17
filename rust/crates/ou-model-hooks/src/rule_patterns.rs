@@ -1,117 +1,52 @@
-//! What a rule's free-text pattern may be, as Node's `RulePatternMatchUtil`
-//! (`Common/Utils/Rules`) judges it when a rule is saved: a case-insensitive regular expression
-//! the matcher can run, or a `*` wildcard. [`RulePatternHooks`] checks a rule's as it is saved.
+//! What a rule's free-text pattern may be, and what it matches, as Node's
+//! `RulePatternMatchUtil` (`Common/Utils/Rules`) judges it: a case-insensitive regular
+//! expression the linear-time matcher runs ([`crate::linear_pattern`]), or a `*` wildcard.
 //! Anything else - `switch-(01`, `[unclosed` - can only ever match nothing, so a rule's save
-//! refuses it while the person is still on the form (OneUptime/oneuptime#2940).
-//!
-//! Node compiled a project's patterns with its own linear-time matcher, which reads
-//! JavaScript's syntax. This compiles them with `regex-automata`'s, as the rest of the
-//! workspace runs a project's patterns: linear-time too, but reading Rust's syntax. The two
-//! agree on the patterns rules are written with (`core-switch-.*`, `^ap-[0-9]+$`, `printer`);
-//! they disagree on a few: a look-ahead or look-behind, an octal or identity escape (`\01`,
-//! `\z`), `[]` or `[^]` run in Node and are refused here, and inline flags (`(?i)`) or
-//! `(?P<name>...)` run here and were refused by Node. Where a pattern cannot run, the words
-//! are Node's: a back-reference and a pattern too large to run are named as Node names them.
+//! refuses it while the person is still on the form (OneUptime/oneuptime#2940):
+//! [`RulePatternHooks`].
 
 use crate::js;
+use crate::linear_pattern::{
+    describe_pattern_problem_reason, linear_regexp, LinearRefusal, PatternProblemReason,
+};
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use regex_automata::meta::Regex;
-use regex_automata::util::syntax;
 use serde_json::Value;
-
-/// Node's `MAX_PATTERN_LENGTH` (`LinearRegExp`): a longer pattern is too large to run, refused
-/// before it is read. Counted in UTF-16 units, as JavaScript counts a string's length.
-pub const MAX_PATTERN_LENGTH: usize = 20_000;
 
 /// How much of a pattern a refusal quotes (`MAX_QUOTED_PATTERN_LENGTH`): a rule's pattern
 /// column holds 500.
 pub const MAX_QUOTED_PATTERN_LENGTH: usize = 500;
 
-/// Why a pattern that is a regular expression cannot run (`PatternProblemReason`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatternProblemReason {
-    /// `\1` or `\k<name>`: the same text as an earlier group matched.
-    BackReference,
-    /// More than the matcher may compile: mostly a large count such as `.{0,5000}`.
-    TooLarge,
-}
+/// The longest wildcard matched (`CidrMatchUtil.MAX_HOSTNAME_PATTERN_LENGTH`): a DNS name tops
+/// out at 253 characters.
+pub const MAX_WILDCARD_LENGTH: usize = 253;
 
-impl PatternProblemReason {
-    /// Node's `describePatternProblemReason`: the rest of a sentence that starts "This
-    /// pattern ...".
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::BackReference => {
-                "refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it."
-            }
-            Self::TooLarge => "is too large to run. Shorten it, or repeat its parts fewer times.",
-        }
-    }
-}
-
-/// Why a pattern does not compile: it is no regular expression at all, or one the matcher
-/// refuses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refusal {
-    NotARegex,
-    Problem(PatternProblemReason),
-}
-
-/// Whether the pattern names a group and refers back to it by name: `(?<name>...)` and
-/// `\k<name>`, which Node reads as a back-reference only when the pattern has a named group.
-fn refers_back_by_name(pattern: &str) -> bool {
-    let has_named_group = pattern
-        .match_indices("(?<")
-        .any(|(at, _)| !matches!(pattern.as_bytes().get(at + 3), Some(b'=' | b'!')));
-    has_named_group && pattern.contains("\\k")
-}
-
-/// `getLinearRegExp(pattern, "i")`: the pattern compiled to run without regard to case, or
-/// why it cannot be.
-fn compile(pattern: &str) -> Result<Regex, Refusal> {
-    if js::length(pattern) > MAX_PATTERN_LENGTH {
-        return Err(Refusal::Problem(PatternProblemReason::TooLarge));
-    }
-    if refers_back_by_name(pattern) {
-        return Err(Refusal::Problem(PatternProblemReason::BackReference));
-    }
-    Regex::builder()
-        .syntax(syntax::Config::new().case_insensitive(true))
-        .build(pattern)
-        .map_err(|error| {
-            let back_reference = error.syntax_error().is_some_and(|syntax| {
-                syntax
-                    .to_string()
-                    .contains("backreferences are not supported")
-            });
-            if error.size_limit().is_some() {
-                Refusal::Problem(PatternProblemReason::TooLarge)
-            } else if back_reference {
-                Refusal::Problem(PatternProblemReason::BackReference)
-            } else {
-                Refusal::NotARegex
-            }
-        })
+/// `RulePatternMatchUtil.testRegex`: whether `value` matches `pattern` as a regular expression,
+/// without regard to case; `None` for a pattern that cannot run.
+pub fn test_regex(pattern: &str, value: &str) -> Option<bool> {
+    linear_regexp(pattern, "i")
+        .ok()
+        .map(|regex| regex.test(value))
 }
 
 /// `RulePatternMatchUtil.isValidRegex`: a regular expression the rule engines can run.
 pub fn is_valid_regex(pattern: &str) -> bool {
-    compile(pattern).is_ok()
+    linear_regexp(pattern, "i").is_ok()
 }
 
-/// `RulePatternMatchUtil.getRegexProblemReason`: why a regular expression cannot run, or
-/// `None` when it can - or when it is no regular expression at all.
+/// `RulePatternMatchUtil.getRegexProblemReason`: why a regular expression cannot run, or `None`
+/// when it can - or when it is no regular expression at all.
 pub fn regex_problem_reason(pattern: &str) -> Option<PatternProblemReason> {
-    match compile(pattern) {
-        Err(Refusal::Problem(reason)) => Some(reason),
-        Ok(_) | Err(Refusal::NotARegex) => None,
+    match linear_regexp(pattern, "i") {
+        Err(LinearRefusal::Problem(reason)) => Some(reason),
+        Ok(_) | Err(LinearRefusal::Syntax(_)) => None,
     }
 }
 
 /// `RulePatternMatchUtil.getRegexProblem`: the same, in words - "it refers back to ...".
 pub fn regex_problem(pattern: &str) -> Option<String> {
-    regex_problem_reason(pattern).map(|reason| format!("it {}", reason.describe()))
+    regex_problem_reason(pattern)
+        .map(|reason| format!("it {}", describe_pattern_problem_reason(reason)))
 }
 
 /// `RulePatternMatchUtil.getCannotRunMessage`: the refusal a rule's save gives for a pattern
@@ -141,6 +76,47 @@ pub fn is_glob_pattern(pattern: &str) -> bool {
 pub fn is_supported_pattern(pattern: &str) -> bool {
     let trimmed = js::trim(pattern);
     trimmed.is_empty() || is_valid_regex(trimmed) || is_glob_pattern(trimmed)
+}
+
+/// `CidrMatchUtil.hostnameMatchesWildcard`: whether `wildcard`, whose `*` is a run of any text
+/// and whose every other character is itself, covers the whole of `value`, without regard to
+/// case. One too long matches nothing.
+fn matches_wildcard(value: &str, wildcard: &str) -> bool {
+    let glob = js::trim(wildcard).to_lowercase();
+    if js::length(&glob) > MAX_WILDCARD_LENGTH {
+        return false;
+    }
+    let value = js::trim(value).to_lowercase();
+    let Some((start, others)) = glob.split_once('*') else {
+        return glob == value;
+    };
+    let Some(mut rest) = value.strip_prefix(start) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = others.split('*').collect();
+    let end = parts.pop().unwrap_or_default();
+    for part in parts {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(end)
+}
+
+/// `RulePatternMatchUtil.matches`: whether `value` satisfies `pattern`, tried as a regular
+/// expression first and then, when it has a `*`, as a wildcard. No pattern is no criterion, and
+/// matches everything; nothing matches a pattern without a value.
+pub fn matches(value: Option<&str>, pattern: Option<&str>) -> bool {
+    let pattern = js::trim(pattern.unwrap_or_default());
+    if pattern.is_empty() {
+        return true;
+    }
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    test_regex(pattern, value) == Some(true)
+        || (is_glob_pattern(pattern) && matches_wildcard(value, pattern))
 }
 
 /// What a rule's patterns match, for the refusal of one that can only ever match nothing.
@@ -265,9 +241,43 @@ mod tests {
             Some(PatternProblemReason::BackReference)
         );
         assert_eq!(cannot_run_message("Vendor", "switch-(01"), None);
-        let long = "a".repeat(MAX_PATTERN_LENGTH + 1);
+        let long = "a".repeat(crate::linear_pattern::MAX_PATTERN_LENGTH + 1);
         let message = cannot_run_message("Vendor", &long).unwrap_or_default();
         assert!(message.contains("is too large to run"), "{message}");
         assert!(message.contains(&format!("\"{}…\"", "a".repeat(500))));
+    }
+
+    #[test]
+    fn a_pattern_matches_as_a_regex_then_as_a_wildcard() {
+        for (value, pattern, matches_it) in [
+            ("core-switch-01", "core-switch-.*", true),
+            ("Core-Switch-01", "^core", true),
+            ("switch-0664-a", "*0664*", true),
+            ("switch-0664", "*0664*", true),
+            ("checkout-api", "check*pay", false),
+            ("checkout-api", "*CHECK*A*I", true),
+            ("aXbXc", "*aa*", false),
+            ("checkout", "(?!check)", true),
+            ("anything", "  ", true),
+            ("anything", "switch-(01", false),
+        ] {
+            assert_eq!(
+                matches(Some(value), Some(pattern)),
+                matches_it,
+                "{value} against {pattern}"
+            );
+        }
+        assert!(matches(None, None));
+        assert!(!matches(None, Some(".*")));
+        assert!(!matches(Some(""), Some(".*")));
+        assert!(!matches_wildcard("aba", "ab*ba"));
+        assert!(!matches_wildcard(&"a".repeat(300), &"a".repeat(254)));
+    }
+
+    /// As Node's matcher: look-arounds run, and inline flags are no JavaScript.
+    #[test]
+    fn patterns_are_javascripts() {
+        assert!(is_supported_pattern("^(?=.*prod).*api"));
+        assert!(!is_supported_pattern("(?i)api"));
     }
 }
