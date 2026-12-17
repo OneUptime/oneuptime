@@ -318,19 +318,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 delete_expired_packet_captures(&self.deps, &ctx.deadline).await?
             }
 
-            // DeviceManagement (2)
-            "DeviceManagementConnection:ReadDueConnections" => {
-                advance_due_connections(&self.deps, "DeviceManagementConnection", 15, &ctx.deadline)
-                    .await?
-            }
-            "DeviceManagementConnection:Read" => {
-                mark_single_connection_read(
-                    &self.deps,
-                    "DeviceManagementConnection",
-                    ctx,
-                    "deviceManagementConnectionId",
-                )
-                .await?
+            // DeviceManagement (2): a connection's read stores its fleet's devices, apps, groups
+            // and check-ins as Node's did: `ou_domain_core::infra_jobs`'s, which the server
+            // registers over this.
+            "DeviceManagementConnection:ReadDueConnections" | "DeviceManagementConnection:Read" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the device management jobs' executor (ou_domain_core::infra_jobs), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // DataObservability (10)

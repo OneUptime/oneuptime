@@ -529,6 +529,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, add a Meraki organization's devices, import and age out
 /// what discovery found and provision alert policies' monitors through the services' hooks,
+/// its network controller and device management connections' reads store what Meraki and the
+/// device management services list,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage and erases
 /// the session recordings people ask to have erased, and `ou_monitor` judges Probe Status
@@ -550,6 +552,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DeviceManagementConnection:Read",
+    "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
     "FormCerts:CheckSslProvisioningStatus",
     "FormCerts:OrderSSL",
