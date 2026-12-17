@@ -19,6 +19,7 @@ use ou_workers::executors::owner_notifications::resolve_project_owner_user_ids;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Map};
 use sqlx::PgPool;
+use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -41,6 +42,14 @@ pub struct DigestDeps {
     pub mail: Arc<MailService>,
     /// Where the email's link leads.
     pub dashboard_url: DashboardUrl,
+}
+
+impl fmt::Debug for DigestDeps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DigestDeps")
+            .field("dashboard_url", &self.dashboard_url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One project's email.

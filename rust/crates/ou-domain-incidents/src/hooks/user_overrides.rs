@@ -367,10 +367,7 @@ async fn may_caller_add(
     ctx.service
         .check_create_scope_of(ctx.table, &row, props, None)
         .await?;
-    if policy_id.is_none() && !may_change_global(props, Write::Create)? {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(policy_id.is_some() || may_change_global(props, Write::Create)?)
 }
 
 /// Where the caller may add an override (`UserOverrideAddAccess`).
@@ -915,11 +912,21 @@ async fn overlap_of(pool: &PgPool, candidate: &OverrideTimes) -> Result<Option<C
     Ok(conflicts.into_iter().next())
 }
 
+/// A person as `name_in_project` reads them: their name and address, whether they are a member
+/// of the project, and the name and address their oldest open invitation was sent to.
+type PersonInProject = (
+    Option<String>,
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<String>,
+);
+
 /// A person, as an overlap refusal names them (`PendingInviteeProfiles.getNameInProject`):
 /// someone only invited by the name typed for them, else their address; a member by their name,
 /// else their address; "Someone else" for nobody.
 async fn name_in_project(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> String {
-    let row: Option<(Option<String>, Option<String>, bool, Option<String>, Option<String>)> =
+    let row: Option<PersonInProject> =
         sqlx::query_as(
             r#"SELECT u."name", u."email",
                    EXISTS (SELECT 1 FROM "TeamMember" m WHERE m."projectId" = $1 AND m."userId" = u."_id"
