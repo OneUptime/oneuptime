@@ -18,6 +18,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::{ProxyConfig, SsrfPolicy};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
+use sqlx::Row;
 use std::time::Duration;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -35,16 +37,13 @@ pub const SCHEDULED_RETRY_STATE_KEY: &str = "isScheduledRetry";
 pub const BACKUP_FAILURE_NOTIFICATION_INTERVAL_HOURS: i64 = 12;
 
 /// The backup settings: one row for the instance.
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupSettings {
     /// The row.
-    #[sqlx(rename = "_id")]
     pub id: Uuid,
     /// The storage the backups go to.
     pub destination_type: String,
     /// Where in it, and who signs in.
-    #[sqlx(json(nullable))]
     pub config: Option<Map<String, Value>>,
     /// Its credentials, encrypted.
     pub secrets: Option<String>,
@@ -72,6 +71,29 @@ pub struct BackupSettings {
     pub last_failure_notified_at: Option<DateTime<Utc>>,
 }
 
+impl<'r> sqlx::FromRow<'r, PgRow> for BackupSettings {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        let config: Option<Value> = row.try_get("config")?;
+        Ok(Self {
+            id: row.try_get("_id")?,
+            destination_type: row.try_get("destinationType")?,
+            config: config.and_then(|config| config.as_object().cloned()),
+            secrets: row.try_get("secrets")?,
+            is_enabled: row.try_get("isEnabled")?,
+            frequency: row.try_get("frequency")?,
+            time_of_day: row.try_get("timeOfDay")?,
+            day_of_week: row.try_get("dayOfWeek")?,
+            retention_in_days: row.try_get("retentionInDays")?,
+            includes_clickhouse: row.try_get("includesClickhouse")?,
+            next_backup_at: row.try_get("nextBackupAt")?,
+            retry_backup_at: row.try_get("retryBackupAt")?,
+            is_drill_enabled: row.try_get("isDrillEnabled")?,
+            next_drill_at: row.try_get("nextDrillAt")?,
+            last_failure_notified_at: row.try_get("lastFailureNotifiedAt")?,
+        })
+    }
+}
+
 /// A queued run the backup scheduler started (`claim_next_backup_run`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedBackupRun {
@@ -82,10 +104,8 @@ pub struct ClaimedBackupRun {
 }
 
 /// A run whose worker stopped.
-#[derive(Debug, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug)]
 struct StaleRun {
-    #[sqlx(rename = "_id")]
     id: Uuid,
     kind: String,
     trigger: String,
@@ -96,6 +116,23 @@ struct StaleRun {
     destination_fingerprint: Option<String>,
     runner_state: Option<Value>,
     steps: Option<Value>,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for StaleRun {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            kind: row.try_get("kind")?,
+            trigger: row.try_get("trigger")?,
+            name: row.try_get("name")?,
+            started_at: row.try_get("startedAt")?,
+            location: row.try_get("location")?,
+            destination_type: row.try_get("destinationType")?,
+            destination_fingerprint: row.try_get("destinationFingerprint")?,
+            runner_state: row.try_get("runnerState")?,
+            steps: row.try_get("steps")?,
+        })
+    }
 }
 
 /// A failed run, as the master admins are told of it.

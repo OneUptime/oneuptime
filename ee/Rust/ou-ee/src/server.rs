@@ -64,9 +64,9 @@ use crate::pg_billing::{
     build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
     NotificationBillingMailer, PgBillingApiState, PgBillingStore,
 };
+use crate::backup_api::build_pg_backup_router;
 use crate::pg_governance::{
-    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
-    build_pg_custom_channel_router, build_pg_help_and_support_router,
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router, build_pg_help_and_support_router,
     build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
     register_governance_model_hooks, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
     PgGovernanceStore,

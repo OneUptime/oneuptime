@@ -37,6 +37,8 @@ use crate::restore_preview::ONEUPTIME_VERSION;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::{DatastoreConfig, EnvSource};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
+use sqlx::Row;
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -363,8 +365,9 @@ impl<'a> BackupRunner<'a> {
         stop_if_cancelled(cancel)?;
 
         let staging = StagingDir::new(run.id).await?;
+        let dump_file = staging.dump();
         let dump = if run.includes_postgres {
-            let dumped = self.dump_postgres(backup, &tools, &staging.dump());
+            let dumped = self.dump_postgres(backup, &tools, &dump_file);
             // pg_dump, and an upload, stop at once.
             let dumped = unless_cancelled(cancel, dumped);
             let dumped = recorder.run_step(StepKey::BackUpPostgres, dumped);
@@ -718,11 +721,9 @@ async fn verify(
 }
 
 /// A backup, as the retention sees it (`BackupRetentionCandidate`).
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptBackup {
     /// The run that made it.
-    #[sqlx(rename = "_id")]
     pub id: Uuid,
     /// Why it was taken; a backup before an upgrade is kept longer (#12908).
     pub trigger: String,
@@ -738,6 +739,21 @@ pub struct KeptBackup {
     pub destination_type: Option<String>,
     /// Whether a restore or a drill is reading it.
     pub is_read: bool,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for KeptBackup {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            trigger: row.try_get("trigger")?,
+            status: row.try_get("status")?,
+            started_at: row.try_get("startedAt")?,
+            name: row.try_get("name")?,
+            destination_fingerprint: row.try_get("destinationFingerprint")?,
+            destination_type: row.try_get("destinationType")?,
+            is_read: row.try_get("isRead")?,
+        })
+    }
 }
 
 /// Which backups the retention deletes, oldest first (`selectBackupsToDelete`): the finished

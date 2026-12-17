@@ -27,7 +27,8 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -343,10 +344,8 @@ pub fn destination_at(endpoint: &str) -> Value {
 }
 
 /// A run, as its row has it.
-#[derive(Debug, Clone, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Run {
-    #[sqlx(rename = "_id")]
     pub id: Uuid,
     pub kind: String,
     pub trigger: String,
@@ -365,6 +364,31 @@ pub struct Run {
     pub error: Option<String>,
     pub restored_backup_run_id: Option<Uuid>,
     pub safety_backup_run_id: Option<Uuid>,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for Run {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            kind: row.try_get("kind")?,
+            trigger: row.try_get("trigger")?,
+            status: row.try_get("status")?,
+            name: row.try_get("name")?,
+            location: row.try_get("location")?,
+            destination_type: row.try_get("destinationType")?,
+            destination_fingerprint: row.try_get("destinationFingerprint")?,
+            steps: row.try_get("steps")?,
+            started_at: row.try_get("startedAt")?,
+            finished_at: row.try_get("finishedAt")?,
+            postgres_size_in_bytes: row.try_get("postgresSizeInBytes")?,
+            clickhouse_size_in_bytes: row.try_get("clickhouseSizeInBytes")?,
+            manifest: row.try_get("manifest")?,
+            runner_state: row.try_get("runnerState")?,
+            error: row.try_get("error")?,
+            restored_backup_run_id: row.try_get("restoredBackupRunId")?,
+            safety_backup_run_id: row.try_get("safetyBackupRunId")?,
+        })
+    }
 }
 
 impl Run {

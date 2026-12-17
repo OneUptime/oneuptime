@@ -479,13 +479,12 @@ async fn test(
     Json(body): Json<Value>,
 ) -> Answer {
     caller.master_admin_session().await?;
-    let backups = EnterpriseFeature::Backups;
     if !state
         .license
-        .can_configure_feature(backups, Utc::now())
+        .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {
-        return Err(license_required_response(backups));
+        return Err(license_required_response());
     }
     let env = state.store.backup_env();
     let destination = destination_to_test(&state.store, &body).await?;
@@ -580,7 +579,9 @@ async fn test_storage(
         "OneUptime wrote this file to check it can back up here. It is deleted right away; if it is still here, delete it.\n{}\n",
         Utc::now().to_rfc3339()
     );
-    storage.put_bytes(&key, body.clone(), "text/plain").await?;
+    storage
+        .put_bytes(&key, body.clone().into_bytes(), "text/plain")
+        .await?;
     let read = storage.get_bytes(&key, body.len()).await?;
     if read.as_deref() != Some(body.as_bytes()) {
         return Err(format!(

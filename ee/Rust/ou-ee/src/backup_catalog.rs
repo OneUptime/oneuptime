@@ -12,7 +12,8 @@
 use crate::backup_destination::{BackupDestination, BackupManifest};
 use crate::backup_engine::{is_backup_name, BACKUP_MANIFEST_FILE_NAME};
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -34,16 +35,24 @@ pub struct CatalogSync {
 /// The triggers a manifest may name; any other backup was found at the destination.
 const MANIFEST_TRIGGERS: [&str; 4] = ["scheduled", "manual", "before-restore", "before-upgrade"];
 
-#[derive(sqlx::FromRow)]
 struct KnownRun {
-    #[sqlx(rename = "_id")]
     id: Uuid,
     name: Option<String>,
     status: String,
-    #[sqlx(rename = "destinationFingerprint")]
     fingerprint: Option<String>,
-    #[sqlx(rename = "destinationType")]
     destination_type: Option<String>,
+}
+
+impl<'r> sqlx::FromRow<'r, PgRow> for KnownRun {
+    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            name: row.try_get("name")?,
+            status: row.try_get("status")?,
+            fingerprint: row.try_get("destinationFingerprint")?,
+            destination_type: row.try_get("destinationType")?,
+        })
+    }
 }
 
 /// Brings the table of backups up to what is at `destination` (`BackupCatalogSync.sync`).

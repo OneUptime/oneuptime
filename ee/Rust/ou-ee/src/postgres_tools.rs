@@ -6,10 +6,12 @@ use ou_config::{EnvSource, PostgresSettings};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 /// The setting naming a folder of PostgreSQL client tools, before the image's own.
@@ -202,8 +204,6 @@ impl PostgresToolEnvironment {
 
 /// libpq refuses a key anyone else may read.
 fn write_private(file: &Path, pem: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
     options.open(file)?.write_all(pem.as_bytes())

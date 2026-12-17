@@ -18,7 +18,7 @@ use backups::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
-use fred::interfaces::KeysInterface;
+use fred::interfaces::{ClientLike, KeysInterface};
 use ou_ee::restore_runner::{clear_cached_permissions, RestoreState};
 use postgres_tools::database_of;
 use serde_json::{json, Value};

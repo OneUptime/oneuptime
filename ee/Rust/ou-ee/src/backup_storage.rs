@@ -1156,10 +1156,12 @@ impl BackupStorage {
     /// Deletes every file whose key starts with `prefix` (a backup's folder), a few at a time.
     /// Answers how many: none, when the folder is already gone.
     pub async fn delete_prefix(&self, prefix: &str) -> Result<usize, String> {
-        let keys = self.list_prefix(prefix).await?;
         let delete = self.service.words().delete;
-        futures::stream::iter(&keys)
-            .map(|key| self.send(Ask::new(Method::DELETE, Some(key), delete).or_missing()))
+        let deletes = self.list_prefix(prefix).await?.into_iter().map(|key| async move {
+            self.send(Ask::new(Method::DELETE, Some(&key), delete).or_missing())
+                .await
+        });
+        futures::stream::iter(deletes)
             .buffer_unordered(DELETES_AT_ONCE)
             .try_fold(0, |deleted, _| async move { Ok(deleted + 1) })
             .await
@@ -1698,7 +1700,6 @@ mod tests {
 
     /// A server that promises more than it sends, then hangs up.
     async fn cut_off_server() -> std::io::Result<String> {
-        use tokio::io::AsyncReadExt as _;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move {
