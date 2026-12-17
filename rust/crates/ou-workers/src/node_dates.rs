@@ -5,7 +5,7 @@
 //! zone and on their clock (`getDateAsFormattedStringInTimezone`).
 
 use chrono::{DateTime, Utc};
-use ou_i18n::dates::{write_date, write_digits, DateShape};
+use ou_i18n::dates::{write_date, write_digits, Clock, DateShape};
 use ou_tz::Tz;
 
 /// The zones Node writes a moment in for somebody who chose none.
@@ -56,37 +56,30 @@ pub fn zone_abbreviation(zone: Tz, at: DateTime<Utc>) -> String {
     }
 }
 
-/// `at` on the wall clock of `zone`: "Nov 5, 2025, 5:14 AM", or "Nov 5, 2025, 05:14" on a
-/// 24-hour clock (Node's `getEnglishLongDateFormat`).
-fn long_date(at: DateTime<Utc>, zone: Tz, twelve_hour: bool) -> String {
-    let local = at.with_timezone(&zone);
-    if twelve_hour {
-        local.format("%b %-d, %Y, %-I:%M %p").to_string()
-    } else {
-        local.format("%b %-d, %Y, %H:%M").to_string()
-    }
-}
-
 /// `at` in each of `timezones`, or in [`DEFAULT_TIMEZONES`] when there are none, each with
 /// its zone's name ("Nov 5, 2025, 5:14 AM EST"), as Node's
 /// `getDateAsFormattedArrayInMultipleTimezones` writes it. A zone the time zone database does
 /// not know is written as UTC.
 pub fn dates_in_timezones(at: DateTime<Utc>, timezones: &[&str], twelve_hour: bool) -> Vec<String> {
+    dates_in_timezones_in_language(at, timezones, twelve_hour, "en")
+}
+
+/// [`dates_in_timezones`], in a reader's `language`.
+pub fn dates_in_timezones_in_language(
+    at: DateTime<Utc>,
+    timezones: &[&str],
+    twelve_hour: bool,
+    language: &str,
+) -> Vec<String> {
     let zones: &[&str] = if timezones.is_empty() {
         &DEFAULT_TIMEZONES
     } else {
         timezones
     };
+    let shape = DateShape::day_and_time(Clock::twelve_hour(twelve_hour));
     zones
         .iter()
-        .map(|name| {
-            let zone: Tz = name.trim().parse().unwrap_or(ou_tz::UTC);
-            format!(
-                "{} {}",
-                long_date(at, zone, twelve_hour),
-                zone_abbreviation(zone, at)
-            )
-        })
+        .map(|zone| date_in_timezone(at, zone, shape, language))
         .collect()
 }
 
@@ -112,14 +105,21 @@ pub fn date_in_timezone(
 /// `at` on the server's clock, as Node's `getDateAsLocalFormattedString` writes it in a job:
 /// in UTC, on a 24-hour clock, with the zone's name ("Nov 5, 2025, 05:14 UTC").
 pub fn server_date(at: DateTime<Utc>) -> String {
-    format!("{} UTC", long_date(at, ou_tz::UTC, false))
+    let shape = DateShape::day_and_time(Clock::TwentyFourHour);
+    date_in_timezone(at, "UTC", shape, "en")
+}
+
+/// `at` on the server's clock, as Node's `getDateAsUserFriendlyFormattedString` writes it in a
+/// job, in a reader's `language`: in UTC, on a 12-hour clock ("Nov 5, 2025, 5:14 AM UTC").
+pub fn friendly_server_date(at: DateTime<Utc>, language: &str) -> String {
+    let shape = DateShape::day_and_time(Clock::TwelveHour);
+    date_in_timezone(at, "UTC", shape, language)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use ou_i18n::dates::Clock;
 
     #[test]
     fn a_clock_is_read_as_node_reads_it() {
@@ -193,5 +193,13 @@ mod tests {
             vec!["Jul 1, 2026, 17:30 GMT+08", "Jul 1, 2026, 09:30 UTC"]
         );
         assert_eq!(server_date(winter), "Nov 5, 2025, 13:04 UTC");
+        assert_eq!(
+            friendly_server_date(winter, "en"),
+            "Nov 5, 2025, 1:04 PM UTC"
+        );
+        assert_eq!(
+            dates_in_timezones_in_language(winter, &["Asia/Tokyo", "UTC"], true, "de"),
+            vec!["5. Nov. 2025, 10:04 PM JST", "5. Nov. 2025, 1:04 PM UTC"]
+        );
     }
 }

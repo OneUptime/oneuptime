@@ -97,6 +97,10 @@ struct DateFormats {
     day_periods: Vec<String>,
     /// Each shape's pattern: "{day}. {month} {year}, {hour}:{minute}".
     patterns: HashMap<String, String>,
+    /// January to December in full, as they stand by a year.
+    long_months: Vec<String>,
+    /// A month in full and its year: "{month} {year}".
+    month_and_year: String,
 }
 
 fn date_formats() -> &'static HashMap<String, DateFormats> {
@@ -113,6 +117,22 @@ pub fn write_date(at: NaiveDateTime, shape: DateShape, language: &str) -> String
         .get(to_reader_language(Some(language)))
         .and_then(|formats| write_localized(at, shape, formats))
         .unwrap_or_else(|| write_english(at, shape))
+}
+
+/// The month `at` is in, in full, with its year, in `language`: "July 2026", "Juli 2026",
+/// "2026年7月" (moment's "MMMM YYYY").
+pub fn write_month(at: NaiveDateTime, language: &str) -> String {
+    date_formats()
+        .get(to_reader_language(Some(language)))
+        .and_then(|formats| {
+            let month = formats
+                .long_months
+                .get(usize::try_from(at.month0()).ok()?)?;
+            let year = in_digits(&at.year().to_string(), &formats.digits);
+            let pattern = formats.month_and_year.replace("{year}", &year);
+            Some(pattern.replace("{month}", month))
+        })
+        .unwrap_or_else(|| at.format("%B %Y").to_string())
 }
 
 /// A figure the server wrote itself - a zone's offset, "GMT+08" - in the digits of `language`:
@@ -183,11 +203,13 @@ mod tests {
     use super::*;
     use crate::SUPPORTED_LOCALES;
 
-    /// What Intl writes: each language's text of each date, by the shape's name.
+    /// What Intl writes: each language's text of each date, by the shape's name, and of the
+    /// month each is in.
     #[derive(Deserialize)]
     struct IntlDates {
         dates: Vec<NaiveDateTime>,
         texts: HashMap<String, HashMap<String, Vec<String>>>,
+        months: HashMap<String, Vec<String>>,
     }
 
     fn every_shape() -> Vec<DateShape> {
@@ -222,6 +244,12 @@ mod tests {
                     .collect();
                 assert_eq!(written, texts[shape.name()], "{language} {}", shape.name());
             }
+            let months: Vec<String> = intl
+                .dates
+                .iter()
+                .map(|at| write_month(*at, language))
+                .collect();
+            assert_eq!(months, intl.months[*language], "{language} months");
         }
         Ok(())
     }
@@ -239,6 +267,7 @@ mod tests {
             write_date(at, twelve, "pt")
         );
         assert_eq!(write_date(at, DateShape::DAY, "en"), "Dec 4, 2026");
+        assert_eq!(write_month(at, "en"), "December 2026");
         let weekday = DateShape {
             weekday: true,
             year: false,

@@ -187,6 +187,42 @@ function formatsOf(language) {
     weekdays: Object.values(weekdays),
     dayPeriods: Object.values(dayPeriods),
     patterns,
+    ...monthFormatsOf(language),
+  };
+}
+
+// A month in full with its year: "July 2026" (moment's "MMMM YYYY").
+function monthFormat(language) {
+  return new Intl.DateTimeFormat(localeOf(language), {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+// One language's months in full, and the pattern that puts one by its year.
+function monthFormatsOf(language) {
+  const longMonths = {};
+  const patterns = {};
+
+  for (let month = 0; month < 12; month++) {
+    const pattern = monthFormat(language)
+      .formatToParts(at(month, 1, 0, 0))
+      .map((part) => {
+        if (part.type === "month") {
+          longMonths[month] = part.value;
+        }
+
+        return TOKENS[part.type] || part.value;
+      })
+      .join("");
+
+    once(patterns, "month", pattern, `${language} month and year`);
+  }
+
+  return {
+    longMonths: Object.values(longMonths),
+    monthAndYear: patterns.month,
   };
 }
 
@@ -232,10 +268,14 @@ function write(file, value) {
 
 const formats = {};
 const texts = {};
+const months = {};
 
 for (const language of languages()) {
   formats[language] = formatsOf(language);
   texts[language] = textsOf(language);
+  months[language] = FIXTURE_DATES.map((date) => {
+    return monthFormat(language).format(date);
+  });
 }
 
 write(FORMATS, formats);
@@ -244,6 +284,7 @@ write(FIXTURES, {
     return date.toISOString().slice(0, "2026-01-01T00:00:00".length);
   }),
   texts,
+  months,
 });
 
 // eslint-disable-next-line no-console

@@ -41,7 +41,22 @@
       "date-withoutYear-time12": "{day} {month}، {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday}، {day} {month} {year}، {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday}، {day} {month}، {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "يناير",
+      "فبراير",
+      "مارس",
+      "أبريل",
+      "مايو",
+      "يونيو",
+      "يوليو",
+      "أغسطس",
+      "سبتمبر",
+      "أكتوبر",
+      "نوفمبر",
+      "ديسمبر"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "da": {
     "digits": "0123456789",
@@ -85,7 +100,22 @@
       "date-withoutYear-time12": "{day}. {month}, {hour}.{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day}. {month} {year}, {hour}.{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day}. {month}, {hour}.{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "januar",
+      "februar",
+      "marts",
+      "april",
+      "maj",
+      "juni",
+      "juli",
+      "august",
+      "september",
+      "oktober",
+      "november",
+      "december"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "de": {
     "digits": "0123456789",
@@ -129,7 +159,22 @@
       "date-withoutYear-time12": "{day}. {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday}, {day}. {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday}, {day}. {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "Januar",
+      "Februar",
+      "März",
+      "April",
+      "Mai",
+      "Juni",
+      "Juli",
+      "August",
+      "September",
+      "Oktober",
+      "November",
+      "Dezember"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "es": {
     "digits": "0123456789",
@@ -173,7 +218,22 @@
       "date-withoutYear-time12": "{day} {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday}, {day} {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday}, {day} {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "enero",
+      "febrero",
+      "marzo",
+      "abril",
+      "mayo",
+      "junio",
+      "julio",
+      "agosto",
+      "septiembre",
+      "octubre",
+      "noviembre",
+      "diciembre"
+    ],
+    "monthAndYear": "{month} de {year}"
   },
   "fa": {
     "digits": "۰۱۲۳۴۵۶۷۸۹",
@@ -217,7 +277,22 @@
       "date-withoutYear-time12": "{day} {month}، {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day} {month} {year}، {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day} {month}، {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "ژانویهٔ",
+      "فوریهٔ",
+      "مارس",
+      "آوریل",
+      "مهٔ",
+      "ژوئن",
+      "ژوئیهٔ",
+      "اوت",
+      "سپتامبر",
+      "اکتبر",
+      "نوامبر",
+      "دسامبر"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "fr": {
     "digits": "0123456789",
@@ -261,7 +336,22 @@
       "date-withoutYear-time12": "{day} {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day} {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day} {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "janvier",
+      "février",
+      "mars",
+      "avril",
+      "mai",
+      "juin",
+      "juillet",
+      "août",
+      "septembre",
+      "octobre",
+      "novembre",
+      "décembre"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "hi": {
     "digits": "0123456789",
@@ -305,7 +395,22 @@
       "date-withoutYear-time12": "{day} {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday}, {day} {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday}, {day} {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "जनवरी",
+      "फ़रवरी",
+      "मार्च",
+      "अप्रैल",
+      "मई",
+      "जून",
+      "जुलाई",
+      "अगस्त",
+      "सितंबर",
+      "अक्टूबर",
+      "नवंबर",
+      "दिसंबर"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "it": {
     "digits": "0123456789",
@@ -349,7 +454,22 @@
       "date-withoutYear-time12": "{day} {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day} {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day} {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "gennaio",
+      "febbraio",
+      "marzo",
+      "aprile",
+      "maggio",
+      "giugno",
+      "luglio",
+      "agosto",
+      "settembre",
+      "ottobre",
+      "novembre",
+      "dicembre"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "ja": {
     "digits": "0123456789",
@@ -393,7 +513,22 @@
       "date-withoutYear-time12": "{month}月{day}日 {dayPeriod}{hour}:{minute}",
       "weekday-date-time12": "{year}年{month}月{day}日({weekday}) {dayPeriod}{hour}:{minute}",
       "weekday-date-withoutYear-time12": "{month}月{day}日({weekday}) {dayPeriod}{hour}:{minute}"
-    }
+    },
+    "longMonths": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12"
+    ],
+    "monthAndYear": "{year}年{month}月"
   },
   "ko": {
     "digits": "0123456789",
@@ -437,7 +572,22 @@
       "date-withoutYear-time12": "{month} {day}일 {dayPeriod} {hour}:{minute}",
       "weekday-date-time12": "{year}년 {month} {day}일 ({weekday}) {dayPeriod} {hour}:{minute}",
       "weekday-date-withoutYear-time12": "{month} {day}일 ({weekday}) {dayPeriod} {hour}:{minute}"
-    }
+    },
+    "longMonths": [
+      "1월",
+      "2월",
+      "3월",
+      "4월",
+      "5월",
+      "6월",
+      "7월",
+      "8월",
+      "9월",
+      "10월",
+      "11월",
+      "12월"
+    ],
+    "monthAndYear": "{year}년 {month}"
   },
   "nl": {
     "digits": "0123456789",
@@ -481,7 +631,22 @@
       "date-withoutYear-time12": "{day} {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day} {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day} {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "januari",
+      "februari",
+      "maart",
+      "april",
+      "mei",
+      "juni",
+      "juli",
+      "augustus",
+      "september",
+      "oktober",
+      "november",
+      "december"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "no": {
     "digits": "0123456789",
@@ -525,7 +690,22 @@
       "date-withoutYear-time12": "{day}. {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day}. {month} {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day}. {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "januar",
+      "februar",
+      "mars",
+      "april",
+      "mai",
+      "juni",
+      "juli",
+      "august",
+      "september",
+      "oktober",
+      "november",
+      "desember"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "pt": {
     "digits": "0123456789",
@@ -569,7 +749,22 @@
       "date-withoutYear-time12": "{day} de {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday}, {day} de {month} de {year}, {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday}, {day} de {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "janeiro",
+      "fevereiro",
+      "março",
+      "abril",
+      "maio",
+      "junho",
+      "julho",
+      "agosto",
+      "setembro",
+      "outubro",
+      "novembro",
+      "dezembro"
+    ],
+    "monthAndYear": "{month} de {year}"
   },
   "ru": {
     "digits": "0123456789",
@@ -613,7 +808,22 @@
       "date-withoutYear-time12": "{day} {month}, {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday}, {day} {month} {year} г., {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday}, {day} {month}, {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "январь",
+      "февраль",
+      "март",
+      "апрель",
+      "май",
+      "июнь",
+      "июль",
+      "август",
+      "сентябрь",
+      "октябрь",
+      "ноябрь",
+      "декабрь"
+    ],
+    "monthAndYear": "{month} {year} г."
   },
   "sv": {
     "digits": "0123456789",
@@ -657,7 +867,22 @@
       "date-withoutYear-time12": "{day} {month} {hour}:{minute} {dayPeriod}",
       "weekday-date-time12": "{weekday} {day} {month} {year} {hour}:{minute} {dayPeriod}",
       "weekday-date-withoutYear-time12": "{weekday} {day} {month} {hour}:{minute} {dayPeriod}"
-    }
+    },
+    "longMonths": [
+      "januari",
+      "februari",
+      "mars",
+      "april",
+      "maj",
+      "juni",
+      "juli",
+      "augusti",
+      "september",
+      "oktober",
+      "november",
+      "december"
+    ],
+    "monthAndYear": "{month} {year}"
   },
   "zh-CN": {
     "digits": "0123456789",
@@ -701,7 +926,22 @@
       "date-withoutYear-time12": "{month}月{day}日 {dayPeriod}{hour}:{minute}",
       "weekday-date-time12": "{year}年{month}月{day}日{weekday} {dayPeriod}{hour}:{minute}",
       "weekday-date-withoutYear-time12": "{month}月{day}日{weekday} {dayPeriod}{hour}:{minute}"
-    }
+    },
+    "longMonths": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12"
+    ],
+    "monthAndYear": "{year}年{month}月"
   },
   "zh-TW": {
     "digits": "0123456789",
@@ -745,6 +985,21 @@
       "date-withoutYear-time12": "{month}月{day}日 {dayPeriod}{hour}:{minute}",
       "weekday-date-time12": "{year}年{month}月{day}日{weekday} {dayPeriod}{hour}:{minute}",
       "weekday-date-withoutYear-time12": "{month}月{day}日{weekday} {dayPeriod}{hour}:{minute}"
-    }
+    },
+    "longMonths": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12"
+    ],
+    "monthAndYear": "{year}年{month}月"
   }
 }
