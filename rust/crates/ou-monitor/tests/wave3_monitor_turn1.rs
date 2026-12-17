@@ -1879,7 +1879,7 @@ async fn issue_14054_over_time_recovery_js_active_hours_and_probe_status_sweep()
     assert_eq!(js_eval.criteria_met_id.as_deref(), Some("crit-js-sandbox"));
 
     // 4. ProbeStatusMonitorSweepExecutor evaluates due Probe Status monitors.
-    let _down_probe = insert_probe(
+    let down_probe = insert_probe(
         &pool,
         Some(seeded.project_id),
         "Down-Probe",
@@ -1895,6 +1895,7 @@ async fn issue_14054_over_time_recovery_js_active_hours_and_probe_status_sweep()
                 "_type": "MonitorStep",
                 "value": {
                     "id": "step-ps-1",
+                    "probeStatusMonitor": { "probeIds": [down_probe.to_string()] },
                     "monitorCriteria": {
                         "_type": "MonitorCriteria",
                         "value": {
@@ -1936,8 +1937,11 @@ async fn issue_14054_over_time_recovery_js_active_hours_and_probe_status_sweep()
         evaluator.clone(),
     ));
     let _ps_sweep = ProbeStatusMonitorSweepExecutor::new(Arc::clone(&ps_eval));
-    let swept = ps_eval.evaluate_due_monitors(now, 100).await?;
+    let (swept, failed) = ps_eval
+        .evaluate_due_monitors(now, &ou_workers::execution::JobDeadline::none())
+        .await?;
     assert!(swept >= 1);
+    assert_eq!(failed, 0);
     let ps_record = store_mem
         .get_monitor(&ps_monitor_id.to_string())
         .await?
