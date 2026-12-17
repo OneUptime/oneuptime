@@ -80,6 +80,7 @@ fn test_auth(project_id: &str) -> AuthorizedIngest {
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     }
 }
 
