@@ -243,9 +243,17 @@ async fn seed_inventory(pool: &PgPool, now: DateTime<Utc>, end: DateTime<Utc>) -
                 '{{"apiKey":"secret-key-never-shown"}}', true, '{pulled}', '{pulled}', '{read}'::jsonb)"#
         ),
     ];
-    for statement in statements {
-        sqlx::query(&statement).execute(pool).await?;
+    // The project and its people are not here: no foreign key is checked.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    for statement in &statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&mut *tx)
+            .await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 

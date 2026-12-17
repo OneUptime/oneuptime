@@ -486,10 +486,8 @@ impl UsageQuery<'_> {
                         freshness.uplink_ends.insert(connection, at);
                     }
                 }
-                "application" => {
-                    if newer(&freshness.last_analytics_at) {
-                        freshness.last_analytics_at = Some(last);
-                    }
+                "application" if newer(&freshness.last_analytics_at) => {
+                    freshness.last_analytics_at = Some(last);
                 }
                 _ => {}
             }

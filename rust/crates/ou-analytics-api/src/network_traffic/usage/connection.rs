@@ -795,7 +795,7 @@ mod tests {
         };
         // Traffic filed under it: its busiest uplink's appliance, linked by the serial on it.
         assert_eq!(
-            device_appliance(&with_serial, true, &[uplink.clone()], &[]),
+            device_appliance(&with_serial, true, std::slice::from_ref(&uplink), &[]),
             Some(
                 json!({ "status": "linked", "serial": "Q2XX-AAAA-0001", "name": "Branch MX", "controllerNetworkName": "Branch", "isLinkedBySerialNumber": true })
             )
