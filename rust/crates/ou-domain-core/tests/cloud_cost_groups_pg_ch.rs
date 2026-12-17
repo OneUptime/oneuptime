@@ -94,17 +94,15 @@ async fn create(
 /// A view's groups as they are stored, in their order: name, what it was made for, its rules
 /// and its team.
 async fn groups_of(pool: &PgPool, view: Uuid) -> Result<Vec<Value>, AnyError> {
-    let rows: Vec<(String, Option<String>, Option<Value>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "name", "automaticKey", "rules", "teamId"::text FROM "CloudCostGroup"
+    Ok(sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+               'name', "name", 'key', "automaticKey", 'rules', "rules", 'team', "teamId"::text)
+           FROM "CloudCostGroup"
            WHERE "cloudCostViewId" = $1 AND "deletedAt" IS NULL ORDER BY "order", "createdAt""#,
     )
     .bind(view)
     .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(name, key, rules, team)| json!({"name": name, "key": key, "rules": rules, "team": team}))
-        .collect())
+    .await?)
 }
 
 /// The runs queued to make a view's groups.
