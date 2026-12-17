@@ -40,6 +40,7 @@ pub mod clock_skew;
 pub mod custom_domain_allowed;
 pub mod datastore_failure;
 mod datastore_ping;
+pub mod enterprise_license;
 pub mod fleet_processes;
 pub mod health_actions;
 pub mod health_catalogue;
@@ -141,6 +142,7 @@ pub struct AdminState {
     migration_run: MigrationRun,
     scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
     updates: Option<Arc<dyn update_available::UpdateSource>>,
+    license: Option<Arc<dyn enterprise_license::LicenseSource>>,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -401,6 +403,7 @@ impl AdminState {
             migration_run: MigrationRun::default(),
             scheduled_jobs: None,
             updates: None,
+            license: None,
         }
     }
 
@@ -480,6 +483,17 @@ impl AdminState {
     /// release is said in the catalogue's words.
     pub fn with_update_source(mut self, updates: Arc<dyn update_available::UpdateSource>) -> Self {
         self.updates = Some(updates);
+        self
+    }
+
+    /// The license the Enterprise module holds: OneUptime Health says when
+    /// it expires, or has. Without one - the Community Edition - nothing is
+    /// said of it.
+    pub fn with_license_source(
+        mut self,
+        license: Arc<dyn enterprise_license::LicenseSource>,
+    ) -> Self {
+        self.license = Some(license);
         self
     }
 
@@ -703,7 +717,8 @@ impl AdminState {
             .with_telemetry_refused_from(self.health_settings.telemetry_refused_from_percent)
             .with_server_products(&self.health_settings.server_products)
             .with_scheduled_jobs(self.scheduled_jobs.clone())
-            .with_update_source(self.updates.clone());
+            .with_update_source(self.updates.clone())
+            .with_license_source(self.license.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
