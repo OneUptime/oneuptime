@@ -377,11 +377,7 @@ pub async fn start_with_auth(
     );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
-    register_wave4_executors(
-        &mut executors,
-        pool.clone(),
-        env.clone(),
-    );
+    register_wave4_executors(&mut executors, pool.clone(), env.clone());
     executors.register_job(
         ADAPTIVE_AUTONOMY_JOB_NAME,
         Arc::new(AdaptiveAutonomyExecutor {
@@ -2372,11 +2368,7 @@ pub async fn requeue_waiting_workflows_on_boot(
 /// Registers Wave 4 live domain job executors overriding base placeholders on
 /// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
-fn register_wave4_executors(
-    executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
-    env: EnvSource,
-) {
+fn register_wave4_executors(executors: &mut DomainExecutorRegistry, pool: PgPool, env: EnvSource) {
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 

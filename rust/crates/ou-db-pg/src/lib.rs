@@ -32,7 +32,6 @@ pub mod rbac;
 pub mod record_privacy;
 pub mod rehash_on_use;
 pub mod relation_id;
-pub mod saved_chat_message;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;

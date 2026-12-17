@@ -28,7 +28,6 @@ use crate::state::EpisodeKind;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read as read_id;
-use ou_db_pg::saved_chat_message::write_handed_over;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
@@ -620,16 +619,6 @@ impl ModelHooks for InternalNoteHooks {
                 .insert("postedAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
         Ok(OnCreate::new(create_by))
-    }
-
-    /// A note saved from a chat message says which one, once its create is permitted.
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        write_handed_over(&mut on_create.create_by);
-        Ok(())
     }
 
     async fn on_create_success(
