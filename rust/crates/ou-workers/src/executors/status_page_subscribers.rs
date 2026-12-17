@@ -4072,13 +4072,19 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
 /// across DST transitions (matching Node's `Recurring.getOccurrence`).
 fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
     let target_date = if days >= 0 {
-        dt.date_naive()
-            .checked_add_days(Days::new(days as u64))
-            .unwrap_or_else(|| dt.date_naive())
+        dt.date_naive().checked_add_days(Days::new(days as u64))
     } else {
         dt.date_naive()
             .checked_sub_days(Days::new(days.unsigned_abs()))
-            .unwrap_or_else(|| dt.date_naive())
+    };
+    let Some(target_date) = target_date else {
+        // More days than the calendar holds: the first or the last time OneUptime keeps.
+        let end = if days < 0 {
+            ou_tz::EARLIEST
+        } else {
+            ou_tz::latest()
+        };
+        return end.with_timezone(&dt.timezone());
     };
     let naive = target_date.and_time(dt.time());
     dt.timezone()

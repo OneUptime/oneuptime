@@ -21,21 +21,44 @@ pub fn latest() -> DateTime<Utc> {
 }
 
 /// `at` less `by`, no earlier than [`EARLIEST`]. A `by` of `None` is a length too long to hold,
-/// as `TimeDelta::try_days` answers one: "all of it".
+/// as `TimeDelta::try_days` answers one: "all of it". A negative `by` moves `at` later, and stops
+/// at [`latest`].
 pub fn earlier<Z: TimeZone>(at: DateTime<Z>, by: Option<TimeDelta>) -> DateTime<Z> {
     let zone = at.timezone();
-    by.and_then(|by| at.to_utc().checked_sub_signed(by))
-        .map_or(EARLIEST, |moved| moved.clamp(EARLIEST, latest()))
-        .with_timezone(&zone)
+    match by {
+        Some(by) => at
+            .to_utc()
+            .checked_sub_signed(by)
+            .unwrap_or_else(|| past_the_calendar(by < TimeDelta::zero())),
+        None => EARLIEST,
+    }
+    .clamp(EARLIEST, latest())
+    .with_timezone(&zone)
 }
 
 /// `at` plus `by`, no later than [`latest`]. A `by` of `None` is a length too long to hold, as
-/// `TimeDelta::try_days` answers one: "never".
+/// `TimeDelta::try_days` answers one: "never". A negative `by` moves `at` earlier, and stops at
+/// [`EARLIEST`].
 pub fn later<Z: TimeZone>(at: DateTime<Z>, by: Option<TimeDelta>) -> DateTime<Z> {
     let zone = at.timezone();
-    by.and_then(|by| at.to_utc().checked_add_signed(by))
-        .map_or_else(latest, |moved| moved.clamp(EARLIEST, latest()))
-        .with_timezone(&zone)
+    match by {
+        Some(by) => at
+            .to_utc()
+            .checked_add_signed(by)
+            .unwrap_or_else(|| past_the_calendar(by > TimeDelta::zero())),
+        None => latest(),
+    }
+    .clamp(EARLIEST, latest())
+    .with_timezone(&zone)
+}
+
+/// Where a move past what chrono can hold ends: [`latest`] forwards, [`EARLIEST`] backwards.
+fn past_the_calendar(forwards: bool) -> DateTime<Utc> {
+    if forwards {
+        latest()
+    } else {
+        EARLIEST
+    }
 }
 
 #[cfg(test)]
@@ -81,5 +104,22 @@ mod tests {
         assert_eq!(later(now, TimeDelta::try_days(999_999_999)), latest());
         assert_eq!(later(now, TimeDelta::try_seconds(i64::MAX)), latest());
         assert_eq!(latest().to_rfc3339(), "9999-12-31T23:59:59+00:00");
+    }
+
+    #[test]
+    fn a_negative_length_past_the_calendar_stops_at_the_end_it_moves_to() {
+        let now = at("2026-12-17T10:00:00Z");
+        for days in [999_999_999, i64::from(i32::MAX)] {
+            assert_eq!(later(now, TimeDelta::try_days(-days)), EARLIEST, "{days}");
+            assert_eq!(earlier(now, TimeDelta::try_days(-days)), latest(), "{days}");
+        }
+        assert_eq!(
+            later(now, TimeDelta::try_milliseconds(i64::MIN + 1)),
+            EARLIEST
+        );
+        assert_eq!(
+            earlier(now, TimeDelta::try_milliseconds(i64::MIN + 1)),
+            latest()
+        );
     }
 }

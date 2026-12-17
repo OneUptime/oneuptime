@@ -4876,7 +4876,9 @@ mod tests {
                 "PTPREFIXS",
             ] {
                 assert!(
-                    holidays.iter().any(|holiday| holiday.name == name),
+                    holidays
+                        .iter()
+                        .any(|holiday| holiday.name.as_deref() == Some(name)),
                     "{number} {name}: {holidays:?}"
                 );
             }

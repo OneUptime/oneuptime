@@ -519,6 +519,11 @@ fn parse_timestamp_str_ms(raw: &str) -> Option<i64> {
         return None;
     }
     let mut rest = s.get(19..)?;
+    // After the seconds come a fraction and a zone, written in digits and ASCII signs: a time with
+    // other letters in it is no time.
+    if !rest.is_ascii() {
+        return None;
+    }
     let mut millis: i64 = 0;
     if let Some(after_dot) = rest.strip_prefix('.') {
         let digits: String = after_dot.chars().take_while(char::is_ascii_digit).collect();
