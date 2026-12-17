@@ -252,7 +252,7 @@ pub fn unknown_toolsets_message(invalid: &[String]) -> String {
 
 /// What JavaScript's `String.prototype.trim` takes off a string's ends: its white space and
 /// line terminators, which are not quite Rust's (`U+FEFF` is one, `U+0085` is not).
-const fn is_js_whitespace(c: char) -> bool {
+pub(crate) const fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
@@ -375,7 +375,7 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "list_auto_remediation_suggestions",
     "get_ai_outcomes",
     "get_pull_request_production_verdict",
-    "record_deployment",
+    // Each waits on its run route holding what Node checked before a run: #14674, #14675.
     "trigger_runbook",
     "trigger_workflow",
     "confirm_or_dismiss_insight",
@@ -506,19 +506,21 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
             table.starts_with("Monitor")
                 || matches!(name, "set_up_website_monitoring" | "set_up_service_monitor")
         }
-        "telemetry" => matches!(
-            table,
-            "LogItemV3"
-                | "MetricItemV3"
-                | "SpanItemV3"
-                | "ExceptionItemV3"
-                | "MonitorLogV4"
-                | "ChangeEventV1"
-                | "Service"
-                | "ServiceLevelObjective"
-                | "TelemetryException"
-                | "Host"
-        ),
+        "telemetry" => {
+            matches!(
+                table,
+                "LogItemV3"
+                    | "MetricItemV3"
+                    | "SpanItemV3"
+                    | "ExceptionItemV3"
+                    | "MonitorLogV4"
+                    | "ChangeEventV1"
+                    | "Service"
+                    | "ServiceLevelObjective"
+                    | "TelemetryException"
+                    | "Host"
+            ) || name == "record_deployment"
+        }
         "on-call" => {
             table.starts_with("OnCallDuty")
                 || table == "Team"
@@ -1604,6 +1606,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .chain(crate::workflow_tools::workflow_tool_descriptors())
     .chain(crate::setup_health_tool::setup_health_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
+    .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
     .chain(crate::docs_tools::docs_tool_descriptors())
     .collect()
 }

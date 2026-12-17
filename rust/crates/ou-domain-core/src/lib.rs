@@ -5,10 +5,13 @@
 pub mod app_platforms;
 pub mod billing_projects;
 pub mod cloud_budgets;
+pub mod cloud_cost_groups;
 pub mod cloud_cost_reports;
 pub mod cloud_costs;
 pub mod cloud_parity;
 pub mod cloud_savings;
+pub mod cloud_tags;
+pub mod custom_domain_certificates;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
@@ -18,22 +21,30 @@ pub mod hooks;
 pub mod infra_hooks;
 pub mod infra_inventory;
 pub mod infra_jobs;
+pub mod kubernetes_views;
 pub mod live_clients;
 pub mod monitors_parity;
 pub mod monitors_probes;
+pub mod network_alert_policy_engine;
 pub mod network_inventory;
 pub mod network_parity;
+pub mod network_rule_matching;
 pub mod network_rules;
+pub mod network_site_rollup;
 pub mod not_served;
+pub mod openstack_notices;
 pub mod pg_store;
+pub mod probe_pending_work;
 pub mod probe_valkey;
 pub mod project_defaults;
 pub mod projects;
 pub mod reauthentication;
 pub mod server_config;
 pub mod shown_image_access;
+pub(crate) mod sign_in_clearing;
 pub mod state;
 pub mod telemetry_ingestion_budget;
+pub mod telemetry_ingestion_budget_metrics;
 pub mod telemetry_usage;
 pub mod users;
 pub mod welcome_checklist;
@@ -44,8 +55,8 @@ pub use custom_domains::{
     LiveDnsChecker, LiveDnsResolver, LiveDomainVerifier,
 };
 pub use github::{
-    ConnectCallbackError, GitHubCommandSurface, GitHubCommandType, GitHubWebhookHandlingResult,
-    LiveGitHubClient, ParsedGitHubCommand, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
+    CodeHostWebhookProvider, CodeWebhookHandler, ConnectCallbackError, GitHubWebhookHandlingResult,
+    LiveGitHubClient, VerifiedCodeHostDelivery, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
 pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;
@@ -64,21 +75,20 @@ pub use state::{
     CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker, DnsVerificationOutcome,
     DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
     GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
-    GitHubPullRequestTrackUpdate, GitHubUserInstallation, GlobalConfigState, GlobalConfigStore,
-    GlobalProbeMove, GlobalRunnerRecord, HostLogSessionRecord, HostRecord,
-    InMemoryAiQueryConverter, InMemoryCloudConnectionClient, InMemoryControllerProber,
-    InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier, InMemoryGitHubClient,
-    InMemoryProbeNotifier, InMemorySslOrderer, LegacyChecklistCounts, MemberOnboardingState,
-    MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord, MonitorStatusRecord,
-    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
-    MonitorTemplateChangeSettings, MonitorTemplateRecord, NetworkDeviceRecord,
-    NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
-    NetworkSiteRecord, NotificationChannelRecord, NotificationDeletionImpact,
-    OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash, ProbeNotifier, ProbeRecord,
-    ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
-    ProjectStore, ProjectTelemetryLimits, ProjectWelcomeChecklistRow, PushDeviceRecord,
-    ResourceAiAgentRecord, SeriesOpenRecord, ServerAlertDestination, ServerEmailLogEntry,
-    SettingsStore, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
+    GitHubUserInstallation, GlobalConfigState, GlobalConfigStore, GlobalProbeMove,
+    GlobalRunnerRecord, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
+    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker,
+    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer,
+    LegacyChecklistCounts, MemberOnboardingState, MonitorGroupRecord, MonitorProbeTelemetry,
+    MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore,
+    MonitorTemplateChangeRecord, MonitorTemplateChangeSettings, MonitorTemplateRecord,
+    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord,
+    NetworkInventoryStore, NetworkSiteRecord, NotificationChannelRecord,
+    NotificationDeletionImpact, OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash,
+    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord,
+    ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits, ProjectWelcomeChecklistRow,
+    PushDeviceRecord, ResourceAiAgentRecord, SeriesOpenRecord, ServerAlertDestination,
+    ServerEmailLogEntry, SettingsStore, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
     TelegramChannelRecord, TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator,
     UserWebAuthnCredential, VerificationChannelKind, WelcomeChecklistMutation,
 };
@@ -742,8 +752,10 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 }
 
 /// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
-/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`) and
-/// the cost reports' (`cloud_cost_reports`).
+/// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`),
+/// the cost reports' (`cloud_cost_reports`), the cost groups' (`cloud_cost_groups`), the
+/// required tags' (`cloud_tags`) and the telemetry ingestion budgets' metrics
+/// (`telemetry_ingestion_budget_metrics`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -752,4 +764,7 @@ pub fn register_executors(
     cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
     cloud_cost_reports::register_executors(registry, deps);
+    cloud_cost_groups::job::register_executors(registry, deps);
+    cloud_tags::register_executors(registry, deps);
+    telemetry_ingestion_budget_metrics::register_executors(registry, deps);
 }

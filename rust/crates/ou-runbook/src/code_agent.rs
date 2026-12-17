@@ -10,8 +10,9 @@ use crate::code_agent_tools::{
     shorten_tool_output, CodeAgentRunLimits, PlanStep, RunStop, RunStopReason, SystemPromptOptions,
     CODE_AGENT_BEGIN,
 };
-use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
+use crate::code_fix_git::{git_changed_files, SUPPORTED_CODE_HOSTS};
 use crate::code_fix_log::CodeFixTaskLog;
+use crate::code_task_outcome::CodeTaskOutcomeReport;
 use crate::governance::{redact_secrets, SecretRedactor};
 use async_trait::async_trait;
 use ou_config::EnvSource;
@@ -43,6 +44,9 @@ pub const RUNNER_CODE_FIX_CAPABILITIES: &[&str] = &[
     "serverOpensPullRequests",
     "keepsPrivateRecordsOutOfPullRequests",
 ];
+
+/// The field the capabilities are sent in (`RUNNER_CODE_FIX_CAPABILITIES_FIELD`).
+pub const RUNNER_CODE_FIX_CAPABILITIES_FIELD: &str = "codeFixCapabilities";
 
 /// Max characters a single tool result may return directly into the model context.
 pub const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
@@ -156,6 +160,16 @@ pub enum CodeAgentError {
     /// I/O error.
     #[error("I/O error: {0}")]
     Io(String),
+    /// A git command that failed, or a Git server this Runner may not reach, in words a
+    /// person can act on.
+    #[error("{0}")]
+    Git(String),
+}
+
+impl From<crate::git_command_error::GitCommandError> for CodeAgentError {
+    fn from(error: crate::git_command_error::GitCommandError) -> Self {
+        Self::Git(error.to_string())
+    }
 }
 
 // ============================================================================
@@ -286,9 +300,12 @@ fn redirect_off_server_message(from: &Url, to: &Url) -> String {
 /// (follow-redirects, under axios) follows by default.
 pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
 
+/// How long GitHub may take to revoke a token: the run's final report waits on it.
+const GITHUB_REVOKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Client for all 13+ OneUptime `/api/ai-agent*` backend endpoints.
 ///
-/// Uses same-server-only redirect policy and attaches `{ aiAgentId, aiAgentKey, runnerCodeFixCapabilities }`
+/// Uses same-server-only redirect policy and attaches `{ aiAgentId, aiAgentKey, codeFixCapabilities }`
 /// to every request. NEVER holds LLM provider API keys.
 #[derive(Clone)]
 pub struct CodeFixBackendClient {
@@ -380,8 +397,9 @@ impl CodeFixBackendClient {
             "aiAgentKey".to_string(),
             Value::String(self.agent_key.clone()),
         );
+        // Node's `RUNNER_CODE_FIX_CAPABILITIES_FIELD`: the name the server reads them by.
         map.insert(
-            "runnerCodeFixCapabilities".to_string(),
+            RUNNER_CODE_FIX_CAPABILITIES_FIELD.to_string(),
             json!(RUNNER_CODE_FIX_CAPABILITIES),
         );
         map
@@ -484,14 +502,23 @@ impl CodeFixBackendClient {
     }
 
     /// 3b. `POST /api/ai-agent-task/update-task-status` with full Node `buildTaskOutcomeReport`
-    /// fields (`pullRequestUrls` omitted when empty) and HTTP status preservation so callers
-    /// can detect HTTP 400 when older servers reject `NoFixFound`.
+    /// fields (`pullRequestUrls` and `unrecordedPullRequests` omitted when empty) and HTTP
+    /// status preservation so callers can detect HTTP 400 when older servers reject
+    /// `NoFixFound`.
+    ///
+    /// `unrecorded_pull_requests` are the pull requests the run opened itself but could not
+    /// record on `record-pull-request`, each with what that route reads: a Completed report
+    /// carries them for the server to record then (Node's `unrecordedPullRequests`).
+    /// `outcome` is what the turn ended with, for the task's conversation.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_task_status_report(
         &self,
         task_id: &str,
         status: &str,
         status_message: Option<&str>,
         pull_request_urls: &[String],
+        unrecorded_pull_requests: &[RecordPullRequestRequest],
+        outcome: Option<&CodeTaskOutcomeReport>,
     ) -> Result<Value, (Option<u16>, CodeAgentError)> {
         let mut payload = Map::new();
         payload.insert("taskId".to_string(), Value::String(task_id.to_string()));
@@ -502,11 +529,38 @@ impl CodeFixBackendClient {
         if !pull_request_urls.is_empty() {
             payload.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
         }
+        if !unrecorded_pull_requests.is_empty() {
+            payload.insert(
+                "unrecordedPullRequests".to_string(),
+                json!(unrecorded_pull_requests),
+            );
+        }
+        if let Some(outcome) = outcome {
+            payload.insert("outcome".to_string(), json!(outcome));
+        }
         self.post_endpoint_with_status(
             "/api/ai-agent-task/update-task-status",
             Value::Object(payload),
         )
         .await
+    }
+
+    /// Asks GitHub, at `api_url`, to revoke `token` - a repository's installation token this
+    /// run was handed, which may do so itself (`DELETE /installation/token`): the status it
+    /// answered. Nothing of this Runner's own goes with it.
+    pub async fn revoke_github_token(&self, api_url: &str, token: &str) -> Result<u16, String> {
+        let url = format!("{}/installation/token", api_url.trim_end_matches('/'));
+        self.http
+            .delete(url)
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "OneUptime-Runner")
+            .header("x-github-api-version", "2022-11-28")
+            .timeout(GITHUB_REVOKE_TIMEOUT)
+            .send()
+            .await
+            .map(|answer| answer.status().as_u16())
+            .map_err(request_failure_text)
     }
 
     /// 4. `POST /api/ai-agent-data/get-exception-details`
@@ -585,21 +639,17 @@ impl CodeFixBackendClient {
     }
 
     /// 11. `POST /api/ai-agent-data/record-pull-request`
+    ///
+    /// A pull (or merge) request the Runner opened itself, recorded with everything Node's
+    /// Runner sent (`recordOpenedPullRequest`).
     pub async fn record_pull_request(
         &self,
-        task_id: &str,
-        pull_request_url: &str,
-        pull_request_number: Option<u64>,
+        req: &RecordPullRequestRequest,
     ) -> Result<Value, CodeAgentError> {
-        self.post_endpoint(
-            "/api/ai-agent-data/record-pull-request",
-            json!({
-                "taskId": task_id,
-                "pullRequestUrl": pull_request_url,
-                "pullRequestNumber": pull_request_number,
-            }),
-        )
-        .await
+        let payload =
+            serde_json::to_value(req).map_err(backend_failure("serialize the record request"))?;
+        self.post_endpoint("/api/ai-agent-data/record-pull-request", payload)
+            .await
     }
 
     /// 12. `POST /api/ai-agent-data/post-github-review`
@@ -793,6 +843,42 @@ pub struct OpenPullRequestRequest {
     /// The files the change touches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_files: Vec<String>,
+}
+
+/// A pull (or merge) request the Runner opened itself, as `record-pull-request` reads it
+/// (Node's `RecordPullRequestOptions`): kept by the run when recording fails, and sent with
+/// its Completed status instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordPullRequestRequest {
+    /// Task ID.
+    pub task_id: String,
+    /// The repository it was opened in.
+    pub code_repository_id: String,
+    /// Its page.
+    pub pull_request_url: String,
+    /// Its number in the repository (GitLab's `iid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request_number: Option<i64>,
+    /// The host's id for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request_id: Option<i64>,
+    /// Its title.
+    pub title: String,
+    /// The start of its description (Node sent the first 1,000 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The branch the run pushed.
+    pub head_ref_name: String,
+    /// The branch it is to be merged into.
+    pub base_ref_name: String,
+    /// How the Runner's build and test of the change went (`Passed`, `Failed` or
+    /// `Skipped`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_verification_status: Option<String>,
+    /// What that verification says, in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_verification_summary: Option<String>,
 }
 
 // ============================================================================
@@ -3030,6 +3116,9 @@ pub struct VerificationOutcome {
     pub repair_attempts_used: usize,
     /// What each repair pass said it did.
     pub repair_summaries: Vec<String>,
+    /// The paths the repair passes changed, measured against the tree as it stood after the
+    /// commands ran: committed with the change, and nothing the commands left behind.
+    pub repair_paths: Vec<String>,
     /// The step that failed last (`setup`, `build` or `test`).
     pub failed_stage: Option<String>,
     /// That step's command.
@@ -3045,6 +3134,7 @@ impl VerificationOutcome {
             summary: summary.to_string(),
             repair_attempts_used: 0,
             repair_summaries: Vec::new(),
+            repair_paths: Vec::new(),
             failed_stage: None,
             failed_command: None,
             output_tail: None,
@@ -3325,6 +3415,7 @@ pub struct WorkspaceToolRuntime {
     plan: Vec<PlanStep>,
     asked_question: Option<String>,
     changed_files: HashSet<String>,
+    command_artifacts: HashSet<String>,
     read_files: HashSet<String>,
     command_max_seconds: u64,
     run_deadline: Option<Instant>,
@@ -3345,6 +3436,7 @@ impl WorkspaceToolRuntime {
             plan: Vec::new(),
             asked_question: None,
             changed_files: HashSet::new(),
+            command_artifacts: HashSet::new(),
             read_files: HashSet::new(),
             command_max_seconds: command_max_seconds(None, None),
             run_deadline: None,
@@ -3379,6 +3471,38 @@ impl WorkspaceToolRuntime {
     /// Returns workspace-relative paths modified by file write/edit/delete/move tools.
     pub fn changed_files(&self) -> &HashSet<String> {
         &self.changed_files
+    }
+
+    /// Every changed or new path of the workspace, as git lists them; none where it is no
+    /// git repository.
+    async fn dirty_paths(&self) -> Option<Vec<String>> {
+        match git_changed_files(self.guard.root(), &self.redactor).await {
+            Ok(paths) => Some(paths),
+            Err(error) => {
+                tracing::debug!("Could not list the workspace's changes: {error}");
+                None
+            }
+        }
+    }
+
+    /// The files this run changed (Node's `getModifiedFiles`), and how many more a command
+    /// produced: everything dirty in the tree, less what a command left behind that the
+    /// model never wrote itself - an install's output and build artifacts, which are no part
+    /// of the change. Anything the model changed with the file tools is kept, even if a
+    /// command touched it afterwards. Where the workspace is no git repository, what the file
+    /// tools changed.
+    pub async fn modified_files(&self) -> (Vec<String>, usize) {
+        let Some(dirty) = self.dirty_paths().await else {
+            let mut written: Vec<String> = self.changed_files.iter().cloned().collect();
+            written.sort();
+            return (written, 0);
+        };
+        let (mut modified, artifacts): (Vec<String>, Vec<String>) =
+            dirty.into_iter().partition(|path| {
+                self.changed_files.contains(path) || !self.command_artifacts.contains(path)
+            });
+        modified.sort();
+        (modified, artifacts.len())
     }
 
     /// Executes one workspace tool call and returns `(output, is_error)`.
@@ -3616,7 +3740,7 @@ impl WorkspaceToolRuntime {
     }
 
     async fn tool_run_command(
-        &self,
+        &mut self,
         args: &Value,
         repro: &mut ReproductionStateMachine,
     ) -> Result<String, CodeAgentError> {
@@ -3639,7 +3763,15 @@ impl WorkspaceToolRuntime {
             }
         }
 
-        let res = self
+        // What this command creates is the command's, not the agent's, so build output is
+        // not taken for part of the change.
+        let dirty_before: HashSet<String> = self
+            .dirty_paths()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let ran = self
             .sandbox
             .execute(
                 self.guard.root(),
@@ -3648,7 +3780,13 @@ impl WorkspaceToolRuntime {
                 timeout,
                 &self.redactor,
             )
-            .await?;
+            .await;
+        for path in self.dirty_paths().await.unwrap_or_default() {
+            if !dirty_before.contains(&path) {
+                self.command_artifacts.insert(path);
+            }
+        }
+        let res = ran?;
 
         // Snapshot tracked test files on disk for deterministic Red-to-Green verification.
         let mut snapshots = BTreeMap::new();
@@ -3688,6 +3826,24 @@ pub fn describe_command_timeout(timeout: Duration) -> String {
     };
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {unit}{plural}")
+}
+
+/// The tool the model asks the person something with.
+const ASK_QUESTION_TOOL_NAME: &str = "ask_question";
+
+/// The longest question kept (Node's `MAX_QUESTION_LENGTH`).
+const MAX_QUESTION_LENGTH: usize = 4_000;
+
+/// The question the model asks the person in `calls`, if it asks one (Node's
+/// `readQuestion`).
+fn read_question(calls: &[LlmToolCall]) -> Option<String> {
+    calls
+        .iter()
+        .filter(|call| call.name == ASK_QUESTION_TOOL_NAME)
+        .filter_map(|call| call.arguments.get("question").and_then(Value::as_str))
+        .map(str::trim)
+        .find(|question| !question.is_empty())
+        .map(|question| question.chars().take(MAX_QUESTION_LENGTH).collect())
 }
 
 /// A workspace file operation that failed, as the model is told of it.
@@ -3883,6 +4039,7 @@ impl InHouseCodeAgent {
         let mut failure = self.run_verification(&commands, workspace_dir).await;
         let mut attempts = 0usize;
         let mut repair_summaries = Vec::new();
+        let mut repair_paths: Vec<String> = Vec::new();
         while let Some(failed) = failure.clone() {
             if attempts >= MAX_VERIFICATION_REPAIR_ATTEMPTS {
                 break;
@@ -3893,10 +4050,18 @@ impl InHouseCodeAgent {
                 failed.stage
             ));
             let prompt = build_repair_prompt(original_prompt, &failed);
-            match self
+            // Listed after the commands ran and before the repair, so what they left behind
+            // is not taken for the repair's.
+            let before = self.list_dirty_paths(workspace_dir).await;
+            let repaired = self
                 .run_session(ctx, workspace_dir, "", false, Some(&prompt))
-                .await
-            {
+                .await;
+            for path in self.list_dirty_paths(workspace_dir).await {
+                if !before.contains(&path) && !repair_paths.contains(&path) {
+                    repair_paths.push(path);
+                }
+            }
+            match repaired {
                 Ok(outcome) => {
                     if !outcome.summary.trim().is_empty() {
                         repair_summaries.push(outcome.summary);
@@ -3929,6 +4094,7 @@ impl InHouseCodeAgent {
                     summary: format!("Verified on the Runner before this pull request opened: {described} all passed at the repository root{repaired}."),
                     repair_attempts_used: attempts,
                     repair_summaries,
+                    repair_paths,
                     failed_stage: None,
                     failed_command: None,
                     output_tail: None,
@@ -3948,12 +4114,20 @@ impl InHouseCodeAgent {
                     ),
                     repair_attempts_used: attempts,
                     repair_summaries,
+                    repair_paths,
                     failed_stage: Some(failed.stage),
                     failed_command: Some(failed.command),
                     output_tail: Some(failed.output_tail),
                 }
             }
         }
+    }
+
+    /// Every changed or new path of `workspace_dir`, as git lists them.
+    async fn list_dirty_paths(&self, workspace_dir: &Path) -> Vec<String> {
+        git_changed_files(workspace_dir, &self.redactor)
+            .await
+            .unwrap_or_default()
     }
 
     /// Runs `commands` in order; the first that does not pass, or none.
@@ -4093,6 +4267,7 @@ impl InHouseCodeAgent {
         let mut turns = 0usize;
         let mut final_summary = String::new();
         let mut stopped_by_loop = false;
+        let mut asked_question = None;
 
         while turns < self.max_turns {
             // The run's limits as the server last said them: past one, the model is asked
@@ -4100,7 +4275,12 @@ impl InHouseCodeAgent {
             let (stop, limits, max_seconds, deadline) = {
                 let run = self.run_state();
                 let now = Instant::now();
-                let stop = if run.deadline.is_some_and(|deadline| now >= deadline) {
+                let stop = if stopped_by_loop {
+                    Some(RunStop {
+                        reason: RunStopReason::Loop,
+                        may_answer: true,
+                    })
+                } else if run.deadline.is_some_and(|deadline| now >= deadline) {
                     Some(RunStop {
                         reason: RunStopReason::TimeLimit,
                         may_answer: true,
@@ -4172,6 +4352,32 @@ impl InHouseCodeAgent {
             });
 
             if reply.tool_calls.is_empty() {
+                break;
+            }
+
+            // As Node: a question for the person ends the turn - they answer in the task's
+            // conversation, and that answer starts the next one. Any other tool the model
+            // asked for alongside it is not run.
+            if let Some(question) = handler
+                .allows_ask_question
+                .then(|| read_question(&reply.tool_calls))
+                .flatten()
+            {
+                let question = self.redactor.redact(&question, &[]);
+                if let Some(log) = &self.task_log {
+                    log.tool_call(
+                        ASK_QUESTION_TOOL_NAME,
+                        &format!("asked: {}", question.chars().take(200).collect::<String>()),
+                        &json!({ "question": question }),
+                        "",
+                    );
+                }
+                final_summary = [final_summary.trim(), question.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                asked_question = Some(question);
                 break;
             }
 
@@ -4247,10 +4453,6 @@ impl InHouseCodeAgent {
                 });
             }
 
-            if tools_rt.asked_question().is_some() {
-                break;
-            }
-
             match detector.record_round(&round_calls) {
                 AgentLoopVerdict::Continue => {}
                 AgentLoopVerdict::Nudge => {
@@ -4262,8 +4464,12 @@ impl InHouseCodeAgent {
                     });
                 }
                 AgentLoopVerdict::Stop => {
+                    // The next call is its last: what it found, without tools.
+                    self.log_info(&format!(
+                        "Stopping early: {}",
+                        detector.stop_reason().unwrap_or("the run repeats itself")
+                    ));
                     stopped_by_loop = true;
-                    break;
                 }
             }
         }
@@ -4274,13 +4480,17 @@ impl InHouseCodeAgent {
         // (`verify_with_repairs`), whose result decides what the pull request says.
         let build_verification = None;
 
-        let mut changed_files: Vec<String> = tools_rt.changed_files().iter().cloned().collect();
-        changed_files.sort();
+        let (changed_files, left_out) = tools_rt.modified_files().await;
+        if left_out > 0 {
+            self.log_info(&format!(
+                "Excluded {left_out} path(s) produced by run_command (build output, caches) from the change set."
+            ));
+        }
 
         let pull_request_url = if open_pr_when_changed
             && !changed_files.is_empty()
             && !handler.posts_github_review
-            && tools_rt.asked_question().is_none()
+            && asked_question.is_none()
         {
             let pr_meta = handler.build_pr_metadata(ctx, &final_summary);
             let url = self
@@ -4305,7 +4515,7 @@ impl InHouseCodeAgent {
             turns,
             stopped_by_loop_detector: stopped_by_loop,
             loop_stop_reason: detector.stop_reason().map(ToOwned::to_owned),
-            asked_question: tools_rt.asked_question().map(ToOwned::to_owned),
+            asked_question,
             reproduction_status: repro_status,
             test_weakening_findings: weakening_findings,
             build_verification,

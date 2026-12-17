@@ -31,6 +31,11 @@ pub const PULL_REQUEST_SYNC_PERMISSIONS: &[(&str, &str)] = &[
 pub const PULL_REQUEST_STATE_PERMISSIONS: &[(&str, &str)] =
     &[("pull_requests", "read"), ("metadata", "read")];
 
+/// The permissions of the token one commit's check runs are read with: those, and the
+/// metadata GitHub requires of every installation token.
+pub const CHECK_RUNS_READ_PERMISSIONS: &[(&str, &str)] =
+    &[("checks", "read"), ("metadata", "read")];
+
 /// The most check runs one page of GitHub's answer holds.
 const CHECK_RUNS_PER_PAGE: usize = 100;
 
@@ -167,9 +172,9 @@ impl GitHubApp {
     ) -> Result<PullRequestSyncToken, GitHubAppError> {
         let with_checks = json!({ "permissions": permission_map(PULL_REQUEST_SYNC_PERMISSIONS) });
         let refusal = match self.mint(installation_id, &with_checks).await {
-            Ok(Minted::Token(token)) => {
+            Ok(Minted::Token(minted)) => {
                 return Ok(PullRequestSyncToken {
-                    token,
+                    token: minted.token,
                     reads_check_runs: true,
                 })
             }
@@ -187,8 +192,8 @@ impl GitHubApp {
         let without_checks =
             json!({ "permissions": permission_map(PULL_REQUEST_STATE_PERMISSIONS) });
         match self.mint(installation_id, &without_checks).await? {
-            Minted::Token(token) => Ok(PullRequestSyncToken {
-                token,
+            Minted::Token(minted) => Ok(PullRequestSyncToken {
+                token: minted.token,
                 reads_check_runs: false,
             }),
             Minted::Unprocessable(description) => Err(GitHubAppError::Failed(format!(
@@ -295,6 +300,37 @@ impl GitHubApp {
             "GitHub answered more than {} check runs for {head_ref_name} of {organization_name}/{repository_name}, so OneUptime did not read them all.",
             MAX_CHECK_RUN_PAGES * CHECK_RUNS_PER_PAGE
         )))
+    }
+
+    /// The check runs on commit `head_sha`, rolled up to one conclusion, read with a token of
+    /// that one repository that reads check runs and nothing else (`readCiOnce`): by the
+    /// commit, as its branch may be deleted with the merge. Fails where the installation has
+    /// not accepted the App's Checks permission.
+    pub async fn commit_check_runs_conclusion(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+        head_sha: &str,
+    ) -> Result<CodeHostCiSummary, GitHubAppError> {
+        let token = self
+            .repository_token(
+                installation_id,
+                organization_name,
+                repository_name,
+                CHECK_RUNS_READ_PERMISSIONS,
+            )
+            .await?;
+        self.check_runs_conclusion(
+            &PullRequestSyncToken {
+                token,
+                reads_check_runs: true,
+            },
+            organization_name,
+            repository_name,
+            head_sha,
+        )
+        .await
     }
 }
 

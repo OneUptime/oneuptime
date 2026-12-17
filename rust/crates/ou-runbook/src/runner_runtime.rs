@@ -6,12 +6,14 @@
 
 use crate::code_agent::{
     is_same_server_redirect, without_runner_own_environment, CodeAgentRunOutcome,
-    CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent, RunnerSandboxConfig,
-    RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec,
-    RUNNER_SANDBOX_HOST_INFO_KEY,
+    CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent, RecordPullRequestRequest,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry,
+    TaskHandlerSpec, RUNNER_SANDBOX_HOST_INFO_KEY,
 };
 use crate::code_fix_log::{CodeFixTaskLog, CodeFixTaskLogger};
 use crate::code_fix_task::{execute_code_fix_task, CodeFixTaskFinish, CodeFixTaskRun};
+use crate::code_task_outcome::CodeTaskOutcomeReport;
+use crate::git_host_guard::GitHostGuard;
 use crate::governance::{
     build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
@@ -306,6 +308,18 @@ pub struct RunnerConfig {
     /// `SERVICE_NAME`, defaulting to `"oneuptime-runner"`).
     #[serde(default = "default_otlp_service_name")]
     pub otlp_service_name: String,
+    /// GitHub's API, which revokes the repository tokens a code fix was handed when it
+    /// ends. Not a setting: tests name their own.
+    #[serde(skip, default = "default_github_api_url")]
+    pub github_api_url: String,
+    /// Whether a repository on a Git server may be a directory of this machine
+    /// (`file://`). Not a setting: for tests, whose Git server is one.
+    #[serde(skip)]
+    pub allows_local_repositories: bool,
+}
+
+fn default_github_api_url() -> String {
+    "https://api.github.com".to_string()
 }
 
 fn default_runner_version() -> String {
@@ -576,6 +590,8 @@ impl RunnerConfig {
             otlp_headers,
             disable_telemetry,
             otlp_service_name,
+            github_api_url: default_github_api_url(),
+            allows_local_repositories: false,
         })
     }
 
@@ -3866,11 +3882,20 @@ async fn report_code_fix_final_status(
     status: &str,
     status_message: Option<&str>,
     pull_request_urls: &[String],
+    unrecorded_pull_requests: &[RecordPullRequestRequest],
+    outcome: Option<&CodeTaskOutcomeReport>,
 ) -> String {
     let mut rejected_with_400 = false;
     for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
         match client
-            .update_task_status_report(task_id, status, status_message, pull_request_urls)
+            .update_task_status_report(
+                task_id,
+                status,
+                status_message,
+                pull_request_urls,
+                unrecorded_pull_requests,
+                outcome,
+            )
             .await
         {
             Ok(_) => return status.to_string(),
@@ -3888,7 +3913,7 @@ async fn report_code_fix_final_status(
     if status == "NoFixFound" && rejected_with_400 {
         for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
             if client
-                .update_task_status_report(task_id, "Completed", status_message, &[])
+                .update_task_status_report(task_id, "Completed", status_message, &[], &[], None)
                 .await
                 .is_ok()
             {
@@ -3991,7 +4016,7 @@ pub async fn poll_code_fix_work_once(
         }
     };
 
-    let (status, message, urls, run_outcome, error_message) = match result {
+    let (status, message, urls, unrecorded, outcome, run_outcome, error_message) = match result {
         Ok(finish) => {
             if finish.status == "Completed" {
                 log.info(format!("Task completed: {}", finish.message));
@@ -4002,6 +4027,8 @@ pub async fn poll_code_fix_work_once(
                 finish.status,
                 finish.message,
                 finish.pull_request_urls,
+                finish.unrecorded_pull_requests,
+                finish.outcome,
                 finish.run_outcome,
                 None,
             )
@@ -4009,15 +4036,31 @@ pub async fn poll_code_fix_work_once(
         Err(reason) => {
             let reason = redactor.redact(&reason, &[]);
             log.error(format!("Task failed: {reason}"));
-            ("Error", reason.clone(), Vec::new(), None, Some(reason))
+            (
+                "Error",
+                reason.clone(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                Some(reason),
+            )
         }
     };
     // Every line reaches the task's page before the status that ends it.
     logger.finish().await;
 
     let status_message = (!message.is_empty()).then_some(message.as_str());
-    let reported =
-        report_code_fix_final_status(client, &task_id, status, status_message, &urls).await;
+    let reported = report_code_fix_final_status(
+        client,
+        &task_id,
+        status,
+        status_message,
+        &urls,
+        &unrecorded,
+        outcome.as_ref(),
+    )
+    .await;
     Ok(Some(CodeFixPollOutcome {
         task_id,
         task_type,
@@ -4065,10 +4108,40 @@ async fn run_code_fix_task(
         redactor,
         workspace_dir: &workspace_dir,
         temp_dir: &config.temp_dir,
+        git_hosts: GitHostGuard::new(standing.is_global_runner())
+            .with_local_repositories(config.allows_local_repositories),
+        unrecorded_pull_requests: parking_lot::Mutex::new(Vec::new()),
+        github_tokens: parking_lot::Mutex::new(Vec::new()),
     };
     let result = execute_code_fix_task(&run).await;
+    revoke_github_tokens(
+        client,
+        &config.github_api_url,
+        run.github_tokens.into_inner(),
+    )
+    .await;
     log.info("Cleaning up workspace...");
     result
+}
+
+/// THE GITHUB TOKENS A CODE-FIX RUN WAS HANDED END WITH THE RUN (Node's
+/// `RepositoryTokenRevocation`): GitHub keeps a repository's token good for an hour, and for
+/// the rest of it the token would still push to the repository from wherever it was read. A
+/// token GitHub could not be asked about runs out on its own, and the attempt is logged -
+/// never the token. A repository on another Git server is reached with its connection's own
+/// token, which is never revoked here.
+async fn revoke_github_tokens(client: &CodeFixBackendClient, api_url: &str, tokens: Vec<String>) {
+    for token in tokens {
+        match client.revoke_github_token(api_url, &token).await {
+            Ok(204) => {}
+            Ok(status) => tracing::warn!(
+                "GitHub did not revoke a repository token this run was handed (HTTP {status}); it ends on its own within the hour it was minted for."
+            ),
+            Err(error) => tracing::warn!(
+                "Could not ask GitHub to revoke a repository token this run was handed ({error}); it ends on its own within the hour it was minted for."
+            ),
+        }
+    }
 }
 
 /// Production Runner runtime orchestrating all 3 concurrent loops (`Heartbeat`,

@@ -1,5 +1,6 @@
 //! What the OneUptime GitHub App writes in an issue or pull request's conversation (Node's
-//! `GitHubConversation` writes): a comment posted or edited, and a reaction.
+//! `GitHubConversation` writes): a comment posted or edited, and a reaction - and what it
+//! reads to answer a command: the pull request, and what its author may do in the repository.
 //!
 //! A write GitHub does not take fails with what GitHub answered - its status, what it
 //! said, and when it asked to be asked again ([`GitHubRefusal`]) - so the caller can tell a
@@ -7,7 +8,9 @@
 
 use serde_json::{json, Value};
 
-use super::conversation::ConversationRepository;
+use super::conversation::{
+    read_pull_request, ConversationRepository, PullRequestDetails, RepositoryPermission,
+};
 use super::{encode, GitHubApp, GITHUB_API_VERSION};
 
 /// The permissions of the token a conversation is written with (Node's conversation
@@ -312,6 +315,62 @@ impl ConversationWriter<'_> {
             return Err(answered.refusal());
         }
         Ok(answered.body)
+    }
+
+    /// What GitHub answered for `path` of the repository, or what it said when it refused.
+    async fn read(&self, path: &str, doing: &str) -> Result<Value, ReplyError> {
+        let http = self
+            .app
+            .http()
+            .map_err(|error| ReplyError::Failed(error.to_string()))?;
+        let answered = self
+            .app
+            .send_reading_limits(
+                http.get(format!("{}{path}", self.repository_url))
+                    .bearer_auth(&self.token),
+                doing,
+            )
+            .await?;
+        if !answered.is_success() {
+            return Err(answered.refusal());
+        }
+        Ok(answered.body)
+    }
+
+    /// The pull request `number` (`getPullRequestDetails`).
+    pub async fn pull_request(&self, number: i64) -> Result<PullRequestDetails, ReplyError> {
+        let pull_request = self
+            .read(
+                &format!("/pulls/{number}"),
+                &format!("OneUptime asked GitHub for pull request #{number}, and"),
+            )
+            .await?;
+        Ok(read_pull_request(&pull_request, number))
+    }
+
+    /// What `login` may do in the repository (`getUserRepositoryPermission`): the question
+    /// every command is authorized by, as anyone with a GitHub account can comment. GitHub
+    /// not answering it is none: a command denied for that is a bad minute, one run for it
+    /// a breach.
+    pub async fn user_permission(&self, login: &str) -> RepositoryPermission {
+        let answered = self
+            .read(
+                &format!("/collaborators/{}/permission", encode(login)),
+                "OneUptime asked GitHub what a person may do in the repository, and",
+            )
+            .await;
+        match answered {
+            Ok(answer) => RepositoryPermission::read(&answer),
+            Err(error) => {
+                // 404 is GitHub's answer for "not a collaborator": no error worth a warning.
+                if !matches!(&error, ReplyError::Refused(refusal) if refusal.status == 404) {
+                    tracing::warn!(
+                        "Could not read the GitHub repository permission for {login}: {error}"
+                    );
+                }
+                RepositoryPermission::None
+            }
+        }
     }
 
     /// Posts `body` as a comment on the issue or pull request `number` (`createIssueComment`)

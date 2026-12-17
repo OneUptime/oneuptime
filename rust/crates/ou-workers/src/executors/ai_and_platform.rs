@@ -18,7 +18,7 @@ use crate::catalog::{
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::code_fix_queue;
-use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
+use crate::executors::platform_jobs;
 use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
@@ -64,6 +64,10 @@ const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashes";
 const STORED_HASH_PREFIX: &str = "sha256$";
 const STORED_HASH_SQL_PATTERN: &str = "^sha256\\$[0-9a-f]{64}$";
 const RUNBOOK_STEP_INTERRUPTED_MESSAGE: &str = "This step stopped being tracked because the server running it restarted or stopped responding. It may have partially run — check the target system before running this runbook again.";
+
+/// What `AIInsight:ScanForInsights` says in a worker composition that did not register
+/// `ou-ai`'s scan for it (the app does).
+pub const AI_INSIGHT_SCAN_NOT_REGISTERED: &str = "AIInsight:ScanForInsights runs from ou-ai's insight scan, which this worker composition does not register; no project was scanned.";
 
 /// Registers executors for all 13 AI, platform, health, workflow, runbook,
 /// certificate, and integration domains.
@@ -129,8 +133,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:UpdateConnectionStatus" => {
                 update_ai_agent_connection_status(&self.deps, &ctx.deadline).await?
             }
+            // Revoking a token asks GitLab, through the repository's connection: it is
+            // `ou_ai`'s (the minted tokens of `ou_code_host`), which the server registers over
+            // this one. Marking a token revoked without asking GitLab would leave it good.
             "AIAgent:RevokeMintedRepositoryTokens" => {
-                revoke_minted_repository_tokens(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the minted token executor (ou_code_host::minted_tokens), which this process did not register.",
+                    spec.name
+                )));
             }
             // It reads each pull request from its code host: it is
             // `ou_ai::code_fix::pull_request_sync`'s, which the server registers over this one.
@@ -161,9 +171,13 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AI:EvaluateAdaptiveAutonomy" => {
                 platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
             }
-            // AI Insight
+            // AI Insight: the scan reads what only `ou-ai` has (its redaction, its
+            // detectors), so the app registers `ou_ai::insight_scan` for this job
+            // (`RUN_BY_A_DOMAIN_CRATE`).
             "AIInsight:ScanForInsights" => {
-                platform_jobs::scan_for_ai_insights(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(
+                    AI_INSIGHT_SCAN_NOT_REGISTERED.to_string(),
+                ));
             }
             // Auto-Remediation
             "AutoRemediation:SettleStrandedSuggestions" => {
@@ -222,7 +236,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
             }
             "SignInSettingsCleared:SendEmail" => {
-                platform_jobs::send_sign_in_settings_cleared_email(&self.deps, ctx).await?
+                super::sign_in_settings_cleared::send_sign_in_settings_cleared_email(
+                    &self.deps, ctx,
+                )
+                .await?
             }
             // Workflow / Runbook / Runner
             "Workflow:TimeoutJobs" => timeout_workflow_jobs(&self.deps, &ctx.deadline).await?,
@@ -248,144 +265,6 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
-            }
-            "Certificates:NotifyCustomDomainOwners" => {
-                platform_jobs::notify_custom_domain_owners(&self.deps, &ctx.deadline).await?
-            }
-            "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
@@ -1414,50 +1293,6 @@ async fn update_ai_agent_connection_status(
         .rows_affected()
         .saturating_add(online_res.rows_affected())
         .saturating_add(bridge_res))
-}
-
-/// `AIAgent:RevokeMintedRepositoryTokens`: revokes unrevoked `CodeRepositoryMintedToken` rows
-/// whose `expiresAt` elapsed or whose linked `AIRun` has ended (`Completed`, `NoFixFound`,
-/// `Error`, `Cancelled`, `Stale`, or deleted) (`#14407`).
-async fn revoke_minted_repository_tokens(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "CodeRepositoryMintedToken"
-           SET "revokedAt" = $1,
-               "revocationAttemptedAt" = $1,
-               "revocationError" = NULL,
-               "updatedAt" = $1,
-               "version" = "version" + 1
-           WHERE "_id" IN (
-               SELECT t."_id"
-               FROM "CodeRepositoryMintedToken" t
-               LEFT JOIN "AIRun" r
-                 ON r."_id" = t."aiRunId" AND r."deletedAt" IS NULL
-               WHERE t."deletedAt" IS NULL
-                 AND t."revokedAt" IS NULL
-                 AND (
-                     t."expiresAt" <= $1
-                     OR (t."aiRunId" IS NOT NULL AND (
-                         r."_id" IS NULL
-                         OR r."status" IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
-                     ))
-                 )
-               ORDER BY t."expiresAt" ASC, t."_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// `AIAgent:FindPullRequestsToReviewInProduction`: inspects open PRs awaiting review scheduling.
@@ -2852,10 +2687,7 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.encryption_secret() else {
-        tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
-        return Ok(0);
-    };
+    let secret = deps.env.encryption_secret_or_default();
     let previous_secret = deps.env.previous_encryption_secret();
 
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
@@ -4407,7 +4239,8 @@ mod tests {
         let now = Utc::now();
         let project_id = insert_project(&pool, "OpsParity", true, true).await?;
 
-        // 1. RevokeMintedRepositoryTokens revokes expired tokens and spares active ones.
+        // 1. RevokeMintedRepositoryTokens is refused here, and marks no token revoked: only
+        //    GitLab revokes one (`ou_code_host::minted_tokens`, registered by the server).
         let expired_tok: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "CodeRepositoryMintedToken" (
                    version, "projectId", "workerId", provider, "hostProjectId", "hostTokenId", "expiresAt"
@@ -4430,7 +4263,11 @@ mod tests {
         .bind(now + ChronoDuration::hours(2))
         .fetch_one(&pool)
         .await?;
-        run_spec(&deps, "AIAgent:RevokeMintedRepositoryTokens").await?;
+        let refused = run_spec(&deps, "AIAgent:RevokeMintedRepositoryTokens").await;
+        assert!(
+            matches!(&refused, Err(HandlerError::Failed(message)) if message.contains("minted token executor")),
+            "{refused:?}"
+        );
         let expired_revoked: bool = sqlx::query_scalar(
             r#"SELECT "revokedAt" IS NOT NULL FROM "CodeRepositoryMintedToken" WHERE "_id" = $1"#,
         )
@@ -4443,7 +4280,10 @@ mod tests {
         .bind(active_tok)
         .fetch_one(&pool)
         .await?;
-        assert!(expired_revoked);
+        assert!(
+            !expired_revoked,
+            "no token is marked revoked without GitLab"
+        );
         assert!(!active_revoked);
 
         // 2. SweepStaleToolImports clears apiKey on Failed and expires old ReadyToReview.

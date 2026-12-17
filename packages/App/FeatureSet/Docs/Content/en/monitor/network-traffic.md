@@ -263,8 +263,6 @@ Click an address, or find it, and the page narrows to it with a card over the nu
 
 ### DNS names from the probe
 
-The probe of this release does not look addresses up in DNS yet: until it does, the flows arrive without DNS names, an address that nothing else names shows none, and the variables below have no effect.
-
 DNS names are looked up by the probe that received the flows, on the resolver its host uses: inside your network, where private addresses have names. The probe keeps a name only when the name's own A or AAAA records point back to the address, so a stale or forged reverse record names nothing, and a name in the probe host's hosts file is used as it is. It sends the names with the flows, and they are kept with them: a time range shows the names its addresses had then.
 
 The lookups never hold the flows up. The busiest addresses are looked up first, at most 300 a minute and eight at a time; a name is kept for an hour, an address with no name for 30 minutes, and a lookup that failed is asked again after 5 minutes. Loopback, link-local, multicast and broadcast addresses are never looked up. The global probes of a hosted OneUptime, which every account shares, look up public addresses only; your own probes, and the probes of your own OneUptime installation, look up private addresses too.
@@ -305,7 +303,8 @@ If the Traffic page still shows its set-up steps:
 If an address shows no name:
 
 - **Give it one.** Click it, then **Name this address** on the card over the numbers.
-- **DNS names.** The probe of this release does not look addresses up in DNS yet, so neither a DNS record nor `PROBE_FLOW_NAME_DNS_SERVERS` names an address: give it a name as above.
+- **Its DNS names.** The name's own A or AAAA record must point back to the address; a reverse record alone is not enough. A name added to DNS names the flows that arrive after it.
+- **The probe's resolver.** If the probe's host cannot see your internal DNS, set `PROBE_FLOW_NAME_DNS_SERVERS` to a DNS server that holds your reverse zones.
 
 If a Meraki connection says it cannot read:
 

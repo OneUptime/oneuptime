@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
+use crate::workspace_message_time;
+
 const UPLOAD_ALT_TEXT_MAX_LENGTH: usize = 1_000;
 const BLOCK_TEXT_MAX_LENGTH: usize = 2_000;
 const UPLOAD_CACHE_TTL: Duration = Duration::from_secs(3_600);
@@ -303,6 +305,15 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
     let mut out = String::with_capacity(len + 16);
 
     while i < len {
+        // A character escaped in Markdown is the character itself
+        if bytes[i] == b'\\' {
+            if let Some(escaped) = bytes.get(i + 1).filter(|c| c.is_ascii_punctuation()) {
+                escape_slack_mrkdwn_char(&mut out, char::from(*escaped));
+                i += 2;
+                continue;
+            }
+        }
+
         // Inline code span: `...` -> preserve verbatim
         if bytes[i] == b'`' {
             if let Some(rel_end) = line[i + 1..].find('`') {
@@ -418,7 +429,10 @@ fn slack_markdown_sections(markdown: &str, max_sections: usize) -> Vec<String> {
         * SLACK_SECTION_TEXT_MAX_LENGTH;
     let cut = cut_to_length(markdown, max_length);
     let is_cut_short = cut.len() < markdown.len();
-    let converted = markdown_to_slack_mrkdwn(&convert_markdown_tables_for_slack(cut));
+    // Moments after the conversion, which would escape the dates Slack draws.
+    let converted = workspace_message_time::to_slack(&markdown_to_slack_mrkdwn(
+        &convert_markdown_tables_for_slack(cut),
+    ));
     split_slack_section_text(&converted, max_sections, is_cut_short)
 }
 
@@ -1723,6 +1737,29 @@ impl SlackClient {
                 .and_then(Value::as_str)
                 .map(str::to_owned)),
             Err(code) if code == "users_not_found" => Ok(None),
+            Err(code) => Err(SlackError::Api {
+                code: code.clone(),
+                message: code,
+            }),
+        }
+    }
+
+    /// The name Slack gave member `user_id`, via `users.info`
+    /// (`SlackUtil.getUsernameFromUserId`).
+    pub async fn users_info_name(
+        &self,
+        auth_token: &str,
+        user_id: &str,
+    ) -> Result<Option<String>, SlackError> {
+        let url = format!("{}/users.info", self.api_base_url.trim_end_matches('/'));
+        let form = vec![("user", user_id.trim().to_owned())];
+        match self.post_form_api(&url, auth_token, &form).await {
+            Ok(body) => Ok(body
+                .pointer("/user/name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)),
             Err(code) => Err(SlackError::Api {
                 code: code.clone(),
                 message: code,

@@ -14,6 +14,7 @@ pub mod container_host;
 pub mod docker_swarm;
 pub mod heartbeat;
 pub mod js;
+pub mod kubernetes;
 pub mod snapshot_throttle;
 
 use crate::otlp_codec::ResourceMetrics;
@@ -68,6 +69,7 @@ pub struct LogInventoryBatch {
     docker: ContainerHostInventory,
     podman: ContainerHostInventory,
     swarm: SwarmInventory,
+    kubernetes: kubernetes::KubernetesLogBatch,
 }
 
 impl LogInventoryBatch {
@@ -112,11 +114,16 @@ impl LogInventoryBatch {
                     .push(resource);
             }
         }
+        self.kubernetes
+            .observe(infra_ids, attributes, body, seen_at);
     }
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        self.docker.is_empty() && self.podman.is_empty() && self.swarm.is_empty()
+        self.docker.is_empty()
+            && self.podman.is_empty()
+            && self.swarm.is_empty()
+            && self.kubernetes.is_empty()
     }
 
     /// Writes what the batch holds. Never fails: each failure is logged.
@@ -124,6 +131,7 @@ impl LogInventoryBatch {
         self.docker.flush_resources(pool, project_id, DOCKER).await;
         self.podman.flush_resources(pool, project_id, PODMAN).await;
         self.swarm.flush_resources(pool, project_id).await;
+        self.kubernetes.flush(pool, project_id).await;
     }
 }
 
@@ -161,6 +169,7 @@ pub struct MetricInventoryBatch {
     docker: ContainerHostInventory,
     podman: ContainerHostInventory,
     swarm: SwarmInventory,
+    kubernetes: kubernetes::metrics::KubernetesMetricBatch,
 }
 
 impl MetricInventoryBatch {
@@ -170,11 +179,14 @@ impl MetricInventoryBatch {
     }
 
     /// Reads one resource's metrics (as received, before pipeline rules) into the
-    /// inventories of the parents `infra_ids` names.
+    /// inventories of the parents `infra_ids` names. `volume_claim` is the claim the
+    /// ingest stamped on a Kubernetes volume's rows
+    /// ([`kubernetes::volume_claims::name_volume_claim`]).
     pub fn observe_resource_metrics(
         &mut self,
         infra_ids: &InfraIds,
         resource_metrics: &ResourceMetrics,
+        volume_claim: Option<&str>,
         received_at: DateTime<Utc>,
     ) {
         for (kind, inventory) in [
@@ -199,11 +211,18 @@ impl MetricInventoryBatch {
                 received_at,
             );
         }
+        if let Some(cluster_id) = kubernetes::cluster_id(infra_ids) {
+            self.kubernetes
+                .observe(cluster_id, resource_metrics, volume_claim, received_at);
+        }
     }
 
     /// Whether the batch holds nothing to write.
     pub fn is_empty(&self) -> bool {
-        self.docker.is_empty() && self.podman.is_empty() && self.swarm.is_empty()
+        self.docker.is_empty()
+            && self.podman.is_empty()
+            && self.swarm.is_empty()
+            && self.kubernetes.is_empty()
     }
 
     /// Writes what the batch holds, in Node's order. Never fails: each failure is
@@ -212,6 +231,7 @@ impl MetricInventoryBatch {
         self.docker.flush_readings(pool, project_id, DOCKER).await;
         self.podman.flush_readings(pool, project_id, PODMAN).await;
         self.swarm.flush_task_readings(pool, project_id).await;
+        self.kubernetes.flush(pool, project_id).await;
     }
 }
 

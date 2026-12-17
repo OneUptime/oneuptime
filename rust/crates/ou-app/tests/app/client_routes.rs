@@ -94,32 +94,22 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("GET", "/notification/server-aws-identity", "#14411"),
     ("POST", "/notification/sms/test", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
-    ("POST", "/api/closed-loop-overview/autonomy", "#14411"),
-    ("POST", "/api/closed-loop-overview/summary", "#14411"),
     ("ANY", "/api/service-knowledge/{}", "#14411"),
     ("POST", "/api/telemetry-ai/fix", "#14411"),
     ("POST", "/api/telemetry-ai/fix-suggestion", "#14411"),
     ("POST", "/api/telemetry-ai/logs", "#14411"),
     ("POST", "/api/telemetry-ai/readiness", "#14411"),
-    ("POST", "/api/unified-approval/decide", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
-    ("GET", "/api/ai-chat/ratings", "#14462"),
     ("POST", "/api/ai-insight/triage-try-again", "#14462"),
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14468: cloud cost.
-    ("POST", "/api/cloud-budget/forecast", "#14468"),
-    ("POST", "/api/cloud-budget/{}/spend", "#14468"),
-    ("POST", "/api/cloud-cost-group/{}/spend", "#14597"),
-    ("POST", "/api/cloud-cost-report/{}/preview", "#14597"),
-    ("POST", "/api/cloud-cost-report/{}/send-copy", "#14597"),
-    ("POST", "/api/cloud-cost-view/{}/allocation", "#14597"),
-    ("POST", "/api/cloud-cost-view/{}/make-groups", "#14597"),
-    ("POST", "/api/cloud-cost/breakdown", "#14597"),
-    ("POST", "/api/cloud-required-tag/coverage", "#14468"),
+    // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
+    ("POST", "/api/llm-observability-connection/test", "#14466"),
+    ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
+    // #14468: cloud savings.
     ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
@@ -267,8 +257,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
-    ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
-    ("POST", "/api/kubernetes-resource/part/{}", "#14503"),
     // #14672: Setup Health, which refuses an answer a check it does not work
     // out yet would change (ou_app::not_ported).
     ("ANY", "/api/setup-health", "#14672"),

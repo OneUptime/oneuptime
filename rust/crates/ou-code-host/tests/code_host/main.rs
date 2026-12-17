@@ -7,4 +7,5 @@ mod connection_api;
 mod connections;
 mod connector;
 mod fake_git;
+mod minted_tokens;
 mod support;

@@ -113,11 +113,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
     ),
-    not_run(
-        "AIAgent:RevokeMintedRepositoryTokens",
-        14464,
-        "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
@@ -153,20 +148,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Handles stuck chat and investigation runs, but allows three attempts, never requeues remediation and security runs, and hands nothing to remediation.",
     ),
-    not_run(
+    partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
+        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, and triaged, ranked and correlated what it filed.",
     ),
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "AuditLogExport:ExportAuditLogs",
-        14512,
-        "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
     ),
     partial(
         "AutoRemediation:SettleStrandedSuggestions",
@@ -183,25 +173,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
     ),
-    not_run(
-        "Certificates:NotifyCustomDomainOwners",
-        14509,
-        "Told project owners once per new certificate problem, including failed Let's Encrypt orders and whose fault they were; the job here emailed a generic line to team members every day.",
-    ),
     partial(
         "Cloud:CleanupStaleResources",
         14468,
         "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
-    ),
-    partial(
-        "Cloud:EvaluateCloudBudgets",
-        14581,
-        "Checks budgets of every account, one account and filter rules, an app platform's environment and app included; a budget of a cost group, which Node counted, is left unchecked and named in the run's summary.",
-    ),
-    not_run(
-        "Cloud:MakeCloudCostGroups",
-        14468,
-        "Built cost groups from the costs read; nothing here builds them.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
@@ -210,13 +185,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:SendCloudCostReports",
-        14597,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
-    ),
-    not_run(
-        "Cloud:WatchCloudTags",
-        14468,
-        "Checked resources against tag watches and told people about changes; nothing here checks them.",
+        14598,
+        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
     ),
     partial(
         "CloudConnection:Read",
@@ -239,31 +209,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Encrypts 7 of the 12 global settings, the keys, Twilio and 3 of 4 SNMP columns; Node also encrypted project credentials, webhook addresses and discovery SNMP, and masked webhook addresses in logs.",
     ),
     not_run(
-        "DashboardCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "DashboardCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "DashboardCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the dashboard CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "DashboardCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
-    ),
-    not_run(
         "DataObservability:CheckBiRefreshes",
         14516,
         "Wrote a failed-refresh metric per Power BI dataset from what reading the BI dashboards saved; it is not run while that read is not ported.",
@@ -271,7 +216,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects table sizes from PostgreSQL, MySQL and ClickHouse only, with no checks, metrics or schema changes, and fails every other kind of store.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, keeps no sample of failing rows, and adds new tables past a project's free ones where watched tables are charged.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
@@ -434,41 +379,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
     ),
     partial(
-        "EnterpriseLicense:SendCustomerLicenseEmails",
-        14512,
-        "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
-    ),
-    partial(
-        "EnterpriseLicense:SendLicenseNotificationEmails",
-        14512,
-        "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
-    ),
-    not_run(
-        "FormCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of form domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "FormCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "FormCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the form CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "FormCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "FormCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
-    ),
-    partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
@@ -488,20 +398,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    partial(
-        "Kubernetes:CleanupStaleResources",
-        14440,
-        "Archives stale resources, but does not mark the inventory changed, so compliance is not scored again.",
-    ),
     not_run(
         "Kubernetes:RefreshComplianceSummaries",
         14503,
         "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
     ),
-    not_run(
+    partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
-        "Worked out each LLM cost budget's daily spend from the LLM telemetry in its scope and posted budget metrics; the job here counted OneUptime's own AI calls instead.",
+        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
     ),
     partial(
         "LlmObservability:PullConnection",
@@ -541,7 +446,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "MicrosoftTeams:SyncReactionNotes",
         14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
+        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -558,11 +463,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    partial(
-        "NetworkAlertPolicy:ReconcilePolicies",
-        14515,
-        "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
-    ),
     not_run(
         "NetworkControllerConnection:AddDevices",
         14515,
@@ -576,32 +476,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "NetworkDeviceDiscovery:ProcessAutoImportRules",
         14515,
-        "Imports discovered hosts, but a rule with no conditions imports every host where Node imported none, and exclusions are wrongly limited to ping.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        14515,
-        "Requeues due recurring scans, but never rescues scans silent for two hours and does not say why pending scans were not taken.",
+        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
     ),
     partial(
         "NetworkDeviceDiscovery:SweepDiscoveryImports",
         14515,
-        "Fails every import quiet for 30 minutes; Node resumed stalled imports up to a cap and said what was kept.",
+        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
     ),
-    not_run(
+    partial(
         "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
         14515,
-        "Copied vendor, model and inventory from discovered devices onto monitored devices; the job here copied nothing.",
-    ),
-    not_run(
-        "NetworkSite:RecomputeStaleRollups",
-        14515,
-        "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
-    ),
-    not_run(
-        "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
-        14513,
-        "Gave responders rules for severities created in the last hour; the job here copied rules onto every severity a person had none for, re-adding rules people removed.",
+        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
         "OnCallDutyPolicy:WeeklyReadinessDigest",
@@ -611,17 +496,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
-    ),
-    partial(
-        "OnCallDutySchedule:SendShiftReminders",
-        14513,
-        "Reminds only each schedule's next person, by plain email; Node worked out every upcoming shift across layers and used each person's notification settings.",
-    ),
-    partial(
-        "OnCallDutySchedule:TellLayerChanges",
-        14513,
-        "Refreshes the roster and tells its people as a hand-off does; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
+        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -642,11 +517,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Probe:NotifyMajorReleaseBehind",
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
-    partial(
-        "Rum:PublishSessionReplayBudgetMetrics",
-        14517,
-        "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -731,7 +601,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEntityRisk:RecomputeProject",
         14511,
-        "Nothing queues it when a project's entity criticality changes; when run it only does what SecurityEntityRisk:Refresh does.",
+        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
     ),
     partial(
         "SecurityEntityRisk:Refresh",
@@ -808,40 +678,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
-    not_run(
+    partial(
         "SignInSettingsCleared:SendEmail",
-        14508,
-        "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",
+        14752,
+        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
-    ),
-    not_run(
-        "StatusPageCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of status page domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "StatusPageCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "StatusPageCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it reissues Node-era requests.",
-    ),
-    partial(
-        "StatusPageCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified status page domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
+        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
@@ -852,16 +697,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
-        14517,
-        "Posts the total budget from ClickHouse size guesses under its own metric names; Node posted every budget scope from the ingest gate's counters and told owners.",
-    ),
-    partial(
-        "TelemetryUsage:MeterTelemetryUsage",
-        14517,
-        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",

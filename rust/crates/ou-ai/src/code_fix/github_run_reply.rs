@@ -14,7 +14,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::replies::{GitHubCommentKind, GitHubReaction, ReplyError};
 use ou_code_host::github::app::GitHubApp;
-use ou_code_host::github::reply_composer;
+use ou_code_host::github::reply_composer::{self, PULL_REQUEST};
 use ou_code_host::github::write_failure::judge;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -350,6 +350,30 @@ pub fn read_opened_pull_requests(
     opened
 }
 
+/// A run's context with the pull requests its worker says it opened in its thread's
+/// repository (`withOpenedPullRequestUrls`): none when it came from no GitHub thread, or
+/// none of them is there. They go on the run with the status that ends it, as the sweep
+/// answers the thread as soon as it is terminal.
+pub fn with_opened_pull_request_urls(
+    task_context: Option<&Value>,
+    pull_request_urls: &Value,
+) -> Option<Value> {
+    let github = GitHubTaskContext::read(task_context)?;
+    let urls: Vec<String> = read_opened_pull_requests(Some(pull_request_urls), &github)
+        .into_iter()
+        .map(|opened| opened.pull_request_url)
+        .collect();
+    if urls.is_empty() {
+        return None;
+    }
+    let mut context = task_context?.clone();
+    context
+        .get_mut("github")?
+        .as_object_mut()?
+        .insert("openedPullRequestUrls".to_string(), serde_json::json!(urls));
+    Some(context)
+}
+
 /// One opened pull request, as the answer names it (`describeOpenedPullRequest`).
 pub fn describe_opened_pull_request(number: Option<i64>, url: &str) -> String {
     match number.filter(|number| *number != 0) {
@@ -438,6 +462,7 @@ pub async fn compose_outcome_body(
         "NoFixFound" => reply_composer::no_change_proposed(run.error_message.as_deref(), run_url),
         "Completed" => reply_composer::completed(
             &context.github.command_type,
+            PULL_REQUEST,
             run_url,
             &build_result_lines(pool, run, context).await?,
         ),
@@ -689,6 +714,23 @@ mod tests {
             ]
         );
         assert!(read_opened_pull_requests(Some(&json!("x")), &github).is_empty());
+        // What the sweep reads them back from keeps everything else of the run's context.
+        let mut stored = conversation(json!({ "acknowledgementCommentId": 9 }));
+        stored["traceId"] = json!("t-1");
+        let kept = with_opened_pull_request_urls(Some(&stored), &reported).ok_or("not kept")?;
+        assert_eq!(kept["traceId"], json!("t-1"));
+        assert_eq!(kept["github"]["acknowledgementCommentId"], json!(9));
+        let urls: Vec<&str> = opened
+            .iter()
+            .map(|opened| opened.pull_request_url.as_str())
+            .collect();
+        assert_eq!(kept["github"]["openedPullRequestUrls"], json!(urls));
+        assert_eq!(with_opened_pull_request_urls(None, &reported), None);
+        let elsewhere = json!(["https://github.com/other/repo/pull/1"]);
+        assert_eq!(
+            with_opened_pull_request_urls(Some(&stored), &elsewhere),
+            None
+        );
         let many: Vec<String> = (1..=12)
             .map(|n| format!("https://github.com/acme/web/pull/{n}"))
             .collect();
