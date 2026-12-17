@@ -181,7 +181,7 @@ impl RecordKind {
                 number_column: "scheduledMaintenanceNumber",
                 number_with_prefix_column: "scheduledMaintenanceNumberWithPrefix",
                 can_be_private: false,
-                noun: "scheduled maintenance",
+                noun: "maintenance event",
                 label: "Scheduled Maintenance",
                 path: "scheduled-maintenance-events",
             },
