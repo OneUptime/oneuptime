@@ -594,23 +594,22 @@ async fn mask_webhook_logs(pool: &PgPool, since: DateTime<Utc>, deadline: &JobDe
         if deadline.has_passed() {
             return false;
         }
-        let rows: Vec<(Uuid, String, Option<String>)> = match sqlx::query_as(sqlx::AssertSqlSafe(
-            select.as_str(),
-        ))
-        .bind(since)
-        .bind(after)
-        .fetch_all(pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!(
+        let rows: Vec<(Uuid, String, Option<String>)> =
+            match sqlx::query_as(sqlx::AssertSqlSafe(select.as_str()))
+                .bind(since)
+                .bind(after)
+                .fetch_all(pool)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::error!(
                     "{CREDENTIALS_AT_REST_JOB_NAME}: failed to read the webhook logs to mask: {}",
                     describe(&error, &[])
                 );
-                return false;
-            }
-        };
+                    return false;
+                }
+            };
         let (mut ids, mut urls, mut messages) = (Vec::new(), Vec::new(), Vec::new());
         let (mut were_urls, mut were_messages) = (Vec::new(), Vec::new());
         for (id, url, message) in &rows {

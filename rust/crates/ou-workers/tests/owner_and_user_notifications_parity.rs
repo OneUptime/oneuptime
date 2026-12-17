@@ -710,7 +710,8 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
     run_owner_job(&deps, "MonitorOwner:SendCreatedResourceEmail").await?;
     run_owner_job(&deps, "MonitorOwner:SendStatusChangeEmail").await?;
 
-    // Stalled Pending row MUST have been genuinely delivered, marked Sent + Written!
+    // The stalled Pending row MUST have been genuinely delivered and marked Sent. A monitor's
+    // status change writes no feed item (Node's `writesFeedItem: false`), so none is written.
     let stalled_after = sqlx::query(
         r#"SELECT "status", "feedStatus" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
     )
@@ -722,7 +723,7 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
         stalled_after
             .try_get::<Option<String>, _>("feedStatus")?
             .as_deref(),
-        Some("Written")
+        Some("NotWritten")
     );
     let mon_emails = transport.take_sent();
     assert!(
