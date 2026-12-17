@@ -7,11 +7,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{Method, Request, StatusCode};
 use axum::routing::{any, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessaging,
@@ -20,15 +23,20 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::build_router;
 use ou_domain_incidents::call_transcripts::fetch::FetchOutcome;
 use ou_domain_incidents::call_transcripts::providers::TranscriptProviders;
 use ou_domain_incidents::call_transcripts::{
     text, CallTranscriptParts, CallTranscripts, ConnectionToken, ConnectionTokens, TokenError,
     TranscriptToSave, UPLOAD_SOURCE,
 };
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::state::{
-    AiDraftProvider, CallSummaryOutput, DomainError, DraftRequest, ReferenceAiDraftProvider,
+    AiDraftProvider, CallSummaryOutput, DomainError, DraftRequest, IncidentsDomainState,
+    IncidentsSharedParts, ReferenceAiDraftProvider, ReferenceTranscriptProvider, SystemClock,
+    UndeliveredNotificationDispatcher,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::video_calls::{
@@ -39,6 +47,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -426,12 +435,18 @@ impl World {
             .await?)
     }
 
-    /// The call once its reading has ended and what it read is posted.
+    /// The call once its first reading has ended and what it read is posted.
     async fn once_read(&self, call_id: Uuid) -> TestResult<Value> {
+        self.once_posted(call_id, 1).await
+    }
+
+    /// The call once a reading has failed, or once `posts` of them have been posted.
+    async fn once_posted(&self, call_id: Uuid, posts: usize) -> TestResult<Value> {
         for _ in 0..200 {
             let call = self.read(call_id).await?;
+            let kept = call["callSummaryPosts"]["posts"].as_array().map(Vec::len);
             let is_over = call["callSummaryStatus"] == "Failed"
-                || (call["callSummaryStatus"] == "Ready" && !call["callSummaryPosts"].is_null());
+                || (call["callSummaryStatus"] == "Ready" && kept == Some(posts));
             if is_over {
                 return Ok(call);
             }
@@ -893,5 +908,146 @@ async fn a_post_made_while_its_transcript_was_removed_is_taken_back_at_once() ->
         "{feed:?}"
     );
     assert_eq!(w.read(call_id).await?["callSummaryPosts"], Value::Null);
+    Ok(())
+}
+
+/// What an incident's page asks of a call's transcript, as a member of the project: each answer
+/// it reads, and what it did.
+#[tokio::test]
+async fn the_incidents_page_adds_gets_reads_again_and_removes_a_transcript() -> TestResult {
+    const SECRET: &str = "call-transcripts-test";
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let resolver = Arc::new(InMemoryAuthResolver::new(SECRET));
+    resolver.add_project(ProjectAuthState {
+        project_id: w.project.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        w.ana.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![w.project.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        w.ana.to_string(),
+        w.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: w.ana.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let state = IncidentsDomainState::new(
+        resolver,
+        Arc::new(PgIncidentsStore::new(w.pool.clone())),
+        Arc::new(PgOnCallStore::new(w.pool.clone(), SECRET, None)),
+        Arc::new(ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(UndeliveredNotificationDispatcher),
+        SECRET,
+        Arc::new(SystemClock),
+        IncidentsSharedParts::in_process(),
+    );
+    state.set_call_transcripts(w.transcripts());
+    let router = build_router(state);
+    let call_id = w.call().await?;
+    let send = |method: Method, path: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/incident-video-call/{call_id}/{path}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header(ou_wire::HEADER_TENANT_ID, w.project.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()));
+        let router = router.clone();
+        async move {
+            let response = router.oneshot(request?).await?;
+            let status = response.status().as_u16();
+            let body = response.into_body().collect().await?.to_bytes();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            TestResult::Ok((status, body))
+        }
+    };
+
+    let empty = json!({ "text": "WEBVTT\n\n" });
+    let (status, answer) = send(Method::POST, "transcript", empty).await?;
+    assert_eq!(status, 400);
+    let said = answer.to_string();
+    assert!(
+        said.contains("This transcript has no words in it."),
+        "{said}"
+    );
+    let file = json!({ "text": VTT, "fileName": "C:\\calls\\bridge.vtt" });
+    let info = json!({
+        "lineCount": 2, "speakerCount": 2, "characterCount": 37, "durationInSeconds": 65,
+        "fileName": "bridge.vtt"
+    });
+    assert_eq!(
+        send(Method::POST, "transcript", file).await?,
+        (
+            200,
+            json!({
+                "transcriptSource": "Upload", "transcriptInfo": info,
+                "callSummaryStatus": "Pending"
+            })
+        )
+    );
+    let call = w.once_read(call_id).await?;
+    assert_eq!(call["transcript"], KEPT);
+    assert_eq!(call["transcriptAddedByUserId"], w.ana.to_string());
+    assert_eq!(call["callSummaryStatus"], "Ready");
+
+    // Its provider has none yet, then one that takes its place.
+    let (status, answer) = send(Method::POST, "transcript/from-provider", json!({})).await?;
+    assert_eq!(status, 200);
+    assert_eq!(answer["added"], false);
+    assert_eq!(answer["reason"], "NotTranscribed");
+    let message = answer["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("Zoom has no transcript of this meeting."));
+    w.recorded();
+    let (status, answer) = send(Method::POST, "transcript/from-provider", json!({})).await?;
+    assert_eq!((status, &answer["added"]), (200, &json!(true)));
+    assert_eq!(answer["transcriptSource"], "Provider");
+    w.once_posted(call_id, 2).await?;
+    let (status, answer) = send(Method::POST, "call-summary", json!({})).await?;
+    assert_eq!(
+        (status, answer),
+        (200, json!({ "callSummaryStatus": "Pending" }))
+    );
+    w.once_posted(call_id, 3).await?;
+
+    let (status, answer) = send(Method::DELETE, "transcript", Value::Null).await?;
+    assert_eq!(
+        (status, answer),
+        (
+            200,
+            json!({ "removed": true, "messagesLeftIn": [], "mayHaveMessagesLeft": false })
+        )
+    );
+    assert_eq!(w.read(call_id).await?["transcript"], Value::Null);
+    // Every reading's post is taken back.
+    assert_eq!(w.outside.lock().deleted.len(), 3);
+    let added = w.feed().await?;
+    let said: Vec<&str> = added.iter().map(|(_, said, _)| said.as_str()).collect();
+    assert!(
+        said.contains(
+            &"📝 added the call's transcript from **Zoom**: 1 minute, 2 speakers, 2 remarks."
+        ),
+        "{said:?}"
+    );
+    assert!(
+        added.iter().all(|(_, _, user)| *user == Some(w.ana)),
+        "{added:?}"
+    );
     Ok(())
 }
