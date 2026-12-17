@@ -154,15 +154,22 @@ async fn login_follows_the_node_login_flow() -> TestResult {
         .cli_with(&["login", API_KEY, &server.url, "--json"], &tty)
         .await;
     assert_eq!(out.stderr, "");
+    // Its keys in the order Node's CLI wrote them.
     assert_eq!(
-        serde_json::from_str::<Value>(&out.stdout)?,
-        json!({
-            "name": "default",
-            "apiUrl": server.url,
-            "isCurrent": true,
-            "verified": true,
-            "project": { "_id": PROJECT_ID, "name": "Acme" },
-        })
+        out.stdout,
+        [
+            "{",
+            "  \"name\": \"default\",",
+            &format!("  \"apiUrl\": \"{}\",", server.url),
+            "  \"isCurrent\": true,",
+            "  \"verified\": true,",
+            "  \"project\": {",
+            &format!("    \"_id\": \"{PROJECT_ID}\","),
+            "    \"name\": \"Acme\"",
+            "  }",
+            "}",
+        ]
+        .join("\n")
     );
     assert_eq!(
         server.bodies("POST", "/api/project/get-list"),
@@ -177,8 +184,11 @@ async fn login_follows_the_node_login_flow() -> TestResult {
         )
         .await;
     assert_eq!(
-        serde_json::from_str::<Value>(&out.stdout)?,
-        json!({ "name": "default", "apiUrl": server.url, "isCurrent": true, "verified": false })
+        out.stdout,
+        format!(
+            "{{\n  \"name\": \"default\",\n  \"apiUrl\": \"{}\",\n  \"isCurrent\": true,\n  \"verified\": false\n}}",
+            server.url
+        )
     );
     assert_eq!(server.bodies("POST", "/api/project/get-list").len(), 3);
 
@@ -214,18 +224,25 @@ async fn whoami_check_json_reports_a_version_mismatch() -> TestResult {
 
     let out = server.cli_with(&["whoami", "--check", "--json"], &rt).await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    // Its keys in the order Node's CLI wrote them: what it knew, then what --check learnt.
     assert_eq!(
-        serde_json::from_str::<Value>(&out.stdout)?,
-        json!({
-            "authenticated": true,
-            "url": server.url,
-            "apiKey": "5e00****00c1",
-            "context": null,
-            "cliVersion": "18.7.0",
-            "project": { "_id": PROJECT_ID, "name": "Acme" },
-            "serverVersion": SERVER_VERSION,
-            "versionsMatch": false,
-        })
+        out.stdout,
+        [
+            "{",
+            "  \"authenticated\": true,",
+            &format!("  \"url\": \"{}\",", server.url),
+            "  \"apiKey\": \"5e00****00c1\",",
+            "  \"context\": null,",
+            "  \"cliVersion\": \"18.7.0\",",
+            "  \"project\": {",
+            &format!("    \"_id\": \"{PROJECT_ID}\","),
+            "    \"name\": \"Acme\"",
+            "  },",
+            &format!("  \"serverVersion\": \"{SERVER_VERSION}\","),
+            "  \"versionsMatch\": false",
+            "}",
+        ]
+        .join("\n")
     );
     assert_eq!(
         out.stderr,
@@ -428,6 +445,77 @@ async fn doctor_json_gives_each_server_finding_its_id_fix_and_link() -> TestResu
     let health = server_health(&server).await?;
     let out = server.cli_as(MASTER_API_KEY, &["doctor", "--json"]).await;
     assert_eq!(out.exit_code, CliExitCode::GeneralError, "{out:?}");
+    // The whole report, each check's keys and each finding's in the order Node's doctor
+    // wrote them. The server-health line is the one the doctor prints.
+    let said = server.cli_as(MASTER_API_KEY, &["doctor"]).await.stdout;
+    let server_health_detail = said
+        .lines()
+        .find_map(|line| line.strip_prefix("[FAIL] server-health: "))
+        .ok_or_else(|| format!("a server-health line in {said}"))?;
+    let check = |name: &str, status: &str, detail: &str| -> TestResult<String> {
+        Ok(format!(
+            r#"{{"name":"{name}","status":"{status}","detail":{}}}"#,
+            serde_json::to_string(detail)?
+        ))
+    };
+    let findings: Vec<String> = listed_findings(&health)
+        .iter()
+        .map(|finding| {
+            format!(
+                r#"{{"id":{},"level":{},"title":{},"sentence":{},"fix":{},"link":{}}}"#,
+                finding["id"],
+                finding["level"],
+                finding["title"],
+                finding["sentence"],
+                finding.get("fixSentence").cloned().unwrap_or(Value::Null),
+                finding_link(&server, finding),
+            )
+        })
+        .collect();
+    let not_checked: Vec<String> = health["unchecked"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            format!(
+                r#"{{"check":{},"title":{},"sentence":{}}}"#,
+                entry["check"], entry["title"], entry["sentence"]
+            )
+        })
+        .collect();
+    let checks = [
+        check(
+            "credentials",
+            "pass",
+            &format!("Using {} (key 4d00****00c1)", server.url),
+        )?,
+        check(
+            "reachability",
+            "pass",
+            &format!(
+                "Reachable at {} (server {SERVER_VERSION}, CLI {SERVER_VERSION})",
+                server.url
+            ),
+        )?,
+        check(
+            "authentication",
+            "pass",
+            &format!("Authenticated for project \"Acme\" ({PROJECT_ID})"),
+        )?,
+        format!(
+            r#"{{"name":"server-health","status":"fail","detail":{},"findings":[{}],"unchecked":[{}]}}"#,
+            serde_json::to_string(server_health_detail)?,
+            findings.join(","),
+            not_checked.join(",")
+        ),
+    ];
+    assert_eq!(
+        out.stdout,
+        pretty_json(&format!(
+            r#"{{"ok":false,"cliVersion":"{SERVER_VERSION}","checks":[{}]}}"#,
+            checks.join(",")
+        ))
+    );
     let report: Value = serde_json::from_str(&out.stdout)?;
     assert_eq!(report["ok"], json!(false));
     let check = &report["checks"][3];

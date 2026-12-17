@@ -687,12 +687,6 @@ const SETTINGS = {
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.username", always: true },
   },
-  VALKEY_IP_FAMILY: {
-    store: "valkey",
-    fallback: ["REDIS_IP_FAMILY"],
-    bundled: { reason: OWN_VALKEY },
-    external: { path: "externalValkey.ipFamily" },
-  },
   VALKEY_TLS_CA: {
     store: "valkey",
     fallback: ["REDIS_TLS_CA"],
@@ -837,10 +831,6 @@ const SETTINGS = {
   GLOBAL_PROBE_2_ONEUPTIME_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY: { reason: PROBE_TWO },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: {
-    reason: PROBE_TWO,
-  },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SHM_SIZE: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: {
     reason: PROBE_TWO,
@@ -1472,7 +1462,6 @@ const ALIASES = [
   "REDIS_DB",
   "REDIS_USERNAME",
   "REDIS_PASSWORD",
-  "REDIS_IP_FAMILY",
   "REDIS_TLS_CA",
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",
