@@ -17,7 +17,6 @@ use crate::reauthentication::{
 use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
