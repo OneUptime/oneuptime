@@ -6,7 +6,77 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use ou_db_pg::DbError;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::email_log::clip_text;
+
+/// How many times a write reads the notification again when it changed under it
+/// (`MAX_NOTIFICATION_WRITE_ATTEMPTS`).
+const WRITE_ATTEMPTS: usize = 3;
+
+/// The statuses a provider's report moves a notification on from (`PROVIDER_REPORT_MOVES_ON_FROM`):
+/// one still sent, or on its way - and a call still ringing.
+pub const PROVIDER_REPORT_MOVES_ON_FROM: [&str; 3] = ["Sent", "Sending", "Calling"];
+
+/// Writes what a provider reported of an on-call page's notification (`recordProviderReport`):
+/// `status` and `status_message`, while it still has one of `from` and is not acknowledged, at
+/// the version read, through `service` as OneUptime - so the table's hooks tell the record's
+/// feed, the step's channel list and the run's chat message, as Node's do. Whether it was
+/// written: false when the notification is gone, says something else, or kept changing under
+/// every try.
+pub async fn record_provider_report(
+    service: &PgService,
+    timeline_id: Uuid,
+    status: &str,
+    status_message: &str,
+    from: &[&str],
+) -> Result<bool, DbError> {
+    let table = find_table("UserOnCallLogTimeline")
+        .ok_or_else(|| DbError::Database("No table is named UserOnCallLogTimeline.".into()))?;
+    let root = InteractionProps::root();
+    let select: Map<String, Value> = ["_id", "status", "version", "isAcknowledged"]
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
+        .collect();
+    let mut data = Map::new();
+    data.insert("status".to_string(), Value::String(status.to_string()));
+    data.insert(
+        "statusMessage".to_string(),
+        Value::String(clip_text(status_message, 500)),
+    );
+    for _ in 0..WRITE_ATTEMPTS {
+        let Some(notification) = service
+            .find_one_by_id(table, timeline_id, Some(&select), &root)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let current = notification
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_acknowledged = notification.get("isAcknowledged") == Some(&Value::Bool(true));
+        if is_acknowledged || !from.contains(&current) {
+            return Ok(false);
+        }
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(timeline_id.to_string()));
+        query.insert("status".to_string(), Value::String(current.to_string()));
+        if let Some(version) = notification.get("version").and_then(Value::as_i64) {
+            query.insert("version".to_string(), Value::from(version));
+        }
+        if service
+            .update_one_by(table, query, data.clone(), &root)
+            .await?
+            > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// The records every sender reads and writes beside its own log (see the top of this
 /// file).

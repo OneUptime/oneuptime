@@ -2495,6 +2495,26 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                         .all(|pp| eval_scope_pred(state, pr, pp))
             })
         }
+        ScopePredicate::LinkedToNothing { join_table, .. } => {
+            let links = state.m2m.get(join_table);
+            !links.is_some_and(|links| links.iter().any(|(source, _)| Some(*source) == row_id))
+        }
+        ScopePredicate::ProjectHasRecord {
+            table,
+            project_id,
+            predicates,
+        } => state.tables.get(table).is_some_and(|records| {
+            records.iter().any(|record| {
+                record.get("deletedAt").is_none_or(Value::is_null)
+                    && record
+                        .get("projectId")
+                        .and_then(|id| extract_uuid(id).ok())
+                        .is_some_and(|id| id == *project_id)
+                    && predicates
+                        .iter()
+                        .all(|pred| eval_scope_pred(state, record, pred))
+            })
+        }),
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.
@@ -3962,6 +3982,7 @@ impl PgService {
             misc_data_props,
             props,
             mut fields_left_out,
+            server_set_columns,
         } = create_by;
         enforce_tenant_relation_matches_scalar(table, &mut raw_data, &props)?;
         fill_id_columns_from_relations(
@@ -3988,11 +4009,20 @@ impl PgService {
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
         let hooks = hooks.filter(|_| !props.ignore_hooks);
+        let mut data = rbac_res.data;
+        // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
+        // caller's own columns are checked - a column of the table only.
+        for (column, value) in server_set_columns {
+            if find_column(table, &column).is_some() {
+                data.insert(column, value);
+            }
+        }
         let mut create_by = CreateBy {
-            data: rbac_res.data,
+            data,
             misc_data_props,
             props,
             fields_left_out: rbac_res.fields_left_out,
+            server_set_columns: PgRow::new(),
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         let checked = hooks.map(|_| create_by.data.clone());
@@ -5957,6 +5987,7 @@ impl PgService {
             misc_data_props: Map::new(),
             props: props.clone(),
             fields_left_out: checked.fields_left_out,
+            server_set_columns: PgRow::new(),
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
@@ -12381,6 +12412,71 @@ mod tests {
         assert_eq!(after_key.get("name"), Some(&json!("Renamed Ingest Key")));
         assert_eq!(after_key.get("secretKey"), before_secret.as_ref());
         assert_eq!(after_key.get("secretKeyHash"), before_secret_hash.as_ref());
+        Ok(())
+    }
+
+    /// A column OneUptime writes on a caller's create (Node's `ServerSetColumns`) is in the
+    /// record as it is saved, though the caller may not write it themselves: an owner team an
+    /// import adds is saved already told, and the same column sent by the caller is left out.
+    #[tokio::test]
+    async fn a_server_set_column_is_saved_though_the_caller_may_not_write_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+        let owner_team = find_pg_table("ServiceOwnerTeam").ok_or("ServiceOwnerTeam")?;
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let service_id = "99999999-9999-4999-8999-999999999999";
+        exec.seed_row(
+            "Service",
+            row_of(json!({ "_id": service_id, "projectId": P1, "name": "Payments" })),
+        );
+        exec.seed_row(
+            "Team",
+            row_of(json!({ "_id": T1, "projectId": P1, "name": "Ops" })),
+        );
+        exec.seed_row(
+            "Team",
+            row_of(json!({ "_id": T2, "projectId": P1, "name": "Web" })),
+        );
+
+        let sent = svc
+            .create_with(
+                owner_team,
+                CreateBy::new(
+                    row_of(json!({
+                        "projectId": P1,
+                        "serviceId": service_id,
+                        "teamId": T1,
+                        "isOwnerNotified": true
+                    })),
+                    owner.clone(),
+                ),
+            )
+            .await?;
+        assert!(sent
+            .fields_left_out
+            .contains(&"isOwnerNotified".to_string()));
+
+        let mut told = CreateBy::new(
+            row_of(json!({ "projectId": P1, "serviceId": service_id, "teamId": T2 })),
+            owner,
+        );
+        told.server_set_columns
+            .insert("isOwnerNotified".to_string(), json!(true));
+        told.server_set_columns
+            .insert("noSuchColumn".to_string(), json!(true));
+        let created = svc.create_with(owner_team, told).await?;
+        assert!(created.fields_left_out.is_empty());
+
+        let rows = exec.all_rows("ServiceOwnerTeam");
+        let told_of = |team: &str| {
+            rows.iter()
+                .find(|row| row.get("teamId") == Some(&json!(team)))
+                .and_then(|row| row.get("isOwnerNotified").cloned())
+        };
+        assert_ne!(told_of(T1), Some(json!(true)));
+        assert_eq!(told_of(T2), Some(json!(true)));
+        assert!(rows.iter().all(|row| !row.contains_key("noSuchColumn")));
         Ok(())
     }
 }

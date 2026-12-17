@@ -7,30 +7,28 @@
 //!   Degraded downtime fallback), Request Success/Latency (`SpanItemV3` -> `SloHistory`),
 //!   Metric (`MetricItemV3`), Calendar Month timezone, multi-window burn-rate alert
 //!   creation + auto-resolution, and error-budget policy tier deploy freeze + alert.
-//! - `#14442`: Real GDPR personal data erasure for BOTH `SecurityUserErasureRequest`
+//! - `#14442`: Real GDPR personal data erasure for `SecurityUserErasureRequest`
 //!   (encrypted `userToErase`, PG scrub + ClickHouse `SecurityUserVaultV1Local` &
-//!   `SecurityEventItemV1Local` erasure + zero-row verification) AND
-//!   `RumSessionErasureRequest` (Valkey tombstone, PG `RumSessionPin` delete, ClickHouse
-//!   `RumSession*Local`/`LogItemV3Local`/`SpanItemV3Local`/`RumProductAnalytics*Local`
-//!   deletion + zero-row verification + refusal to mark `Completed` without ClickHouse).
+//!   `SecurityEventItemV1Local` erasure + zero-row verification). Session replay's
+//!   erasure (`RumSessionErasureRequest`) is `ou-telemetry-jobs`' (`rum::erasure`),
+//!   tested there.
 
-use chrono::{Duration, Utc};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use ou_db_ch::{
     apply_clickhouse_baseline, format_clickhouse_datetime, format_clickhouse_datetime64,
-    ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget, QuerySettings,
-    Statement,
+    ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_observability::collection::DatabaseHostGuard;
 use ou_domain_platform::data_observability::store_scanner::{
-    classify_sensitive_value, scan_due_data_stores, scan_single_data_store, SCAN_STATUS_FAILED,
-    SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
+    classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
+    server_database_host_guard, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
 };
 use ou_domain_platform::privacy_erasure::{
-    process_rum_session_erasure_requests, process_security_user_erasure_requests,
-    requeue_falsely_completed_rum_erasure_requests,
-    requeue_falsely_completed_user_erasure_requests,
+    process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
 };
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -45,6 +43,18 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TEST_SECRET: &str = "wave3e-secret-key-0123456789abcdef";
+
+/// The test's customer database is on the loopback the egress guard keeps every worker off: a
+/// test lets it through, as a probe's network would.
+#[derive(Debug)]
+struct ThisMachine;
+
+#[async_trait]
+impl DatabaseHostGuard for ThisMachine {
+    async fn refusal(&self, _host: &str) -> Option<String> {
+        None
+    }
+}
 
 fn ch_client_for(db: &TestClickHouseDatabase) -> TestResult<ClickHouseClient> {
     let srv = db.server();
@@ -267,8 +277,21 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     .execute(&pool)
     .await?;
 
+    // The server never connects to its own machine: the scan says why, and reads nothing.
+    let server_guard = server_database_host_guard(&deps);
+    let refused = scan_single_data_store(&deps, &server_guard, project_id, live_store_id).await?;
+    assert_eq!(refused.status, SCAN_STATUS_FAILED);
+    assert!(
+        refused
+            .message
+            .as_deref()
+            .is_some_and(|why| why.contains("is not allowed")),
+        "{refused:?}"
+    );
+    assert_eq!((refused.objects_read, refused.findings_found), (0, 0));
+
     // 1. Live PG content scan finds real email + SSN + credit card and sets `Succeeded` (never `Completed`)!
-    let scan_out = scan_single_data_store(&deps, project_id, live_store_id).await?;
+    let scan_out = scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
     assert_eq!(scan_out.status, SCAN_STATUS_SUCCEEDED);
     assert!(scan_out.findings_found >= 3);
 
@@ -288,11 +311,13 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     assert!(store_after.try_get::<i32, _>("openIssueCount")? >= 1);
 
     // 2. Probe-owned store MUST be skipped (never hijacked!)
-    let probe_scan = scan_single_data_store(&deps, project_id, probe_store_id).await?;
+    let probe_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, probe_store_id).await?;
     assert_eq!(probe_scan.status, SCAN_STATUS_SKIPPED);
 
     // 3. Unsupported store (S3 without connector) MUST mark `Failed` (never fake `Completed` / `Healthy`)!
-    let s3_scan = scan_single_data_store(&deps, project_id, unsupported_store_id).await?;
+    let s3_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, unsupported_store_id).await?;
     assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
 
     // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
@@ -306,11 +331,12 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     .bind(project_id)
     .execute(&pool)
     .await?;
-    let disabled_scan = scan_single_data_store(&deps, project_id, live_store_id).await?;
+    let disabled_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
     assert_eq!(disabled_scan.status, SCAN_STATUS_SKIPPED);
 
     // Verify due sweeps execute without error
-    let _ = scan_due_data_stores(&deps).await?;
+    let _ = scan_due_data_stores(&deps, &server_guard).await?;
     Ok(())
 }
 
@@ -468,7 +494,7 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
     // Verify SLI (~95.83% = 23/24), Budget Exhausted, deploymentsAllowed = false, and Alerts opened!
     let slo_row = sqlx::query(
         r#"SELECT "currentSliPercentage"::float8 AS sli, "sloStatus", "deploymentsAllowed",
-                  "currentErrorBudgetPolicyTierId"
+                  "currentErrorBudgetPolicyTierId", "lastEvaluatedAt", "nextEvaluationAt"
            FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
     )
     .bind(uptime_slo_id)
@@ -485,6 +511,10 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
         slo_row.try_get::<Option<Uuid>, _>("currentErrorBudgetPolicyTierId")?,
         Some(tier_id)
     );
+    // Evaluated again in 5 minutes, as the Dashboard says ("Runs every 5 minutes").
+    let evaluated_at: DateTime<Utc> = slo_row.try_get("lastEvaluatedAt")?;
+    let next_at: DateTime<Utc> = slo_row.try_get("nextEvaluationAt")?;
+    assert_eq!(next_at - evaluated_at, Duration::minutes(5));
 
     let burn_fp = format!("slo:{uptime_slo_id}:burn-rule:{rule_id}");
     let open_burn_alerts: i64 = sqlx::query_scalar(
@@ -580,13 +610,12 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
 }
 
 // ============================================================================
-// TEST 3 (#14442): Live GDPR Erasure for SecurityUserErasureRequest AND
-// RumSessionErasureRequest (PG + ClickHouse *Local + Valkey + zero verification)
+// TEST 3 (#14442): Live GDPR Erasure for SecurityUserErasureRequest
+// (PG + ClickHouse *Local + zero verification)
 // ============================================================================
 
 #[tokio::test]
-async fn wave3e_gdpr_erasure_deletes_security_user_and_rum_session_data_across_all_stores(
-) -> TestResult {
+async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -746,154 +775,7 @@ async fn wave3e_gdpr_erasure_deletes_security_user_and_rum_session_data_across_a
     assert_eq!(req_row.try_get::<i32, _>("vaultEntriesDeleted")?, 1);
     assert_eq!(req_row.try_get::<i32, _>("eventsUnnamed")?, 1);
 
-    // ---- PART B: RumSessionErasureRequest ----
-    let rum_app_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "RumApplication" (
-               "_id", "version", "projectId", "name", "slug", "appIdentifier", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Web App', $3, 'web-app-1', 'System', NOW(), NOW())"#,
-    )
-    .bind(rum_app_id)
-    .bind(project_id)
-    .bind(format!("rum-{}", rum_app_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    let session_id = "sess-gdpr-delete-me";
-    let visitor_id = "visitor-gdpr-42";
-    sqlx::query(
-        r#"INSERT INTO "RumSessionPin" (
-               "_id", "version", "projectId", "rumApplicationId", "sessionId",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, $4, 'System', NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(rum_app_id)
-    .bind(session_id)
-    .execute(&pool)
-    .await?;
-
-    ch.insert_json_each_row_bytes(
-        "RumSessionV1",
-        format!(
-            "{}\n",
-            json!({
-                "_id": Uuid::new_v4().to_string(),
-                "projectId": project_id.to_string(),
-                "rumApplicationId": rum_app_id.to_string(),
-                "primaryEntityId": rum_app_id.to_string(),
-                "primaryEntityType": "RumApplication",
-                "startTime": format_clickhouse_datetime64(now),
-                "endTime": format_clickhouse_datetime64(now),
-                "clientReportedStartTime": format_clickhouse_datetime64(now),
-                "sessionId": session_id,
-                "visitorId": visitor_id,
-                "identifiedUserKey": "user-42",
-                "version": 1u64,
-                "retentionDate": format_clickhouse_datetime(now + Duration::days(30)),
-                "createdAt": format_clickhouse_datetime(now),
-            })
-        )
-        .as_bytes(),
-    )
-    .await?;
-    ch.insert_json_each_row_bytes(
-        "RumSessionChunkV1",
-        format!(
-            "{}\n",
-            json!({
-                "_id": Uuid::new_v4().to_string(),
-                "projectId": project_id.to_string(),
-                "rumApplicationId": rum_app_id.to_string(),
-                "primaryEntityId": rum_app_id.to_string(),
-                "primaryEntityType": "RumApplication",
-                "sessionStartTime": format_clickhouse_datetime64(now),
-                "chunkStartTime": format_clickhouse_datetime64(now),
-                "chunkEndTime": format_clickhouse_datetime64(now),
-                "sessionId": session_id,
-                "tabId": "t1",
-                "chunkIndex": 0,
-                "version": 1u64,
-                "payload": "{}",
-                "retentionDate": format_clickhouse_datetime(now + Duration::days(30)),
-                "createdAt": format_clickhouse_datetime(now),
-            })
-        )
-        .as_bytes(),
-    )
-    .await?;
-    ch.insert_json_each_row_bytes(
-        "RumProductAnalyticsEventV1",
-        format!(
-            "{}\n",
-            json!({
-                "projectId": project_id.to_string(),
-                "rumApplicationId": rum_app_id.to_string(),
-                "kind": "pageview",
-                "name": "/checkout",
-                "time": format_clickhouse_datetime64(now),
-                "sessionId": session_id,
-                "visitorId": visitor_id,
-                "identifiedUserKey": "user-42",
-            })
-        )
-        .as_bytes(),
-    )
-    .await?;
-
-    let rum_req_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "RumSessionErasureRequest" (
-               "_id", "version", "projectId", "rumApplicationId", "requestType",
-               "targetValue", "status", "requestedAt", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, 'VisitorId', $4, 'Pending', NOW(), 'System', NOW(), NOW())"#,
-    )
-    .bind(rum_req_id)
-    .bind(project_id)
-    .bind(rum_app_id)
-    .bind(visitor_id)
-    .execute(&pool)
-    .await?;
-
-    let rum_ok = process_rum_session_erasure_requests(&deps).await?;
-    assert_eq!(rum_ok.requests_completed, 1);
-
-    // Verify PG RumSessionPin deleted, Valkey tombstone set, and ClickHouse rows = 0
-    let pins_left: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "RumSessionPin" WHERE "projectId" = $1 AND "sessionId" = $2"#,
-    )
-    .bind(project_id)
-    .bind(session_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(pins_left, 0);
-    let tombstone = cache
-        .get(&format!("erased-sessions:{project_id}:{session_id}"))
-        .await?;
-    assert_eq!(tombstone.as_deref(), Some("1"));
-
-    let mut verify_ch = Statement::from_sql("SELECT count() AS cnt FROM ");
-    verify_ch.push_identifier(ch.database());
-    verify_ch.push_sql(".RumSessionV1 WHERE projectId = ");
-    verify_ch.push_param(ou_db_ch::ChParamType::String, project_id.to_string());
-    verify_ch.push_sql(" AND visitorId = ");
-    verify_ch.push_param(ou_db_ch::ChParamType::String, visitor_id.to_string());
-    let rem = ch
-        .query_statement_json_values(&verify_ch, &QuerySettings::background())
-        .await?;
-    let rem_cnt = rem
-        .first()
-        .and_then(|r| r.get("cnt"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
-        .unwrap_or(99);
-    assert_eq!(rem_cnt, 0);
-
     // Verify re-queue helpers work cleanly
     let _ = requeue_falsely_completed_user_erasure_requests(&pool).await?;
-    let _ = requeue_falsely_completed_rum_erasure_requests(&pool).await?;
     Ok(())
 }

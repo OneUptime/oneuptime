@@ -1,16 +1,24 @@
 //! Live `AiDraftProvider` backed by `ou-ai`'s [`ProjectLlm`] and PostgreSQL.
 //!
-//! Wires interactive incident AI draft generation (postmortems, public/internal notes,
-//! call transcript summaries) through `ProjectLlm::execute_with_logging`, and queues
+//! Wires interactive AI draft generation (postmortems and notes of incidents, episodes, alerts
+//! and scheduled maintenance, written from the record's data - [`crate::draft_context`],
+//! [`crate::draft_prompts`] - and call transcript summaries) through
+//! `ProjectLlm::execute_with_logging`, and queues
 //! `CodeFix` `"AIRun"` rows linked to `"IncidentPostmortemActionItem"` rows in PostgreSQL.
 
-use crate::state::{AiDraftProvider, CallSummaryOutput, DomainError};
+use crate::draft_context::DraftContextReader;
+use crate::draft_prompts::{
+    alert_note_messages, episode_postmortem_messages, incident_note_messages,
+    incident_postmortem_messages, maintenance_note_messages, NoteAudience,
+};
+use crate::state::{AiDraftProvider, CallSummaryOutput, DomainError, DraftKind, DraftRequest};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::{
     AiLogRequest, AiService, LLMMessage, ProjectLlm, AI_INCIDENT_CALL_SUMMARY_FEATURE,
     INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -866,12 +874,38 @@ pub fn reference_call_summary(
     call_summary_v1_to_output(&v1)
 }
 
-/// Feature label recorded on `"LlmLog"` for incident & episode postmortem drafts.
+/// Feature label recorded on `"LlmLog"` for incident postmortem drafts.
 pub const AI_INCIDENT_POSTMORTEM_FEATURE: &str = "Incident Postmortem";
 /// Feature label recorded on `"LlmLog"` for public incident note drafts.
 pub const AI_INCIDENT_PUBLIC_NOTE_FEATURE: &str = "Incident Public Note";
-/// Feature label recorded on `"LlmLog"` for internal incident/alert note drafts.
+/// Feature label recorded on `"LlmLog"` for internal incident note drafts.
 pub const AI_INCIDENT_INTERNAL_NOTE_FEATURE: &str = "Incident Internal Note";
+/// Feature label recorded on `"LlmLog"` for incident episode postmortem drafts.
+pub const AI_INCIDENT_EPISODE_POSTMORTEM_FEATURE: &str = "Incident Episode Postmortem";
+/// Feature label recorded on `"LlmLog"` for alert note drafts (alerts have internal notes only).
+pub const AI_ALERT_INTERNAL_NOTE_FEATURE: &str = "Alert Internal Note";
+/// Feature label recorded on `"LlmLog"` for public scheduled maintenance note drafts.
+pub const AI_SCHEDULED_MAINTENANCE_PUBLIC_NOTE_FEATURE: &str = "Scheduled Maintenance Public Note";
+/// Feature label recorded on `"LlmLog"` for internal scheduled maintenance note drafts.
+pub const AI_SCHEDULED_MAINTENANCE_INTERNAL_NOTE_FEATURE: &str =
+    "Scheduled Maintenance Internal Note";
+
+/// The feature label `"LlmLog"` records for a draft of `kind`: Node's, per route.
+pub fn draft_feature(kind: DraftKind) -> &'static str {
+    match kind {
+        DraftKind::IncidentPostmortem => AI_INCIDENT_POSTMORTEM_FEATURE,
+        DraftKind::IncidentNote(NoteAudience::Public) => AI_INCIDENT_PUBLIC_NOTE_FEATURE,
+        DraftKind::IncidentNote(NoteAudience::Internal) => AI_INCIDENT_INTERNAL_NOTE_FEATURE,
+        DraftKind::EpisodePostmortem => AI_INCIDENT_EPISODE_POSTMORTEM_FEATURE,
+        DraftKind::AlertNote => AI_ALERT_INTERNAL_NOTE_FEATURE,
+        DraftKind::ScheduledMaintenanceNote(NoteAudience::Public) => {
+            AI_SCHEDULED_MAINTENANCE_PUBLIC_NOTE_FEATURE
+        }
+        DraftKind::ScheduledMaintenanceNote(NoteAudience::Internal) => {
+            AI_SCHEDULED_MAINTENANCE_INTERNAL_NOTE_FEATURE
+        }
+    }
+}
 
 /// Maximum completion tokens for postmortem drafts.
 const POSTMORTEM_MAX_TOKENS: u32 = 8192;
@@ -885,23 +919,112 @@ const DRAFT_TEMPERATURE: f64 = 0.2;
 const CALL_SUMMARY_TEMPERATURE: f64 = 0.1;
 
 /// Live [`AiDraftProvider`] backed by [`ProjectLlm`] (such as [`AiService`]) and PostgreSQL.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LiveAiDraftProvider {
     llm: Arc<dyn ProjectLlm>,
     pool: PgPool,
+    encryption_secret: Option<String>,
+}
+
+impl std::fmt::Debug for LiveAiDraftProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveAiDraftProvider")
+            .field("llm", &self.llm)
+            .field("has_encryption_secret", &self.encryption_secret.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LiveAiDraftProvider {
     /// Creates a live AI draft provider using the given `ProjectLlm` implementation and PG pool.
     pub fn new(llm: Arc<dyn ProjectLlm>, pool: PgPool) -> Self {
-        Self { llm, pool }
+        Self {
+            llm,
+            pool,
+            encryption_secret: None,
+        }
     }
 
     /// Convenience constructor wrapping an [`AiService`] directly.
     pub fn from_ai_service(ai_service: Arc<AiService>, pool: PgPool) -> Self {
-        Self {
-            llm: ai_service,
-            pool,
+        Self::new(ai_service, pool)
+    }
+
+    /// The server's `ENCRYPTION_SECRET`, for the reads a draft makes as its reader.
+    pub fn with_encryption_secret(mut self, encryption_secret: impl Into<String>) -> Self {
+        self.encryption_secret = Some(encryption_secret.into());
+        self
+    }
+
+    /// The database as the draft's reader reads it.
+    fn reader_service(&self) -> PgService {
+        let mut config = PgServiceConfig::default();
+        if let Some(secret) = &self.encryption_secret {
+            config.encryption_secret.clone_from(secret);
+        }
+        PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            config,
+        )
+    }
+
+    /// The prompt of a draft of `request`, from what is recorded on its record.
+    async fn draft_messages(
+        &self,
+        request: &DraftRequest,
+        record_id: Uuid,
+        project_id: Uuid,
+    ) -> Result<Vec<LLMMessage>, DomainError> {
+        let service = self.reader_service();
+        let read = DraftContextReader::new(&self.pool, &service, &request.reader);
+        let template = request.template.as_deref();
+        match request.kind {
+            DraftKind::IncidentPostmortem => {
+                let data = read
+                    .incident(record_id, true)
+                    .await?
+                    .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+                let ai_context = read.project_ai_context(project_id).await;
+                Ok(incident_postmortem_messages(
+                    &data,
+                    template,
+                    ai_context.as_deref(),
+                ))
+            }
+            DraftKind::IncidentNote(audience) => {
+                let data = read
+                    .incident(record_id, false)
+                    .await?
+                    .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+                Ok(incident_note_messages(&data, audience, template))
+            }
+            DraftKind::EpisodePostmortem => {
+                let data = read.episode(record_id).await?.ok_or_else(|| {
+                    DomainError::NotFound("Incident Episode not found".to_string())
+                })?;
+                let ai_context = read.project_ai_context(project_id).await;
+                Ok(episode_postmortem_messages(
+                    &data,
+                    template,
+                    ai_context.as_deref(),
+                ))
+            }
+            DraftKind::AlertNote => {
+                let data = read
+                    .alert(record_id)
+                    .await?
+                    .ok_or_else(|| DomainError::NotFound("Alert not found".to_string()))?;
+                Ok(alert_note_messages(&data, template))
+            }
+            DraftKind::ScheduledMaintenanceNote(audience) => {
+                let data = read
+                    .scheduled_maintenance(record_id)
+                    .await?
+                    .ok_or_else(|| {
+                        DomainError::NotFound("Scheduled Maintenance not found".to_string())
+                    })?;
+                Ok(maintenance_note_messages(&data, audience, template))
+            }
         }
     }
 
@@ -998,88 +1121,46 @@ fn fit_chars(text: &str, max_chars: usize) -> String {
 
 #[async_trait]
 impl AiDraftProvider for LiveAiDraftProvider {
-    async fn generate_postmortem(
-        &self,
-        project_id: &str,
-        subject_title: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        let project_uuid = parse_uuid_arg(project_id, "project ID")?;
-        let template_section = template
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(|t| format!("\n\nFollow this postmortem template:\n{t}"))
-            .unwrap_or_default();
+    async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError> {
+        let project_uuid = parse_uuid_arg(&request.project_id, "project ID")?;
+        let record_uuid = parse_uuid_arg(&request.record_id, "record ID")?;
+        let messages = self
+            .draft_messages(request, record_uuid, project_uuid)
+            .await?;
 
-        let messages = vec![
-            LLMMessage::system(
-                "You are an experienced Site Reliability Engineer writing a clear, blameless, \
-                 well-structured Markdown incident postmortem.",
-            ),
-            LLMMessage::user(format!(
-                "Write an incident postmortem for: {subject_title}{template_section}"
-            )),
-        ];
-
-        let mut request = AiLogRequest::new(project_uuid, AI_INCIDENT_POSTMORTEM_FEATURE, messages);
-        request.max_tokens = Some(POSTMORTEM_MAX_TOKENS);
-        request.temperature = Some(DRAFT_TEMPERATURE);
-        request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
-        request.request_retries = Some(0);
-        request.store_content_previews = false;
+        let mut ai_request = AiLogRequest::new(project_uuid, draft_feature(request.kind), messages);
+        // The AI log names what was drafted: an incident, an alert or a maintenance event (an
+        // episode has no column of its own there, as in Node).
+        match request.kind {
+            DraftKind::IncidentPostmortem | DraftKind::IncidentNote(_) => {
+                ai_request.incident_id = Some(record_uuid);
+            }
+            DraftKind::AlertNote => ai_request.alert_id = Some(record_uuid),
+            DraftKind::ScheduledMaintenanceNote(_) => {
+                ai_request.scheduled_maintenance_id = Some(record_uuid);
+            }
+            DraftKind::EpisodePostmortem => {}
+        }
+        ai_request.user_id = request
+            .reader
+            .user_id
+            .as_deref()
+            .and_then(|user_id| Uuid::parse_str(user_id.trim()).ok());
+        ai_request.max_tokens = Some(if request.kind.is_postmortem() {
+            POSTMORTEM_MAX_TOKENS
+        } else {
+            NOTE_MAX_TOKENS
+        });
+        ai_request.temperature = Some(DRAFT_TEMPERATURE);
+        // The browser waits on this answer behind the proxy's budget: one bounded attempt.
+        ai_request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
+        ai_request.request_retries = Some(0);
+        // The prompt holds the record's notes, whose readers are fewer than the AI log's.
+        ai_request.store_content_previews = false;
 
         let response = self
             .llm
-            .execute_with_logging(request)
-            .await
-            .map_err(DomainError::from)?;
-        Ok(response.content)
-    }
-
-    async fn generate_note(
-        &self,
-        project_id: &str,
-        subject_title: &str,
-        note_type: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        let project_uuid = parse_uuid_arg(project_id, "project ID")?;
-        let is_public = note_type.eq_ignore_ascii_case("public");
-        let feature = if is_public {
-            AI_INCIDENT_PUBLIC_NOTE_FEATURE
-        } else {
-            AI_INCIDENT_INTERNAL_NOTE_FEATURE
-        };
-        let audience_instruction = if is_public {
-            "Write a concise, reassuring public status page update for external customers. \
-             Do not expose internal infrastructure names or sensitive operational details."
-        } else {
-            "Write a clear, actionable internal engineering note summarizing current status \
-             and next steps for responders."
-        };
-        let template_section = template
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(|t| format!("\n\nFollow this note template:\n{t}"))
-            .unwrap_or_default();
-
-        let messages = vec![
-            LLMMessage::system(audience_instruction),
-            LLMMessage::user(format!(
-                "Write a {note_type} note for: {subject_title}{template_section}"
-            )),
-        ];
-
-        let mut request = AiLogRequest::new(project_uuid, feature, messages);
-        request.max_tokens = Some(NOTE_MAX_TOKENS);
-        request.temperature = Some(DRAFT_TEMPERATURE);
-        request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
-        request.request_retries = Some(0);
-        request.store_content_previews = false;
-
-        let response = self
-            .llm
-            .execute_with_logging(request)
+            .execute_with_logging(ai_request)
             .await
             .map_err(DomainError::from)?;
         Ok(response.content)

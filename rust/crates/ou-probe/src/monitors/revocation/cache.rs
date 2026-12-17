@@ -26,11 +26,9 @@ use chrono::{DateTime, Utc};
 use ou_runtime::app_metrics::probe;
 use parking_lot::Mutex;
 use tokio::sync::watch;
-use x509_parser::extensions::ParsedExtension;
-use x509_parser::prelude::FromDer;
-use x509_parser::revocation_list::CertificateRevocationList;
 
-use super::ssl::{crl_reason_label, decode_crl_bytes};
+use super::answer::RevocationAnswer;
+use super::crl::VerifiedCrl;
 
 /// The most an answer is reused: a certificate revoked while it is in service is caught
 /// within an hour.
@@ -48,12 +46,6 @@ const MAX_CACHED_OCSP_ANSWERS: usize = 10_000;
 const MAX_CACHED_CRLS: usize = 2_000;
 /// What a CRL that could not be used is counted at: its problem, and the entry.
 const UNUSABLE_CRL_BYTES: usize = 1024;
-/// What a CRL kept is counted at, beside the certificates it lists.
-const RETAINED_BYTES_PER_CRL: usize = 512;
-/// What each certificate a CRL lists is counted at, beside its serial number: where its
-/// serial ends, when it was revoked and why. With 20-byte serials that is 33 bytes each,
-/// about what the TS probe counted.
-const RETAINED_BYTES_PER_REVOKED: usize = 4 + 8 + 1;
 
 /// A map whose entries expire, holding at most `max_entries` and, by the size each is
 /// given, at most `max_total_size` in all. Reading a current entry makes it the most
@@ -207,140 +199,6 @@ pub(crate) fn cache_time(
         .clamp(MIN_ANSWER_CACHE_TIME, MAX_ANSWER_CACHE_TIME)
 }
 
-/// An OCSP responder's answer for one certificate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OcspAnswer {
-    /// Not revoked.
-    Good,
-    /// Revoked: when and why, if the responder says.
-    Revoked {
-        revoked_at: Option<DateTime<Utc>>,
-        reason: Option<String>,
-    },
-    /// The responder does not know the certificate.
-    Unknown,
-    /// No answer, and why.
-    NoAnswer(String),
-}
-
-impl OcspAnswer {
-    /// Whether it says if the certificate is revoked, and is kept until the issuer's next
-    /// update rather than for the 5 minutes of a lookup that got no answer.
-    fn is_answer(&self) -> bool {
-        matches!(self, Self::Good | Self::Revoked { .. })
-    }
-}
-
-/// A CRL as it is kept: the serial numbers it lists, in order, with when each was revoked
-/// and why.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ReadCrl {
-    serials: Vec<u8>,
-    serial_ends: Vec<u32>,
-    revoked_at: Vec<i64>,
-    reasons: Vec<u8>,
-    /// When its issuer publishes the next one.
-    pub(crate) next_update: Option<DateTime<Utc>>,
-}
-
-/// The reason code of an entry that gives none: no CRL entry carries it.
-const NO_REASON: u8 = u8::MAX;
-
-impl ReadCrl {
-    /// Reads a DER CRL.
-    pub(crate) fn from_der(der: &[u8]) -> Result<Self, String> {
-        let (_, crl) = CertificateRevocationList::from_der(der)
-            .map_err(|e| format!("failed to parse CRL: {e}"))?;
-        let mut listed: Vec<(&[u8], i64, u8)> = crl
-            .iter_revoked_certificates()
-            .map(|entry| {
-                let reason = entry
-                    .extensions()
-                    .iter()
-                    .find_map(|ext| match ext.parsed_extension() {
-                        ParsedExtension::ReasonCode(code) => Some(code.0),
-                        _ => None,
-                    })
-                    .unwrap_or(NO_REASON);
-                (
-                    strip_leading_zeros(entry.raw_serial()),
-                    entry.revocation_date.timestamp(),
-                    reason,
-                )
-            })
-            .collect();
-        listed.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let mut read = Self {
-            serials: Vec::with_capacity(listed.iter().map(|(serial, _, _)| serial.len()).sum()),
-            serial_ends: Vec::with_capacity(listed.len()),
-            revoked_at: Vec::with_capacity(listed.len()),
-            reasons: Vec::with_capacity(listed.len()),
-            next_update: crl
-                .next_update()
-                .and_then(|next| DateTime::<Utc>::from_timestamp(next.timestamp(), 0)),
-        };
-        for (serial, at, reason) in listed {
-            read.serials.extend_from_slice(serial);
-            read.serial_ends
-                .push(u32::try_from(read.serials.len()).unwrap_or(u32::MAX));
-            read.revoked_at.push(at);
-            read.reasons.push(reason);
-        }
-        Ok(read)
-    }
-
-    fn serial(&self, at: usize) -> &[u8] {
-        let start = at
-            .checked_sub(1)
-            .and_then(|before| self.serial_ends.get(before))
-            .map_or(0, |end| *end as usize);
-        let end = self.serial_ends.get(at).map_or(start, |end| *end as usize);
-        self.serials.get(start..end).unwrap_or_default()
-    }
-
-    /// When the certificate of `serial` was revoked and why, if this CRL lists it.
-    pub(crate) fn revocation_of(
-        &self,
-        serial: &[u8],
-    ) -> Option<(Option<DateTime<Utc>>, Option<String>)> {
-        let serial = strip_leading_zeros(serial);
-        let (mut low, mut high) = (0usize, self.serial_ends.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match self.serial(middle).cmp(serial) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => {
-                    let revoked_at = self
-                        .revoked_at
-                        .get(middle)
-                        .and_then(|at| DateTime::<Utc>::from_timestamp(*at, 0));
-                    let reason = self
-                        .reasons
-                        .get(middle)
-                        .filter(|code| **code != NO_REASON)
-                        .and_then(|code| crl_reason_label(*code))
-                        .map(ToString::to_string);
-                    return Some((revoked_at, reason));
-                }
-            }
-        }
-        None
-    }
-
-    /// The memory it is counted at against `PROBE_CRL_CACHE_MAX_MB`.
-    pub(crate) fn retained_bytes(&self) -> usize {
-        RETAINED_BYTES_PER_CRL
-            + self.serials.len()
-            + self.serial_ends.len() * RETAINED_BYTES_PER_REVOKED
-    }
-}
-
-fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
-    let first = bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len());
-    bytes.get(first..).unwrap_or_default()
-}
-
 /// What a CRL's server named the copy it sent, to ask whether it has changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Validators {
@@ -356,35 +214,35 @@ impl Validators {
     }
 }
 
-/// A CRL kept: read, or what kept it from being used.
+/// A CRL kept: its issuer's, or what kept it from being used.
 #[derive(Debug, Clone)]
-pub(crate) enum KeptCrl {
-    /// Read, with what its server named it.
-    Read {
-        crl: Arc<ReadCrl>,
+pub(super) enum KeptCrl {
+    /// Published and signed by its certificates' issuer, with what its server named it.
+    Verified {
+        crl: Arc<VerifiedCrl>,
         validators: Validators,
     },
-    /// Not downloaded or not readable, and why.
+    /// Not downloaded, not readable or not the issuer's, and why.
     Unusable(String),
 }
 
 impl KeptCrl {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Read { crl, .. } => crl.retained_bytes(),
+            Self::Verified { crl, .. } => crl.retained_bytes(),
             Self::Unusable(_) => UNUSABLE_CRL_BYTES,
         }
     }
 }
 
-/// What a CRL's server answered.
+/// What asking a CRL's server came to.
 #[derive(Debug)]
-pub(crate) enum CrlDownload {
-    /// The CRL, DER or PEM, with what its server named it.
-    Body(Vec<u8>, Validators),
+pub(super) enum CrlDownload {
+    /// The CRL, the issuer's own, with what its server named it.
+    Verified(VerifiedCrl, Validators),
     /// Unchanged since the copy it was asked about (`304 Not Modified`).
     NotModified,
-    /// No CRL, and why.
+    /// No CRL that can be used, and why.
     Failed(String),
 }
 
@@ -394,9 +252,9 @@ type UnderWay<T> = HashMap<String, watch::Receiver<Option<T>>>;
 /// The probe's revocation caches, and the lookups under way.
 #[derive(Debug)]
 pub(crate) struct RevocationCaches {
-    ocsp: Mutex<ExpiringCache<OcspAnswer>>,
+    ocsp: Mutex<ExpiringCache<RevocationAnswer>>,
     crls: Mutex<ExpiringCache<KeptCrl>>,
-    ocsp_lookups: Mutex<UnderWay<OcspAnswer>>,
+    ocsp_lookups: Mutex<UnderWay<RevocationAnswer>>,
     crl_downloads: Mutex<UnderWay<KeptCrl>>,
     max_mb: AtomicU64,
     last_full_warning: Mutex<Option<Instant>>,
@@ -462,7 +320,8 @@ impl RevocationCaches {
         Instant::now() + self.skipped()
     }
 
-    fn now_utc(&self) -> DateTime<Utc> {
+    /// The time answers are judged at.
+    pub(super) fn now_utc(&self) -> DateTime<Utc> {
         let now = Utc::now();
         chrono::Duration::from_std(self.skipped()).map_or(now, |skipped| now + skipped)
     }
@@ -485,24 +344,24 @@ impl RevocationCaches {
     }
 
     /// The answer of OCSP lookup `key`: kept, the one of a lookup under way, or `ask`ed in a
-    /// task of its own. `ask` answers with the issuer's next update. A lookup not done within
-    /// `wait` is left to finish and fill the cache.
-    pub(crate) async fn ocsp_answer<F, Fut>(
+    /// task of its own. A lookup not done within `wait` is left to finish and fill the cache,
+    /// and is `None` here.
+    pub(super) async fn ocsp_answer<F, Fut>(
         self: &Arc<Self>,
         key: String,
         ask: F,
         wait: Duration,
-    ) -> OcspAnswer
+    ) -> Option<RevocationAnswer>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = (OcspAnswer, Option<DateTime<Utc>>)> + Send + 'static,
+        Fut: Future<Output = RevocationAnswer> + Send + 'static,
     {
         let answer = {
             let mut lookups = self.ocsp_lookups.lock();
             let kept = self.ocsp.lock().get(&key, self.now());
             if let Some(answer) = kept {
                 count("ocsp", "hit");
-                return answer;
+                return Some(answer);
             }
             if let Some(answer) = lookups.get(&key) {
                 count("ocsp", "joined");
@@ -514,8 +373,9 @@ impl RevocationCaches {
                 let caches = Arc::clone(self);
                 let asked = ask();
                 tokio::spawn(async move {
-                    let (answer, next_update) = asked.await;
-                    let keep_for = cache_time(next_update, answer.is_answer(), caches.now_utc());
+                    let answer = asked.await;
+                    let keep_for =
+                        cache_time(answer.next_update(), answer.is_answer(), caches.now_utc());
                     {
                         let mut lookups = caches.ocsp_lookups.lock();
                         let now = caches.now();
@@ -530,21 +390,20 @@ impl RevocationCaches {
                 answer
             }
         };
-        waited_for(answer, wait)
-            .await
-            .unwrap_or_else(|| OcspAnswer::NoAnswer("OCSP lookup timed out.".to_string()))
+        waited_for(answer, wait).await
     }
 
     /// The CRL of `key`: kept and current, the one of a download under way, or downloaded by
     /// `download` in a task of its own. A CRL read before and past its time is asked for
     /// again by what its server named it (`download` is given that): unchanged, it is kept for
-    /// another while. A download not done within `wait` is left to finish and fill the cache.
-    pub(crate) async fn crl<F, Fut>(
+    /// another while. A download not done within `wait` is left to finish and fill the cache,
+    /// and is `None` here.
+    pub(super) async fn crl<F, Fut>(
         self: &Arc<Self>,
         key: String,
         download: F,
         wait: Duration,
-    ) -> KeptCrl
+    ) -> Option<KeptCrl>
     where
         F: FnOnce(Option<Validators>) -> Fut,
         Fut: Future<Output = CrlDownload> + Send + 'static,
@@ -554,7 +413,7 @@ impl RevocationCaches {
             let kept = self.crls.lock().lookup(&key, self.now());
             if let Some((crl, false)) = &kept {
                 count("crl", "hit");
-                return crl.clone();
+                return Some(crl.clone());
             }
             match downloads.get(&key) {
                 Some(pending) => {
@@ -564,7 +423,7 @@ impl RevocationCaches {
                 None => {
                     // A CRL read before, past its time, that its server named.
                     let to_revalidate = kept.and_then(|(crl, _)| match &crl {
-                        KeptCrl::Read { validators, .. } if !validators.is_empty() => {
+                        KeptCrl::Verified { validators, .. } if !validators.is_empty() => {
                             Some((crl.clone(), validators.clone()))
                         }
                         _ => None,
@@ -575,15 +434,15 @@ impl RevocationCaches {
                     let answer = download(to_revalidate.as_ref().map(|(_, named)| named.clone()));
                     tokio::spawn(async move {
                         let (next, result) = match (answer.await, to_revalidate) {
-                            (CrlDownload::Body(body, validators), _) => {
-                                (crl_of(&body, validators), "miss")
+                            (CrlDownload::Verified(crl, validators), _) => {
+                                let crl = Arc::new(crl);
+                                (KeptCrl::Verified { crl, validators }, "miss")
                             }
                             (CrlDownload::NotModified, Some((kept, _))) => (kept, "not_modified"),
                             // Unchanged is only an answer to asking whether it changed.
-                            (CrlDownload::NotModified, None) => (
-                                KeptCrl::Unusable("CRL server returned HTTP 304".to_string()),
-                                "miss",
-                            ),
+                            (CrlDownload::NotModified, None) => {
+                                (KeptCrl::Unusable("answered HTTP 304".to_string()), "miss")
+                            }
                             (CrlDownload::Failed(problem), _) => {
                                 (KeptCrl::Unusable(problem), "miss")
                             }
@@ -596,16 +455,14 @@ impl RevocationCaches {
                 }
             }
         };
-        waited_for(crl, wait)
-            .await
-            .unwrap_or_else(|| KeptCrl::Unusable("CRL download timed out.".to_string()))
+        waited_for(crl, wait).await
     }
 
     /// Keeps a CRL until its issuer's next update, an hour at most, or one that could not be
     /// used for 5 minutes, and ends its download.
     fn keep_crl(&self, key: &str, crl: KeptCrl) {
         let keep_for = match &crl {
-            KeptCrl::Read { crl, .. } => cache_time(crl.next_update, true, self.now_utc()),
+            KeptCrl::Verified { crl, .. } => cache_time(crl.next_update, true, self.now_utc()),
             KeptCrl::Unusable(_) => cache_time(None, false, self.now_utc()),
         };
         let size = crl.retained_bytes();
@@ -618,7 +475,7 @@ impl RevocationCaches {
         };
         if let_go_early
             .iter()
-            .any(|crl| matches!(crl, KeptCrl::Read { .. }))
+            .any(|crl| matches!(crl, KeptCrl::Verified { .. }))
         {
             self.warn_crls_do_not_fit();
         }
@@ -660,18 +517,6 @@ async fn waited_for<T: Clone>(mut answer: watch::Receiver<Option<T>>, wait: Dura
     match waited {
         Ok(Ok(answer)) => (*answer).clone(),
         _ => None,
-    }
-}
-
-/// A downloaded CRL as it is kept.
-fn crl_of(body: &[u8], validators: Validators) -> KeptCrl {
-    let der = decode_crl_bytes(body).unwrap_or_default();
-    match ReadCrl::from_der(&der) {
-        Ok(crl) => KeptCrl::Read {
-            crl: Arc::new(crl),
-            validators,
-        },
-        Err(problem) => KeptCrl::Unusable(problem),
     }
 }
 
@@ -776,15 +621,9 @@ mod tests {
         assert!(caches.warn_crls_do_not_fit());
     }
 
-    fn read_crl_of(serial_bytes: usize) -> KeptCrl {
-        KeptCrl::Read {
-            crl: Arc::new(ReadCrl {
-                serials: vec![1; serial_bytes],
-                serial_ends: vec![u32::try_from(serial_bytes).unwrap_or(u32::MAX)],
-                revoked_at: vec![0],
-                reasons: vec![NO_REASON],
-                next_update: None,
-            }),
+    fn crl_of(serial_bytes: usize) -> KeptCrl {
+        KeptCrl::Verified {
+            crl: Arc::new(VerifiedCrl::listing(&[&vec![1; serial_bytes]])),
             validators: Validators::default(),
         }
     }
@@ -792,17 +631,17 @@ mod tests {
     #[test]
     fn a_crl_still_current_let_go_of_to_make_room_is_warned_about() {
         let caches = RevocationCaches::new(1);
-        caches.crls.lock().set_max_total_size(1500);
+        caches.crls.lock().set_max_total_size(2000);
         caches.keep_crl("unusable", KeptCrl::Unusable("no".to_string()));
         assert_eq!(caches.crl_cache_use(), (1, 1024));
         // An unusable CRL let go of to make room is not warned about.
-        caches.keep_crl("a", read_crl_of(500));
-        assert_eq!(caches.crl_cache_use(), (1, 512 + 500 + 13));
+        caches.keep_crl("a", crl_of(500));
+        assert_eq!(caches.crl_cache_use(), (1, 1024 + 500 + 16));
         assert!(caches.last_full_warning.lock().is_none());
-        // A CRL read, still current, is.
-        caches.keep_crl("b", read_crl_of(500));
+        // One that could be used, still current, is.
+        caches.keep_crl("b", crl_of(500));
         assert!(caches.last_full_warning.lock().is_some());
-        assert_eq!(caches.crl_cache_use(), (1, 512 + 500 + 13));
+        assert_eq!(caches.crl_cache_use(), (1, 1024 + 500 + 16));
     }
 
     #[test]

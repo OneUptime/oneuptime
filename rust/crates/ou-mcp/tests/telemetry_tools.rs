@@ -407,6 +407,19 @@ async fn a_read_the_caller_may_not_make_or_the_api_would_not_read_is_refused() -
     assert!(!failed, "{monitor_logs}");
     assert_eq!(monitor_logs["count"], json!(0));
 
+    // A key this server does not know is sent on, and the route refuses it as Node's API did,
+    // rather than the tool saying no key was sent.
+    let unknown = Uuid::new_v4().to_string();
+    let (failed, unknown_key) = call(&app, &unknown, "count_logs", json!({})).await?;
+    assert!(failed, "{unknown_key}");
+    assert_eq!(unknown_key["statusCode"], json!(400), "{unknown_key}");
+    assert!(
+        unknown_key["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("API request failed: 400 - Invalid API Key")),
+        "{unknown_key}"
+    );
+
     // A filter the API would not read as one is refused before it is sent.
     let (failed, unread) = call(
         &app,

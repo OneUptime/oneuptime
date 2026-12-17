@@ -292,6 +292,15 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
 
 const SOCKET_PATH_REFUSAL: &str = "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.";
 
+/// The query parameters of a connection string that name where its driver connects: each of them,
+/// repeated or not, since the driver takes the last.
+fn named_hosts(url: &url::Url, names: &[&str]) -> Vec<String> {
+    url.query_pairs()
+        .filter(|(key, _)| names.contains(&key.as_ref()))
+        .map(|(_, host)| host.into_owned())
+        .collect()
+}
+
 /// `getDatabaseConnectionHosts`: every host a connection string can reach, as its driver reads
 /// it - query-string overrides and host lists included.
 pub fn database_connection_hosts(
@@ -301,28 +310,37 @@ pub fn database_connection_hosts(
     let value = connection_string.trim();
     match engine {
         "postgresql" | "redshift" => {
-            let host = if value.contains("://") {
+            let hosts = if value.contains("://") {
                 let url = url::Url::parse(value).map_err(|e| e.to_string())?;
-                url.query_pairs()
-                    .find(|(key, _)| key == "host")
-                    .map(|(_, host)| host.into_owned())
-                    .unwrap_or_else(|| {
+                // The driver connects to hostaddr, whatever host says, and to the URL's own host
+                // only when no host is named after it.
+                let mut hosts = named_hosts(&url, &["hostaddr"]);
+                let after = named_hosts(&url, &["host"]);
+                if after.is_empty() {
+                    hosts.push(
                         percent_encoding::percent_decode_str(url.host_str().unwrap_or_default())
                             .decode_utf8_lossy()
-                            .into_owned()
-                    })
+                            .into_owned(),
+                    );
+                }
+                hosts.extend(after);
+                hosts
             } else {
-                value
+                vec![value
                     .split_whitespace()
                     .find_map(|pair| pair.strip_prefix("host="))
                     .unwrap_or_default()
                     .trim_matches('\'')
-                    .to_string()
+                    .to_string()]
             };
-            if host.starts_with('/') {
+            if hosts.iter().any(|host| host.starts_with('/')) {
                 return Err(SOCKET_PATH_REFUSAL.to_string());
             }
-            Ok(host.split(',').map(str::to_string).collect())
+            Ok(hosts
+                .iter()
+                .flat_map(|host| host.split(','))
+                .map(str::to_string)
+                .collect())
         }
         "mysql" => {
             let normalized = match value.get(..8) {
@@ -332,17 +350,13 @@ pub fn database_connection_hosts(
                 _ => value.to_string(),
             };
             let url = url::Url::parse(&normalized).map_err(|e| e.to_string())?;
-            // mysql2 reads every query parameter as a connection option.
-            if url.query_pairs().any(|(key, _)| key == "socketPath") {
+            // The driver reads a socket's path from the query, as Node's read every parameter.
+            if !named_hosts(&url, &["socket", "socketPath"]).is_empty() {
                 return Err(SOCKET_PATH_REFUSAL.to_string());
             }
-            Ok(vec![url
-                .query_pairs()
-                .find(|(key, _)| key == "host")
-                .map(|(_, host)| host.into_owned())
-                .unwrap_or_else(|| {
-                    url.host_str().unwrap_or_default().to_string()
-                })])
+            let mut hosts = named_hosts(&url, &["host"]);
+            hosts.push(url.host_str().unwrap_or_default().to_string());
+            Ok(hosts)
         }
         _ => Ok(Vec::new()),
     }
@@ -569,6 +583,35 @@ mod tests {
         assert_eq!(
             database_connection_hosts("mysql", "mysql://u:p@x/app?socketPath=/tmp/mysql.sock"),
             Err(SOCKET_PATH_REFUSAL.to_string())
+        );
+        // Every parameter the driver reads a host from, and every time it is named.
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@good.example.com/db?hostaddr=10.1.2.3"
+            ),
+            Ok(vec!["10.1.2.3".to_string(), "good.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@x/db?host=good.example.com&host=evil.internal"
+            ),
+            Ok(vec![
+                "good.example.com".to_string(),
+                "evil.internal".to_string()
+            ])
+        );
+        assert_eq!(
+            database_connection_hosts("mysql", "mysql://u:p@x/app?socket=/tmp/mysql.sock"),
+            Err(SOCKET_PATH_REFUSAL.to_string())
+        );
+        assert_eq!(
+            database_connection_hosts("mysql", "mysql://u:p@x.example.com/app?host=y.example.com"),
+            Ok(vec![
+                "y.example.com".to_string(),
+                "x.example.com".to_string()
+            ])
         );
     }
 

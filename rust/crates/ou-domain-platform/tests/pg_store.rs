@@ -348,8 +348,6 @@ async fn every_store_method_answers_from_the_run_store() -> TwinResult {
         .is_empty());
     assert_eq!(store.find_short_link("s").await?, None);
     store.delete_short_link("s").await?;
-    assert!(store.list_tool_import_runs("p", 10).await?.is_empty());
-    assert_eq!(store.get_tool_import_run("p", "r").await?, None);
 
     let project = id();
     let page = StatusPageRecord {
@@ -751,8 +749,6 @@ async fn rows_the_store_writes_are_the_rows_node_reads() -> TestResult {
             .err(),
         store.list_calendar_shifts(&project, None, None).await.err(),
         store.find_short_link("short123").await.err(),
-        store.list_tool_import_runs(&project, 10).await.err(),
-        store.get_tool_import_run(&project, &page.id).await.err(),
     ];
     for (index, error) in lost.into_iter().enumerate() {
         match error {
@@ -2494,10 +2490,9 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_shifts() -> TestResult {
     Ok(())
 }
 
-/// Live PostgreSQL round-trip for ShortLinks (lookup + soft delete) and
-/// ToolImportRuns (API key encryption + purge, snapshot <-> preview, report -> counts, ordering).
+/// Live PostgreSQL round-trip for ShortLinks (lookup + soft delete).
 #[tokio::test]
-async fn pg_short_links_and_tool_import_runs() -> TestResult {
+async fn pg_short_links() -> TestResult {
     let Some((database, pool)) = database().await? else {
         return Ok(());
     };
@@ -2536,143 +2531,6 @@ async fn pg_short_links_and_tool_import_runs() -> TestResult {
             .fetch_one(&pool)
             .await?;
     assert!(sl_deleted.is_some());
-
-    // ToolImportRun with creator user name, encrypted apiKey, preview, report counts & ordering.
-    let creator_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "User" (
-               "_id", "name", "email", "slug", "version",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 'Bob Importer', $2, $3, 1, 'System', now(), now())"#,
-    )
-    .bind(creator_id)
-    .bind(format!("bob-{}@example.test", creator_id.simple()))
-    .bind(format!("bob-{}", creator_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    let run1_id = id();
-    let t1 = at(15, 9)?;
-    let mut run1 = ToolImportRunRecord {
-        id: run1_id.clone(),
-        project_id: project.to_string(),
-        created_by_user_id: creator_id.to_string(),
-        created_by_user_name: None,
-        source: ToolImportSource::PagerDuty,
-        region: Some("US".to_string()),
-        transient_api_key: Some("pd-live-secret-token".to_string()),
-        status: ToolImportRunStatus::Reading,
-        account_name: None,
-        progress: Some(ToolImportProgress {
-            done: 0,
-            total: 4,
-            kind: Some("team".to_string()),
-        }),
-        preview: None,
-        report: None,
-        counts: None,
-        error: None,
-        created_at: t1,
-        completed_at: None,
-    };
-    store.upsert_tool_import_run(run1.clone()).await?;
-
-    // API key is stored encrypted in PG, never plaintext!
-    let stored_cipher: Option<String> =
-        sqlx::query_scalar(r#"SELECT "apiKey" FROM "ToolImportRun" WHERE "_id" = $1::uuid"#)
-            .bind(&run1_id)
-            .fetch_one(&pool)
-            .await?;
-    let cipher = stored_cipher.ok_or("encrypted apiKey")?;
-    assert!(cipher.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
-    assert!(!cipher.contains("pd-live-secret-token"));
-
-    let read1 = store
-        .get_tool_import_run(&project.to_string(), &run1_id)
-        .await?
-        .ok_or("run1")?;
-    assert_eq!(
-        read1.transient_api_key.as_deref(),
-        Some("pd-live-secret-token")
-    );
-    assert_eq!(read1.created_by_user_name.as_deref(), Some("Bob Importer"));
-
-    // Purge key, attach preview and final Node-shaped report -> counts derived automatically!
-    run1.transient_api_key = None;
-    run1.status = ToolImportRunStatus::Completed;
-    run1.account_name = Some("Acme PD".to_string());
-    run1.preview = Some(json!({ "items": [{ "key": "team:1" }] }));
-    run1.report = Some(json!({
-        "items": [
-            { "outcome": "Created" },
-            { "outcome": "Invited" },
-            { "outcome": "Skipped" },
-            { "outcome": "Failed" }
-        ]
-    }));
-    run1.completed_at = Some(at(15, 10)?);
-    store.upsert_tool_import_run(run1).await?;
-
-    let purged_col: Option<String> =
-        sqlx::query_scalar(r#"SELECT "apiKey" FROM "ToolImportRun" WHERE "_id" = $1::uuid"#)
-            .bind(&run1_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(purged_col, None);
-
-    let done1 = store
-        .get_tool_import_run(&project.to_string(), &run1_id)
-        .await?
-        .ok_or("done1")?;
-    assert_eq!(done1.status, ToolImportRunStatus::Completed);
-    assert_eq!(done1.transient_api_key, None);
-    assert_eq!(
-        done1.preview,
-        Some(json!({ "items": [{ "key": "team:1" }] }))
-    );
-    assert_eq!(
-        done1.counts,
-        Some(ToolImportOutcomeCounts {
-            created: 2,
-            skipped: 1,
-            failed: 1,
-        })
-    );
-
-    // Second newer run appears first and limit is respected.
-    let run2_id = id();
-    store
-        .upsert_tool_import_run(ToolImportRunRecord {
-            id: run2_id.clone(),
-            project_id: project.to_string(),
-            created_by_user_id: creator_id.to_string(),
-            created_by_user_name: None,
-            source: ToolImportSource::UptimeKuma,
-            region: None,
-            transient_api_key: None,
-            status: ToolImportRunStatus::ReadyToReview,
-            account_name: Some("Kuma".to_string()),
-            progress: None,
-            preview: Some(json!({ "monitors": 2 })),
-            report: None,
-            counts: None,
-            error: None,
-            created_at: at(16, 9)?,
-            completed_at: None,
-        })
-        .await?;
-
-    let latest_one = store.list_tool_import_runs(&project.to_string(), 1).await?;
-    assert_eq!(latest_one.len(), 1);
-    assert_eq!(latest_one[0].id, run2_id);
-    assert_eq!(latest_one[0].source, ToolImportSource::UptimeKuma);
-
-    let both = store
-        .list_tool_import_runs(&project.to_string(), 10)
-        .await?;
-    assert_eq!(both.len(), 2);
-    assert_eq!(both[0].id, run2_id);
-    assert_eq!(both[1].id, run1_id);
 
     pool.close().await;
     drop(database);

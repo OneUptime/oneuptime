@@ -656,10 +656,8 @@ async fn load_workspace_auth_token(
 /// Coalesces concurrent `refresh_on_call_policy_run_message(execution_log_id)` calls per run so
 /// bursts of timeline updates produce at most one in-flight edit plus one follow-up pass.
 pub struct OnCallWorkspaceMessaging {
-    pool: PgPool,
-    config: RunMessageConfig,
+    refresher: RunMessageRefresher,
     fallback: Arc<dyn WorkspaceMessaging>,
-    state: Arc<Mutex<CoalesceState>>,
 }
 
 #[derive(Debug, Default)]
@@ -668,10 +666,90 @@ struct CoalesceState {
     rerun: HashSet<String>,
 }
 
+/// Draws the live Slack and Microsoft Teams message of an on-call run again in the background
+/// (`OnCallPolicyRunMessage.refresh`): it returns at once and never waits on a workspace, and
+/// the refreshes asked for one run while one is running join into one more pass, as Node's do.
+#[derive(Clone)]
+pub struct RunMessageRefresher {
+    pool: PgPool,
+    config: RunMessageConfig,
+    state: Arc<Mutex<CoalesceState>>,
+}
+
+impl std::fmt::Debug for RunMessageRefresher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunMessageRefresher")
+            .field("slack_api_base_url", &self.config.slack_api_base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunMessageRefresher {
+    /// A refresher reading `pool` and editing the messages as `config` says.
+    pub fn new(pool: PgPool, config: RunMessageConfig) -> Self {
+        Self {
+            pool,
+            config,
+            state: Arc::new(Mutex::new(CoalesceState::default())),
+        }
+    }
+
+    /// Draws the message of the run `execution_log_id` again, awaited.
+    pub async fn refresh_now(
+        &self,
+        execution_log_id: Uuid,
+    ) -> Result<RunMessageRefreshReport, DomainError> {
+        refresh_on_call_policy_run_message_now(&self.pool, execution_log_id, &self.config).await
+    }
+
+    /// Asks for the message of the run `execution_log_id` to be drawn again, in the
+    /// background. Outside a Tokio runtime nothing is drawn.
+    pub fn refresh(&self, execution_log_id: Uuid) {
+        let key = execution_log_id.to_string();
+        {
+            let mut guard = self.state.lock();
+            if guard.in_flight.contains(&key) {
+                guard.rerun.insert(key);
+                return;
+            }
+            guard.in_flight.insert(key.clone());
+        }
+
+        let pool = self.pool.clone();
+        let config = self.config.clone();
+        let state = Arc::clone(&self.state);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                loop {
+                    if let Err(err) =
+                        refresh_on_call_policy_run_message_now(&pool, execution_log_id, &config)
+                            .await
+                    {
+                        tracing::warn!(
+                            execution_log_id = %execution_log_id,
+                            error = %err,
+                            "Background OnCallPolicyRunMessage.refresh failed"
+                        );
+                    }
+                    let mut guard = state.lock();
+                    if guard.rerun.remove(&key) {
+                        continue;
+                    }
+                    guard.in_flight.remove(&key);
+                    break;
+                }
+            });
+        } else {
+            let mut guard = self.state.lock();
+            guard.in_flight.remove(&key);
+        }
+    }
+}
+
 impl std::fmt::Debug for OnCallWorkspaceMessaging {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnCallWorkspaceMessaging")
-            .field("slack_api_base_url", &self.config.slack_api_base_url)
+            .field("refresher", &self.refresher)
             .finish_non_exhaustive()
     }
 }
@@ -681,10 +759,8 @@ impl OnCallWorkspaceMessaging {
     /// and delegates unported non-on-call workspace operations to `NotPortedWorkspaceMessaging`.
     pub fn new(pool: PgPool, config: RunMessageConfig) -> Self {
         Self {
-            pool,
-            config,
+            refresher: RunMessageRefresher::new(pool, config),
             fallback: Arc::new(NotPortedWorkspaceMessaging),
-            state: Arc::new(Mutex::new(CoalesceState::default())),
         }
     }
 
@@ -695,10 +771,8 @@ impl OnCallWorkspaceMessaging {
         fallback: Arc<dyn WorkspaceMessaging>,
     ) -> Self {
         Self {
-            pool,
-            config,
+            refresher: RunMessageRefresher::new(pool, config),
             fallback,
-            state: Arc::new(Mutex::new(CoalesceState::default())),
         }
     }
 
@@ -707,7 +781,7 @@ impl OnCallWorkspaceMessaging {
         &self,
         execution_log_id: Uuid,
     ) -> Result<RunMessageRefreshReport, DomainError> {
-        refresh_on_call_policy_run_message_now(&self.pool, execution_log_id, &self.config).await
+        self.refresher.refresh_now(execution_log_id).await
     }
 }
 
@@ -777,45 +851,8 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
     }
 
     fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
-        let Ok(run_uuid) = Uuid::parse_str(execution_log_id.trim()) else {
-            return;
-        };
-        let key = run_uuid.to_string();
-        {
-            let mut guard = self.state.lock();
-            if guard.in_flight.contains(&key) {
-                guard.rerun.insert(key);
-                return;
-            }
-            guard.in_flight.insert(key.clone());
-        }
-
-        let pool = self.pool.clone();
-        let config = self.config.clone();
-        let state = Arc::clone(&self.state);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                loop {
-                    if let Err(err) =
-                        refresh_on_call_policy_run_message_now(&pool, run_uuid, &config).await
-                    {
-                        tracing::warn!(
-                            execution_log_id = %run_uuid,
-                            error = %err,
-                            "Background OnCallPolicyRunMessage.refresh failed"
-                        );
-                    }
-                    let mut guard = state.lock();
-                    if guard.rerun.remove(&key) {
-                        continue;
-                    }
-                    guard.in_flight.remove(&key);
-                    break;
-                }
-            });
-        } else {
-            let mut guard = self.state.lock();
-            guard.in_flight.remove(&key);
+        if let Ok(run_uuid) = Uuid::parse_str(execution_log_id.trim()) {
+            self.refresher.refresh(run_uuid);
         }
     }
 

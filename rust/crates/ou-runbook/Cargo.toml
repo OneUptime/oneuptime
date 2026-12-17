@@ -18,6 +18,9 @@ http.workspace = true
 hyper.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
+# GitLab's, Forgejo's and Gitea's APIs, through the egress guard: a fix's merge or pull
+# request on a Git server only this Runner reaches is opened here, as Node's Runner opened it.
+ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 # What a Database Agent says of Data Observability in its posture, read as it writes it.
@@ -46,6 +49,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
+ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

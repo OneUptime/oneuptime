@@ -841,6 +841,23 @@ pub enum ScopePredicate {
         /// The labels the block takes away.
         label_ids: Vec<Uuid>,
     },
+    /// The rows `join_table` links to nothing: a metric type no service reports.
+    LinkedToNothing {
+        /// The join table (`"MetricTypeService"`).
+        join_table: String,
+        /// Its column naming the row (`"metricTypeId"`).
+        source_fk: String,
+    },
+    /// Every row, when the project has a record of `table` that meets `predicates`, whichever row
+    /// it is; none, when it has not. Asked once of the project, not of each row.
+    ProjectHasRecord {
+        /// The records' table (`"Host"`).
+        table: String,
+        /// The project.
+        project_id: Uuid,
+        /// What the record meets, against its table's alias.
+        predicates: Vec<ScopePredicate>,
+    },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -1057,6 +1074,36 @@ impl ScopePredicate {
                 }
                 Ok(format!(
                     "EXISTS (SELECT 1 FROM {pt} {sub} WHERE {})",
+                    conds.join(" AND ")
+                ))
+            }
+            Self::LinkedToNothing {
+                join_table,
+                source_fk,
+            } => {
+                let (jt, sfk) = (quote_ident(join_table)?, quote_ident(source_fk)?);
+                let sub = binder.next_alias("ln");
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                ))
+            }
+            Self::ProjectHasRecord {
+                table,
+                project_id,
+                predicates,
+            } => {
+                let table = quote_ident(table)?;
+                let sub = binder.next_alias("ph");
+                let project = binder.push(SqlParam::Uuid(*project_id));
+                let mut conds = vec![
+                    format!("{sub}.\"projectId\" = {project}"),
+                    format!("{sub}.\"deletedAt\" IS NULL"),
+                ];
+                for pred in predicates {
+                    conds.push(pred.compile(&sub, binder)?);
+                }
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {table} {sub} WHERE {})",
                     conds.join(" AND ")
                 ))
             }
@@ -2664,6 +2711,8 @@ fn parse_timestamp(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
+/// Binds a list a column is compared with, as a list of the column's own type: PostgreSQL has
+/// no `integer = text`. Each value is read as `bind_column_value` reads one.
 fn bind_column_array(
     col: &PgColumnDescriptor,
     items: &[Value],
@@ -2676,11 +2725,29 @@ fn bind_column_array(
     }
     let mut texts = Vec::with_capacity(items.len());
     for item in items {
-        let unwrapped = unwrap_typed_wire_scalar(item)?;
-        texts.push(value_to_plain_string(&unwrapped)?);
+        let mut value = ParamBinder::new();
+        bind_column_value(col, item, &mut value)?;
+        texts.push(match value.into_params().pop() {
+            Some(SqlParam::Text(text)) => text,
+            Some(SqlParam::I64(number)) => number.to_string(),
+            Some(SqlParam::Bool(flag)) => flag.to_string(),
+            Some(SqlParam::Timestamp(at)) => at.to_rfc3339(),
+            _ => {
+                return Err(DbError::BadData(
+                    "Expected a scalar text, number, or boolean value.".to_string(),
+                ))
+            }
+        });
     }
     let p = binder.push(SqlParam::TextArray(texts));
-    Ok(format!("{p}::text[]"))
+    let as_the_columns = match col.sql_type {
+        "integer" | "int4" | "smallint" | "bigint" => "::bigint[]",
+        "decimal" | "numeric" => "::numeric[]",
+        "boolean" => "::boolean[]",
+        "timestamptz" => "::timestamptz[]",
+        _ => "",
+    };
+    Ok(format!("{p}::text[]{as_the_columns}"))
 }
 
 /// Strategy chosen by `PagedFind` planner to avoid row multiplication and redundant queries.

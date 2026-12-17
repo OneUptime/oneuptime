@@ -2,7 +2,9 @@
 //! note was posted on it, incidents or alerts were added to an episode, an announcement was
 //! posted on a status page - in Node's words, each with the one feed item that names whom it
 //! reached (Node's `<Record>Owners/Send*Notification` jobs, `OwnerNotificationDeliveries` and
-//! `OwnerNotificationFeedText`). What each says is [`super::owner_event_words`]'.
+//! `OwnerNotificationFeedText`); and what somebody given a role on an incident is told
+//! (`IncidentMembers/SendMemberAddedNotification`). What each says is
+//! [`super::owner_event_words`]'.
 //!
 //! Each notification is told as Node's `OwnerNotificationDeliveries` tells it:
 //!
@@ -11,8 +13,8 @@
 //!    `OwnerNotificationDelivery` row each ([`plan`]);
 //! 2. each of them is told once, by email, SMS, call, push and WhatsApp ([`tell`]);
 //! 3. once nobody is left to tell, one feed item on the record says so, naming everyone told
-//!    and, on a record just created, those its on-call page reached. The monitor and status
-//!    page notifications write none, as Node's did not.
+//!    and, on a record just created, those its on-call page reached. The monitor, status page
+//!    and incident role notifications write none, as Node's did not.
 //!
 //! A run that stopped part way leaves rows still to tell or a feed item still to write: the
 //! next run of the job takes them up ([`resume`]), tells exactly those owners and writes the
@@ -94,6 +96,7 @@ pub(crate) fn tells_kind(kind: OwnerNotificationKind) -> bool {
             | K::IncidentEpisodeIncidentAdded
             | K::AlertEpisodeAlertAdded
             | K::StatusPageAnnouncementCreated
+            | K::IncidentMemberAdded
     )
 }
 
@@ -827,12 +830,21 @@ struct OwnersOf {
     column: &'static str,
 }
 
+/// Whom a job tells.
+#[derive(Debug, Clone, Copy)]
+enum Tells {
+    /// The record's owners, or the project's when it has none.
+    OwnersOf(OwnersOf),
+    /// The person the row names: somebody given a role on an incident.
+    PersonNamed,
+}
+
 /// One job of this module's but the batches and the announcements.
 #[derive(Debug, Clone, Copy)]
 struct EventJob {
     name: &'static str,
     sources: &'static [Source],
-    owners: OwnersOf,
+    tells: Tells,
     /// The column of the on-call page's timeline naming the record, when the record's creation
     /// leaves out the owners its page reached (`OwnersReachedByAPage`).
     paged_by: Option<&'static str>,
@@ -903,7 +915,7 @@ const EVENT_JOBS: &[EventJob] = &[
             None,
             CREATED_RECORD,
         ))],
-        owners: INCIDENT_OWNERS,
+        tells: Tells::OwnersOf(INCIDENT_OWNERS),
         paged_by: Some("triggeredByIncidentId"),
     },
     EventJob {
@@ -914,7 +926,7 @@ const EVENT_JOBS: &[EventJob] = &[
             None,
             "isOwnerNotifiedOfAlertCreation",
         ))],
-        owners: ALERT_OWNERS,
+        tells: Tells::OwnersOf(ALERT_OWNERS),
         paged_by: Some("triggeredByAlertId"),
     },
     EventJob {
@@ -925,7 +937,7 @@ const EVENT_JOBS: &[EventJob] = &[
             None,
             CREATED_EPISODE,
         )],
-        owners: INCIDENT_EPISODE_OWNERS,
+        tells: Tells::OwnersOf(INCIDENT_EPISODE_OWNERS),
         paged_by: Some("triggeredByIncidentEpisodeId"),
     },
     EventJob {
@@ -936,13 +948,13 @@ const EVENT_JOBS: &[EventJob] = &[
             None,
             CREATED_EPISODE,
         )],
-        owners: ALERT_EPISODE_OWNERS,
+        tells: Tells::OwnersOf(ALERT_EPISODE_OWNERS),
         paged_by: Some("triggeredByAlertEpisodeId"),
     },
     EventJob {
         name: "MonitorOwner:SendCreatedResourceEmail",
         sources: &[source(K::MonitorCreated, "Monitor", None, CREATED_RECORD)],
-        owners: MONITOR_OWNERS,
+        tells: Tells::OwnersOf(MONITOR_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -953,7 +965,7 @@ const EVENT_JOBS: &[EventJob] = &[
             None,
             CREATED_RECORD,
         )],
-        owners: MAINTENANCE_OWNERS,
+        tells: Tells::OwnersOf(MAINTENANCE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -964,7 +976,7 @@ const EVENT_JOBS: &[EventJob] = &[
             None,
             CREATED_RECORD,
         )],
-        owners: STATUS_PAGE_OWNERS,
+        tells: Tells::OwnersOf(STATUS_PAGE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -975,7 +987,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("incidentId"),
             TOLD,
         )],
-        owners: INCIDENT_OWNERS,
+        tells: Tells::OwnersOf(INCIDENT_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -986,7 +998,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("alertId"),
             TOLD,
         )],
-        owners: ALERT_OWNERS,
+        tells: Tells::OwnersOf(ALERT_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -997,7 +1009,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("incidentEpisodeId"),
             TOLD,
         )],
-        owners: INCIDENT_EPISODE_OWNERS,
+        tells: Tells::OwnersOf(INCIDENT_EPISODE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1008,7 +1020,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("alertEpisodeId"),
             TOLD,
         )],
-        owners: ALERT_EPISODE_OWNERS,
+        tells: Tells::OwnersOf(ALERT_EPISODE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1019,7 +1031,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("scheduledMaintenanceId"),
             TOLD,
         )],
-        owners: MAINTENANCE_OWNERS,
+        tells: Tells::OwnersOf(MAINTENANCE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1030,7 +1042,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("monitorId"),
             TOLD,
         )],
-        owners: MONITOR_OWNERS,
+        tells: Tells::OwnersOf(MONITOR_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1049,7 +1061,7 @@ const EVENT_JOBS: &[EventJob] = &[
                 TOLD,
             ),
         ],
-        owners: INCIDENT_OWNERS,
+        tells: Tells::OwnersOf(INCIDENT_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1060,7 +1072,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("alertId"),
             TOLD,
         )],
-        owners: ALERT_OWNERS,
+        tells: Tells::OwnersOf(ALERT_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1079,7 +1091,7 @@ const EVENT_JOBS: &[EventJob] = &[
                 TOLD,
             ),
         ],
-        owners: INCIDENT_EPISODE_OWNERS,
+        tells: Tells::OwnersOf(INCIDENT_EPISODE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1090,7 +1102,7 @@ const EVENT_JOBS: &[EventJob] = &[
             Some("alertEpisodeId"),
             TOLD,
         )],
-        owners: ALERT_EPISODE_OWNERS,
+        tells: Tells::OwnersOf(ALERT_EPISODE_OWNERS),
         paged_by: None,
     },
     EventJob {
@@ -1109,7 +1121,18 @@ const EVENT_JOBS: &[EventJob] = &[
                 TOLD,
             ),
         ],
-        owners: MAINTENANCE_OWNERS,
+        tells: Tells::OwnersOf(MAINTENANCE_OWNERS),
+        paged_by: None,
+    },
+    EventJob {
+        name: "IncidentMember:SendMemberAddedEmail",
+        sources: &[source(
+            K::IncidentMemberAdded,
+            "IncidentMember",
+            Some("incidentId"),
+            "isMemberNotified",
+        )],
+        tells: Tells::PersonNamed,
         paged_by: None,
     },
 ];
@@ -1125,27 +1148,29 @@ pub(crate) fn runs_job(job_name: &str) -> bool {
         )
 }
 
-/// Runs the job named `job_name`, when it is one of this module's: how many records it read.
+/// Runs the job named `job_name`, one of this module's ([`runs_job`]): how many records it read.
 pub(crate) async fn run(
     deps: &ExecutorDeps,
     job_name: &str,
     deadline: &JobDeadline,
     now: DateTime<Utc>,
-) -> Option<Result<u64, HandlerError>> {
+) -> Result<u64, HandlerError> {
     if let Some(job) = EVENT_JOBS.iter().find(|job| job.name == job_name) {
-        return Some(run_event_job(deps, job, deadline, now).await);
+        return run_event_job(deps, job, deadline, now).await;
     }
     match job_name {
         "IncidentEpisodeOwner:SendIncidentAddedEmail" => {
-            Some(run_batches(deps, K::IncidentEpisodeIncidentAdded, deadline, now).await)
+            run_batches(deps, K::IncidentEpisodeIncidentAdded, deadline, now).await
         }
         "AlertEpisodeOwner:SendAlertAddedEmail" => {
-            Some(run_batches(deps, K::AlertEpisodeAlertAdded, deadline, now).await)
+            run_batches(deps, K::AlertEpisodeAlertAdded, deadline, now).await
         }
         "StatusPageOwner:SendAnnouncementCreatedEmail" => {
-            Some(run_announcements(deps, deadline, now).await)
+            run_announcements(deps, deadline, now).await
         }
-        _ => None,
+        _ => Err(HandlerError::Failed(format!(
+            "{job_name} tells nobody of a record's events"
+        ))),
     }
 }
 
@@ -1280,8 +1305,24 @@ async fn owners_in_order(
     owners
 }
 
-/// Runs `job`: each row due, its owners planned and told, then the row taken when no send to
-/// them failed.
+/// The person `row_id` of `source` names; none when the row is gone.
+async fn person_named(
+    pool: &PgPool,
+    source: &Source,
+    row_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let person: Option<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "userId" FROM "{table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        table = source.table,
+    )))
+    .bind(row_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(person.flatten())
+}
+
+/// Runs `job`: each row due, those it tells planned and told, then the row taken when no send
+/// to them failed.
 async fn run_event_job(
     deps: &ExecutorDeps,
     job: &EventJob,
@@ -1314,18 +1355,27 @@ async fn run_event_job(
                     continue;
                 }
             };
-            let (owners, is_project_owners) = resolve_resource_owners(
-                pool,
-                row.project_id,
-                job.owners.users,
-                job.owners.teams,
-                job.owners.column,
-                row.record_id,
-                true,
-            )
-            .await
-            .map_err(failed)?;
-            let owners = owners_in_order(pool, job.owners, row.record_id, owners).await;
+            let (owners, is_project_owners) = match job.tells {
+                Tells::OwnersOf(owners_of) => {
+                    let (owners, is_project_owners) = resolve_resource_owners(
+                        pool,
+                        row.project_id,
+                        owners_of.users,
+                        owners_of.teams,
+                        owners_of.column,
+                        row.record_id,
+                        true,
+                    )
+                    .await
+                    .map_err(failed)?;
+                    let owners = owners_in_order(pool, owners_of, row.record_id, owners).await;
+                    (owners, is_project_owners)
+                }
+                Tells::PersonNamed => {
+                    let person = person_named(pool, source, row.id).await.map_err(failed)?;
+                    (person.into_iter().collect(), false)
+                }
+            };
             let left_out: Vec<Uuid> = match job.paged_by {
                 Some(column) => {
                     let paged =

@@ -3,6 +3,9 @@
 //! (`IncidentOwners/SendCreatedResourceNotification` and the jobs beside it, at `9d77202ce4e`).
 //! [`super::owner_events`] tells them.
 //!
+//! What somebody given a role on an incident is told is here too
+//! (`IncidentMembers/SendMemberAddedNotification`).
+//!
 //! An email has a preheader only where Node's job gave it one: a created incident, a created
 //! alert, an alert's state change and a monitor's status change.
 
@@ -27,8 +30,8 @@ use crate::user_notifications::{
     EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED, EVENT_ALERT_STATE_CHANGED,
     EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
     EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_STATE_CHANGED,
-    EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
-    EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
+    EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_STATE_CHANGED,
+    EVENT_MONITOR_CREATED, EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
     EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED,
     EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED, EVENT_STATUS_PAGE_CREATED,
 };
@@ -64,7 +67,8 @@ const INLINE_PREHEADER_LENGTH: usize = 160;
 pub(crate) struct Prepared {
     /// What each owner is told.
     pub says: Says,
-    /// Its feed item; none for the monitor and status page notifications, as in Node.
+    /// Its feed item; none for the monitor, status page and incident role notifications, as in
+    /// Node.
     pub feed: Option<FeedOf>,
 }
 
@@ -114,6 +118,7 @@ pub(crate) async fn prepare(
             members_added(deps, notice).await
         }
         K::StatusPageAnnouncementCreated => announcement(deps, notice).await,
+        K::IncidentMemberAdded => incident_role_given(deps, notice).await,
         _ => Ok(None),
     }
 }
@@ -1275,6 +1280,99 @@ async fn incident_note(
             Naming::Person,
         )),
     ))
+}
+
+/// `IncidentMembers/SendMemberAddedNotification`: the role a person was given on an incident,
+/// told to them.
+async fn incident_role_given(
+    deps: &ExecutorDeps,
+    notice: &Notice,
+) -> Result<Option<Prepared>, sqlx::Error> {
+    let pool = &deps.pool;
+    let row = read_one(
+        pool,
+        r#"SELECT m."incidentId", r."name" AS "roleName"
+           FROM "IncidentMember" m
+           LEFT JOIN "IncidentRole" r ON r."_id" = m."incidentRoleId" AND r."deletedAt" IS NULL
+           WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
+        &[notice.event_id, notice.project_id],
+    )
+    .await?;
+    let Some((incident_id, role)) = row.and_then(|row| {
+        let role = or(text(&row, "roleName"), "Member");
+        Some((uuid(&row, "incidentId")?, role))
+    }) else {
+        return Ok(None);
+    };
+    let Some(incident) = read_incident(pool, notice.project_id, incident_id).await? else {
+        return Ok(None);
+    };
+    let link = link(deps, notice.project_id, "incidents", incident.id);
+    let number_str = incident.number_str();
+    let mut vars = Map::new();
+    put(&mut vars, "incidentTitle", incident.title.as_str());
+    put(&mut vars, "incidentNumber", number_str.as_str());
+    put(&mut vars, "projectName", incident.project_name.as_str());
+    put(&mut vars, "currentState", incident.state_name.as_str());
+    put_colors(&mut vars, "currentState", incident.state_color.as_deref());
+    put(&mut vars, "incidentRole", role.as_str());
+    put(
+        &mut vars,
+        "incidentDescription",
+        html(incident.description.as_deref()),
+    );
+    put(
+        &mut vars,
+        "resourcesAffected",
+        affected_resources::text_for_incident(pool, notice.project_id, incident.id, "None").await,
+    );
+    put(
+        &mut vars,
+        "incidentSeverity",
+        incident.severity_name.as_str(),
+    );
+    put_colors(
+        &mut vars,
+        "incidentSeverity",
+        incident.severity_color.as_deref(),
+    );
+    put(&mut vars, "incidentViewLink", link.as_str());
+    let sentence = format!(
+        "You have been assigned as {role} to the incident {}.",
+        incident.identifier()
+    );
+    let told = Told {
+        event_type: EVENT_INCIDENT_MEMBER_ADDED,
+        subject: format!(
+            "You have been assigned as {role} to Incident {number_str} - {}",
+            incident.title
+        ),
+        template: "IncidentMemberAdded.hbs",
+        call: call(&sentence),
+        push: OwnerPush::generic(
+            format!("Assigned as {role} to Incident {number_str}"),
+            format!("{sentence} Click to view details."),
+            Some(&link),
+        ),
+        sms_sentence: sentence,
+        whatsapp: whatsapp(
+            WhatsAppTemplateId::IncidentMemberAddedNotification,
+            &[
+                ("incident_title", incident.title.clone()),
+                ("incident_number", raw_number(incident.number)),
+                ("incident_role", role),
+                ("incident_link", link.clone()),
+            ],
+        ),
+        about: NotificationAbout {
+            incident_id: Some(incident.id),
+            ..NotificationAbout::default()
+        },
+    };
+    let mut words = words(told, vars, Vec::new());
+    // They are told of their role, not as one of the incident's owners.
+    words.is_owner = Some(false);
+    Ok(Prepared::same(words, None))
 }
 
 /// `AlertOwners/SendNotePostedNotification`: an alert's notes are all private.

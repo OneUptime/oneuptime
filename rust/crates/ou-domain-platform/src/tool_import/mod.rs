@@ -9,6 +9,7 @@ pub mod adapters;
 pub mod applier;
 pub mod catalog;
 pub mod http;
+pub mod monitors;
 pub mod planner;
 pub mod runs;
 pub mod schedule_rules;

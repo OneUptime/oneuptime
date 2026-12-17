@@ -1,5 +1,6 @@
-//! Production executors for `Telemetry` (14), `Rum` (9), and `LlmObservability` (3)
-//! worker jobs (3 domains, 26 core jobs).
+//! Production executors for `Telemetry` (12), `Rum` (7), and `LlmObservability` (3)
+//! worker jobs (3 domains, 22 core jobs); the domains' other jobs are run by
+//! domain crates ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -7,18 +8,14 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{
-    ChannelDispatcher, ExceptionAssignmentNotice, NotificationAbout, UserNotificationService,
-};
+use crate::user_notifications::{ExceptionAssignmentNotice, UserNotificationService};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
-use ou_notifications::email_templates::EmailEnvelope;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
@@ -32,7 +29,6 @@ const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
 const RECORDING_RULE_MAX_SERIES_PER_MINUTE: usize = 1000;
 const RECORDING_RULE_EXPR_MAX_DEPTH: usize = 32;
-const BUDGET_NOTICE_DEDUPE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const PA_DEFAULT_RETENTION_MONTHS: i32 = 13;
 const PA_MAX_TTL_MONTHS: i32 = 25;
@@ -107,9 +103,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             "TelemetryUsage:PublishTelemetryUsageMetrics" => {
                 publish_telemetry_usage_metrics(&self.deps, &ctx.deadline).await?
             }
-            "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics" => {
-                publish_ingestion_budget_metrics(&self.deps, &ctx.deadline).await?
-            }
             "TelemetryEntity:PruneStaleEntities" => {
                 prune_stale_entities(&self.deps, &ctx.deadline).await?
             }
@@ -161,12 +154,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             }
             "Rum:ReconcilePinnedCopies" => {
                 reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
-            }
-            "Rum:ProcessSessionErasureRequests" => {
-                process_session_erasure_requests(&self.deps, &ctx.deadline).await?
-            }
-            "Rum:PublishSessionReplayBudgetMetrics" => {
-                publish_session_replay_budget_metrics(&self.deps, &ctx.deadline).await?
             }
             "Llm:EvaluateLlmCostBudgets" => {
                 evaluate_llm_cost_budgets(&self.deps, &ctx.deadline).await?
@@ -591,275 +578,6 @@ async fn publish_telemetry_usage_metrics(
         .await
         .map_err(HandlerError::Failed)?;
     Ok(written)
-}
-
-/// Evaluates daily telemetry ingestion budgets, publishes `oneuptime.telemetry.budget.*`
-/// gauges to ClickHouse, and emails project owners on warning/exhausted thresholds.
-/// Uses 3 batched ClickHouse `GROUP BY projectId` queries instead of 3N per-project queries (`#14409`).
-async fn publish_ingestion_budget_metrics(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let rows = sqlx::query(
-        r#"SELECT "_id", "name",
-                  "totalDailyIngestionBudgetInGB"::float8 AS total_gb,
-                  "logsDailyIngestionBudgetInGB"::float8 AS logs_gb,
-                  "tracesDailyIngestionBudgetInGB"::float8 AS traces_gb,
-                  "metricsDailyIngestionBudgetInGB"::float8 AS metrics_gb
-           FROM "Project"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 "totalDailyIngestionBudgetInGB" IS NOT NULL
-                 OR "logsDailyIngestionBudgetInGB" IS NOT NULL
-                 OR "tracesDailyIngestionBudgetInGB" IS NOT NULL
-                 OR "metricsDailyIngestionBudgetInGB" IS NOT NULL
-             )
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    let Some(ref ch) = deps.clickhouse else {
-        return Ok(0);
-    };
-
-    let now = Utc::now();
-    let day_start = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
-        .unwrap_or(now);
-    let day_str = day_start.format("%Y-%m-%d %H:%M:%S").to_string();
-    let day_key = day_start.format("%Y-%m-%d").to_string();
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-
-    #[derive(Debug, Deserialize)]
-    struct ProjectBytesRow {
-        #[serde(rename = "projectId")]
-        project_id: String,
-        bytes: f64,
-    }
-
-    let pids: Vec<Uuid> = rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
-        .collect();
-    let pid_list = pids
-        .iter()
-        .map(|id| format!("'{id}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let mut total_bytes_by_proj: HashMap<Uuid, f64> = HashMap::new();
-    for (signal, sql) in [
-        (
-            "logs",
-            format!(
-                "SELECT toString(projectId) AS projectId, toFloat64(sum(length(body))) AS bytes \
-                 FROM LogItemV3 \
-                 WHERE projectId IN ({pid_list}) AND time >= '{day_str}' \
-                 GROUP BY projectId"
-            ),
-        ),
-        (
-            "traces",
-            format!(
-                "SELECT toString(projectId) AS projectId, toFloat64(count() * 1024) AS bytes \
-                 FROM SpanItemV3 \
-                 WHERE projectId IN ({pid_list}) AND startTime >= '{day_str}' \
-                 GROUP BY projectId"
-            ),
-        ),
-        (
-            "metrics",
-            format!(
-                "SELECT toString(projectId) AS projectId, toFloat64(count() * 256) AS bytes \
-                 FROM MetricItemV3 \
-                 WHERE projectId IN ({pid_list}) AND time >= '{day_str}' \
-                 GROUP BY projectId"
-            ),
-        ),
-    ] {
-        if deadline.has_passed() {
-            break;
-        }
-        match ch
-            .query_readonly_json_rows::<ProjectBytesRow>(&sql, 30)
-            .await
-        {
-            Ok(ch_rows) => {
-                for r in ch_rows {
-                    if let Ok(pid) = Uuid::parse_str(r.project_id.trim()) {
-                        if r.bytes.is_finite() && r.bytes > 0.0 {
-                            *total_bytes_by_proj.entry(pid).or_insert(0.0) += r.bytes;
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    signal,
-                    error = %err,
-                    "PublishIngestionBudgetMetrics ClickHouse aggregation failed"
-                );
-            }
-        }
-    }
-
-    let mut metric_rows = Vec::new();
-    let mut processed = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let pid: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_name: String = row
-            .try_get("name")
-            .unwrap_or_else(|_| "Project".to_string());
-        let total_budget: Option<f64> = row.try_get("total_gb").ok().flatten();
-
-        let total_gb =
-            total_bytes_by_proj.get(&pid).copied().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
-        if let Some(budget_gb) = total_budget.filter(|b| *b > 0.0) {
-            let pct = (total_gb / budget_gb) * 100.0;
-            let mut attrs = Map::new();
-            attrs.insert("scope".to_string(), json!("total"));
-            metric_rows.push(build_gauge_metric_row_full(
-                pid,
-                "oneuptime.telemetry.budget.used_gb",
-                total_gb,
-                now,
-                attrs.clone(),
-                Some("GiBy"),
-                DEFAULT_METRIC_RETENTION_DAYS,
-                pid,
-                "Unknown",
-            ));
-            metric_rows.push(build_gauge_metric_row_full(
-                pid,
-                "oneuptime.telemetry.budget.limit_gb",
-                budget_gb,
-                now,
-                attrs,
-                Some("GiBy"),
-                DEFAULT_METRIC_RETENTION_DAYS,
-                pid,
-                "Unknown",
-            ));
-            ensure_metric_type_catalog_entries(
-                &deps.pool,
-                pid,
-                &[
-                    (
-                        "oneuptime.telemetry.budget.used_gb",
-                        Some("Daily telemetry ingestion budget used in GB"),
-                        Some("GiBy"),
-                    ),
-                    (
-                        "oneuptime.telemetry.budget.limit_gb",
-                        Some("Daily telemetry ingestion budget limit in GB"),
-                        Some("GiBy"),
-                    ),
-                ],
-            )
-            .await;
-
-            let level = if pct >= 100.0 {
-                Some("exhausted")
-            } else if pct >= 80.0 {
-                Some("warning")
-            } else {
-                None
-            };
-            if let Some(lvl) = level {
-                let cache_key = format!("telemetry-budget-notice:{pid}:{day_key}:{lvl}");
-                if deps.cache.get(&cache_key).await.ok().flatten().is_none() {
-                    if let Err(err) = deps
-                        .cache
-                        .set(&cache_key, "1".to_string(), BUDGET_NOTICE_DEDUPE_TTL)
-                        .await
-                    {
-                        tracing::debug!(cache_key, error = %err, "Failed to stamp telemetry budget notice cache key");
-                    }
-                    let owners: Vec<(Uuid, String)> = match sqlx::query_as(
-                        r#"SELECT DISTINCT u."_id", u."email"
-                           FROM "TeamMember" tm
-                           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-                           WHERE tm."projectId" = $1
-                             AND tm."hasAcceptedInvitation" = TRUE
-                             AND tm."deletedAt" IS NULL
-                             AND u."email" IS NOT NULL
-                           LIMIT 50"#,
-                    )
-                    .bind(pid)
-                    .fetch_all(&deps.pool)
-                    .await
-                    {
-                        Ok(o) => o,
-                        Err(err) => {
-                            tracing::warn!(
-                                project_id = %pid,
-                                error = %err,
-                                "Failed to load project members for telemetry budget notice"
-                            );
-                            Vec::new()
-                        }
-                    };
-
-                    for (uid, email) in owners {
-                        let subj = format!(
-                            "[{project_name}] Daily telemetry ingestion budget {lvl} ({:.0}% used)",
-                            pct
-                        );
-                        let mut vars = Map::new();
-                        vars.insert("subject".to_string(), json!(subj));
-                        vars.insert(
-                            "message".to_string(),
-                            json!(format!(
-                                "Project {project_name} has ingested {:.2} GB of its {:.2} GB daily telemetry budget ({:.0}%).",
-                                total_gb, budget_gb, pct
-                            )),
-                        );
-                        let env = EmailEnvelope {
-                            subject: subj,
-                            is_subject_literal: true,
-                            template_type: Some("SimpleMessage.hbs".to_string()),
-                            vars,
-                            body: None,
-                            language: None,
-                        };
-                        let about = NotificationAbout {
-                            project_id: Some(pid),
-                            user_id: Some(uid),
-                            ..NotificationAbout::default()
-                        };
-                        let _ = dispatcher.send_email(&email, env, &about, None).await;
-                    }
-                }
-            }
-        }
-        processed += 1;
-    }
-
-    if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
-        tracing::error!(
-            rows = metric_rows.len(),
-            error = %err,
-            "PublishIngestionBudgetMetrics failed to insert derived budget gauges into ClickHouse"
-        );
-        return Err(HandlerError::Failed(err));
-    }
-    Ok(processed)
 }
 
 /// Hard-deletes stale `discovered` `InventoryItem` and `InventoryItemRelationship` rows.
@@ -2777,24 +2495,231 @@ async fn enforce_product_analytics_retention(
     Ok(mutations_issued)
 }
 
+/// Whether erasure tombstoned the session (`replay:erased:<projectId>`,
+/// `isSessionErased`); an error when Valkey cannot answer, as Node's throws.
+async fn is_session_erased(
+    deps: &ExecutorDeps,
+    project_id: &str,
+    session_id: &str,
+) -> Result<bool, String> {
+    if session_id.is_empty() {
+        return Ok(false);
+    }
+    let Some(client) = deps
+        .valkey
+        .as_ref()
+        .map(|valkey| valkey.client())
+        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
+    else {
+        return Err(
+            "Redis is not connected; cannot check the session replay erasure tombstone".to_string(),
+        );
+    };
+    let member: i64 = fred::interfaces::ClientLike::custom(
+        client,
+        fred::types::CustomCommand::new_static(
+            "SISMEMBER",
+            fred::types::ClusterHash::FirstKey,
+            false,
+        ),
+        vec![
+            format!("replay:erased:{project_id}"),
+            session_id.to_string(),
+        ],
+    )
+    .await
+    .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?;
+    Ok(member == 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinalizeMode {
-    /// Every tab has ended (`isFinal` or max chunk index >= 479) and 60s grace elapsed.
+    /// Every tab has ended (`isFinal` or max chunk index >= 479) and 60s grace
+    /// elapsed (`Rum:FinalizeEndedSessions`).
     Ended,
-    /// No chunk arrived for 10 minutes (`IdleTimeout`).
+    /// No chunk arrived for 10 minutes (`Rum:FinalizeSessions`).
     IdleTimeout,
-    /// Unfinalized session older than 24h (`OrphanSweep` / `recording-lost` if 0 chunks).
+    /// A session never finalized, past the longest a session records
+    /// (`Rum:SweepNeverFinalizedSessions`): sealed from its chunks, or as
+    /// `recording-lost` when none are left.
     OrphanSweep,
 }
 
-impl FinalizeMode {
-    const fn sealed_reason(self) -> &'static str {
-        match self {
-            Self::Ended => "ended",
-            Self::IdleTimeout => "idle-timeout",
-            Self::OrphanSweep => "orphan-sweep",
+/// The longest a session records (`SESSION_REPLAY_MAX_SESSION_MS`).
+const SESSION_REPLAY_MAX_SESSION_MS: i64 = 4 * 60 * 60 * 1000;
+/// Trace ids a session header keeps at most (`MAX_TRACE_IDS_PER_SESSION`).
+const MAX_TRACE_IDS_PER_SESSION: usize = 200;
+/// Exception groups a session header keeps at most
+/// (`MAX_EXCEPTION_FINGERPRINTS_PER_SESSION`).
+const MAX_EXCEPTION_FINGERPRINTS_PER_SESSION: usize = 100;
+/// Padding of the correlation reads' window, for clock skew and ingest
+/// delay (`SESSION_CORRELATION_WINDOW_PADDING_MS`).
+const SESSION_CORRELATION_WINDOW_PADDING_MS: i64 = 30 * 60 * 1000;
+/// How old a never-finalized session must be to be swept: past the longest
+/// a session records, and half an hour more (`SWEEP_MIN_SESSION_AGE_MS`).
+const SWEEP_MIN_SESSION_AGE_MS: i64 = SESSION_REPLAY_MAX_SESSION_MS + 30 * 60 * 1000;
+/// How far back one sweep looks (`SWEEP_LOOKBACK_MS`).
+const SWEEP_LOOKBACK_DAYS: i64 = 35;
+/// Sessions one sweep takes (`MAX_SWEEP_SESSIONS_PER_RUN`).
+const MAX_SWEEP_SESSIONS_PER_RUN: usize = 500;
+
+/// Why a session was sealed, as Node's `resolveSealedReason` says it: the
+/// ingest's own reason (`budget`, `truncated`) stands; else a tab that sent
+/// its final chunk, a session at the longest one records, one at the chunk
+/// cap, and otherwise one that went quiet.
+fn resolve_sealed_reason(
+    existing_reason: &str,
+    has_final_chunk: bool,
+    duration_ms: i64,
+    max_chunk_index: i64,
+) -> &'static str {
+    match existing_reason {
+        "budget" => "budget",
+        "truncated" => "truncated",
+        _ if has_final_chunk => "final-chunk",
+        _ if duration_ms >= SESSION_REPLAY_MAX_SESSION_MS => "duration-cap",
+        _ if max_chunk_index + 1 >= SESSION_REPLAY_MAX_CHUNKS_PER_TAB => "truncated",
+        _ => "idle-timeout",
+    }
+}
+
+/// The seal reason the ingest gate left for the session
+/// (`replay:seal:<projectId>:<sessionId>`, `readSealHint`). Best effort: no
+/// Valkey, or a failed read, is no hint.
+async fn seal_hint(deps: &ExecutorDeps, project_id: &str, session_id: &str) -> Option<String> {
+    let client = deps
+        .valkey
+        .as_ref()
+        .map(|valkey| valkey.client())
+        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))?;
+    let hint: Option<String> = fred::interfaces::ClientLike::custom(
+        client,
+        fred::types::CustomCommand::new_static("GET", fred::types::ClusterHash::FirstKey, false),
+        vec![format!("replay:seal:{project_id}:{session_id}")],
+    )
+    .await
+    .ok()
+    .flatten();
+    hint.filter(|hint| !hint.is_empty())
+}
+
+/// `existing` first, then `additional`, each value once, at most `cap`
+/// (`mergeCappedArray`): the ids the session showed while live keep their place.
+fn merge_capped(existing: &[String], additional: &[String], cap: usize) -> Vec<String> {
+    let mut merged: Vec<String> = Vec::new();
+    for value in existing.iter().chain(additional) {
+        if merged.len() >= cap {
+            break;
+        }
+        if !value.is_empty() && !merged.contains(value) {
+            merged.push(value.clone());
         }
     }
+    merged
+}
+
+/// The texts of a JSON array.
+fn text_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The traces and exception groups each session of a project took part in
+/// (`fetchSessionCorrelation`): read from the spans and the exception
+/// occurrences stamped with the session, an exception counted once (its
+/// repeats name the session that delivered them). A read that fails is
+/// logged, and the sessions are sealed without it.
+async fn session_correlation(
+    ch: &ou_db_ch::ClickHouseClient,
+    project_id: &str,
+    session_ids: &[String],
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> HashMap<String, (Vec<String>, Vec<String>)> {
+    let mut correlation: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
+    if session_ids.is_empty() {
+        return correlation;
+    }
+    let read = |table: &str, select: &str, time_column: &str, extra: &str| {
+        let mut statement = ou_db_ch::Statement::from_sql(select);
+        statement.push_sql(" FROM ");
+        statement.push_identifier(ch.database());
+        statement.push_sql(".");
+        statement.push_identifier(table);
+        statement.push_sql(" WHERE projectId = ");
+        statement.push_param(ou_db_ch::ChParamType::String, project_id.to_string());
+        statement.push_sql(&format!(" AND {time_column} >= "));
+        statement.push_param(
+            ou_db_ch::ChParamType::DateTime64,
+            ou_db_ch::format_clickhouse_datetime64(window_start),
+        );
+        statement.push_sql(&format!(" AND {time_column} <= "));
+        statement.push_param(
+            ou_db_ch::ChParamType::DateTime64,
+            ou_db_ch::format_clickhouse_datetime64(window_end),
+        );
+        statement.push_sql(" AND sessionId IN ");
+        statement.push_param(
+            ou_db_ch::ChParamType::ArrayString,
+            ou_db_ch::to_array_text(session_ids),
+        );
+        statement.push_sql(extra);
+        statement.push_sql(" GROUP BY sessionId");
+        statement
+    };
+    let settings = ou_db_ch::QuerySettings {
+        max_execution_time_secs: Some(50),
+        ..ou_db_ch::QuerySettings::default()
+    };
+    let fingerprints = read(
+        "ExceptionItemV3",
+        &format!("SELECT sessionId AS sessionId, groupUniqArray({MAX_EXCEPTION_FINGERPRINTS_PER_SESSION})(fingerprint) AS exceptionFingerprints"),
+        "time",
+        " AND fingerprint != '' AND duplicateOf = ''",
+    );
+    match ch.query_statement_json_values(&fingerprints, &settings).await {
+        Ok(rows) => {
+            for row in rows {
+                if let Some(session) = row.get("sessionId").and_then(Value::as_str) {
+                    correlation.entry(session.to_string()).or_default().1 =
+                        text_array(row.get("exceptionFingerprints"));
+                }
+            }
+        }
+        Err(err) => tracing::error!(
+            "Rum:FinalizeSessions: could not read exception fingerprints for {} session(s) in project {project_id}; finalizing without them: {err}",
+            session_ids.len()
+        ),
+    }
+    let traces = read(
+        "SpanItemV3",
+        &format!("SELECT sessionId AS sessionId, groupUniqArray({MAX_TRACE_IDS_PER_SESSION})(traceId) AS traceIds"),
+        "startTime",
+        " AND traceId != ''",
+    );
+    match ch.query_statement_json_values(&traces, &settings).await {
+        Ok(rows) => {
+            for row in rows {
+                if let Some(session) = row.get("sessionId").and_then(Value::as_str) {
+                    correlation.entry(session.to_string()).or_default().0 =
+                        text_array(row.get("traceIds"));
+                }
+            }
+        }
+        Err(err) => tracing::error!(
+            "Rum:FinalizeSessions: could not read span trace ids for {} session(s) in project {project_id}; finalizing without them: {err}",
+            session_ids.len()
+        ),
+    }
+    correlation
 }
 
 /// Finalizes ended/idle/orphaned `RumSessionV1` headers by computing real aggregate
@@ -2872,17 +2797,30 @@ async fn finalize_rum_sessions(
             )
         }
         FinalizeMode::OrphanSweep => {
-            let cutoff = (now - ChronoDuration::hours(24))
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string();
+            // Sessions with a provisional row in the last 35 days, past the
+            // longest a session records; re-checked from a session length
+            // before the floor, so a finalized row at an earlier start is seen
+            // (`buildNeverFinalizedStatement`).
+            let format = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+            let cutoff = format(now - ChronoDuration::milliseconds(SWEEP_MIN_SESSION_AGE_MS));
+            let floor = now - ChronoDuration::days(SWEEP_LOOKBACK_DAYS);
+            let recheck_floor =
+                format(floor - ChronoDuration::milliseconds(SESSION_REPLAY_MAX_SESSION_MS));
+            let floor = format(floor);
             format!(
                 "SELECT projectId, rumApplicationId, sessionId \
                  FROM {db}.RumSessionV1 \
-                 WHERE retentionDate >= now() \
+                 WHERE startTime >= '{recheck_floor}' AND startTime < '{cutoff}' \
+                   AND retentionDate >= now() \
+                   AND (projectId, rumApplicationId, sessionId) GLOBAL IN ( \
+                     SELECT projectId, rumApplicationId, sessionId FROM {db}.RumSessionV1 \
+                     WHERE startTime >= '{floor}' AND startTime < '{cutoff}' \
+                       AND retentionDate >= now() AND isFinalized = false \
+                   ) \
                  GROUP BY projectId, rumApplicationId, sessionId \
-                 HAVING argMax(isFinalized, version) = false \
-                    AND argMax(startTime, version) <= '{cutoff}' \
-                 LIMIT 200"
+                 HAVING argMax(toUInt8(isFinalized), version) = 0 \
+                 ORDER BY max(startTime) DESC \
+                 LIMIT {MAX_SWEEP_SESSIONS_PER_RUN}"
             )
         }
     };
@@ -2900,6 +2838,19 @@ async fn finalize_rum_sessions(
     for cand in candidates {
         if deadline.has_passed() {
             break;
+        }
+        // An erased session gets no header: its deletes are in flight, and a
+        // row written now would outlive them (`isSessionErased`). Fails closed.
+        match is_session_erased(deps, &cand.project_id, &cand.session_id).await {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %cand.session_id,
+                    "Rum: could not check the session's erasure tombstone, so it is not sealed this run: {err}"
+                );
+                continue;
+            }
         }
         let pid_esc = escape_ch_lit(&cand.project_id);
         let aid_esc = escape_ch_lit(&cand.rum_application_id);
@@ -2928,7 +2879,7 @@ async fn finalize_rum_sessions(
         // Read all deduplicated chunks for this session (without payload column).
         let chunk_sql = format!(
             "SELECT tabId, chunkIndex, chunkStartOffsetMs, chunkEndOffsetMs, \
-             eventCount, hasFullSnapshot, payloadBytes, errorCount, \
+             eventCount, hasFullSnapshot, isFinal, payloadBytes, errorCount, \
              rageClickCount, deadClickCount, errorClickCount, refreshRageCount, \
              clickCount, customEventCount, customSignalCount, customSignalFrustrationCount, \
              customSignalNames, url, routes \
@@ -2968,6 +2919,7 @@ async fn finalize_rum_sessions(
         let mut first_url = String::new();
         let mut last_url = String::new();
         let mut per_tab_indexes: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut has_final_chunk = false;
 
         for c in &chunks {
             let Some(co) = c.as_object() else {
@@ -3020,6 +2972,7 @@ async fn finalize_rum_sessions(
                 first_error_offset_ms =
                     Some(first_error_offset_ms.map_or(start_off, |p| p.min(start_off)));
             }
+            has_final_chunk |= b("isFinal");
             if b("hasFullSnapshot") {
                 if let Ok(ci32) = i32::try_from(cidx) {
                     full_snap_indexes.insert(ci32);
@@ -3076,17 +3029,26 @@ async fn finalize_rum_sessions(
         } else {
             first_url
         };
+        let existing_exit = hdr_obj
+            .get("exitUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let final_exit = if !last_url.is_empty() {
             last_url
+        } else if !existing_exit.is_empty() {
+            existing_exit
         } else {
             final_entry.clone()
         };
 
-        let sealed_reason = if chunk_count == 0 && mode == FinalizeMode::OrphanSweep {
-            "recording-lost"
-        } else {
-            mode.sealed_reason()
-        };
+        // The idle and ended finalizers seal only sessions with chunks: one
+        // with none is the sweep's, which seals it as lost once it can no
+        // longer receive any (`no-chunks`).
+        let recording_lost = chunk_count == 0;
+        if recording_lost && mode != FinalizeMode::OrphanSweep {
+            continue;
+        }
 
         let existing_dur = hdr_obj
             .get("durationMs")
@@ -3095,7 +3057,44 @@ async fn finalize_rum_sessions(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
             })
             .unwrap_or(0);
-        let duration_ms = existing_dur.max(max_end_offset_ms);
+        // A lost recording ends where it started: nothing of it is left.
+        let duration_ms = if recording_lost {
+            0
+        } else {
+            existing_dur.max(max_end_offset_ms)
+        };
+        // What the ingest gate left about why uploads stopped wins over the
+        // header's own reason: it learned it after the header was written.
+        let existing_reason = match seal_hint(deps, &cand.project_id, &cand.session_id).await {
+            Some(hint) => hint,
+            None => hdr_obj
+                .get("sealedReason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        };
+        let sealed_reason = if recording_lost {
+            "recording-lost"
+        } else {
+            resolve_sealed_reason(
+                &existing_reason,
+                has_final_chunk,
+                duration_ms,
+                max_chunk_index,
+            )
+        };
+        let start_time = hdr_obj
+            .get("startTime")
+            .map(ou_db_ch::parse_datetime_value)
+            .and_then(Result::ok);
+        if let Some(start) = start_time {
+            hdr_obj.insert(
+                "endTime".to_string(),
+                json!(ou_db_ch::format_clickhouse_datetime64(
+                    start + ChronoDuration::milliseconds(duration_ms)
+                )),
+            );
+        }
         let new_version = Utc::now().timestamp_millis().max(1) as u64;
 
         hdr_obj.insert("version".to_string(), json!(new_version));
@@ -3107,32 +3106,42 @@ async fn finalize_rum_sessions(
         hdr_obj.insert("missingChunkCount".to_string(), json!(missing_chunks));
         hdr_obj.insert("eventCount".to_string(), json!(event_count));
         hdr_obj.insert("payloadBytes".to_string(), json!(payload_bytes));
-        hdr_obj.insert("hasError".to_string(), json!(error_count > 0));
-        hdr_obj.insert("errorCount".to_string(), json!(error_count));
-        hdr_obj.insert("rageClickCount".to_string(), json!(rage_count));
-        hdr_obj.insert("deadClickCount".to_string(), json!(dead_count));
-        hdr_obj.insert("errorClickCount".to_string(), json!(err_click_count));
-        hdr_obj.insert("refreshRageCount".to_string(), json!(refresh_count));
+        // A lost recording keeps what the ingest counted from its first
+        // chunk: the only evidence left of the session (`sealLostSession`).
+        if !recording_lost {
+            hdr_obj.insert("hasError".to_string(), json!(error_count > 0));
+            hdr_obj.insert("errorCount".to_string(), json!(error_count));
+            hdr_obj.insert("rageClickCount".to_string(), json!(rage_count));
+            hdr_obj.insert("deadClickCount".to_string(), json!(dead_count));
+            hdr_obj.insert("errorClickCount".to_string(), json!(err_click_count));
+            hdr_obj.insert("refreshRageCount".to_string(), json!(refresh_count));
+            hdr_obj.insert("customSignalCount".to_string(), json!(custom_sig_count));
+            hdr_obj.insert(
+                "customSignalFrustrationCount".to_string(),
+                json!(custom_frust_count),
+            );
+            hdr_obj.insert(
+                "customSignalNames".to_string(),
+                json!(custom_sig_names.into_iter().collect::<Vec<_>>()),
+            );
+        }
         hdr_obj.insert("clickCount".to_string(), json!(click_count));
         hdr_obj.insert("customEventCount".to_string(), json!(custom_event_count));
-        hdr_obj.insert("customSignalCount".to_string(), json!(custom_sig_count));
+        // Wall clock: never more than the session lasted, however many tabs.
         hdr_obj.insert(
-            "customSignalFrustrationCount".to_string(),
-            json!(custom_frust_count),
+            "activeMs".to_string(),
+            json!(active_ms.clamp(0, duration_ms.max(0))),
         );
-        hdr_obj.insert(
-            "customSignalNames".to_string(),
-            json!(custom_sig_names.into_iter().collect::<Vec<_>>()),
-        );
-        hdr_obj.insert("activeMs".to_string(), json!(active_ms));
         hdr_obj.insert(
             "firstErrorOffsetMs".to_string(),
             json!(first_error_offset_ms.unwrap_or(0)),
         );
         hdr_obj.insert("entryUrl".to_string(), json!(final_entry));
         hdr_obj.insert("exitUrl".to_string(), json!(final_exit));
-        hdr_obj.insert("pageCount".to_string(), json!(routes.len().max(1)));
-        hdr_obj.insert("routes".to_string(), json!(routes));
+        if !recording_lost {
+            hdr_obj.insert("pageCount".to_string(), json!(routes.len().max(1)));
+            hdr_obj.insert("routes".to_string(), json!(routes));
+        }
         hdr_obj.insert(
             "fullSnapshotChunkIndexes".to_string(),
             json!(full_snap_indexes.into_iter().collect::<Vec<_>>()),
@@ -3143,6 +3152,102 @@ async fn finalize_rum_sessions(
 
         finalized_rows.push(hdr_val);
     }
+
+    // The traces and exception groups each session took part in, one read
+    // of each table per project, merged after the ids its header showed
+    // while live.
+    let mut by_project: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, row) in finalized_rows.iter().enumerate() {
+        if let Some(project_id) = row.get("projectId").and_then(Value::as_str) {
+            by_project
+                .entry(project_id.to_string())
+                .or_default()
+                .push(index);
+        }
+    }
+    for (project_id, indexes) in by_project {
+        let mut session_ids: Vec<String> = Vec::new();
+        let mut window: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
+        for &index in &indexes {
+            let Some(row) = finalized_rows.get(index) else {
+                continue;
+            };
+            if let Some(session) = row.get("sessionId").and_then(Value::as_str) {
+                session_ids.push(session.to_string());
+            }
+            let start = row
+                .get("startTime")
+                .map(ou_db_ch::parse_datetime_value)
+                .and_then(Result::ok);
+            let end = row
+                .get("endTime")
+                .map(ou_db_ch::parse_datetime_value)
+                .and_then(Result::ok);
+            if let Some(start) = start {
+                // The sweep knows a session's start: its window closes a
+                // whole session length after it.
+                let end = if mode == FinalizeMode::OrphanSweep {
+                    start + ChronoDuration::milliseconds(SESSION_REPLAY_MAX_SESSION_MS)
+                } else {
+                    end.unwrap_or(start).max(start)
+                };
+                window = Some(match window {
+                    Some((low, high)) => (low.min(start), high.max(end)),
+                    None => (start, end),
+                });
+            }
+        }
+        let Some((low, high)) = window else {
+            continue;
+        };
+        let padding = ChronoDuration::milliseconds(SESSION_CORRELATION_WINDOW_PADDING_MS);
+        let correlation =
+            session_correlation(ch, &project_id, &session_ids, low - padding, high + padding).await;
+        for index in indexes {
+            let Some(row) = finalized_rows.get_mut(index).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            let session = row
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let (traces, fingerprints) = correlation.get(&session).cloned().unwrap_or_default();
+            let trace_ids = merge_capped(
+                &text_array(row.get("traceIds")),
+                &traces,
+                MAX_TRACE_IDS_PER_SESSION,
+            );
+            let exception_fingerprints = merge_capped(
+                &text_array(row.get("exceptionFingerprints")),
+                &fingerprints,
+                MAX_EXCEPTION_FINGERPRINTS_PER_SESSION,
+            );
+            row.insert("traceIds".to_string(), json!(trace_ids));
+            row.insert(
+                "exceptionFingerprints".to_string(),
+                json!(exception_fingerprints),
+            );
+        }
+    }
+
+    // Checked again right before the insert: an erasure may have tombstoned
+    // a session while its header was being built.
+    let mut unerased = Vec::with_capacity(finalized_rows.len());
+    for row in finalized_rows {
+        let project_id = row
+            .get("projectId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let session_id = row
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Ok(false) = is_session_erased(deps, project_id, session_id).await {
+            unerased.push(row);
+        }
+    }
+    let finalized_rows = unerased;
 
     if !finalized_rows.is_empty() {
         let mut buf = Vec::with_capacity(finalized_rows.len() * 512);
@@ -3579,151 +3684,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// Processes pending `RumSessionErasureRequest` rows.
-async fn process_session_erasure_requests(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "RumSessionErasureRequest"
-           SET "status" = 'Completed',
-               "completedAt" = $1,
-               "attempts" = COALESCE("attempts", 0) + 1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RumSessionErasureRequest"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Pending'
-               ORDER BY "requestedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Publishes `oneuptime.rum.session.replay.budget.*` gauges into ClickHouse `MetricItemV3`
-/// for `RumApplication` rows with a monthly session-replay budget configured.
-async fn publish_session_replay_budget_metrics(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let apps: Vec<(Uuid, Uuid, f64)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "sessionReplayMonthlyBudgetInGB"::float8
-           FROM "RumApplication"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isSessionReplayEnabled", FALSE) = TRUE
-             AND "sessionReplayMonthlyBudgetInGB" IS NOT NULL
-             AND "sessionReplayMonthlyBudgetInGB" > 0
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if apps.is_empty() {
-        return Ok(0);
-    }
-    let Some(ref ch) = deps.clickhouse else {
-        return Ok(0);
-    };
-
-    let now = Utc::now();
-    let month_start = now
-        .date_naive()
-        .with_day(1)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
-        .unwrap_or(now);
-    let month_str = month_start.format("%Y-%m-%d %H:%M:%S").to_string();
-
-    #[derive(Debug, Deserialize)]
-    struct BytesRow {
-        bytes: f64,
-    }
-
-    let mut metric_rows = Vec::new();
-    for (app_id, project_id, budget_gb) in &apps {
-        if deadline.has_passed() {
-            break;
-        }
-        let used_bytes = ch
-            .query_readonly_json_rows::<BytesRow>(
-                &format!(
-                    "SELECT toFloat64(sum(payloadBytes)) AS bytes FROM RumSessionV1 \
-                     WHERE projectId = '{}' AND rumApplicationId = '{}' AND startTime >= '{month_str}'",
-                    project_id, app_id
-                ),
-                15,
-            )
-            .await
-            .ok()
-            .and_then(|v| v.first().map(|r| r.bytes))
-            .unwrap_or(0.0);
-        let used_gb = used_bytes / (1024.0 * 1024.0 * 1024.0);
-        let mut attrs = Map::new();
-        attrs.insert("rumApplicationId".to_string(), json!(app_id.to_string()));
-        metric_rows.push(build_gauge_metric_row_full(
-            *project_id,
-            "oneuptime.rum.session.replay.budget.used_gb",
-            used_gb,
-            now,
-            attrs.clone(),
-            Some("GiBy"),
-            DEFAULT_METRIC_RETENTION_DAYS,
-            *app_id,
-            "RealUserMonitor",
-        ));
-        metric_rows.push(build_gauge_metric_row_full(
-            *project_id,
-            "oneuptime.rum.session.replay.budget.limit_gb",
-            *budget_gb,
-            now,
-            attrs,
-            Some("GiBy"),
-            DEFAULT_METRIC_RETENTION_DAYS,
-            *app_id,
-            "RealUserMonitor",
-        ));
-        ensure_metric_type_catalog_entries(
-            &deps.pool,
-            *project_id,
-            &[
-                (
-                    "oneuptime.rum.session.replay.budget.used_gb",
-                    Some("Monthly session replay budget used in GB"),
-                    Some("GiBy"),
-                ),
-                (
-                    "oneuptime.rum.session.replay.budget.limit_gb",
-                    Some("Monthly session replay budget limit in GB"),
-                    Some("GiBy"),
-                ),
-            ],
-        )
-        .await;
-    }
-
-    insert_derived_metric_rows(ch, &metric_rows)
-        .await
-        .map_err(HandlerError::Failed)?;
-    Ok(u64::try_from(apps.len()).unwrap_or(0))
 }
 
 /// Evaluates enabled `LlmCostBudget` rows against today's `LlmLog` spend in

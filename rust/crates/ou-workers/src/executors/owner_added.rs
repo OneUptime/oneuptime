@@ -221,13 +221,6 @@ pub(crate) fn find_owner_added_spec_by_job(job_name: &str) -> Option<&'static Ow
         .find(|spec| spec.job_name == job_name)
 }
 
-/// The owner-added job of delivery kind `kind`.
-pub(crate) fn find_owner_added_spec_by_kind(kind: &str) -> Option<&'static OwnerAddedSpec> {
-    OWNER_ADDED_SPECS
-        .iter()
-        .find(|spec| spec.kind.as_str() == kind)
-}
-
 /// `getOwnerAddedSentence`: "You have been added as an owner of the {noun} {name}".
 pub fn owner_added_sentence(noun: &str, name: &str) -> String {
     format!("You have been added as an owner of the {noun} {name}")

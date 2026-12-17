@@ -43,7 +43,11 @@ pub mod public_form;
 pub mod receiving_gaps;
 pub mod request_transport;
 pub mod rule_run_permission;
+pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
+pub mod security_case_notifications;
+pub mod security_case_targets;
+mod security_case_values;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
@@ -55,7 +59,9 @@ pub mod security_signals;
 pub mod service_map_details;
 pub mod slo;
 pub mod slo_evaluator;
+pub mod slo_feed;
 pub mod slo_metrics;
+pub mod slo_notifications;
 pub mod state;
 pub mod status_page_content;
 pub mod status_page_listing_monitors;
@@ -710,12 +716,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     registry.register_job(
         "ToolImport:SweepStaleToolImports",
         Arc::new(tool_import::worker::SweepToolImportsExecutor::new(
-            deps.clone(),
-        )),
-    );
-    registry.register_job(
-        "Rum:ProcessSessionErasureRequests",
-        Arc::new(privacy_erasure::RumSessionErasureExecutor::new(
             deps.clone(),
         )),
     );

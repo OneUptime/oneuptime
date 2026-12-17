@@ -25,6 +25,7 @@ members = [
     "crates/ou-cli",
     "crates/ou-probe",
     "crates/ou-security",
+    "crates/ou-security-connectors",
     "crates/ou-realtime",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
@@ -69,6 +70,8 @@ license = "Apache-2.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# How the probe's image is built (`rust/Dockerfile.probe`): see ou-probe's Cargo.toml.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ou_mssql_integrated_auth)"] }
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
@@ -134,6 +137,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
+# An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
+socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
 subtle = "2"
 tempfile = "3"
@@ -192,6 +197,7 @@ ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.8.0", path = "crates/ou-security" }
+ou-security-connectors = { version = "18.8.0", path = "crates/ou-security-connectors" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }

@@ -23,13 +23,13 @@ use ou_workers::user_notifications::{
     EVENT_ALERT_ADDED_TO_EPISODE, EVENT_ALERT_CREATED_OWNER, EVENT_ALERT_EPISODE_NOTE_POSTED,
     EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED, EVENT_ALERT_STATE_CHANGED,
     EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
-    EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_OWNER_ADDED,
-    EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED, EVENT_MONITOR_OWNER_ADDED,
-    EVENT_MONITOR_STATUS_CHANGED, EVENT_PROBE_OWNER_ADDED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
-    EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED,
-    EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED, EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-    EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED, EVENT_STATUS_PAGE_CREATED,
-    EVENT_STATUS_PAGE_OWNER_ADDED,
+    EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
+    EVENT_INCIDENT_OWNER_ADDED, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
+    EVENT_MONITOR_OWNER_ADDED, EVENT_MONITOR_STATUS_CHANGED, EVENT_PROBE_OWNER_ADDED,
+    EVENT_SCHEDULED_MAINTENANCE_CREATED, EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED,
+    EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED, EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED,
+    EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
+    EVENT_STATUS_PAGE_CREATED, EVENT_STATUS_PAGE_OWNER_ADDED,
 };
 use ou_workers::{register_executors, WorkerRuntime};
 use parking_lot::Mutex;
@@ -1651,6 +1651,152 @@ async fn an_incidents_events_are_told_in_nodes_words_and_its_feed_names_whom_the
             Some("- Ana Lee\n- Bo Chen\n".to_string()),
             "#3b82f6".to_string(),
         )
+    );
+    Ok(())
+}
+
+/// `user_id` given `role_id` on `incident_id`, and whether they were told of it.
+async fn give_role(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    user_id: Uuid,
+    role_id: Uuid,
+    told: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentMember" ("_id", "projectId", "incidentId", "userId", "incidentRoleId", "isMemberNotified", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), 1)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(incident_id)
+    .bind(user_id)
+    .bind(role_id)
+    .bind(told)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_person_given_a_role_on_an_incident_is_told_in_nodes_words_and_no_feed_item_says_so(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    configure_smtp(&pool).await?;
+    let (project_id, ana) = project_with_member(
+        &pool,
+        "Ana Lee",
+        "ana@acme.test",
+        EVENT_INCIDENT_MEMBER_ADDED,
+    )
+    .await?;
+    reach_by_phone(&pool, project_id, ana, EVENT_INCIDENT_MEMBER_ADDED).await?;
+    // Bo has not turned this notification on.
+    let bo = another_member(&pool, project_id, "Bo Chen", "bo@acme.test").await?;
+    let critical = state(&pool, "IncidentSeverity", project_id, "Critical", "#dc2626").await?;
+    let investigating = state(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Investigating",
+        "#f59e0b",
+    )
+    .await?;
+    let commander = insert_named(&pool, "IncidentRole", project_id, "Incident Commander").await?;
+    let responder = insert_named(&pool, "IncidentRole", project_id, "Responder").await?;
+    let incident = insert_row(&pool, "Incident", project_id, "title", "Payments down").await?;
+    sqlx::query(
+        r#"UPDATE "Incident" SET "incidentNumber" = 7, "incidentSeverityId" = $2,
+               "currentIncidentStateId" = $3, "isOwnerNotifiedOfResourceCreation" = TRUE
+           WHERE "_id" = $1"#,
+    )
+    .bind(incident)
+    .bind(critical)
+    .bind(investigating)
+    .execute(&pool)
+    .await?;
+    let anas = give_role(&pool, project_id, incident, ana, commander, false).await?;
+    let bos = give_role(&pool, project_id, incident, bo, responder, false).await?;
+    let mail = Arc::new(RecordingMail::default());
+    let deps = deps_with_mail(&pool, Arc::clone(&mail));
+
+    run_job(&deps, "IncidentMember:SendMemberAddedEmail").await?;
+    let sent = mail.take_sent();
+    let email = email_titled(
+        &sent,
+        "ana@acme.test",
+        "You have been assigned as Incident Commander to Incident #7 - Payments down",
+    )?;
+    for said in ["Incident Commander", "Investigating", "Critical"] {
+        assert!(email.html.contains(said), "{said}: {}", email.html);
+    }
+    assert_eq!(sent.len(), 1, "Bo is not told of what he did not turn on");
+    let bos_settings: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "userId" = $1"#)
+            .bind(bo)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(bos_settings, 0, "nor is it turned on for him");
+    let sentence =
+        "You have been assigned as Incident Commander to the incident #7 (Payments down).";
+    let (texts, calls) = texts_and_calls(&pool, project_id).await?;
+    assert_eq!(texts, [node_sms(sentence)]);
+    assert!(
+        calls.iter().any(|data| data.contains(&node_call(sentence))),
+        "{calls:?}"
+    );
+    assert_eq!(
+        deliveries(&pool, "IncidentMemberAdded", anas).await?,
+        vec![(ana, "Sent".to_string(), Some("NotWritten".to_string()))]
+    );
+    for row in [anas, bos] {
+        let told: bool = sqlx::query_scalar(
+            r#"SELECT "isMemberNotified" FROM "IncidentMember" WHERE "_id" = $1"#,
+        )
+        .bind(row)
+        .fetch_one(&pool)
+        .await?;
+        assert!(told, "a row is read once");
+    }
+
+    // A run took Ana's other role and stopped before telling her.
+    let other = give_role(&pool, project_id, incident, ana, responder, true).await?;
+    let stopped_at = Utc::now() - ChronoDuration::minutes(10);
+    sqlx::query(
+        r#"INSERT INTO "OwnerNotificationDelivery"
+           ("_id", "version", "projectId", "kind", "resourceId", "eventId", "occurrence",
+            "userId", "isProjectOwner", "status", "attempts", "attemptedAt", "feedStatus",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'IncidentMemberAdded', $3, $4, 1, $5, FALSE, 'Pending', 1, $6,
+                   'Pending', $6, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(incident)
+    .bind(other)
+    .bind(ana)
+    .bind(stopped_at)
+    .execute(&pool)
+    .await?;
+    run_job(&deps, "IncidentMember:SendMemberAddedEmail").await?;
+    let sent = mail.take_sent();
+    email_titled(
+        &sent,
+        "ana@acme.test",
+        "You have been assigned as Responder to Incident #7 - Payments down",
+    )?;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        deliveries(&pool, "IncidentMemberAdded", other).await?,
+        vec![(ana, "Sent".to_string(), Some("NotWritten".to_string()))]
+    );
+    assert!(
+        owner_feed(&pool, "IncidentFeed", "incidentId", incident)
+            .await?
+            .is_empty(),
+        "as in Node, the incident's feed does not say so"
     );
     Ok(())
 }

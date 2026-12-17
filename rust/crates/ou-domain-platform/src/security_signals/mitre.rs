@@ -35,6 +35,36 @@ pub const MITRE_TECHNIQUE_IDS: &[&str] = &[
     "T1689", "T1690", "T1696", "T1697", "T1698", "T1699", "T1700",
 ];
 
+/// The tactics' names, as ATT&CK v20 calls them (`MITRE_TACTICS`).
+pub const MITRE_TACTIC_NAMES: &[(&str, &str)] = &[
+    ("TA0043", "Reconnaissance"),
+    ("TA0042", "Resource Development"),
+    ("TA0001", "Initial Access"),
+    ("TA0002", "Execution"),
+    ("TA0003", "Persistence"),
+    ("TA0004", "Privilege Escalation"),
+    ("TA0005", "Stealth"),
+    ("TA0112", "Defense Impairment"),
+    ("TA0006", "Credential Access"),
+    ("TA0007", "Discovery"),
+    ("TA0008", "Lateral Movement"),
+    ("TA0009", "Collection"),
+    ("TA0011", "Command and Control"),
+    ("TA0010", "Exfiltration"),
+    ("TA0040", "Impact"),
+];
+
+/// A tactic as a message names it: "TA0006 Credential Access", or the id itself for one
+/// ATT&CK does not know (`describeMitreId`). A case's tactics list holds tactic ids only (its
+/// writes keep it so), so a technique id is written as its id.
+pub fn describe_mitre_id(id: &str) -> String {
+    let upper = id.trim().to_uppercase();
+    MITRE_TACTIC_NAMES
+        .iter()
+        .find(|(tactic, _)| *tactic == upper)
+        .map_or(upper.clone(), |(tactic, name)| format!("{tactic} {name}"))
+}
+
 /// The short names Sigma rules tag tactics with (`attack.credential_access`).
 pub const MITRE_TACTIC_SHORT_NAMES: &[(&str, &str)] = &[
     ("reconnaissance", "TA0043"),

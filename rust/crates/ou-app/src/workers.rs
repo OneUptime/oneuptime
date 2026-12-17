@@ -25,6 +25,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
@@ -372,6 +374,11 @@ pub async fn start_with_auth(
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
     ou_domain_core::register_executors(&mut executors, &deps);
+    crate::custom_domain_certificates::register_executors(
+        &mut executors,
+        &deps,
+        composition.datastores.atomic_cache(),
+    );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
     register_wave4_executors(
@@ -393,7 +400,18 @@ pub async fn start_with_auth(
             sync: pull_request_sync(composition),
         }),
     );
-    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
+    // GitLab, Forgejo and Gitea are reached through each repository's connection and the
+    // egress guard, private addresses kept out where the server keeps them out.
+    let mut egress_warnings = Vec::new();
+    let block_private =
+        crate::features::code_hosts_block_private_addresses(env, &mut egress_warnings);
+    for warning in &egress_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
+    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
+    // started on another host, in its conversation, as the connection's account.
+    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
     executors.register_job(
         github_run_outcome_sweep::JOB_NAME,
         Arc::new(GitHubRunOutcomesExecutor {
@@ -405,9 +423,20 @@ pub async fn start_with_auth(
                     env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
                 )
                 .map(Arc::new),
-                format!("{}/dashboard", composition.config.base_url()),
+                dashboard_url.clone(),
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                pool.clone(),
+                code_hosts.clone(),
+                dashboard_url,
             ),
         }),
+    );
+    // The short-lived GitLab tokens code fixes push with are revoked on GitLab once their
+    // run no longer needs them.
+    executors.register_job(
+        ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
+        Arc::new(RevokeMintedTokensExecutor { code_hosts }),
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
@@ -925,11 +954,14 @@ pub async fn run_adaptive_autonomy_evaluation(
 }
 
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
-/// thread (`ou_ai::code_fix::github_run_outcome_sweep`). A run it could not answer is
-/// counted as a failure of the tick and left to the next one.
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
+/// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
+/// answer is counted as a failure of the tick and left to the next one.
 #[derive(Debug)]
 struct GitHubRunOutcomesExecutor {
     sweep: GitHubRunOutcomeSweep,
+    /// The runs started on GitLab, Forgejo and Gitea, answered the same way.
+    code_hosts: CodeHostRunOutcomeSweep,
 }
 
 #[async_trait]
@@ -958,9 +990,65 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
                 report.first_error.clone(),
             );
         }
+        let on_code_hosts = self
+            .code_hosts
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if on_code_hosts.failed > 0 {
+            ctx.report.partial(
+                "GitLab, Forgejo and Gitea runs",
+                on_code_hosts.failed,
+                on_code_hosts.handled() - on_code_hosts.failed,
+                on_code_hosts.first_error.clone(),
+            );
+        }
         Ok(JobExecutionResult {
-            records_processed: report.handled(),
-            summary: format!("{}: {}", spec.name, report.summary()),
+            records_processed: report.handled() + on_code_hosts.handled(),
+            summary: format!(
+                "{}: {}; {}",
+                spec.name,
+                report.summary(),
+                on_code_hosts.summary()
+            ),
+        })
+    }
+}
+
+/// `AIAgent:RevokeMintedRepositoryTokens`: every token GitLab made for a code fix's run
+/// that the run no longer needs - it ended, went back to the queue, passed to another
+/// worker, or is gone - revoked on GitLab, and marked revoked only when GitLab confirmed
+/// (`ou_code_host::minted_tokens`). A token GitLab did not revoke is asked about again a
+/// few minutes later.
+#[derive(Debug)]
+struct RevokeMintedTokensExecutor {
+    code_hosts: CodeHosts,
+}
+
+#[async_trait]
+impl DomainJobExecutor for RevokeMintedTokensExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let revoked = self
+            .code_hosts
+            .minted_tokens()
+            .try_revoke_ended(Utc::now())
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The tokens code fixes were handed could not be read: {error}"
+                ))
+            })?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
+            summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
         })
     }
 }
@@ -1017,6 +1105,10 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     .with_code_hosts(CodeHosts::guarded(
         composition.database.service(),
         block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
     ));
     if let Some(github_app) = ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),
@@ -2230,19 +2322,10 @@ fn register_wave4_executors(
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
 
-    // 4. ACME SSL primary host & custom domain ordering/renewal (#14444)
+    // 4. ACME SSL primary host (#14444); the custom domains' certificate jobs are
+    // `crate::custom_domain_certificates`' (#14509).
     let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
-    for job_name in [
-        "CoreSSL:EnsurePrimaryHostCertificate",
-        "StatusPageCerts:OrderSSL",
-        "StatusPageCerts:RenewCerts",
-        "DashboardCerts:OrderSSL",
-        "DashboardCerts:RenewCerts",
-        "FormCerts:OrderSSL",
-        "FormCerts:RenewCerts",
-    ] {
-        executors.register_job(job_name, Arc::clone(&acme_executor));
-    }
+    executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
 }
 
 #[derive(Debug, Clone)]
@@ -2726,127 +2809,6 @@ impl AcmeSslJobExecutor {
             EnsureCertificateOutcome::Issued(_) | EnsureCertificateOutcome::Renewed(_) => 1,
         })
     }
-
-    async fn process_custom_domain_certs(
-        &self,
-        table_name: &'static str,
-        renew_only: bool,
-        ctx: &WorkerJobContext,
-    ) -> Result<u64, HandlerError> {
-        let select_sql = if renew_only {
-            format!(
-                r#"SELECT "_id", "fullDomain", FALSE AS force_reissue
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                     AND "isSslProvisioned" = TRUE
-                   ORDER BY "updatedAt" ASC
-                   LIMIT 50"#
-            )
-        } else {
-            format!(
-                r#"SELECT "_id", "fullDomain", ("certificateReissueRequestedAt" IS NOT NULL) AS force_reissue
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                     AND (COALESCE("isSslProvisioned", FALSE) = FALSE OR "certificateReissueRequestedAt" IS NOT NULL)
-                   ORDER BY "updatedAt" ASC
-                   LIMIT 25"#
-            )
-        };
-        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let executor =
-            core_domain::build_acme_executor(&self.env, false).map_err(HandlerError::Failed)?;
-        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
-        let update_ok_sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "isSslOrdered" = TRUE,
-                   "isSslProvisioned" = TRUE,
-                   "certificateReissueRequestedAt" = NULL,
-                   "certificateNotice" = NULL,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#
-        );
-        let update_notice_sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "certificateNotice" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#
-        );
-
-        let mut processed = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let domain_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let full_domain: String = row
-                .try_get::<Option<String>, _>("fullDomain")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if full_domain.trim().is_empty() {
-                continue;
-            }
-            let force_reissue: bool = row.try_get("force_reissue").unwrap_or(false);
-            match executor
-                .ensure_certificate_for_domain(
-                    &full_domain,
-                    &storage,
-                    ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                    force_reissue,
-                    Utc::now(),
-                    &AcmeOrderOptions::default(),
-                )
-                .await
-            {
-                Ok(outcome) => {
-                    if !renew_only
-                        || matches!(
-                            outcome,
-                            EnsureCertificateOutcome::Issued(_)
-                                | EnsureCertificateOutcome::Renewed(_)
-                        )
-                    {
-                        sqlx::query(sqlx::AssertSqlSafe(update_ok_sql.as_str()))
-                            .bind(domain_id)
-                            .execute(&self.pool)
-                            .await
-                            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                        processed += 1;
-                    }
-                }
-                Err(err) => {
-                    let notice = err.real_reason();
-                    tracing::warn!(
-                        table = table_name,
-                        %domain_id,
-                        domain = %full_domain,
-                        error = %notice,
-                        "ACME custom domain certificate job failed"
-                    );
-                    let _ = sqlx::query(sqlx::AssertSqlSafe(update_notice_sql.as_str()))
-                        .bind(domain_id)
-                        .bind(notice)
-                        .execute(&self.pool)
-                        .await;
-                }
-            }
-        }
-        Ok(processed)
-    }
 }
 
 #[async_trait]
@@ -2865,30 +2827,6 @@ impl DomainJobExecutor for AcmeSslJobExecutor {
         let records_processed = match spec.name {
             "CoreSSL:EnsurePrimaryHostCertificate" => {
                 self.ensure_primary_host_certificate().await?
-            }
-            "StatusPageCerts:OrderSSL" => {
-                self.process_custom_domain_certs("StatusPageDomain", false, ctx)
-                    .await?
-            }
-            "StatusPageCerts:RenewCerts" => {
-                self.process_custom_domain_certs("StatusPageDomain", true, ctx)
-                    .await?
-            }
-            "DashboardCerts:OrderSSL" => {
-                self.process_custom_domain_certs("DashboardDomain", false, ctx)
-                    .await?
-            }
-            "DashboardCerts:RenewCerts" => {
-                self.process_custom_domain_certs("DashboardDomain", true, ctx)
-                    .await?
-            }
-            "FormCerts:OrderSSL" => {
-                self.process_custom_domain_certs("FormDomain", false, ctx)
-                    .await?
-            }
-            "FormCerts:RenewCerts" => {
-                self.process_custom_domain_certs("FormDomain", true, ctx)
-                    .await?
             }
             other => {
                 return Err(HandlerError::Failed(format!(
