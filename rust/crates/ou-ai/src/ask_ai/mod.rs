@@ -7,7 +7,8 @@
 //!   answers, refusals and status codes.
 //! - `turn`: one question's answer, in the background: the conversation so far and the page it
 //!   is about, through [`crate::agentic::AgenticStepRunner`], every model call through the
-//!   project's [`crate::service::ProjectLlm`].
+//!   project's [`crate::service::ProjectLlm`]. The shared thread under an incident's or alert's
+//!   investigation is answered by it too ([`crate::investigation_thread`]).
 //! - `prompt`, `history`, `page_context`, `tools`, `test_page` and `store`: what the model is
 //!   told, what it is shown of earlier messages, the page a question is asked on, the tools a
 //!   person is offered, a test page sent from an answer, and the rows.
@@ -30,4 +31,4 @@ pub use routes::{
     MAX_CONCURRENT_RUNS_PER_PROJECT, MAX_CONVERSATION_TITLE_LENGTH, MAX_USER_MESSAGE_LENGTH,
     STOPPED_BY_USER_TEXT,
 };
-pub use turn::{CHAT_TITLE_FEATURE, OBSERVABILITY_CHAT_FEATURE};
+pub use turn::{CHAT_TITLE_FEATURE, INVESTIGATION_THREAD_FEATURE, OBSERVABILITY_CHAT_FEATURE};

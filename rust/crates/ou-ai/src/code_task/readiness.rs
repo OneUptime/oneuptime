@@ -10,15 +10,15 @@
 //!   exception is read as its reader may read it, `ou-analytics-api`): a repository the
 //!   exception resolves to, and the Runner that repository works on.
 //!
-//! Node resolves an exception's repository from its stack trace first, by finding the
-//! trace's files in each connected repository's file tree. This server does not read a
-//! repository from its Git server yet, so it resolves by the service's name and by the only
-//! repository there is, and says so when that leaves the exception without one
-//! ([`REPOSITORY_FILES_NOT_READ_DETAIL`]).
+//! An exception's repository is the one its stack trace's files are in
+//! ([`super::stack_repository`]), read from each connected repository's Git server; else the
+//! one its service is named after; else the only one there is. A trace's files Node would
+//! have read through the release's source maps are looked for as the trace names them.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -33,10 +33,12 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::access::connection_summaries;
-use super::access::ConnectionState;
+use super::access::{connection_summaries, Access, ConnectionState};
 use super::gate::{CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_DETAIL};
+use super::host::RepositoryReaders;
 use super::runners::{Decision, KeptOffReason, RepositoryRunnerFacts, RunnerChoice, RunnerStatus};
+use super::source_links::{read_repository, ReadRepository};
+use super::stack_repository::{candidate_paths, repository_of};
 use super::{answer, body_of, resolve, AUTHENTICATION_REQUIRED_MESSAGE};
 use crate::billing::{AiBilling, AutoRechargeState};
 use crate::store::{
@@ -83,10 +85,13 @@ const NO_REPOSITORY_CONNECTED_DETAIL: &str = "AI pushes its fixes to a repositor
 /// The exception's repository check while none resolved (`getAIFixReadinessAndRepository`).
 pub const NO_REPOSITORY_RESOLVED_DETAIL: &str = "No connected repository could be matched to this exception — its stack-trace files were not found in any connected repository, no repository name matches the service, and the project has more than one repository. Connect the right repository in Code: through the GitHub App, or from GitLab, Forgejo, Gitea or any Git server.";
 
-/// The same, when the exception has a stack trace Node would have looked for in each
-/// repository's files, which this server does not read yet: it does not say they were not
-/// found.
-pub const REPOSITORY_FILES_NOT_READ_DETAIL: &str = "No connected repository could be matched to this exception — this server does not read repositories' files from their Git servers yet, so it could not look for its stack-trace files in them; no repository name matches the service, and the project has more than one repository. Connect the right repository in Code: through the GitHub App, or from GitLab, Forgejo, Gitea or any Git server.";
+/// The same, when its stack trace names files and some repository's could not be read from its
+/// Git server: it does not say they are in none of them.
+pub const REPOSITORY_FILES_NOT_READ_DETAIL: &str = "No connected repository could be matched to this exception — its stack-trace files were not found in the connected repositories whose files OneUptime could read, and some could not be read from their Git servers; no repository name matches the service, and the project has more than one repository. Connect the right repository in Code: through the GitHub App, or from GitLab, Forgejo, Gitea or any Git server.";
+
+/// How long the files of a project's repositories are read for, all together: past it, the
+/// repository is told without them.
+const TRACE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The project readiness route's refusal of a caller who is not a person
 /// (`AIReadinessAPI`).
@@ -151,6 +156,16 @@ pub struct Readiness {
 }
 
 impl Readiness {
+    /// The titles of the checks that are not met, in their order: what a task cannot start
+    /// for.
+    pub fn missing_titles(&self) -> Vec<&str> {
+        self.checks
+            .iter()
+            .filter(|check| !check.ok)
+            .map(|check| check.title.as_str())
+            .collect()
+    }
+
     /// Every check passes.
     pub fn is_ready(&self) -> bool {
         self.checks.iter().all(|check| check.ok)
@@ -324,6 +339,8 @@ pub struct CodeFixReadiness {
     providers: Arc<dyn LlmProviderStore>,
     billing: AiBilling,
     keeps_connection_tokens_off_global_runners: bool,
+    /// What the repositories' files are read with: none looks for no trace's files.
+    readers: Option<RepositoryReaders>,
 }
 
 /// Nothing of the stores is printed.
@@ -376,7 +393,16 @@ impl CodeFixReadiness {
             providers,
             billing,
             keeps_connection_tokens_off_global_runners,
+            readers: None,
         }
+    }
+
+    /// Looks for an exception's stack-trace files in its project's repositories, read with
+    /// `readers`.
+    #[must_use]
+    pub fn with_readers(mut self, readers: RepositoryReaders) -> Self {
+        self.readers = Some(readers);
+        self
     }
 
     fn runners(&self) -> RunnerChoice<'_> {
@@ -409,6 +435,19 @@ impl CodeFixReadiness {
         stack_trace: Option<&str>,
         primary_entity_id: Option<Uuid>,
     ) -> Result<Readiness, DbError> {
+        self.exception_readiness_and_repository(project_id, stack_trace, primary_entity_id)
+            .await
+            .map(|(readiness, _)| readiness)
+    }
+
+    /// [`Self::exception_readiness`], with the repository the exception resolved to
+    /// (`getAIFixReadinessAndRepository`): a fix is queued on it.
+    pub async fn exception_readiness_and_repository(
+        &self,
+        project_id: Uuid,
+        stack_trace: Option<&str>,
+        primary_entity_id: Option<Uuid>,
+    ) -> Result<(Readiness, Option<Uuid>), DbError> {
         let llm = self.llm_provider_check(project_id).await?;
         let service_name = match primary_entity_id {
             Some(service_id) => self.service_name(service_id).await?,
@@ -436,10 +475,15 @@ impl CodeFixReadiness {
                 (check, None)
             }
         };
-        let agent = self.agent_check(project_id, repository.as_ref()).await?;
-        Ok(Readiness {
-            checks: vec![llm, repository_check, agent],
-        })
+        let agent = self
+            .agent_check(project_id, repository.as_ref().map(|(_, facts)| facts))
+            .await?;
+        Ok((
+            Readiness {
+                checks: vec![llm, repository_check, agent],
+            },
+            repository.map(|(id, _)| id),
+        ))
     }
 
     /// `CodeFixReadiness.getLlmProviderCheck`.
@@ -616,25 +660,30 @@ impl CodeFixReadiness {
             .map_err(failed)
     }
 
-    /// The repository check of an exception, and the Runner facts of the repository it
-    /// resolved to: by its service's name, else the only repository AI can work in
-    /// (`resolveRepositoryForException`, methods 2 and 3).
+    /// The repository check of an exception, and the repository it resolved to with its
+    /// Runner facts (`resolveRepositoryForException`): the one its stack trace's files are
+    /// in, else the one its service is named after, else the only one AI can work in.
     async fn resolve_repository(
         &self,
         project_id: Uuid,
         stack_trace: Option<&str>,
         service_name: Option<&str>,
-    ) -> Result<(ReadinessCheck, Option<RepositoryRunnerFacts>), DbError> {
+    ) -> Result<(ReadinessCheck, Option<(Uuid, RepositoryRunnerFacts)>), DbError> {
         let resolvable = self.resolvable_repositories(project_id).await?;
-        let resolved = resolve_without_stack_trace(service_name, &resolvable);
-        let Some(resolved) = resolved else {
-            let has_trace_to_look_for =
-                !resolvable.is_empty() && stack_trace.is_some_and(|trace| !trace.is_empty());
+        let (found, is_unread) = self
+            .repository_of_trace(project_id, stack_trace, &resolvable)
+            .await?;
+        let by_trace = found
+            .and_then(|id| resolvable.iter().find(|repository| repository.id == id))
+            .map(resolved);
+        let Some(resolved) =
+            by_trace.or_else(|| resolve_without_stack_trace(service_name, &resolvable))
+        else {
             let check = ReadinessCheck::new(
                 "repositoryResolved",
                 false,
                 "Repository resolved",
-                if has_trace_to_look_for {
+                if is_unread {
                     REPOSITORY_FILES_NOT_READ_DETAIL
                 } else {
                     NO_REPOSITORY_RESOLVED_DETAIL
@@ -654,7 +703,56 @@ impl CodeFixReadiness {
             ),
             "",
         );
-        Ok((check, facts))
+        Ok((check, facts.map(|facts| (resolved.id, facts))))
+    }
+
+    /// The one of `resolvable` the files a stack trace names are in, on its main branch; and
+    /// whether some repository's files could not be looked through for them.
+    async fn repository_of_trace(
+        &self,
+        project_id: Uuid,
+        stack_trace: Option<&str>,
+        resolvable: &[ResolvableRepository],
+    ) -> Result<(Option<Uuid>, bool), DbError> {
+        let candidates = candidate_paths(stack_trace.unwrap_or_default());
+        if candidates.is_empty() || resolvable.is_empty() {
+            return Ok((None, false));
+        }
+        let Some(readers) = self.readers.as_ref() else {
+            return Ok((None, true));
+        };
+        let ids: Vec<Uuid> = resolvable.iter().map(|repository| repository.id).collect();
+        let repositories = Access {
+            db: &self.db,
+            props: &InteractionProps::root(),
+            project_id,
+        }
+        .readable_repositories_by_ids(&ids)
+        .await?;
+        let asked = repositories.len();
+        let reading = async {
+            let mut read = Vec::with_capacity(asked);
+            for repository in repositories {
+                // One whose files cannot be read is left out: the others still count.
+                match readers.reader(project_id, &repository).await {
+                    Ok(mut reader) => {
+                        read.extend(read_repository(repository, &mut reader, None).await);
+                    }
+                    Err(error) => tracing::debug!("Could not read a repository's files: {error}"),
+                }
+            }
+            read
+        };
+        // Cut short, what was read may name the wrong one: nothing is told by it.
+        let Ok(read) = tokio::time::timeout(TRACE_LOOKUP_TIMEOUT, reading).await else {
+            return Ok((None, true));
+        };
+        let files: Vec<(Uuid, &[String])> = read.iter().map(ReadRepository::files).collect();
+        let paths: Vec<&[String]> = files.iter().map(|(_, paths)| *paths).collect();
+        let found = repository_of(&candidates, &paths)
+            .and_then(|index| files.get(index))
+            .map(|(id, _)| *id);
+        Ok((found, read.len() < asked))
     }
 
     /// `CodeRepositoryService.getResolvableRepositories`: every repository of the project AI

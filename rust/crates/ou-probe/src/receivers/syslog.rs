@@ -11,12 +11,14 @@ use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
+use socket2::{SockRef, TcpKeepalive};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Semaphore;
 
 /// Maximum `raw` line length preserved on `SyslogMessage` (`65536`).
 pub const MAX_SYSLOG_RAW_LENGTH: usize = 65_536;
@@ -30,6 +32,20 @@ pub const SYSLOG_FLUSH_BATCH_SIZE: usize = 100;
 pub const MAX_BUFFERED_SYSLOG_MESSAGES: usize = 5000;
 /// Maximum buffered raw characters (`32 MiB`).
 pub const MAX_BUFFERED_SYSLOG_CHARS: usize = 32 * 1024 * 1024;
+/// The most TCP connections the receiver holds open at once from IPv4 addresses, and as many
+/// from IPv6 ones (`MAX_TCP_CONNECTIONS`, the `maxConnections` of each of Node's two servers):
+/// one past them is closed as soon as it is accepted. A device keeps one connection for as long
+/// as it is up, so this is how many devices can send over TCP to one probe.
+pub const MAX_SYSLOG_TCP_CONNECTIONS: usize = 512;
+/// How long a TCP connection may be idle before its peer is asked whether it is still there
+/// (`TCP_KEEP_ALIVE_INITIAL_DELAY_MS`). A device that is merely quiet stays connected.
+pub const SYSLOG_TCP_KEEP_ALIVE_AFTER: Duration = Duration::from_secs(60);
+/// How often a peer that does not answer is asked again, as Node's `setKeepAlive` asked: every
+/// second, [`SYSLOG_TCP_KEEP_ALIVE_RETRIES`] times, then its connection is closed. A device that
+/// was switched off frees its slot about 70 seconds after it fell silent.
+pub const SYSLOG_TCP_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
+/// How many times a peer that does not answer is asked (see [`SYSLOG_TCP_KEEP_ALIVE_INTERVAL`]).
+pub const SYSLOG_TCP_KEEP_ALIVE_RETRIES: u32 = 10;
 
 /// Parses a single RFC 5424, RFC 3164, or PRI-less syslog line into `SyslogMessage`.
 pub fn parse_syslog_line(
@@ -356,6 +372,13 @@ pub struct SyslogReceiver {
     buffer: Arc<Mutex<SyslogBuffer>>,
     /// Held while a flush runs: a flush asked for meanwhile has nothing to add (`isFlushing`).
     flushing: Arc<tokio::sync::Mutex<()>>,
+    /// A slot for each TCP connection open from an IPv4 address, [`MAX_SYSLOG_TCP_CONNECTIONS`]
+    /// of them.
+    ipv4_tcp_connections: Arc<Semaphore>,
+    /// The same for IPv6 addresses: each of Node's two servers held its own.
+    ipv6_tcp_connections: Arc<Semaphore>,
+    /// How many slots each of them has.
+    max_tcp_connections: usize,
 }
 
 impl std::fmt::Debug for SyslogBuffer {
@@ -376,7 +399,20 @@ impl SyslogReceiver {
             limiter: Arc::new(MinuteLimiter::new(rate_limit_per_minute)),
             buffer: Arc::new(Mutex::new(SyslogBuffer::default())),
             flushing: Arc::new(tokio::sync::Mutex::new(())),
+            ipv4_tcp_connections: Arc::new(Semaphore::new(MAX_SYSLOG_TCP_CONNECTIONS)),
+            ipv6_tcp_connections: Arc::new(Semaphore::new(MAX_SYSLOG_TCP_CONNECTIONS)),
+            max_tcp_connections: MAX_SYSLOG_TCP_CONNECTIONS,
         }
+    }
+
+    /// The same receiver, holding at most `max` TCP connections open at once from each address
+    /// family.
+    #[cfg(test)]
+    fn with_max_tcp_connections(mut self, max: usize) -> Self {
+        self.ipv4_tcp_connections = Arc::new(Semaphore::new(max));
+        self.ipv6_tcp_connections = Arc::new(Semaphore::new(max));
+        self.max_tcp_connections = max;
+        self
     }
 
     /// Number of syslog messages currently buffered.
@@ -517,10 +553,42 @@ impl SyslogReceiver {
 
     /// Serves an accepted TCP syslog connection on its own task. A failed accept
     /// is skipped.
+    ///
+    /// As each of Node's two servers' `maxConnections` held them, at most
+    /// [`MAX_SYSLOG_TCP_CONNECTIONS`] are open at once from IPv4 addresses and as many from IPv6
+    /// ones: one past them is closed at once, so a sender that opens connections and leaves them
+    /// idle cannot take every file descriptor the probe's checks need. Each is kept alive as Node
+    /// kept it, so a peer that went away frees its slot.
     fn on_tcp_accept(&self, res: std::io::Result<(TcpStream, SocketAddr)>) {
-        if let Ok((stream, peer)) = res {
-            tokio::spawn(handle_tcp_syslog_connection(self.clone(), stream, peer));
+        let Ok((stream, peer)) = res else {
+            return;
+        };
+        let slots = if peer.is_ipv4() {
+            &self.ipv4_tcp_connections
+        } else {
+            &self.ipv6_tcp_connections
+        };
+        let Ok(slot) = Arc::clone(slots).try_acquire_owned() else {
+            tracing::debug!(
+                "Syslog receiver closed a TCP connection from {peer}: {} are open from its address family, the most it holds.",
+                self.max_tcp_connections
+            );
+            return;
+        };
+        let keep_alive = TcpKeepalive::new()
+            .with_time(SYSLOG_TCP_KEEP_ALIVE_AFTER)
+            .with_interval(SYSLOG_TCP_KEEP_ALIVE_INTERVAL)
+            .with_retries(SYSLOG_TCP_KEEP_ALIVE_RETRIES);
+        if let Err(error) = SockRef::from(&stream).set_tcp_keepalive(&keep_alive) {
+            tracing::debug!(
+                "Syslog receiver could not turn on keep-alive for a TCP connection from {peer}: {error}."
+            );
         }
+        let receiver = self.clone();
+        tokio::spawn(async move {
+            handle_tcp_syslog_connection(receiver, stream, peer).await;
+            drop(slot);
+        });
     }
 }
 
@@ -583,7 +651,7 @@ async fn handle_tcp_syslog_connection(
 mod tests {
     use super::*;
     use crate::config::ProbeConfig;
-    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
+    use crate::test_support::{joined, probe_client, spawn_ingest_collector, wait_until};
     use axum::http::StatusCode;
     use ou_config::EnvSource;
     use ou_runtime::ShutdownController;
@@ -955,6 +1023,138 @@ mod tests {
             .collect();
         senders.sort();
         assert_eq!(senders, vec!["127.0.0.1", "::1", "::1"]);
+        Ok(())
+    }
+
+    /// Whether `stream` was closed by the other end: it reads the end, or a reset, at once.
+    async fn closed_by_the_receiver(
+        stream: &mut TcpStream,
+    ) -> Result<bool, tokio::time::error::Elapsed> {
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
+        Ok(matches!(read, Ok(0) | Err(_)))
+    }
+
+    #[tokio::test]
+    async fn a_connection_past_the_most_is_closed_and_a_freed_slot_is_taken_again(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver =
+            SyslogReceiver::new(probe_client(&base_url)?, 100).with_max_tcp_connections(2);
+        let slots = Arc::clone(&receiver.ipv4_tcp_connections);
+        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let address = tcp.local_addr()?;
+        let shutdown = ShutdownController::new();
+        let sig = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            receiver
+                .run_udp_and_tcp(udp, tcp, Duration::from_millis(40), sig)
+                .await;
+        });
+
+        let mut first = TcpStream::connect(address).await?;
+        let _second = TcpStream::connect(address).await?;
+        wait_until(&|| slots.available_permits() == 0).await?;
+        // The third is closed as soon as it is accepted.
+        let mut third = TcpStream::connect(address).await?;
+        assert!(closed_by_the_receiver(&mut third).await?);
+
+        // The first says its line and closes; its slot is taken by the next.
+        first.write_all(b"<14>from the first\n").await?;
+        first.shutdown().await?;
+        drop(first);
+        wait_until(&|| slots.available_permits() == 1).await?;
+        let mut fourth = TcpStream::connect(address).await?;
+        fourth.write_all(b"<14>from the fourth\n").await?;
+        fourth.shutdown().await?;
+        wait_until(&|| received.lock().len() == 2).await?;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
+
+        let mut messages: Vec<String> = received
+            .lock()
+            .iter()
+            .map(|message| message["message"].as_str().unwrap_or("").to_string())
+            .collect();
+        messages.sort();
+        assert_eq!(messages, vec!["from the first", "from the fourth"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ipv4_and_ipv6_senders_each_have_their_own_connections(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(port) = crate::test_support::port_free_on_both_loopbacks() else {
+            eprintln!("skipped: this host has no IPv6 loopback");
+            return Ok(());
+        };
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver =
+            SyslogReceiver::new(probe_client(&base_url)?, 100).with_max_tcp_connections(1);
+        let ipv4_slots = Arc::clone(&receiver.ipv4_tcp_connections);
+        let ipv6_slots = Arc::clone(&receiver.ipv6_tcp_connections);
+        let (udp, tcp) = bind_syslog_port("0.0.0.0", port).await;
+        let (udp, tcp) = (udp?, tcp?);
+        let shutdown = ShutdownController::new();
+        let sig = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            receiver
+                .run_on(udp, tcp, Duration::from_millis(40), sig)
+                .await;
+        });
+
+        let mut over_ipv4 = TcpStream::connect(("127.0.0.1", port)).await?;
+        wait_until(&|| ipv4_slots.available_permits() == 0).await?;
+        // IPv4's one slot is taken; IPv6 has its own.
+        let mut over_ipv6 = TcpStream::connect(("::1", port)).await?;
+        wait_until(&|| ipv6_slots.available_permits() == 0).await?;
+        let mut another_over_ipv4 = TcpStream::connect(("127.0.0.1", port)).await?;
+        assert!(closed_by_the_receiver(&mut another_over_ipv4).await?);
+
+        over_ipv4.write_all(b"<14>over IPv4\n").await?;
+        over_ipv4.shutdown().await?;
+        over_ipv6.write_all(b"<14>over IPv6\n").await?;
+        over_ipv6.shutdown().await?;
+        wait_until(&|| received.lock().len() == 2).await?;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
+
+        let mut senders: Vec<String> = received
+            .lock()
+            .iter()
+            .map(|message| {
+                message["sourceIpAddress"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        senders.sort();
+        assert_eq!(senders, vec!["127.0.0.1", "::1"]);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_accepted_connection_is_kept_alive_as_node_kept_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let receiver = SyslogReceiver::new(probe_client("http://127.0.0.1:9")?, 100);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let _sender = TcpStream::connect(listener.local_addr()?).await?;
+        let (accepted, peer) = listener.accept().await?;
+        let accepted = accepted.into_std()?;
+        // The same socket, to read its options once the receiver serves the connection.
+        let same_socket = accepted.try_clone()?;
+        receiver.on_tcp_accept(Ok((TcpStream::from_std(accepted)?, peer)));
+
+        let socket = SockRef::from(&same_socket);
+        assert!(socket.keepalive()?);
+        assert_eq!(socket.tcp_keepalive_time()?, Duration::from_secs(60));
+        assert_eq!(socket.tcp_keepalive_interval()?, Duration::from_secs(1));
+        assert_eq!(socket.tcp_keepalive_retries()?, 10);
         Ok(())
     }
 }
