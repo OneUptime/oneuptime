@@ -32,6 +32,10 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
+      # Before the suites pull KinD's node image and the OpenTelemetry collector
+      # the agent's image is built from: through mirror.gcr.io, not anonymously
+      # from Docker Hub (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       - name: Install Helm
         run: |
           curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
