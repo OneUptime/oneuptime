@@ -21,7 +21,7 @@ const USER_KEYS: [&str; 2] = ["userId", "user"];
 const ROLE_KEYS: [&str; 2] = ["incidentRoleId", "incidentRole"];
 
 /// Where a change rides from `on_update_permitted` to `on_update_success` (Node's `roleChanges`,
-/// keyed by the update).
+/// keyed by the update). Only [`check_role_change`] writes it: it drops the request's own first.
 const ROLE_CHANGE_KEY: &str = "__incidentRoleChange";
 
 /// Two ids are one id in any case.
@@ -154,6 +154,9 @@ pub(super) async fn check_role_change(
     roles: &RoleTable,
     update_by: &mut UpdateBy,
 ) -> Result<Option<RoleChange>, DbError> {
+    // What the write changes is read here, from the row, never taken from the request's misc
+    // data, which the API hands over as it came.
+    update_by.misc_data_props.remove(ROLE_CHANGE_KEY);
     let names_person = is_present(&update_by.data, &USER_KEYS);
     let names_role = is_present(&update_by.data, &ROLE_KEYS);
     if !names_person && !names_role {

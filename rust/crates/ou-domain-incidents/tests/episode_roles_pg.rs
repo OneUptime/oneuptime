@@ -846,3 +846,57 @@ async fn a_change_of_an_incident_s_role_is_refused_as_node_refused_it() -> TestR
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_hook_says_what_an_update_of_an_incident_s_role_changes() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let adas = give_on_incident(&service, ADA, RESPONDER, &bo()).await?;
+    wait_for(&recorder, WorkspaceEventType::Incident, 2).await;
+    recorder.asked.lock().clear();
+    mark_told(&pool).await?;
+    let said_on_first = role_feed(&pool, FIRST).await?;
+
+    // An edit of the row's notes, whose request also carries the change a Reassign to Bo on the
+    // other incident would make, where the hook keeps it between the checks and the write: only
+    // the notes change.
+    let mut update_by = UpdateBy::new(
+        obj(json!({"_id": adas})),
+        obj(json!({"notes": "Paged at 09:00"})),
+        bo(),
+    );
+    update_by.misc_data_props = obj(json!({
+        "__incidentRoleChange": {
+            "memberId": adas,
+            "recordId": SECOND,
+            "projectId": PROJECT,
+            "fromUserId": ADA,
+            "toUserId": BO,
+            "fromRoleId": RESPONDER,
+            "toRoleId": RESPONDER,
+        }
+    }));
+    assert_eq!(
+        service
+            .update_by(table("IncidentMember")?, update_by)
+            .await?,
+        1
+    );
+    let notes: Option<String> =
+        sqlx::query_scalar(r#"SELECT notes FROM "IncidentMember" WHERE _id = $1::uuid"#)
+            .bind(&adas)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(notes.as_deref(), Some("Paged at 09:00"));
+    // Nothing is said, nobody is told again, and nobody is invited.
+    assert_eq!(role_feed(&pool, FIRST).await?, said_on_first);
+    assert_eq!(role_feed(&pool, SECOND).await?, Vec::new());
+    assert!(is_told(&pool, &adas).await?);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(recorder.asked.lock().clone(), Vec::new());
+    Ok(())
+}
