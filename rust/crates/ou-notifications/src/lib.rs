@@ -41,6 +41,7 @@ pub mod webhook_address;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub mod workspace_app_health;
+pub mod workspace_ask_to_connect;
 pub mod workspace_messaging;
 
 pub use account_mailer::NotificationAccountMailer;
