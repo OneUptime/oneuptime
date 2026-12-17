@@ -31,6 +31,7 @@ flowchart TB
 - 專案中有一個 伺服器 / 虛擬機器 監測器。
 - 編輯監測器的權限。密鑰以及包含密鑰的設定指令，只會顯示給可以編輯監測器的人。
 - 伺服器上的 root 權限（Linux、macOS）或系統管理員權限（Windows）。代理程式會把自己安裝成系統服務。
+- Linux with systemd, macOS or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - 伺服器能透過 HTTPS 對外連線到你的 OneUptime URL，可以直接連線，也可以透過 HTTP Proxy。
 
 ## 連接代理程式
@@ -151,6 +152,12 @@ oneuptime-infrastructure-agent start
 :::
 
 ## 代理程式參考
+
+### Supported systems
+
+The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64: as a systemd service on Linux, a launchd job on macOS and a Windows service on Windows. On any other system, the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+No agent is built for FreeBSD or OpenBSD, and on Linux without systemd, such as Alpine Linux or Termux, the agent cannot install itself as a service. A server there can keep the agent of 18.7.0, which goes on reporting to OneUptime but gets none of the fixes that come after it: see [Upgrading](/docs/installation/upgrading).
 
 ### 指令
 

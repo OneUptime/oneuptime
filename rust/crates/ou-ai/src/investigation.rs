@@ -831,9 +831,13 @@ pub enum InvestigationTriggerOutcome {
 /// Evaluates project switches, `"AutoRemediationRule"` rows where `investigates = TRUE`,
 /// severity floor, monitor cooldown, and `onlyIfOpenAfterMinutes` wait rules when a new
 /// Incident or Alert is created (ready for parent to wire in incident/alert create hooks,
-/// `#14463` Finding 1).
+/// `#14463` Finding 1). Before anything is queued, `admission` (the project's AI service,
+/// where the server has handed it over) answers the cost gates of Node's
+/// `InvestigationQueue.enqueue`. If the lane's daily budget is used up, or the project has
+/// reached its own daily AI limit, nothing is queued and the record says why.
 pub async fn trigger_investigation_on_create(
     pool: &PgPool,
+    admission: Option<&dyn ProjectLlm>,
     project_id: Uuid,
     subject_kind: &str,
     subject_id: Uuid,
@@ -1127,6 +1131,23 @@ pub async fn trigger_investigation_on_create(
             .execute(pool)
             .await;
         return Ok(InvestigationTriggerOutcome::Waiting { wait_until });
+    }
+
+    // The cost gates of Node's `InvestigationQueue.enqueue`: what would only wait for a budget
+    // used up today is not queued, and the record says why.
+    if let Some(admission) = admission {
+        let (incident_id, alert_id) = if is_incident {
+            (Some(subject_id), None)
+        } else {
+            (None, Some(subject_id))
+        };
+        if let Some(skip) = admission
+            .queueing_must_skip(project_id, incident_id, alert_id)
+            .await
+        {
+            return skip_with_decision(pool, is_incident, subject_id, skip.code, &skip.reason, now)
+                .await;
+        }
     }
 
     // Queue AIRun & dispatch on AIInvestigation queue.

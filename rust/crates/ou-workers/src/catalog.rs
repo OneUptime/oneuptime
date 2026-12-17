@@ -523,10 +523,13 @@ impl DomainJobExecutor for NoRustExecutor {
 /// OneUptime AI's pull requests from their code hosts, `ou_domain_core`'s cloud budgets and
 /// commitments raise alerts from the costs read, its cloud cost reports read each reader's
 /// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
-/// resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules it
-/// matches, and `ou_telemetry_jobs` meters telemetry usage. The domain's executor here
-/// refuses them, and a registry without the domain crate's executors neither schedules nor
-/// takes them.
+/// resizes, clean-ups), its network jobs roll sites up, import and age out what discovery
+/// found and provision alert policies' monitors through the services' hooks,
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, and
+/// `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
+/// domain's executor here refuses them, and a registry without the domain crate's executors
+/// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:SyncPullRequestStates",
@@ -537,7 +540,19 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "NetworkAlertPolicy:ReconcilePolicies",
+    "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
+    "NetworkDeviceDiscovery:ProcessAutoImportRules",
+    "NetworkDeviceDiscovery:RequeueRecurringScans",
+    "NetworkDeviceDiscovery:RunDiscoveryImports",
+    "NetworkDeviceDiscovery:SweepDiscoveryImports",
+    "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
+    "NetworkSite:RecomputeDueRollups",
+    "NetworkSite:RecomputeStaleRollups",
+    "Probe:UpdateBehind",
+    "ProbeStatusMonitor:CheckProbeStatus",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "Slo:EvaluateSlos",
     "TelemetryUsage:MeterTelemetryUsage",
 ];
 

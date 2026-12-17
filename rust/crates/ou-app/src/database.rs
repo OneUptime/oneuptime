@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
@@ -41,7 +42,8 @@ use ou_db_pg::{
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1206,6 +1208,8 @@ pub fn register_model_hooks(
         workflow,
         ProjectBillingConfig::default(),
         keys::DEFAULT_ENCRYPTION_SECRET,
+        MonitorPlanCheck::off(),
+        &ProjectLlmRelay::new(),
     )
 }
 
@@ -1215,10 +1219,13 @@ fn register_model_hooks_inner(
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
     encryption_secret: &str,
+    monitor_plans: MonitorPlanCheck,
+    project_llm: &ProjectLlmRelay,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
-        .with_encryption_secret(encryption_secret);
+        .with_encryption_secret(encryption_secret)
+        .with_project_llm(project_llm.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1231,7 +1238,8 @@ fn register_model_hooks_inner(
         deps.access_changes.clone(),
         project_billing,
     )?;
-    register_network_hooks(registry)?;
+    // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
+    register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
     // Network rules, hidden map nodes and site status history; infrastructure tables.
     ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
     // Probes are told of the work these tables ask for through the app's Valkey.
@@ -1334,6 +1342,7 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
+    project_llm: ProjectLlmRelay,
 }
 
 impl AppDatabase {
@@ -1388,12 +1397,15 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
+        let project_llm = ProjectLlmRelay::new();
         register_model_hooks_inner(
             &mut hooks,
             &deps,
             &workflow,
             project_billing,
             &encryption_secret,
+            MonitorPlanCheck::from_env(env, billing_enabled),
+            &project_llm,
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
@@ -1508,6 +1520,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
+            project_llm,
         })
     }
 
@@ -1561,6 +1574,12 @@ impl AppDatabase {
     /// relay used by `ProjectHooks` and pay-as-you-go CRUD gates.
     pub fn set_billing_provider(&self, provider: Arc<dyn BillingProvider>) {
         self.billing_provider.set(provider);
+    }
+
+    /// Hands the project's AI service to the model hooks: a new incident's or alert's
+    /// automatic investigation asks it whether today's AI budget still lets one be queued.
+    pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
+        self.project_llm.set(llm);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

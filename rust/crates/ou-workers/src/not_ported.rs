@@ -148,12 +148,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIChat:InvestigateAfterDailyLimitReset",
         14466,
-        "Nothing records an investigation skipped for the daily limit, so nothing is queued when the limit resets; the eligibility and budget checks are missing too.",
+        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
     ),
     partial(
         "AIChat:InvestigateAfterRuleWait",
         14466,
-        "Ends due rule waits and queues the run on project switches only; Node re-checked the rule, severity and budget and kept the rule's wait and LLM provider.",
+        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
     ),
     partial(
         "AIChat:ProcessQueuedInvestigations",
@@ -268,7 +268,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what AWS accounts (Cost Explorer) and Google Cloud projects (the BigQuery billing export) cost; Node also read resources, metrics and inventory, Azure subscriptions' costs from Cost Management and AWS costs per resource.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -490,11 +490,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
     ),
-    partial(
-        "EnterpriseMarketplace:ReportUsage",
-        14512,
-        "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",
-    ),
     not_run(
         "FormCerts:CheckOrderStatus",
         14509,
@@ -655,11 +650,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    partial(
-        "NetworkAlertPolicy:ReconcilePolicies",
-        14515,
-        "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
-    ),
     not_run(
         "NetworkControllerConnection:AddDevices",
         14515,
@@ -673,27 +663,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "NetworkDeviceDiscovery:ProcessAutoImportRules",
         14515,
-        "Imports discovered hosts, but a rule with no conditions imports every host where Node imported none, and exclusions are wrongly limited to ping.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        14515,
-        "Requeues due recurring scans, but never rescues scans silent for two hours and does not say why pending scans were not taken.",
+        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
     ),
     partial(
         "NetworkDeviceDiscovery:SweepDiscoveryImports",
         14515,
-        "Fails every import quiet for 30 minutes; Node resumed stalled imports up to a cap and said what was kept.",
+        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
     ),
-    not_run(
+    partial(
         "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
         14515,
-        "Copied vendor, model and inventory from discovered devices onto monitored devices; the job here copied nothing.",
-    ),
-    not_run(
-        "NetworkSite:RecomputeStaleRollups",
-        14515,
-        "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
+        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     not_run(
         "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
@@ -740,16 +720,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
-    not_run(
-        "Probe:UpdateBehind",
-        14514,
-        "Wrote how late each connected probe is and re-checked Probe Status monitors when one fell behind or caught up; the job here only cleared the columns.",
-    ),
-    partial(
-        "ProbeStatusMonitor:CheckProbeStatus",
-        14514,
-        "Judges the first criteria step only, never sees a probe behind, and judges a step naming no probes on all of them; Node judged each step on its own probes.",
-    ),
     partial(
         "Rum:FinalizeEndedSessions",
         14517,
@@ -774,11 +744,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rum:SweepNeverFinalizedSessions",
         14517,
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
-    ),
-    partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -978,7 +943,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs and raises alerts, but writes history under names nothing reads, and sends no feed, workspace, owner or metric output.",
+        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
     ),
     not_run(
         "StatusPageCerts:CheckOrderStatus",
