@@ -520,16 +520,20 @@ impl DomainJobExecutor for NoRustExecutor {
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
 /// registering its own executor for each of them by name: `ou_ai`'s insight scan reads with
 /// its detectors and redaction, its GitHub run outcomes answer a run's GitHub thread as the
-/// OneUptime GitHub App, and its pull request sync reads OneUptime AI's pull requests from
-/// their code hosts, `ou_domain_core`'s cloud budgets and commitments raise alerts from the
-/// costs read, its cloud cost reports read each reader's costs from ClickHouse, its cloud
-/// savings make changes in customers' clouds (stops, resizes, clean-ups),
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches, `ou_domain_platform`
-/// evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, and `ou_monitor` judges Probe
-/// Status monitors and keeps how far behind each probe is. The domain's executor here refuses
-/// them, and a registry without the domain crate's executors neither schedules nor takes them.
+/// OneUptime GitHub App, its pull request sync reads
+/// OneUptime AI's pull requests from their code hosts, and its minted token sweep revokes
+/// the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s cloud
+/// budgets and commitments raise alerts from the costs read, its cloud cost reports read
+/// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
+/// (stops, resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules
+/// it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
+/// usage and erases the session recordings people ask to have erased, and `ou_monitor` judges
+/// Probe Status monitors and keeps how far behind each probe is. The domain's executor here
+/// refuses them, and a registry without the domain crate's executors neither schedules nor
+/// takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
+    "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AIInsight:ScanForInsights",
     "AlertOwner:SendUnresolvedReminderNotification",
@@ -541,6 +545,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "IncidentOwner:SendUnresolvedReminderNotification",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
+    "Rum:ProcessSessionErasureRequests",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "Slo:EvaluateSlos",
     "TelemetryUsage:MeterTelemetryUsage",

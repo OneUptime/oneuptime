@@ -328,6 +328,13 @@ impl FakeDns {
         )
     }
 
+    /// Answers each UDP query with the datagrams `replies` makes of it.
+    pub(crate) async fn start_replying(
+        replies: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_with(Box::new(replies), None)
+    }
+
     /// Answers each UDP query with both datagrams of `reply(query)`, in turn.
     pub(crate) async fn start_answering_twice(reply: TwoDnsReplies) -> std::io::Result<Self> {
         Self::start_with(
@@ -589,7 +596,7 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult<T = ()> = Result<T, BoxError>;
 
 /// Runs the `openssl` CLI with `args`.
-fn openssl(args: &[&str]) -> TestResult {
+pub(crate) fn openssl(args: &[&str]) -> TestResult {
     let out = std::process::Command::new("openssl").args(args).output()?;
     let failure = format!(
         "openssl {} failed: {}",
