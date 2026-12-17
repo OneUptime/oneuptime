@@ -54,6 +54,8 @@ pub mod migration_status;
 pub mod own_work;
 pub mod postgres_health;
 pub mod probe_scheduling;
+pub mod process_health;
+pub mod process_registry;
 pub mod raised_log_level_audit;
 pub mod receiving_history;
 pub mod runtime_config;

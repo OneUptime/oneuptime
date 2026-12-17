@@ -194,6 +194,10 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-analytics-api base_api: picked resources become the entity keys logs carry",
     ),
     (
+        "Metric",
+        "ou-analytics-api base_api: a list of metrics that looks for exemplars is kept to the host's or cluster's own rows",
+    ),
+    (
         "ProfileSample",
         "ou-analytics-api base_api and pprof: stored frames are filled in on read",
     ),

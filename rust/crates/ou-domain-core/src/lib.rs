@@ -37,6 +37,7 @@ pub mod openstack_notices;
 pub mod pg_store;
 pub mod probe_pending_work;
 pub mod probe_valkey;
+pub mod probe_work_hooks;
 pub mod product_feedback;
 pub mod project_defaults;
 pub mod projects;

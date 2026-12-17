@@ -14,6 +14,7 @@ pub mod cron;
 pub mod driver;
 pub mod execution;
 pub mod job_failures;
+pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod node_dates;
 pub mod not_ported;
@@ -43,6 +44,7 @@ pub mod executors {
     pub mod domain_sweeps;
     pub mod finding_alerts;
     pub mod health_record;
+    pub(crate) mod incident_custom_fields;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;

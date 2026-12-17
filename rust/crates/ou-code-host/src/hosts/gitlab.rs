@@ -1,7 +1,7 @@
 //! GitLab.com or a self-managed GitLab, read with an access token through its v4 API
-//! (Node's `GitLabApi`): who the token is, the projects it can push to, a project, a merge
-//! request opened or found open, its state and pipeline, and a project access token
-//! OneUptime made revoked.
+//! (Node's `GitLabApi`): who the token is, the projects it can push to, a project, its
+//! branches' names and a file's text, a merge request opened or found open, its reviewers,
+//! its state and pipeline, and a project access token OneUptime made revoked.
 
 use std::sync::Arc;
 
@@ -13,9 +13,10 @@ use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
 use super::types::{
-    is_commit_sha, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
-    CodeHostComment, CodeHostOpenedPullRequest, CodeHostPullRequestDetails,
-    CodeHostPullRequestStatus, CodeHostRepository, CodeHostRepositoryPage,
+    decode_base64_text, is_commit_sha, positive_integer, read_blob_paths, read_id, read_moment,
+    read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment, CodeHostOpenedPullRequest,
+    CodeHostPullRequestDetails, CodeHostPullRequestStatus, CodeHostRepository,
+    CodeHostRepositoryPage, MAX_BRANCH_NAMES,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::pull_request_state::PullRequestState;
@@ -26,6 +27,9 @@ pub const GITLAB_TOKEN_SCOPE_HINT: &str = "The token needs the api and write_rep
 
 /// GitLab's largest page (`GITLAB_PAGE_SIZE`).
 pub const GITLAB_PAGE_SIZE: i64 = 100;
+
+/// The pages of a project's tree read (`MAX_TREE_PAGES`).
+const MAX_TREE_PAGES: usize = 100;
 
 /// The longest description GitLab keeps on a project access token.
 const MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH: usize = 255;
@@ -237,6 +241,188 @@ impl GitLabApi {
             html_url: read_string(merge_request.get("web_url")),
             state,
         })
+    }
+
+    /// A project's branch names (`listBranchNames`): the first page GitLab lists, or those
+    /// whose names start with what a person typed (GitLab's `^term` search).
+    pub async fn branch_names(
+        &self,
+        project: &str,
+        search: &str,
+        limit: usize,
+    ) -> Result<CodeHostBranchNames, CodeHostHttpError> {
+        let search = search.trim();
+        let limit = limit.clamp(1, MAX_BRANCH_NAMES);
+        let per_page = i64::try_from(limit).unwrap_or(GITLAB_PAGE_SIZE);
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/repository/branches", project_path(project)),
+                vec![
+                    ("per_page", Some(per_page.into())),
+                    ("page", Some(1i64.into())),
+                    (
+                        "search",
+                        (!search.is_empty()).then(|| format!("^{search}").into()),
+                    ),
+                ],
+            )
+            .await?;
+        let entries = match &answer.json {
+            Some(Value::Array(entries)) => entries.as_slice(),
+            _ => &[],
+        };
+        let mut names: Vec<String> = Vec::new();
+        for entry in entries {
+            let name = read_string(entry.get("name"));
+            // GitLab's search matches inside names too, on older versions.
+            if !name.is_empty() && name.starts_with(search) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let has_next_page = answer
+            .headers
+            .get("x-next-page")
+            .is_some_and(|page| !page.trim().is_empty());
+        Ok(CodeHostBranchNames {
+            names,
+            is_complete: !has_next_page && entries.len() < limit,
+        })
+    }
+
+    /// Whether the project has the branch `name` now (`getBranch`).
+    pub async fn has_branch(&self, project: &str, name: &str) -> Result<bool, CodeHostHttpError> {
+        let path = format!(
+            "{}/repository/branches/{}",
+            project_path(project),
+            crate::js::encode_uri_component(name)
+        );
+        match self.client.get_json(&path, Vec::new()).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every file in the project at `reference`, by its path (`getTreePaths`), read a page at
+    /// a time: each page names the next. Cut at [`MAX_TREE_PAGES`].
+    pub async fn tree_paths(
+        &self,
+        project: &str,
+        reference: &str,
+    ) -> Result<Vec<String>, CodeHostHttpError> {
+        let mut paths = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..MAX_TREE_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!("{}/repository/tree", project_path(project)),
+                    vec![
+                        ("ref", Some(reference.into())),
+                        ("recursive", Some(true.into())),
+                        ("per_page", Some(GITLAB_PAGE_SIZE.into())),
+                        ("pagination", Some("keyset".into())),
+                        ("page_token", page_token.take().map(Into::into)),
+                    ],
+                )
+                .await?;
+            let entries = match &answer.json {
+                Some(Value::Array(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            paths.extend(read_blob_paths(entries));
+            page_token = answer
+                .headers
+                .get("link")
+                .and_then(|link| next_page_token(link));
+            if page_token.is_none() || entries.is_empty() {
+                break;
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
+    /// is no such file, or it is binary.
+    pub async fn file_text(
+        &self,
+        project: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/repository/files/{}",
+                    project_path(project),
+                    crate::js::encode_uri_component(file_path)
+                ),
+                vec![("ref", Some(reference.into()))],
+            )
+            .await;
+        let file = match answer {
+            Ok(answer) => answer.json.unwrap_or(Value::Null),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let encoding = read_string(file.get("encoding"));
+        if !matches!(encoding.as_str(), "" | "base64") {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::BadResponse,
+                format!("{file_path} came back in an encoding OneUptime does not read (\"{encoding}\")."),
+            ));
+        }
+        Ok(decode_base64_text(&read_string(file.get("content"))))
+    }
+
+    /// Asks `reviewers` to review merge request `number` (`requestPullRequestReviewers`):
+    /// GitLab takes their ids, so each is looked up by username first. Who was asked: an
+    /// account GitLab does not know, or that is not active, is left out.
+    pub async fn request_reviewers(
+        &self,
+        project: &str,
+        number: i64,
+        reviewers: &[String],
+    ) -> Result<Vec<String>, CodeHostHttpError> {
+        let mut found: Vec<(String, i64)> = Vec::new();
+        for reviewer in reviewers {
+            let answer = self
+                .client
+                .get_json("/users", vec![("username", Some(reviewer.as_str().into()))])
+                .await?;
+            let user = answer
+                .json
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|user| {
+                    let state = read_string(user.get("state"));
+                    read_string(user.get("username")).eq_ignore_ascii_case(reviewer)
+                        && matches!(state.as_str(), "" | "active")
+                });
+            if let Some((user, id)) =
+                user.and_then(|user| Some((user, positive_integer(user.get("id"))?)))
+            {
+                found.push((read_string(user.get("username")), id));
+            }
+        }
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = found.iter().map(|(_, id)| *id).collect();
+        self.client
+            .request(
+                CodeHostHttpMethod::Put,
+                &format!("{}/merge_requests/{number}", project_path(project)),
+                Vec::new(),
+                Some(&json!({ "reviewer_ids": ids })),
+                false,
+            )
+            .await?;
+        Ok(found.into_iter().map(|(username, _)| username).collect())
     }
 
     /// The open merge request of `source_branch` into `target_branch` in the project
@@ -700,6 +886,19 @@ fn read_member_access_level(member: Option<&Value>) -> i64 {
     super::types::js_number(member.and_then(|member| member.get("access_level")))
         .filter(|level| level.is_finite())
         .map_or(-1, |level| level as i64)
+}
+
+/// The `page_token` of the next page a `Link` header names (`readNextPageToken`).
+fn next_page_token(link: &str) -> Option<String> {
+    let next = link
+        .split(',')
+        .find(|part| part.contains(r#"rel="next""#))?;
+    let address = next.split_once('<')?.1.split_once('>')?.0;
+    reqwest::Url::parse(address)
+        .ok()?
+        .query_pairs()
+        .find(|(key, value)| key == "page_token" && !value.is_empty())
+        .map(|(_, value)| value.into_owned())
 }
 
 /// Whether a role may push to the project: Developer or more (`canPush`).
