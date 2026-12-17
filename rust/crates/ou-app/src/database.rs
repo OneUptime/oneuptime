@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
@@ -249,6 +250,16 @@ impl BillingProvider for BillingProviderRelay {
 
     async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
         self.provider()?.has_payment_methods(customer_id).await
+    }
+
+    async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        self.provider()?
+            .metered_billing_start(customer_id, now)
+            .await
     }
 
     async fn set_default_payment_method(
