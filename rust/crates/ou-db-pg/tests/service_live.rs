@@ -1451,6 +1451,136 @@ async fn archiving_stamps_and_clears_archived_at_and_preserves_unturned_rows() -
     Ok(())
 }
 
+/// "Is any of", and "is none of", on a column of each type. A list was bound as text whatever
+/// the column was, so PostgreSQL refused it on a number, a date or a true/false, where Node's
+/// took the column's own type.
+#[tokio::test]
+async fn a_list_is_compared_with_a_column_of_any_type() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    for (name, cores, cpu, healthy, memory, seen) in [
+        (
+            "web-1",
+            4,
+            12.5,
+            true,
+            8_589_934_592_i64,
+            "2026-12-17T09:00:00Z",
+        ),
+        (
+            "web-2",
+            8,
+            80.0,
+            false,
+            17_179_869_184,
+            "2026-12-17T10:00:00Z",
+        ),
+        (
+            "web-3",
+            16,
+            33.25,
+            true,
+            34_359_738_368,
+            "2026-12-17T11:00:00Z",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Host" (_id, version, "projectId", name, slug, "hostIdentifier",
+                   "cpuCores", "latestCpuPercent", "isCollectorHealthy", "totalMemoryBytes",
+                   "lastSeenAt")
+               VALUES (gen_random_uuid(), 1, $1::uuid, $2, $2, $2, $3, $4, $5, $6, $7::timestamptz)"#,
+        )
+        .bind(PROJECT)
+        .bind(name)
+        .bind(cores)
+        .bind(cpu)
+        .bind(healthy)
+        .bind(memory)
+        .bind(seen)
+        .execute(&pool)
+        .await?;
+    }
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig::default(),
+    );
+    let hosts = async |column: &str, operator: &str, list: Value| {
+        let mut query = Map::new();
+        query.insert(
+            column.to_string(),
+            json!({ "_type": operator, "value": list }),
+        );
+        let select = object(json!({ "name": true }))?;
+        let sort = object(json!({ "name": "ASC" }))?;
+        let found = service
+            .find_by(
+                table("Host")?,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                10,
+                &InteractionProps::root(),
+                false,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok::<Vec<String>, String>(
+            found
+                .rows
+                .iter()
+                .filter_map(|row| row["name"].as_str().map(str::to_string))
+                .collect(),
+        )
+    };
+    for (column, list) in [
+        ("cpuCores", json!([4, "16", 99])),
+        ("latestCpuPercent", json!([12.5, "33.25"])),
+        ("isCollectorHealthy", json!([true])),
+        (
+            "totalMemoryBytes",
+            json!([8_589_934_592_i64, 34_359_738_368_i64]),
+        ),
+        (
+            "lastSeenAt",
+            json!([
+                "2026-12-17T09:00:00.000Z",
+                { "_type": "DateTime", "value": "2026-12-17T11:00:00.000Z" },
+            ]),
+        ),
+        ("hostIdentifier", json!(["web-1", "web-3"])),
+    ] {
+        let found = hosts(column, "Includes", list.clone()).await?;
+        assert_eq!(found, ["web-1", "web-3"], "{column}");
+        let others = hosts(column, "IncludesNone", list).await?;
+        assert_eq!(others, ["web-2"], "{column}");
+    }
+    // What the column cannot hold is refused, as it is of an equality.
+    for (column, list, refused) in [
+        (
+            "cpuCores",
+            json!([4, "many"]),
+            "Invalid integer value for column 'cpuCores'.",
+        ),
+        (
+            "latestCpuPercent",
+            json!(["half"]),
+            "Invalid numeric value for column 'latestCpuPercent'.",
+        ),
+        (
+            "cpuCores",
+            json!([null]),
+            "Expected a scalar text, number, or boolean value.",
+        ),
+    ] {
+        assert_eq!(
+            hosts(column, "Includes", list).await,
+            Err(refused.to_string())
+        );
+    }
+    Ok(())
+}
+
 /// Regression test for #14404 & #14405:
 /// 1. Reading `LlmProvider`, `ExternalMcpServer`, and `InventoryItem` with default `select` (None)
 ///    computes all 8 `@VirtualColumn` fields in PostgreSQL without 500s.

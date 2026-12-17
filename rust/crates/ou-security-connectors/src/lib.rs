@@ -1,0 +1,57 @@
+//! The security products OneUptime is connected to, read as Node's
+//! `Server/Utils/SecurityEvent/Connectors` read them: what each one is called and asks for
+//! ([`catalog`], [`settings`]), how its API is asked ([`transport`]), and one module per product
+//! that signs in, reads what it made in a stretch of time and tests its connection
+//! ([`SecurityEventConnector`]).
+//!
+//! The poller, its runs and the routes are `ou-domain-platform`'s `security_connections`: they
+//! only ever talk to a [`SecurityEventConnector`], so a product is a client, a normalizer
+//! (`ou_security::connector_normalizers`) and one type here, nothing else.
+//!
+//! A connector lists records by when their source CREATED them, never by when what they are about
+//! happened: a rule that runs hourly makes a detection long after the events it matched, and a
+//! cursor that moves over event time would skip it.
+//!
+//! Secrets never leave a connector: not in an error, a check or a log line ([`redaction`]).
+
+pub mod catalog;
+pub mod okta;
+pub mod redaction;
+pub mod settings;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod transport;
+mod types;
+
+pub use catalog::{ConnectorDefinition, Provider};
+pub use transport::{ConnectorTransport, HttpRequest, HttpResponse, TransportError};
+pub use types::*;
+
+use std::sync::Arc;
+
+/// Whether this server reads `provider`. A connection to one it does not read fails its runs,
+/// saying so, and keeps its cursor, so nothing is missed once it is read.
+pub const fn is_read_by_this_server(provider: Provider) -> bool {
+    matches!(provider, Provider::OktaSystemLog)
+}
+
+/// The connector of `provider`, asking its API through `transport`
+/// (`SecurityEventConnectorRegistry.getConnector`).
+///
+/// # Errors
+///
+/// When this server does not read the product yet.
+pub fn connector(
+    provider: Provider,
+    transport: Arc<dyn ConnectorTransport>,
+) -> Result<Arc<dyn SecurityEventConnector>, ConnectorError> {
+    Ok(match provider {
+        Provider::OktaSystemLog => Arc::new(okta::OktaConnector::new(transport)),
+        other => {
+            return Err(ConnectorError::new(format!(
+                "{} is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.",
+                other.definition().title
+            )))
+        }
+    })
+}

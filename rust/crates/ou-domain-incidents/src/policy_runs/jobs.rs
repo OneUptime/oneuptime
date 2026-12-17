@@ -3,6 +3,7 @@
 //! ([`ExecutorDeps`]). The server puts them on its executors with [`register_executors`].
 
 use crate::live_notifications::{parse_calendar_read_error, LiveNotificationDispatcher};
+use crate::paging_feed::PagingFeed;
 use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
 use crate::policy_runs::ai_holds::{
     review_ai_first_responder_holds, ReviewAiHoldsDeps, REVIEW_AI_FIRST_RESPONDER_HOLDS,
@@ -23,7 +24,7 @@ use crate::policy_runs::schedule_roster::{
 };
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
 use crate::policy_runs::user_on_call_pending::{
-    execute_pending_user_on_call_logs, settle_stuck_user_on_call_timelines, UserOnCallPendingDeps,
+    execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore};
@@ -32,6 +33,7 @@ use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -165,7 +167,8 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     )
     .with_billing_enabled(deps.billing_enabled)
     .with_public_base_url(deps.public_base_url())
-    .with_env((*deps.env).clone());
+    .with_env((*deps.env).clone())
+    .with_paging_feed(paging_feed_of(deps));
     // Signing key is resolved by LiveNotificationDispatcher from PostgreSQL
     // `InstanceTokenSigningKey` or `ENCRYPTION_SECRET` (never a separate env var).
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
@@ -178,6 +181,27 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     dispatcher
 }
 
+/// The run message's settings on the worker: the installation's secrets, for the workspace
+/// tokens the message is edited with.
+fn run_message_config_of(deps: &ExecutorDeps) -> RunMessageConfig {
+    RunMessageConfig {
+        encryption_secret: deps.env.encryption_secret().unwrap_or_default(),
+        previous_encryption_secret: deps.env.previous_encryption_secret(),
+        ..RunMessageConfig::default()
+    }
+}
+
+/// What the worker's paging statements tell of the steps and notifications they write
+/// ([`crate::paging_feed`]): through the worker's records' service, with its hooks.
+pub(crate) fn paging_feed_of(deps: &ExecutorDeps) -> PagingFeed {
+    PagingFeed::new(
+        deps.pool.clone(),
+        Arc::clone(&deps.service),
+        DashboardUrl::from_env(&deps.env),
+    )
+    .with_run_messages(run_message_config_of(deps))
+}
+
 fn build_worker_paging_runtime(
     deps: &ExecutorDeps,
 ) -> (
@@ -188,17 +212,15 @@ fn build_worker_paging_runtime(
     let secret = deps.env.encryption_secret().unwrap_or_default();
     let previous = deps.env.previous_encryption_secret();
     let dispatcher = build_live_dispatcher(deps);
-    let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(
-        deps.pool.clone(),
-        secret.clone(),
-        previous.clone(),
-    ));
-    let run_message_config = RunMessageConfig {
-        encryption_secret: secret,
-        previous_encryption_secret: previous,
-        ..RunMessageConfig::default()
-    };
-    (oncall_store, Arc::new(dispatcher), run_message_config)
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(
+        PgOnCallStore::new(deps.pool.clone(), secret, previous)
+            .with_paging_feed(paging_feed_of(deps)),
+    );
+    (
+        oncall_store,
+        Arc::new(dispatcher),
+        run_message_config_of(deps),
+    )
 }
 
 /// Runs `OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions` ([`settle_stuck_runs`]) until the
@@ -370,12 +392,17 @@ impl DomainJobExecutor for UserOnCallSettleStuckTimelines {
                 summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: deadline passed"),
             });
         }
-        let settled = settle_stuck_user_on_call_timelines(&self.deps.pool, Utc::now())
+        let run = run_stuck_notification_check(&self.deps.service, &self.deps.pool, Utc::now())
             .await
             .map_err(failed)?;
+        let within = run.within_the_look_back;
+        let before = run.before_the_look_back;
         Ok(JobExecutionResult {
-            records_processed: settled,
-            summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: settled {settled} timelines"),
+            records_processed: run.settled(),
+            summary: format!(
+                "{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: {} settled of {} still Sending in the last day ({} moved on, {} failed); {} settled of {} older",
+                within.settled, within.found, within.moved_on, within.failed, before.settled, before.found
+            ),
         })
     }
 }

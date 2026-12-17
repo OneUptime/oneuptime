@@ -27,6 +27,7 @@ use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -589,20 +590,25 @@ impl ProbeApiClient {
         Ok(())
     }
 
-    /// Forwards a batch of network flow records (`POST /probe/network-flow`).
+    /// Forwards a batch of network flow records (`POST /probe/network-flow`), with the DNS names
+    /// known for their addresses, each address as the records write it.
     pub async fn send_network_flow_batch(
         &self,
         records: &[NetworkFlowRecord],
+        address_names: &BTreeMap<String, String>,
     ) -> Result<(), ProbeClientError> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
             flow_records: &'a [NetworkFlowRecord],
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            address_names: &'a BTreeMap<String, String>,
         }
         let payload = AuthenticatedPayload {
             auth: self.auth_body()?,
             payload: Body {
                 flow_records: records,
+                address_names,
             },
         };
         let _ = self.post_raw("/probe/network-flow", &payload, true).await?;
@@ -1640,25 +1646,28 @@ mod tests {
             .await?;
 
         client
-            .send_network_flow_batch(&[NetworkFlowRecord {
-                exporter_ip_address: "10.0.0.1".to_string(),
-                source_ip_address: "10.0.0.5".to_string(),
-                destination_ip_address: "10.0.0.6".to_string(),
-                source_port: 0,
-                destination_port: 443,
-                protocol_number: 6,
-                octets: 1500,
-                packets: 10,
-                flow_start_at: Utc::now(),
-                flow_end_at: Utc::now(),
-                input_interface_index: Some(1),
-                output_interface_index: Some(2),
-                tcp_flags: Some(0x18),
-                tos: Some(0),
-                flow_format: Some(NetworkFlowFormat::NetFlowV5),
-                sampling_rate: Some(1),
-                flow_count: Some(1),
-            }])
+            .send_network_flow_batch(
+                &[NetworkFlowRecord {
+                    exporter_ip_address: "10.0.0.1".to_string(),
+                    source_ip_address: "10.0.0.5".to_string(),
+                    destination_ip_address: "10.0.0.6".to_string(),
+                    source_port: 0,
+                    destination_port: 443,
+                    protocol_number: 6,
+                    octets: 1500,
+                    packets: 10,
+                    flow_start_at: Utc::now(),
+                    flow_end_at: Utc::now(),
+                    input_interface_index: Some(1),
+                    output_interface_index: Some(2),
+                    tcp_flags: Some(0x18),
+                    tos: Some(0),
+                    flow_format: Some(NetworkFlowFormat::NetFlowV5),
+                    sampling_rate: Some(1),
+                    flow_count: Some(1),
+                }],
+                &BTreeMap::new(),
+            )
             .await?;
 
         // Cross-origin redirect MUST be refused (never leak probeKey)

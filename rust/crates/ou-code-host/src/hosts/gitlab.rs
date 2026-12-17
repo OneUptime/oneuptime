@@ -27,6 +27,47 @@ pub const GITLAB_TOKEN_SCOPE_HINT: &str = "The token needs the api and write_rep
 /// GitLab's largest page (`GITLAB_PAGE_SIZE`).
 pub const GITLAB_PAGE_SIZE: i64 = 100;
 
+/// The longest description GitLab keeps on a project access token.
+const MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH: usize = 255;
+
+/// A project access token GitLab made (`GitLabProjectAccessToken`). The token itself is
+/// never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GitLabProjectAccessToken {
+    /// GitLab's id for it, which revokes it.
+    pub id: String,
+    /// The token itself: GitLab shows it once, on the answer that made it.
+    pub token: String,
+    /// The date it ends at the start of, as GitLab says it (`YYYY-MM-DD`).
+    pub expires_at: String,
+}
+
+impl std::fmt::Debug for GitLabProjectAccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitLabProjectAccessToken")
+            .field("id", &self.id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a project access token is asked for (`createProjectAccessToken`'s data).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAccessTokenRequest<'a> {
+    /// The project: its id, else its path.
+    pub project: &'a str,
+    /// The token's name, which its bot user is named after.
+    pub name: &'a str,
+    /// What it is for.
+    pub description: &'a str,
+    /// What it may do.
+    pub scopes: &'a [&'a str],
+    /// Its role in the project.
+    pub access_level: i64,
+    /// The date it ends at the start of (`YYYY-MM-DD`).
+    pub expires_at: &'a str,
+}
+
 /// The least role a token's account needs to push a branch: Developer.
 const DEVELOPER_ACCESS_LEVEL: i64 = 30;
 
@@ -292,6 +333,53 @@ impl GitLabApi {
             merge_commit_sha: None,
             merged_at: None,
             ci: Some(ci),
+        })
+    }
+
+    /// A project access token for one code-fix run (`createProjectAccessToken`, issue
+    /// #8912): made with the connection's token, on the one project, for the scopes and role
+    /// asked - the least a Runner needs to push the run's branch - and until the date given,
+    /// at the start of which (midnight UTC) GitLab ends it.
+    ///
+    /// GitLab makes one only for the token of someone with the Maintainer or Owner role in
+    /// the project, and on GitLab.com only on Premium and Ultimate; a group may forbid
+    /// them. It refuses otherwise (403, or 404 where the plan has none), and this answers
+    /// GitLab's refusal, which the caller reads as "GitLab makes none for this repository".
+    pub async fn create_project_access_token(
+        &self,
+        request: &ProjectAccessTokenRequest<'_>,
+    ) -> Result<GitLabProjectAccessToken, CodeHostHttpError> {
+        let description: String = request
+            .description
+            .chars()
+            .take(MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH)
+            .collect();
+        let answer = self
+            .client
+            .post_json(
+                &format!("{}/access_tokens", project_path(request.project)),
+                &json!({
+                    "name": request.name,
+                    "description": description,
+                    "scopes": request.scopes,
+                    "access_level": request.access_level,
+                    "expires_at": request.expires_at,
+                }),
+            )
+            .await?;
+        let made = as_object(answer.json.as_ref(), "the access token it made")?;
+        let id = read_id(made.get("id"));
+        let token = read_string(made.get("token"));
+        if id.is_empty() || token.is_empty() {
+            return Err(bad_answer("the access token it made"));
+        }
+        let expires_at = Some(read_string(made.get("expires_at")))
+            .filter(|date| !date.is_empty())
+            .unwrap_or_else(|| request.expires_at.to_string());
+        Ok(GitLabProjectAccessToken {
+            id,
+            token,
+            expires_at,
         })
     }
 

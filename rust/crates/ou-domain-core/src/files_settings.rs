@@ -7,6 +7,7 @@ use crate::custom_domains::{
 };
 use crate::github;
 use crate::reauthentication;
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
     ServerAlertDestination, StoredFileRecord, UserRecord,
@@ -55,6 +56,7 @@ use ou_workers::executors::server_alert_card::{
 };
 use ou_workers::executors::server_alert_destinations::{read_destinations, DestinationKind};
 use ou_workers::executors::server_alert_test::test_answer;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1232,22 +1234,26 @@ async fn global_config_clear_saved_sign_in_settings(
     }
     let users = state.store.list_users().await?;
     let mut cleared = 0usize;
+    let mut emails = Vec::new();
     for mut u in users {
         if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
-            u.has_local_sign_in = false;
-            u.password_hash = None;
-            u.password_salt = None;
-            u.reset_password_token_hash = None;
-            u.reset_password_expires_at_ms = None;
-            u.enable_two_factor_auth = false;
-            u.totp_authenticators.clear();
-            u.backup_code_hashes.clear();
-            u.webauthn_credentials.clear();
-            u.sessions_without_sso = 0;
+            let settings = sign_in_clearing::saved_settings_of(&u, state.now_ms());
+            let user_id = u.id.clone();
+            sign_in_clearing::clear_saved_settings(&mut u);
             state.store.upsert_user(u).await?;
             cleared += 1;
+            // Each of them is told what was removed (#9818), and only them.
+            if settings.has_any() {
+                emails.extend(sign_in_clearing::cleared_email(
+                    &state,
+                    &user_id,
+                    settings,
+                    SignInSettingsClearedBy::ServerAdmin,
+                ));
+            }
         }
     }
+    sign_in_clearing::email_the_cleared(&state, &emails).await;
     Ok(Json(json!({ "peopleCleared": cleared })))
 }
 

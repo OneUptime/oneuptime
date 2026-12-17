@@ -2,7 +2,9 @@
 //! - `snmp_trap`: UDP SNMP v1/v2c/v3 Trap & Inform receiver
 //! - `syslog`: UDP + TCP (RFC 6587) RFC 5424 & RFC 3164 Syslog receiver
 //! - `netflow`: UDP NetFlow v5, NetFlow v9, IPFIX, and sFlow v5 collector + aggregator
+//! - `flow_address_namer`: DNS names for the addresses in those flows
 
+pub mod flow_address_namer;
 pub mod netflow;
 pub mod snmp_trap;
 pub mod syslog;
