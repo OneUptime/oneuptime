@@ -7461,12 +7461,9 @@ mod tests {
         Ok(())
     }
 
-    /// A maintenance's dates (#14871): in OneUptime's own message in its reader's language, and
-    /// its start in each of the page's time zones - or in Node's six when it chose none.
-    #[test]
-    fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let page = |zones: Value| LoadedStatusPage {
+    /// A page in English whose subscribers read its dates in `zones`.
+    fn page_dated_in(zones: &Value) -> LoadedStatusPage {
+        LoadedStatusPage {
             id: Uuid::new_v4(),
             project_id: Uuid::new_v4(),
             name: "Acme Status".to_string(),
@@ -7482,9 +7479,50 @@ mod tests {
             allow_choose_event_types: false,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
-            subscriber_timezones: parse_subscriber_timezones(Some(&zones)),
+            subscriber_timezones: parse_subscriber_timezones(Some(zones)),
             only_show_scoped_incidents: false,
+        }
+    }
+
+    /// A page's own report template is one text for all (#14698): its values are in the page's
+    /// language, OneUptime's own report and its subject in the reader's.
+    #[test]
+    fn a_report_in_a_page_s_own_template_is_written_in_the_page_s_language(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sent_at = Utc
+            .with_ymd_and_hms(2026, 8, 1, 10, 0, 0)
+            .single()
+            .ok_or("no such time")?;
+        let period =
+            resolve_status_page_report_period(Some("Rolling"), None, Some(7), None, sent_at);
+        let report = ComputedStatusPageReport {
+            total_resources: 0,
+            total_incidents: 0,
+            has_uptime: false,
+            average_uptime_percent: EMPTY_VALUE_MARK.to_string(),
+            total_downtime_display: EMPTY_VALUE_MARK.to_string(),
+            has_groups: false,
+            resources: Vec::new(),
+            groups: Vec::new(),
+            group_metrics: HashMap::new(),
         };
+        let page = page_dated_in(&json!([]));
+        let in_german = |is_own_template: bool| {
+            let (vars, subject) =
+                report_email_words(&page, &period, &report, "de", is_own_template);
+            (vars["report"]["reportPeriodName"].clone(), subject)
+        };
+        let subject = "[Bericht] Acme Status".to_string();
+        assert_eq!(in_german(true), (json!("the last 7 days"), subject.clone()));
+        assert_eq!(in_german(false), (json!("die letzten 7 Tage"), subject));
+        Ok(())
+    }
+
+    /// A maintenance's dates (#14871): in OneUptime's own message in its reader's language, and
+    /// its start in each of the page's time zones - or in Node's six when it chose none.
+    #[test]
+    fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let starts_at = Utc
             .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
             .single()
@@ -7532,7 +7570,7 @@ mod tests {
         };
 
         // A page that chose two zones, one of them twice, and one that is none.
-        let two = page(json!([
+        let two = page_dated_in(&json!([
             "America/New_York",
             "Asia/Tokyo",
             "Nowhere/Else",
@@ -7552,7 +7590,7 @@ mod tests {
         assert_eq!(html["postedAt"], "20. Dez. 2026, 2:00 AM UTC");
 
         // One that chose none: Node's six.
-        let none = page(json!([]));
+        let none = page_dated_in(&json!([]));
         let (html, _) = vars(&none, &event, "en");
         assert_eq!(
             html["scheduledAt"],
