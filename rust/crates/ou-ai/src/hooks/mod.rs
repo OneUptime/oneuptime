@@ -7,6 +7,7 @@
 //! - `AIConversation`, `AIConversationMessage` and `AIRunEvent` (`pinQueryToRequestingUser`):
 //!   a person's AI conversations, and the events of their AI runs, are theirs alone - reads
 //!   (and a conversation's updates and deletes) are held to the person's own.
+//! - `ExternalMcpServer` (`ExternalMcpServerService`): see [`external_mcp_server`].
 //! - `ExternalMcpToolReadOnlyMark` (`ExternalMcpToolReadOnlyMarkService`): see
 //!   [`external_mcp_tool_read_only_mark`].
 //! - `AIRun` and `AIAgentTaskPullRequest` (`AIRunService`, `AIAgentTaskPullRequestService`):
@@ -33,12 +34,14 @@ use uuid::Uuid;
 use crate::daily_limits::apply_ai_daily_limit_rules;
 
 pub mod ai_run;
+pub mod external_mcp_server;
 pub mod external_mcp_tool_read_only_mark;
 
 pub use ai_run::{
     AiAgentTaskPullRequestHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
     PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE,
 };
+pub use external_mcp_server::ExternalMcpServerHooks;
 pub use external_mcp_tool_read_only_mark::ExternalMcpToolReadOnlyMarkHooks;
 
 /// Who may change a provider's Base URL, told to anyone else (`getBaseUrlRefusal`): the
@@ -287,9 +290,10 @@ impl ModelHooks for ProjectAiDailyLimitsHooks {
 }
 
 /// The tables whose hooks this crate holds, each with them.
-fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 5] {
+fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
     [
         ("LlmProvider", Arc::new(LlmProviderHooks)),
+        ("ExternalMcpServer", Arc::new(ExternalMcpServerHooks)),
         (
             "ExternalMcpToolReadOnlyMark",
             Arc::new(ExternalMcpToolReadOnlyMarkHooks),
