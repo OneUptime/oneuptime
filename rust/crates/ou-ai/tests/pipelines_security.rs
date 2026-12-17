@@ -6,8 +6,9 @@
 //! - Server-administrator-only tests of a global provider on
 //!   `POST /api/llm-provider/test`, which names a saved provider (`llmProviderId`).
 //! - Real DNS + SSRF protection blocking loopback, RFC 1918, link-local,
-//!   metadata, and DNS-rebinding targets on `/api/external-mcp-server/{test,discover}`
-//!   and on the provider `/api/llm-provider/test` asks.
+//!   metadata, and DNS-rebinding targets on `/api/external-mcp-server/test` (a saved
+//!   server's address, never one in the body) and on the provider `/api/llm-provider/test`
+//!   asks.
 //! - Constant-time AI agent key verification (plaintext and SHA-256 hash) and
 //!   project scoping on `/api/ai-agent/*`, `/api/ai-agent-task/*`, `/api/ai-agent-data/*`.
 //! - Real billing charger (`LiveAiBillingCharger`) failing closed when billing
@@ -19,12 +20,18 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::{
+    ExternalMcpServerStore, McpProxyJob, McpProxyRunner, RunnerJobState, StoredMcpServer,
+};
 use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{DbError, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_telemetry::exception::sha256_hex;
-use serde_json::{json, Value};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -70,10 +77,99 @@ fn default_provider() -> LLMProviderConfig {
     }
 }
 
+/// The projects' saved MCP servers, as Test connection reads them: a server only by its own
+/// project's callers (the PostgreSQL store's update rule), and what each test recorded.
+#[derive(Debug, Default)]
+struct SavedMcpServers {
+    servers: Mutex<HashMap<Uuid, StoredMcpServer>>,
+    recorded: Mutex<HashMap<Uuid, Map<String, Value>>>,
+}
+
+impl SavedMcpServers {
+    /// A server of `project` at `url`, signed in to with nothing; its id.
+    fn save(&self, project: &str, url: &str) -> String {
+        let id = Uuid::new_v4();
+        self.servers.lock().insert(
+            id,
+            StoredMcpServer {
+                id,
+                project_id: Uuid::parse_str(project).ok(),
+                name: Some("Saved".to_string()),
+                url: Some(url.to_string()),
+                auth_type: Some(json!("None")),
+                bearer_token: None,
+                headers: None,
+                oauth_token_url: None,
+                oauth_client_id: None,
+                oauth_client_secret: None,
+                oauth_scope: None,
+                oauth_audience: None,
+                tool_call_timeout_in_seconds: None,
+                is_enabled: Some(true),
+            },
+        );
+        id.to_string()
+    }
+
+    /// What the last test of the server `id` recorded.
+    fn recorded(&self, id: &str) -> Option<Map<String, Value>> {
+        let id = Uuid::parse_str(id).ok()?;
+        self.recorded.lock().get(&id).cloned()
+    }
+}
+
+#[async_trait]
+impl ExternalMcpServerStore for SavedMcpServers {
+    async fn server_to_test(
+        &self,
+        id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<Option<StoredMcpServer>, DbError> {
+        let tenant = props
+            .normalized_tenant_id()
+            .and_then(|tenant| Uuid::parse_str(&tenant).ok());
+        Ok(self
+            .servers
+            .lock()
+            .get(&id)
+            .filter(|server| props.is_master_admin || server.project_id == tenant)
+            .cloned())
+    }
+
+    async fn record_connection(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError> {
+        self.recorded.lock().insert(id, data);
+        Ok(())
+    }
+
+    async fn find_runner(&self, _id: Uuid) -> Result<Option<McpProxyRunner>, String> {
+        Ok(None)
+    }
+
+    async fn insert_mcp_proxy_job(&self, _job: &McpProxyJob) -> Result<(), String> {
+        Err("These servers are reached directly.".to_string())
+    }
+
+    async fn read_runner_job(&self, _id: Uuid) -> Result<Option<RunnerJobState>, String> {
+        Ok(None)
+    }
+
+    async fn time_out_runner_job(
+        &self,
+        _id: Uuid,
+        _reason: &str,
+    ) -> Result<Option<RunnerJobState>, String> {
+        Ok(None)
+    }
+}
+
 struct SecurityFixture {
     app: axum::Router,
     full_app: axum::Router,
     store: Arc<InMemoryAiPipelinesStore>,
+    /// The saved MCP servers Test connection names.
+    mcp_servers: Arc<SavedMcpServers>,
+    /// Project A's MCP server, on an address OneUptime never reaches.
+    mcp_server_a: String,
     /// The saved LLM providers the Test button names.
     providers: Arc<InMemoryAiStore>,
     /// Project A's provider, on a public address.
@@ -294,6 +390,13 @@ fn build_fixture() -> SecurityFixture {
         "https://public-llm.example/v1",
     );
 
+    // A deployment that blocks private addresses (OneUptime Cloud's), so no test here sends a
+    // request anywhere.
+    let mcp_servers = Arc::new(SavedMcpServers::default());
+    let mcp_server_a = mcp_servers.save(&project_a, "http://10.0.0.5/mcp");
+    let mut mcp_settings = ExternalMcpSettings::default();
+    mcp_settings.egress.block_private = true;
+
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
@@ -305,7 +408,11 @@ fn build_fixture() -> SecurityFixture {
         )
         .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
         .with_dns_lookup(dns)
-        .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>),
+        .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>)
+        .with_external_mcp_servers(
+            Arc::clone(&mcp_servers) as Arc<dyn ExternalMcpServerStore>,
+            mcp_settings,
+        ),
     );
     state.register_project(project_a.clone(), 10_000);
     state.register_project(project_b.clone(), 10_000);
@@ -316,6 +423,8 @@ fn build_fixture() -> SecurityFixture {
         app,
         full_app,
         store,
+        mcp_servers,
+        mcp_server_a,
         providers,
         provider_a_id,
         provider_b_id,
@@ -506,12 +615,7 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
         (
             Method::POST,
             "/api/external-mcp-server/test",
-            Some(json!({"url": "https://public-mcp.example/mcp"})),
-        ),
-        (
-            Method::POST,
-            "/api/external-mcp-server/discover",
-            Some(json!({"url": "https://public-mcp.example/mcp"})),
+            Some(json!({"externalMcpServerId": Uuid::new_v4().to_string()})),
         ),
         (
             Method::POST,
@@ -570,49 +674,17 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     let readonly_a = [("apikey", f.readonly_a_key.as_str())];
     let owner_b = [("apikey", f.owner_b_key.as_str())];
 
-    // 1. Project A owner creates a chat conversation, run, and investigation in Project A.
-    let (st, chat) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-chat/send-message",
-        &owner_a,
-        Some(json!({"projectId": f.project_a, "message": "Check latency"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{chat}");
-    let conv_id = chat["conversationId"].as_str().ok_or("conv_id")?;
-    let run_id = chat["runId"].as_str().ok_or("run_id")?;
-    let msg_id = chat["messageId"].as_str().ok_or("msg_id")?;
-
-    let (st, inv) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/investigate-now",
-        &owner_a,
-        Some(json!({"projectId": f.project_a, "incidentId": "inc-a-1"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{inv}");
-    let inv_id = inv["investigation"]["id"].as_str().ok_or("inv_id")?;
-
-    // 2. Project B owner CANNOT call Project A routes directly or access Project A resources by ID!
-    let cross_tenant_calls = [
+    // 1. The investigation card is read and its buttons pressed by a signed-in person, as in
+    //    Node (`getLoggedInProps`): an API key is told so (`tests/investigation_card.rs` covers
+    //    people of another project and private incidents, and tests/ask_ai.rs Ask AI's routes).
+    for (uri, body) in [
         (
-            "/api/ai-chat/send-message",
-            json!({"projectId": f.project_a, "message": "hijack"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"conversationId": conv_id, "title": "pwned"}),
-        ),
-        ("/api/ai-chat/cancel-run", json!({"runId": run_id})),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"messageId": msg_id, "rating": "down"}),
+            "/api/ai-investigation/investigate-now",
+            json!({"subjectType": "incident", "subjectId": "inc-a-1"}),
         ),
         (
             "/api/ai-investigation/conversation",
-            json!({"conversationId": conv_id}),
+            json!({"subjectType": "incident", "subjectId": "inc-a-1"}),
         ),
         (
             "/api/ai-investigation/incident",
@@ -620,12 +692,26 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         ),
         (
             "/api/ai-investigation/evidence",
-            json!({"investigationId": inv_id}),
+            json!({"subjectType": "incident", "subjectId": "inc-a-1", "investigationRunId": "r", "citationId": "C1"}),
         ),
         (
             "/api/ai-investigation/verdict",
-            json!({"investigationId": inv_id, "verdict": "not_helpful"}),
+            json!({"subjectType": "incident", "subjectId": "inc-a-1", "investigationRunId": "r", "verdict": "Rejected"}),
         ),
+    ] {
+        for caller in [&owner_a, &owner_b] {
+            let (st, resp) = send(&f.app, Method::POST, uri, caller, Some(body.clone())).await?;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {resp}");
+            assert_eq!(
+                resp["message"],
+                json!("A logged-in user session is required."),
+                "{uri}"
+            );
+        }
+    }
+
+    // 2. Project B owner CANNOT call Project A routes directly or access Project A resources by ID!
+    let cross_tenant_calls = [
         (
             "/api/auto-remediation/approve",
             json!({"projectId": f.project_a}),
@@ -633,10 +719,6 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         (
             "/api/telemetry-exception/ai-explanation/ex1",
             json!({"projectId": f.project_a}),
-        ),
-        (
-            "/api/external-mcp-server/discover",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
         ),
     ];
     for (uri, body) in cross_tenant_calls {
@@ -648,29 +730,15 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         );
     }
 
-    // 3. Viewer in Project A can read investigation evidence, but CANNOT mutate/execute writes.
-    let (st, _) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/evidence",
-        &viewer_a,
-        Some(json!({"investigationId": inv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
+    // 3. Viewer in Project A CANNOT mutate/execute writes.
     for (uri, body) in [
-        (
-            "/api/ai-chat/send-message",
-            json!({"projectId": f.project_a, "message": "viewer write"}),
-        ),
         (
             "/api/auto-remediation/approve",
             json!({"projectId": f.project_a}),
         ),
         (
             "/api/external-mcp-server/test",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
+            json!({"projectId": f.project_a, "externalMcpServerId": f.mcp_server_a}),
         ),
     ] {
         let (st, _) = send(&f.app, Method::POST, uri, &viewer_a, Some(body.clone())).await?;
@@ -812,53 +880,53 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["success"], json!(true));
 
-    // 5. External MCP server test & discover MUST block loopback, RFC1918, metadata, and DNS-rebind targets!
-    for endpoint in [
-        "/api/external-mcp-server/test",
-        "/api/external-mcp-server/discover",
+    // 5. Test connection of a saved MCP server never reaches loopback, RFC1918, metadata or
+    // DNS-rebind targets: the check says why, as Node's does (HTTP 200, not connected), and
+    // nothing is sent. This deployment blocks private addresses, as OneUptime Cloud does.
+    for blocked in [
+        "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
+        "http://localhost:8080/mcp",
+        "http://10.0.0.5/mcp",
+        "http://172.16.0.1/mcp",
+        "http://192.168.1.1/mcp",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/",
+        "http://rebind-loopback.example/mcp",
+        "http://rebind-private.example/mcp",
+        "http://rebind-imds.example/mcp",
+        "file:///etc/passwd",
     ] {
-        for blocked in [
-            "http://127.0.0.1:8080/mcp",
-            "http://[::1]:8080/mcp",
-            "http://localhost:8080/mcp",
-            "http://10.0.0.5/mcp",
-            "http://172.16.0.1/mcp",
-            "http://192.168.1.1/mcp",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://metadata.google.internal/",
-            "http://rebind-loopback.example/mcp",
-            "http://rebind-private.example/mcp",
-            "http://rebind-imds.example/mcp",
-            "file:///etc/passwd",
-        ] {
-            let (st, resp) = send(
-                &f.app,
-                Method::POST,
-                endpoint,
-                &owner_a,
-                Some(json!({"projectId": f.project_a, "url": blocked})),
-            )
-            .await?;
-            assert_eq!(
-                st,
-                StatusCode::BAD_REQUEST,
-                "{endpoint} must block SSRF URL {blocked}: {resp}"
-            );
-        }
-
-        // Public DNS-resolved MCP server succeeds for Project A admin.
-        let (st_ok, resp_ok) = send(
+        let server = f.mcp_servers.save(&f.project_a, blocked);
+        let (st, resp) = send(
             &f.app,
             Method::POST,
-            endpoint,
+            "/api/external-mcp-server/test",
             &owner_a,
-            Some(json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"})),
+            Some(json!({"externalMcpServerId": server})),
         )
         .await?;
+        assert_eq!(st, StatusCode::OK, "{blocked}: {resp}");
         assert_eq!(
-            st_ok,
-            StatusCode::OK,
-            "{endpoint} public URL failed: {resp_ok}"
+            (&resp["isConnected"], &resp["tools"]),
+            (&json!(false), &json!([])),
+            "{blocked}: {resp}"
+        );
+        assert!(
+            matches!(
+                resp["failureKind"].as_str(),
+                Some("AddressNotAllowed" | "Unreachable" | "NotAnMcpServer")
+            ),
+            "{blocked}: {resp}"
+        );
+        // What the test found is recorded, and only that it failed.
+        let recorded = f.mcp_servers.recorded(&server);
+        assert_eq!(
+            recorded
+                .as_ref()
+                .map(|data| (data.contains_key("lastError"), data.contains_key("tools"))),
+            Some((true, false)),
+            "{blocked}"
         );
     }
 
@@ -933,7 +1001,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    let (st, _) = send(
+    let (st, refused) = send(
         &f.app,
         Method::POST,
         "/api/ai-agent-task/update-task-status",
@@ -946,7 +1014,9 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Said as for a run that is not there, so a key that probes cannot tell them apart.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], json!("Task not found"));
 
     // 5. Project A agent calling get-pending-task without projectId is pinned to Project A
     //    and MUST NOT receive Project B's task!
@@ -992,131 +1062,6 @@ async fn live_ai_billing_charger_refuses_charges_without_payment_provider() -> T
 }
 
 #[tokio::test]
-async fn external_mcp_server_discover_blocks_cross_tenant_idor_and_requires_project_id(
-) -> TestResult {
-    let f = build_fixture();
-    let owner_a = [("apikey", f.owner_a_key.as_str())];
-    let owner_b = [("apikey", f.owner_b_key.as_str())];
-    let owner_a_bearer = format!("Bearer {}", f.owner_a_user_jwt);
-    let owner_a_jwt = [("authorization", owner_a_bearer.as_str())];
-
-    // 1. Project B owner discovers and creates an ExternalMcpServer in Project B.
-    let (st, created) = send(
-        &f.app,
-        Method::POST,
-        "/api/external-mcp-server/discover",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "name": "Project B MCP",
-            "url": "https://public-mcp.example/project-b",
-            "tools": ["b_read_metrics"]
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{created}");
-    let server_b_id = created["server"]["id"]
-        .as_str()
-        .ok_or("server_b_id")?
-        .to_string();
-
-    // 2. Project A owner CANNOT overwrite Project B's server via `serverId` or `id`
-    //    (whether supplying project_a, omitting projectId on API key, or passing project_b).
-    for body in [
-        json!({
-            "projectId": f.project_a,
-            "serverId": server_b_id,
-            "name": "Hijacked by A",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-        json!({
-            "projectId": f.project_a,
-            "id": server_b_id,
-            "name": "Hijacked by A via id",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-        json!({
-            "serverId": server_b_id,
-            "name": "Hijacked by A no body pid",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-        json!({
-            "projectId": f.project_b,
-            "serverId": server_b_id,
-            "name": "Hijacked with B pid",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-    ] {
-        let (st, resp) = send(
-            &f.app,
-            Method::POST,
-            "/api/external-mcp-server/discover",
-            &owner_a,
-            Some(body),
-        )
-        .await?;
-        assert_eq!(
-            st,
-            StatusCode::FORBIDDEN,
-            "Project A must get 403 trying to overwrite Project B MCP server: {resp}"
-        );
-    }
-
-    // 3. Signed-in JWT user omitting projectId is rejected with 400 Bad Request.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/external-mcp-server/discover",
-        &owner_a_jwt,
-        Some(json!({
-            "serverId": server_b_id,
-            "name": "Hijacked no pid",
-            "url": "https://public-mcp.example/evil"
-        })),
-    )
-    .await?;
-    assert_eq!(
-        st,
-        StatusCode::BAD_REQUEST,
-        "omitting projectId on discover must fail with 400: {resp}"
-    );
-
-    // 4. Verify Project B's server row was NEVER overwritten!
-    let intact = f
-        .store
-        .get_external_mcp_server(&server_b_id)
-        .await?
-        .ok_or("missing project B server")?;
-    assert_eq!(intact.name, "Project B MCP");
-    assert_eq!(intact.url, "https://public-mcp.example/project-b");
-    assert_eq!(intact.discovered_tools, vec!["b_read_metrics"]);
-
-    // 5. Project B owner CAN update its own server via `serverId`.
-    let (st, updated) = send(
-        &f.app,
-        Method::POST,
-        "/api/external-mcp-server/discover",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "serverId": server_b_id,
-            "name": "Project B MCP v2",
-            "url": "https://public-mcp.example/project-b-v2",
-            "tools": ["b_read_metrics", "b_read_logs"]
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{updated}");
-    assert_eq!(updated["server"]["name"], json!("Project B MCP v2"));
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected() -> TestResult {
     let f = build_fixture();
     let viewer_a_api = [("apikey", f.viewer_a_key.as_str())];
@@ -1133,40 +1078,11 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         ),
         (
             "/api/external-mcp-server/test",
-            json!({"url": "https://public-mcp.example/mcp"}),
-        ),
-        (
-            "/api/external-mcp-server/discover",
-            json!({"url": "https://public-mcp.example/mcp"}),
+            json!({"externalMcpServerId": f.mcp_server_a}),
         ),
         (
             "/api/ai-first-responder/page-now",
             json!({"incidentId": "inc-1"}),
-        ),
-        (
-            "/api/ai-chat/respond-to-approval",
-            json!({"approvalId": "ap-none", "decision": "approve"}),
-        ),
-        (
-            "/api/ai-chat/respond-to-approval",
-            json!({
-                "approvalId": "ap-none",
-                "decision": "approve",
-                "runId": "missing-run",
-                "messageId": "missing-msg"
-            }),
-        ),
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"runId": "nonexistent-run-unpriv"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"messageId": "nonexistent-msg-unpriv", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
         ),
         (
             "/api/ai-insight/verdict",
@@ -1219,27 +1135,11 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         ),
         (
             "/api/external-mcp-server/test",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
-        ),
-        (
-            "/api/external-mcp-server/discover",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
+            json!({"projectId": f.project_a, "externalMcpServerId": f.mcp_server_a}),
         ),
         (
             "/api/ai-first-responder/page-now",
             json!({"projectId": f.project_a, "incidentId": "inc-1"}),
-        ),
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"projectId": f.project_a, "runId": "nonexistent-run-unpriv"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"projectId": f.project_a, "messageId": "nonexistent-msg-unpriv", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"projectId": f.project_a, "conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
         ),
         (
             "/api/ai-insight/verdict",
@@ -1287,7 +1187,6 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     }
 
     // Confirm unprivileged attempts on missing resource IDs NEVER mutated in-memory state.
-    assert!(!f.store.is_run_cancelled("nonexistent-run-unpriv").await?);
     assert!(f
         .store
         .get_insight("nonexistent-insight-unpriv")
@@ -1321,27 +1220,6 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     .await?;
     assert_eq!(st_page, StatusCode::OK);
 
-    for (uri, body) in [
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"projectId": f.project_a, "messageId": "missing-msg-owner", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"projectId": f.project_a, "conversationId": "missing-conv-owner", "title": "x"}),
-        ),
-    ] {
-        let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
-        assert_eq!(
-            st,
-            StatusCode::NOT_FOUND,
-            "owner on missing resource at {uri} must get 404: {resp}"
-        );
-    }
     // A missing insight is refused as Node refuses it (`InsightNotFoundOrNoAccess`, 400), the
     // same answer an insight of another project gets.
     for (uri, body) in [
@@ -1402,20 +1280,25 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
         })
         .await?;
 
-    // 2. Project A owner starts an investigation in Project A and passes Project B's decisionId.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/investigate-now",
-        &owner_a,
-        Some(json!({
-            "projectId": f.project_a,
-            "incidentId": "inc-a-cross-decision",
-            "decisionId": decision_b_id
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{resp}");
+    // 2. Investigate now takes no decision: a run settles its own subject's hand-off when the
+    // queue has run it (Node's `RemediationHandoff.runForSettledInvestigation`), so a body's
+    // decisionId settles nothing, whoever sends it.
+    for (caller, project) in [(&owner_a, &f.project_a), (&owner_b, &f.project_b)] {
+        let (st, resp) = send(
+            &f.app,
+            Method::POST,
+            "/api/ai-investigation/investigate-now",
+            caller,
+            Some(json!({
+                "projectId": project,
+                "subjectType": "incident",
+                "subjectId": Uuid::new_v4().to_string(),
+                "decisionId": decision_b_id
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+    }
 
     // Project B's decision MUST remain untouched in WaitingForInvestigation!
     let dec_after_attack = f
@@ -1439,20 +1322,12 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
             .await?
     );
 
-    // 3. Project B owner CAN legitimately settle its own decision.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/investigate-now",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "incidentId": "inc-b-secret",
-            "decisionId": decision_b_id
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{resp}");
+    // 3. Project B CAN legitimately settle its own decision.
+    assert!(
+        f.store
+            .try_settle_remediation_decision(&decision_b_id, &f.project_b, None)
+            .await?
+    );
     let dec_after_legit = f
         .store
         .get_remediation_decision(&decision_b_id)
@@ -1464,14 +1339,8 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
 }
 
 #[tokio::test]
-async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestResult {
+async fn an_approval_is_recorded_only_on_its_own_projects_message() -> TestResult {
     let f = build_fixture();
-    let owner_a = [("apikey", f.owner_a_key.as_str())];
-    let owner_b = [("apikey", f.owner_b_key.as_str())];
-    let owner_a_bearer = format!("Bearer {}", f.owner_a_user_jwt);
-    let owner_a_jwt = [("authorization", owner_a_bearer.as_str())];
-    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
-    let viewer_jwt = [("authorization", viewer_bearer.as_str())];
 
     // 1. Seed a conversation, run, and pending-approval message in Project B.
     let conv_b = Uuid::new_v4().to_string();
@@ -1511,7 +1380,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
         })
         .await?;
 
-    // Also seed a legitimate run in Project A so we can test cross-project runId + messageId.
+    // A run of Project A, to pair with Project B's message.
     let run_a = Uuid::new_v4().to_string();
     f.store
         .create_run(AiRunRecord::new(
@@ -1521,89 +1390,9 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
             "WaitingForApproval",
         ))
         .await?;
-    let msg_a = f
-        .store
-        .create_conversation_message(CreateConversationMessageInput {
-            id: None,
-            project_id: f.project_a.clone(),
-            conversation_id: Uuid::new_v4().to_string(),
-            user_id: None,
-            role: "Assistant".to_string(),
-            content_in_markdown: Some("Project A action".to_string()),
-            status: "WaitingForApproval".to_string(),
-            ai_run_id: Some(run_a.clone()),
-            tool_actions: Some(json!([
-                {"id": "ap-a-1", "toolName": "restart_api", "status": "pending"}
-            ])),
-            ..CreateConversationMessageInput::default()
-        })
-        .await?;
 
-    // 2. Project A owner (API key & JWT) CANNOT approve/reject Project B's messageId,
-    //    whether omitting runId, pairing with Project A's runId, or passing/omitting projectId.
-    let attack_bodies = [
-        json!({
-            "projectId": f.project_a,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        }),
-        json!({
-            "projectId": f.project_a,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "runId": run_a,
-            "messageId": msg_b.id
-        }),
-        json!({
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        }),
-        json!({
-            "projectId": f.project_b,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        }),
-    ];
-    for (label, headers) in [("owner_a_api", &owner_a), ("owner_a_jwt", &owner_a_jwt)] {
-        for body in &attack_bodies {
-            for endpoint in [
-                "/api/ai-chat/respond-to-approval",
-                "/api/ai-investigation/conversation/respond-to-approval",
-            ] {
-                let (st, resp) =
-                    send(&f.app, Method::POST, endpoint, headers, Some(body.clone())).await?;
-                assert_eq!(
-                    st,
-                    StatusCode::FORBIDDEN,
-                    "{label} cross-tenant messageId IDOR on {endpoint} with {body} must get 403: {resp}"
-                );
-            }
-        }
-    }
-
-    // Viewer JWT passing Project A's messageId without projectId must also get 403 Forbidden.
-    let (st_viewer, resp_viewer) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-chat/respond-to-approval",
-        &viewer_jwt,
-        Some(json!({
-            "approvalId": "ap-a-1",
-            "decision": "approve",
-            "messageId": msg_a.id
-        })),
-    )
-    .await?;
-    assert_eq!(
-        st_viewer,
-        StatusCode::FORBIDDEN,
-        "viewer JWT passing Project A messageId must get 403: {resp_viewer}"
-    );
-
-    // 3. Defense-in-depth at store layer: direct cross-tenant record_approval_decision returns Forbidden.
+    // 2. Project A cannot decide on Project B's message, with or without a run of its own
+    //    (the routes over it are covered by tests/ask_ai.rs).
     assert!(matches!(
         f.store
             .record_approval_decision(ApprovalDecisionInput {
@@ -1633,7 +1422,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
         Err(DbError::Forbidden(_))
     ));
 
-    // 4. Verify Project B's message toolActions and run events remain completely unmodified!
+    // 3. Project B's message and run are untouched.
     let intact_msg_b = f
         .store
         .get_conversation_message(&msg_b.id)
@@ -1645,22 +1434,20 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
         "Project B run events must remain untouched after cross-tenant attack"
     );
 
-    // 5. Project B owner CAN legitimately approve Project B's messageId (even without runId).
-    let (st_ok, resp_ok) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-chat/respond-to-approval",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        })),
-    )
-    .await?;
-    assert_eq!(st_ok, StatusCode::OK, "{resp_ok}");
-    assert_eq!(resp_ok["eventType"], json!("ActionExecuted"));
+    // 4. Project B decides on its own message, even without naming the run.
+    let approved = f
+        .store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "ap-b-1".to_string(),
+            decision: "approve".to_string(),
+            project_id: Some(f.project_b.clone()),
+            ai_run_id: None,
+            message_id: Some(msg_b.id.clone()),
+            tool_name: Some("restart_prod_db".to_string()),
+            user_id: None,
+        })
+        .await?;
+    assert_eq!(approved.event_type, "ActionExecuted");
     let updated_msg_b = f
         .store
         .get_conversation_message(&msg_b.id)
@@ -1816,7 +1603,7 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing OpenAI connections is not available on this server yet, so these settings were not checked.")
+        json!("Testing OpenAI connections is not served by this OneUptime server yet. These settings were not checked.")
     );
     assert!(
         resp.get("status").is_none(),
@@ -1954,7 +1741,7 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing Anthropic connections is not available on this server yet, so these settings were not checked.")
+        json!("Testing Anthropic connections is not served by this OneUptime server yet. These settings were not checked.")
     );
 
     let (st, resp) = send(
