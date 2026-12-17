@@ -10,7 +10,7 @@ use crate::schedule_math::{
     is_turn_pausing, is_turn_resuming, roster_turn_key, ScheduleResolution, UserOverrideRecord,
 };
 use crate::state::DomainError;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::LockRequest;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
@@ -32,9 +32,6 @@ pub const BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES: &str =
     "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities";
 /// Job name for sending project owners a weekly summary of unreachable responders.
 pub const WEEKLY_READINESS_DIGEST: &str = "OnCallDutyPolicy:WeeklyReadinessDigest";
-
-const SHIFT_REMINDER_BATCH_LIMIT: i64 = 200;
-const STALE_REMINDER_CLAIM_MINUTES: i64 = 10;
 
 /// What one roster refresh did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,185 +324,6 @@ pub async fn run_refresh_handoff_time(
         }
     }
     Ok(processed)
-}
-
-/// Runs `OnCallDutySchedule:SendShiftReminders`: finds upcoming shifts matching each user's
-/// `UserOnCallShiftReminder` lead time against `rosterNextStartAt` (NOT `rosterNextHandoffAt`),
-/// claims the reminder log with `sentAt = NULL`, delivers the reminder email, and stamps
-/// `sentAt = NOW()` ONLY after real delivery succeeds (`#14417` Finding 1).
-pub async fn run_send_shift_reminders(
-    pool: &PgPool,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
-    now: DateTime<Utc>,
-    has_passed: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<u64, DomainError> {
-    if has_passed() {
-        return Ok(0);
-    }
-    let Some(mail) = mail_service else {
-        // Never stamp fake sentAt rows when no delivery transport is configured.
-        return Ok(0);
-    };
-
-    let rows = sqlx::query(
-        r#"SELECT s."_id" AS "scheduleId",
-                  s."projectId",
-                  s."name" AS "scheduleName",
-                  s."nextUserIdOnRoster" AS "userId",
-                  COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") AS "shiftStartsAt",
-                  r."minutesBeforeShift"
-           FROM "OnCallDutyPolicySchedule" AS s
-           INNER JOIN "UserOnCallShiftReminder" AS r
-             ON r."projectId" = s."projectId"
-            AND r."userId" = s."nextUserIdOnRoster"
-            AND r."deletedAt" IS NULL
-           WHERE s."deletedAt" IS NULL
-             AND s."nextUserIdOnRoster" IS NOT NULL
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") IS NOT NULL
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") > $1
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt")
-                 - make_interval(mins => GREATEST(r."minutesBeforeShift", 1)::int) <= $1
-           ORDER BY COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(SHIFT_REMINDER_BATCH_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let stale_claim_before = now - Duration::minutes(STALE_REMINDER_CLAIM_MINUTES);
-    let mut sent_count = 0u64;
-
-    for row in rows {
-        if has_passed() {
-            break;
-        }
-        let schedule_id: Uuid = row.try_get("scheduleId").map_err(db_err)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(db_err)?;
-        let schedule_name: String = row.try_get("scheduleName").unwrap_or_default();
-        let user_id: Uuid = row.try_get("userId").map_err(db_err)?;
-        let shift_starts_at: DateTime<Utc> = row.try_get("shiftStartsAt").map_err(db_err)?;
-        let minutes_before: i32 = row.try_get("minutesBeforeShift").map_err(db_err)?;
-
-        // Check whether already sent or actively claimed within lease window.
-        let existing: Option<(Uuid, Option<DateTime<Utc>>, DateTime<Utc>)> = sqlx::query_as(
-            r#"SELECT "_id", "sentAt", "claimedAt"
-               FROM "UserOnCallShiftReminderLog"
-               WHERE "deletedAt" IS NULL
-                 AND "onCallDutyPolicyScheduleId" = $1
-                 AND "userId" = $2
-                 AND "shiftStartsAt" = $3
-                 AND "minutesBeforeShift" = $4
-               LIMIT 1"#,
-        )
-        .bind(schedule_id)
-        .bind(user_id)
-        .bind(shift_starts_at)
-        .bind(minutes_before)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err)?;
-
-        let log_id = match existing {
-            Some((_, Some(_), _)) => continue, // Already sent
-            Some((_, None, claimed_at)) if claimed_at > stale_claim_before => continue, // In flight
-            Some((id, None, _)) => {
-                // Reclaim stale un-sent attempt.
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "UserOnCallShiftReminderLog"
-                       SET "claimedAt" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "sentAt" IS NULL AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .bind(now)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        reminder_log_id = %id,
-                        error = %err,
-                        "Failed reclaiming stale UserOnCallShiftReminderLog"
-                    );
-                }
-                id
-            }
-            None => {
-                let id = Uuid::new_v4();
-                sqlx::query(
-                    r#"INSERT INTO "UserOnCallShiftReminderLog"
-                       ("_id", "version", "projectId", "userId", "onCallDutyPolicyScheduleId",
-                        "shiftStartsAt", "minutesBeforeShift", "kind", "claimedAt", "sentAt",
-                        "createdByActorType", "createdAt", "updatedAt")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, 'reminder', $7, NULL, 'System', $7, $7)"#,
-                )
-                .bind(id)
-                .bind(project_id)
-                .bind(user_id)
-                .bind(schedule_id)
-                .bind(shift_starts_at)
-                .bind(minutes_before)
-                .bind(now)
-                .execute(pool)
-                .await
-                .map_err(db_err)?;
-                id
-            }
-        };
-
-        let Some(recipient_email) = lookup_user_notification_email(pool, project_id, user_id).await
-        else {
-            continue;
-        };
-        let schedule_url = format!(
-            "{}/dashboard/{}/on-call-duty/schedules/{}",
-            public_base_url.trim_end_matches('/'),
-            project_id,
-            schedule_id
-        );
-        let subject = format!(
-            "Upcoming on-call shift: {} starts in {} minutes",
-            schedule_name,
-            minutes_before.max(1)
-        );
-        let body = format!(
-            "<p>Your on-call shift on schedule <strong>{}</strong> begins at <strong>{}</strong>.</p><p><a href=\"{}\">View schedule</a></p>",
-            escape_html(&schedule_name),
-            shift_starts_at.to_rfc3339(),
-            escape_html(&schedule_url),
-        );
-        let delivered = send_simple_email(
-            mail,
-            &recipient_email,
-            &subject,
-            &body,
-            Some(&project_id.to_string()),
-            Some(&user_id.to_string()),
-        )
-        .await;
-
-        if delivered {
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "UserOnCallShiftReminderLog"
-                   SET "sentAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(log_id)
-            .execute(pool)
-            .await
-            {
-                tracing::error!(
-                    reminder_log_id = %log_id,
-                    error = %err,
-                    "Failed stamping sentAt on UserOnCallShiftReminderLog"
-                );
-            }
-            sent_count = sent_count.saturating_add(1);
-        }
-    }
-
-    Ok(sent_count)
 }
 
 /// At most how many waiting layer changes one run tells (Node's
@@ -979,37 +797,6 @@ pub async fn run_weekly_readiness_digest(
     }
 
     Ok(emails_sent)
-}
-
-async fn lookup_user_notification_email(
-    pool: &PgPool,
-    project_id: Uuid,
-    user_id: Uuid,
-) -> Option<String> {
-    let verified: Option<String> = sqlx::query_scalar(
-        r#"SELECT "email" FROM "UserEmail"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    if let Some(addr) = verified.filter(|s| !s.trim().is_empty()) {
-        return Some(addr);
-    }
-    sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten()
-    .filter(|s| !s.trim().is_empty())
 }
 
 async fn send_simple_email(

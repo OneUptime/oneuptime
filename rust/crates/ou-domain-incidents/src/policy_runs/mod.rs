@@ -28,6 +28,8 @@ pub mod run_message;
 pub mod runs;
 pub mod schedule_handoff;
 pub mod schedule_roster;
+pub mod shift_materializer;
+pub mod shift_reminders;
 pub mod stuck;
 pub mod user_on_call_pending;
 

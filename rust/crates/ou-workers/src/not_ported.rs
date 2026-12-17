@@ -711,11 +711,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
-        "OnCallDutySchedule:SendShiftReminders",
-        14513,
-        "Reminds only each schedule's next person, by plain email; Node worked out every upcoming shift across layers and used each person's notification settings.",
-    ),
-    partial(
         "OnCallDutySchedule:TellLayerChanges",
         14513,
         "Refreshes the roster and tells its people as a hand-off does; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",

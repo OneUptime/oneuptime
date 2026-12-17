@@ -335,7 +335,7 @@ pub struct ScheduleInputs {
 /// The engine's expansion of `[window_start, window_end]`: a day, or two rotation periods,
 /// either side, whichever is more (`computeResolutionWindowStart`,
 /// `computeResolutionWindowEndByPeriods`).
-pub(super) fn expansion_window(
+pub(crate) fn expansion_window(
     layers: &[LayerInput],
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
