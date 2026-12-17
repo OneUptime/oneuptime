@@ -2558,13 +2558,14 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
                 r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug", "isVerified",
                        "domainVerificationText", "version", "createdByActorType", "createdAt",
                        "updatedAt")
-                   VALUES ($1, $2, $3, $4, $5, 'verify', 1, 'System', now(), now())"#,
+                   VALUES ($1, $2, $3, $4, $5, $6, 1, 'System', now(), now())"#,
             )
             .bind(id)
             .bind(project)
             .bind(name)
             .bind(format!("domain-{}", id.simple()))
             .bind(verified)
+            .bind(format!("oneuptime-verification-{}", id.simple()))
             .execute(&pool)
             .await?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id)
@@ -2593,7 +2594,7 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
                 r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId",
                        "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
                        "version", "createdByActorType", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, 'status', $5, 'token', true, 1, 'System',
+                   VALUES ($1, $2, $3, $4, 'status', $5, $7, true, 1, 'System',
                        now() - $6::interval, now())"#,
             )
             .bind(Uuid::new_v4())
@@ -2602,6 +2603,7 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
             .bind(id)
             .bind(host)
             .bind(age)
+            .bind(format!("cname-{}", Uuid::new_v4().simple()))
             .execute(&pool)
             .await?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id.to_string())
@@ -2634,7 +2636,7 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
             r#"INSERT INTO "DashboardDomain" ("_id", "projectId", "domainId", "dashboardId",
                    "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
                    "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, 'dashboards', $5, 'token', true, 1, 'System', now(),
+               VALUES ($1, $2, $3, $4, 'dashboards', $5, $6, true, 1, 'System', now(),
                    now())"#,
         )
         .bind(Uuid::new_v4())
@@ -2642,6 +2644,7 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
         .bind(domain)
         .bind(dashboard)
         .bind(host)
+        .bind(format!("cname-{}", Uuid::new_v4().simple()))
         .execute(&pool)
         .await?;
         let found = store.find_dashboard(host).await?.map(|found| found.id);
@@ -2663,13 +2666,14 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
             r#"INSERT INTO "FormDomain" ("_id", "projectId", "domainId", "formId", "subdomain",
                    "fullDomain", "cnameVerificationToken", "isCnameVerified", "version",
                    "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, 'forms', $5, 'token', true, 1, 'System', now(), now())"#,
+               VALUES ($1, $2, $3, $4, 'forms', $5, $6, true, 1, 'System', now(), now())"#,
         )
         .bind(Uuid::new_v4())
         .bind(project)
         .bind(domain)
         .bind(form)
         .bind(&form_host)
+        .bind(format!("cname-{}", Uuid::new_v4().simple()))
         .execute(&pool)
         .await?;
         let found = store
