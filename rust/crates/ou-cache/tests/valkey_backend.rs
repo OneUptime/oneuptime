@@ -8,6 +8,7 @@
 //! key also has a short TTL, so a test that fails half-way leaves nothing behind.
 
 use fred::prelude::{Builder, ClientLike, Config, KeysInterface, PubsubInterface};
+use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend,
     ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls, INCREMENT_WITH_EXPIRY_LUA,
@@ -891,20 +892,25 @@ async fn a_command_that_outlasts_valkey_command_timeout_ms_fails() -> TestResult
     let limited = ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), timeouts).await?;
     // BLPOP on a list nobody fills blocks for two seconds, or until the command times out.
     let started = std::time::Instant::now();
-    let blocked: Result<Option<(String, String)>, _> =
-        fred::interfaces::ListInterface::blpop(limited.client(), key.as_str(), 2.0).await;
+    let blpop = || CustomCommand::new_static("BLPOP", ClusterHash::FirstKey, true);
+    let blocked: Result<Option<(String, String)>, _> = limited
+        .client()
+        .custom(blpop(), vec![key.clone(), "2".to_string()])
+        .await;
     assert!(blocked.is_err(), "{blocked:?}");
     assert!(
         started.elapsed() < Duration::from_millis(1500),
         "{:?}",
         started.elapsed()
     );
-    // Without one, the same command waits its two seconds out.
+    // Without one, the same command waits out the second it asks for.
     let unlimited =
         ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), ValkeyTimeouts::default())
             .await?;
-    let waited: Option<(String, String)> =
-        fred::interfaces::ListInterface::blpop(unlimited.client(), key.as_str(), 1.0).await?;
+    let waited: Option<(String, String)> = unlimited
+        .client()
+        .custom(blpop(), vec![key.clone(), "1".to_string()])
+        .await?;
     assert_eq!(waited, None);
     // The subscriber is never held to it: it keeps hearing what is published.
     let channel = format!("{key}:channel");
