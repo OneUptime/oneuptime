@@ -11,7 +11,7 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 use rand::RngCore;
@@ -1469,6 +1469,11 @@ pub fn validate_outbound_http_url(
     if is_forbidden_hostname(host) {
         return Err(DbError::BadData(format!(
             "{label} cannot target an internal or loopback address."
+        )));
+    }
+    if !allow_private && is_private_hostname(host) {
+        return Err(DbError::BadData(format!(
+            "{label} cannot target an internal or private network host."
         )));
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {

@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::CacheBackend;
 use ou_http_kit::{
-    is_forbidden_hostname, parse_retry_after, trusting_process_roots, verify_standard_webhook,
-    PinnedDnsResolver, SsrfPolicy, TrustRoots, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    parse_retry_after, trusting_process_roots, verify_standard_webhook, PinnedDnsResolver,
+    SsrfPolicy, TrustRoots, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailOwnImage, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
@@ -919,12 +919,9 @@ async fn build_pinned_oauth_client(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
-    if is_forbidden_hostname(bare_host) && !host_allowlisted {
-        return Err(EmailError::OAuth(format!(
-            "token URL blocked by SSRF policy: forbidden host '{bare_host}'"
-        )));
-    }
+    policy
+        .validate_hostname(bare_host)
+        .map_err(|e| EmailError::OAuth(format!("token URL blocked by SSRF policy: {e}")))?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![ip]
