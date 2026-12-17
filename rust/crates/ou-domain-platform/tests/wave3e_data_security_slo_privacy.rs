@@ -323,14 +323,11 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
         scan_single_data_store(&deps, &ThisMachine, project_id, unsupported_store_id).await?;
     assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
 
-    // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
+    // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly (the evaluation
+    // made the project's settings, as Node's `getOrCreateForProject` did).
     sqlx::query(
-        r#"INSERT INTO "DataSecuritySetting" (
-               "_id", "version", "projectId", "isContentScanEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, false, 'System', NOW(), NOW())"#,
+        r#"UPDATE "DataSecuritySetting" SET "isContentScanEnabled" = false WHERE "projectId" = $1"#,
     )
-    .bind(Uuid::new_v4())
     .bind(project_id)
     .execute(&pool)
     .await?;

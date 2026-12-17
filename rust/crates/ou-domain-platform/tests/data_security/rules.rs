@@ -172,8 +172,13 @@ fn a_store_is_as_exposed_as_node_says() -> TestResult {
 fn an_issue_weighs_what_node_says() -> TestResult {
     for case in list(&node()?, "risks") {
         let input = &case[0];
+        // No check gives an issue a severity below Low: Node's own score of one is not a number.
+        let Some(severity) = Severity::parse(text(&input["severity"])) else {
+            assert!(case[1].is_null(), "{case}");
+            continue;
+        };
         let ours = risk_score(RiskInput {
-            severity: Severity::parse(text(&input["severity"])).ok_or("no severity")?,
+            severity,
             exposure: text(&input["exposure"]),
             estimated_records: input["estimatedRecords"].as_f64().map(|count| count as i64),
             has_recent_security_activity: input["hasRecentSecurityActivity"] == json!(true),

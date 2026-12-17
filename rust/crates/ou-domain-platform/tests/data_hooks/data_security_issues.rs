@@ -158,6 +158,12 @@ async fn an_issue_that_is_none_says_why_and_an_assignment_is_said() -> TestResul
         json!({ "status": "Not an issue", "notAnIssueReason": "Test data" }),
     )
     .await?;
+    // An issue is assigned to one of the project's people.
+    h.exec(
+        r#"INSERT INTO "TeamMember" ("version", "projectId", "userId", "hasAcceptedInvitation") VALUES (1, $1::uuid, $2::uuid, true)"#,
+        &[PROJECT, ADA],
+    )
+    .await?;
     change(&h, &id, json!({ "assignedToUserId": ADA })).await?;
     assert_eq!(
         timeline(&h, &id).await?,

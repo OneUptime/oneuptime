@@ -18,8 +18,10 @@ async fn buckets(h: &Harness) -> TestResult {
              ('acme-site-02', 'eu-west-1', '{"module": "static-site", "terraform": "true"}'),
              ('acme-site-03', 'us-east-1', '{"Module": "Static-Site", "terraform": "true"}'),
              ('ledger', 'eu-west-1', '{"team": "payments"}')) AS stores(name, region, tags)"#,
-        r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey", "checkId", "title", "severity", "status")
-           SELECT 1, '{project}', "_id", "name" || check_id, check_id, check_id, 'High', 'Open'
+        // Opened a second apart, in the stores' order: the first store's tag names the group.
+        r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey", "checkId", "title", "severity", "status", "createdAt")
+           SELECT 1, '{project}', "_id", "name" || check_id, check_id, check_id, 'High', 'Open',
+                  NOW() + ROW_NUMBER() OVER (ORDER BY "name", check_id) * INTERVAL '1 second'
            FROM "DataStore", (VALUES ('public-read'), ('no-owner')) AS checks(check_id)"#,
     ])
     .await
