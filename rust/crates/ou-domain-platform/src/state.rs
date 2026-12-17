@@ -4,6 +4,7 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
 use crate::topology::{
@@ -32,12 +33,14 @@ use ou_db_pg::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
     PublicDashboardRateLimitConfig, RateLimitStore,
 };
 use ou_wire::ExceptionCode;
+use ou_workers::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSecrets};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -4262,6 +4265,11 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
+    pub rule_runs: Option<Arc<dyn RuleRuns>>,
+    /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
+    /// Settings), as the scheduled reads do; `None` without a PostgreSQL database.
+    pub external_calendar_reader: Option<ExternalCalendarReader>,
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
@@ -4271,6 +4279,11 @@ pub struct PlatformDomainState {
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
+    /// tags) in step, for the schedule page's card: the server's, with its
+    /// Microsoft Teams app and its locks in Valkey; where none is set, one
+    /// made from the store's database for each request.
+    pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4340,9 +4353,12 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            rule_runs: None,
+            external_calendar_reader: None,
             security_connections: None,
             receiving_coverage,
             import_query_converter: None,
+            workspace_user_groups: None,
         }
     }
 
@@ -4383,6 +4399,14 @@ impl PlatformDomainState {
             &host,
         ));
         let mail_service = notifier.mail_service();
+        let external_calendar_reader = store.pg_pool().map(|pool| {
+            let secrets = LinkSecrets {
+                current: config.encryption_secret.clone(),
+                previous: config.previous_encryption_secret.clone(),
+            };
+            let access = LinkAccess::from_env(env, is_billing_enabled);
+            ExternalCalendarReader::new(pool.clone(), secrets, access)
+        });
         let mut state = Self::with_components(
             config,
             store.clone(),
@@ -4393,6 +4417,7 @@ impl PlatformDomainState {
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);
         state.mail_service = mail_service;
+        state.external_calendar_reader = external_calendar_reader;
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
@@ -4461,6 +4486,18 @@ impl PlatformDomainState {
         self
     }
 
+    /// Runs rules over the records there are already through `runs`.
+    pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
+        self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Reads calendars now through `reader` (a test's, whose server is on this machine).
+    pub fn with_external_calendar_reader(mut self, reader: ExternalCalendarReader) -> Self {
+        self.external_calendar_reader = Some(reader);
+        self
+    }
+
     /// Runs and tests the project's connections to security products through `connections`.
     pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
         self.security_connections = Some(Arc::new(connections));
@@ -4524,6 +4561,12 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Keeps the on-call user groups in step through `engine`.
+    pub fn with_workspace_user_groups(mut self, engine: Arc<WorkspaceUserGroupSync>) -> Self {
+        self.workspace_user_groups = Some(engine);
         self
     }
 

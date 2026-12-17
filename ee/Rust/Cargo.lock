@@ -2625,6 +2625,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2814,6 +2815,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-ical"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-tz",
+]
+
+[[package]]
 name = "ou-ingest"
 version = "18.8.0"
 dependencies = [
@@ -2837,6 +2846,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-monitor",
+ "ou-network-events",
  "ou-runtime",
  "ou-security",
  "ou-telemetry",
@@ -3026,6 +3036,7 @@ dependencies = [
 name = "ou-network-events"
 version = "18.8.0"
 dependencies = [
+ "regex-automata",
  "serde_json",
 ]
 
@@ -3051,6 +3062,7 @@ dependencies = [
  "ou-i18n",
  "ou-markdown",
  "ou-security",
+ "ou-setup",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -3136,6 +3148,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "ou-log-redaction",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "parking_lot",
@@ -3306,6 +3319,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-http-kit",
+ "ou-network-events",
  "parking_lot",
  "percent-encoding",
  "reqwest",
@@ -3385,6 +3399,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-kubernetes",
+ "ou-network-events",
  "ou-tz",
  "ou-workers",
  "parking_lot",
@@ -3478,6 +3493,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-ical",
  "ou-jobs",
  "ou-kubernetes",
  "ou-log-redaction",

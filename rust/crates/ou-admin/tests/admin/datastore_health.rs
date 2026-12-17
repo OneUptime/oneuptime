@@ -615,3 +615,64 @@ async fn a_process_that_keeps_restarting_is_found_from_what_the_processes_wrote(
     );
     Ok(())
 }
+
+/// The Enterprise license is checked (#14998): one in its grace period is
+/// something to fix, saying how long is left, from what the Enterprise module
+/// holds; on the Community Edition, with no license to judge, the check is
+/// made and says nothing.
+#[tokio::test]
+async fn the_enterprise_license_in_its_grace_period_is_to_fix() -> TestResult {
+    use ou_admin::enterprise_license::{
+        EnterpriseLicenseFacts, LicenseSource, ENTERPRISE_LICENSE_CHECK,
+    };
+
+    #[derive(Debug)]
+    struct InGrace;
+
+    #[async_trait::async_trait]
+    impl LicenseSource for InGrace {
+        async fn license(&self) -> Option<EnterpriseLicenseFacts> {
+            Some(EnterpriseLicenseFacts {
+                status: "grace".to_string(),
+                expires_at: Some(Utc::now() - Duration::days(2)),
+                grace_ends_at: Some(Utc::now() + Duration::hours(80)),
+            })
+        }
+    }
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let community = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(
+        community
+            .checked
+            .iter()
+            .any(|checked| checked == ENTERPRISE_LICENSE_CHECK),
+        "{:?}",
+        community.unchecked
+    );
+    assert!(!ids(&community).contains(&"enterprise-license-expiring"));
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_license_source(Some(Arc::new(InGrace)))
+        .evaluate_detailed()
+        .await;
+    let license = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "enterprise-license-expiring")
+        .ok_or_else(|| format!("the license: {:?}", ids(&report)))?;
+    assert_eq!(license.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        license.sentence,
+        "The OneUptime Enterprise license is in its grace period and expires in 3 days."
+    );
+    assert_eq!(
+        license.admin_path.as_deref(),
+        Some("/admin/settings/license")
+    );
+    Ok(())
+}
