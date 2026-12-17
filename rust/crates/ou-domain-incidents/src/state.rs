@@ -1918,8 +1918,10 @@ pub struct DraftRequest {
     pub record_title: String,
     /// The template to fill in, as the Dashboard sent it.
     pub template: Option<String>,
-    /// Who the draft is for: the caller.
+    /// Who the draft is for: the caller, or OneUptime for a draft nobody asked for.
     pub reader: InteractionProps,
+    /// The LLM provider a postmortem rule picks; the project's own without one.
+    pub llm_provider_id: Option<Uuid>,
 }
 
 /// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
