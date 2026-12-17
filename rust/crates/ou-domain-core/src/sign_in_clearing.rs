@@ -152,7 +152,7 @@ pub(crate) struct ClearedPerson {
     /// What they had, all of which is gone.
     pub(crate) cleared: LocalSignInSettings,
     /// Their sessions not signed in with single sign-on, which ended.
-    pub(crate) sessions_ended: usize,
+    pub(crate) sessions_ended: u32,
 }
 
 /// Clears one person's saved sign-in settings for a master admin (`clearForPerson`), another
