@@ -335,6 +335,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
+        answer: "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-investigation/code-fix-suggestion",
+            "POST /api/ai-investigation/create-fix-task",
+            "POST /api/ai-investigation/create-performance-fix-task",
+            "POST /api/ai-investigation/create-profile-fix-task",
+            "POST /api/ai-investigation/create-telemetry-improvement-task",
+            "POST /api/ai-investigation/performance-fix-suggestion",
+            "POST /api/ai-investigation/profile-fix-suggestion",
+            "POST /api/ai-investigation/telemetry-improvement-suggestion",
+        ],
+        issue: 14464,
+    },
+    NotPortedRoute {
         answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/cloud-savings/fix-in-code",
@@ -463,11 +477,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a rule is not served by this OneUptime server yet.",
+        answer: "Running a rule of this kind is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/rule-run/:ruleType/:ruleId/run",
         ],
-        issue: 14518,
+        issue: 14664,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
@@ -836,8 +850,8 @@ mod tests {
             "Receiving gaps"
         );
         assert_eq!(
-            route("Running a rule is not served by this OneUptime server yet.").what(),
-            "Running a rule"
+            route("Running a rule of this kind is not served by this OneUptime server yet.").what(),
+            "Running a rule of this kind"
         );
         assert_eq!(route("Something else.").what(), "Something else.");
     }

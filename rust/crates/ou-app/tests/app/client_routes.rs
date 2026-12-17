@@ -62,10 +62,7 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
-    ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
-    ("POST", "/api/telemetry/scrub-rule-value-counts", "#14411"),
-    ("POST", "/api/telemetry/scrub-rules-hiding-addresses", "#14411"),
     ("POST", "/api/telemetry/traces/drop-filter-impact", "#14411"),
     ("GET", "/api/workspace-channel-members/alert-episode/{}", "#14411"),
     ("POST", "/api/workspace-channel-members/alert-episode/{}/add", "#14411"),
@@ -89,6 +86,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
+    ("POST", "/api/ai-investigation/create-profile-fix-task", "#14464"),
+    ("POST", "/api/ai-investigation/create-telemetry-improvement-task", "#14464"),
+    ("POST", "/api/ai-investigation/profile-fix-suggestion", "#14464"),
+    ("POST", "/api/ai-investigation/telemetry-improvement-suggestion", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.

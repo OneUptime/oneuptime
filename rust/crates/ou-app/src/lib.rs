@@ -58,6 +58,7 @@ pub mod probes;
 pub mod realtime;
 pub mod receiving;
 pub mod remediation_jobs;
+pub mod rule_runs;
 pub mod workers;
 pub mod workflow;
 
