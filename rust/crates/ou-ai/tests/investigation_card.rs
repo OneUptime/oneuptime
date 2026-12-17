@@ -26,9 +26,6 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-const NOT_SERVED: &str =
-    "Asking OneUptime AI about an investigation is not served by this OneUptime server yet.";
-
 /// A model that asks for one tool, then answers with a root cause.
 #[derive(Debug)]
 struct ToolCallingLlm {
@@ -981,21 +978,12 @@ async fn who_may_read_the_card_and_press_its_buttons() -> TestResult {
         "{answer}"
     );
 
-    // Asking OneUptime AI under the investigation is refused in words, after Node's checks.
+    // Questions under the investigation are for an incident or an alert only.
     for path in [
         "/api/ai-investigation/conversation/send-message",
         "/api/ai-investigation/conversation/respond-to-approval",
         "/api/ai-investigation/conversation/cancel-run",
     ] {
-        let (status, answer) = post(
-            &app,
-            path,
-            Some(&f.owner),
-            json!({ "subjectType": "incident", "subjectId": incident.to_string(), "content": "Why?", "assistantMessageId": Uuid::new_v4().to_string() }),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
-        assert_eq!(answer["message"], json!(NOT_SERVED), "{path}");
         let (status, answer) = post(
             &app,
             path,

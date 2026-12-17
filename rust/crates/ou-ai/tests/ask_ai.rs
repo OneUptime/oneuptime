@@ -14,6 +14,9 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_ai::ask_ai::{CHAT_TITLE_FEATURE, OBSERVABILITY_CHAT_FEATURE, STOPPED_BY_USER_TEXT};
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::PgExternalMcpServerStore;
+use ou_ai::external_mcp::toolkit::{CALL_MCP_TOOL, LIST_MCP_TOOLS};
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::*;
@@ -45,6 +48,8 @@ const TITLE: &str = "Open checkout incidents";
 enum Reply {
     /// Calls the tool.
     Tool,
+    /// Asks what the project's MCP servers offer.
+    ListMcpTools,
     /// Answers.
     Answer(&'static str),
     /// Fails, in these words.
@@ -139,17 +144,21 @@ impl ProjectLlm for ScriptedProjectLlm {
                 .unwrap_or(Reply::Answer("Nothing more to add."))
         };
         self.answered.fetch_add(1, Ordering::SeqCst);
-        match reply {
-            Reply::Tool => Ok(logged(
+        let calling = |tool: &str| {
+            logged(
                 &request,
                 "",
                 Some(vec![LLMToolCall {
                     id: "call-1".to_string(),
-                    name: TOOL.to_string(),
+                    name: tool.to_string(),
                     arguments: Map::new(),
                     arguments_parse_error: None,
                 }]),
-            )),
+            )
+        };
+        match reply {
+            Reply::Tool => Ok(calling(TOOL)),
+            Reply::ListMcpTools => Ok(calling(LIST_MCP_TOOLS)),
             Reply::Answer(text) => Ok(logged(&request, text, None)),
             Reply::Fail(words) => Err(DbError::BadData(words.to_string())),
         }
@@ -311,6 +320,10 @@ async fn fixture(
     let static_provider = Arc::new(StaticProvider::default());
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
     let mut state = AiState::with_pipeline_store(
         static_provider_config(),
         billing,
@@ -319,12 +332,17 @@ async fn fixture(
     )
     .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
     .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
-    .with_observability_executor(Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>);
+    .with_observability_executor(Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>)
+    .with_external_mcp_servers(
+        Arc::new(PgExternalMcpServerStore::new(
+            pool.clone(),
+            Arc::clone(&service),
+            "ask-ai-test-secret",
+            None,
+        )),
+        ExternalMcpSettings::default(),
+    );
     if let Some(starting_value) = server_products {
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        ));
         state = state.with_server_products(ServerProducts::new(service, starting_value, false));
     }
     Ok(Fixture {
@@ -746,6 +764,60 @@ async fn earlier_messages_and_the_page_reach_the_next_answer() -> TestResult {
     assert_eq!(f.llm.calls_of(CHAT_TITLE_FEATURE).len(), 1);
     // No provider asked for: the project's own (AiService picks it).
     assert!(chat.iter().all(|call| call.llm_provider_id.is_none()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_reads_the_projects_own_mcp_servers() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::ListMcpTools, Reply::Answer("It is down.")]),
+        None,
+    )
+    .await?;
+    // An address OneUptime never reaches: the answer says so instead of guessing.
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "authType", "isEnabled")
+           VALUES (1, $1, 'kagent', 'http://127.0.0.1:9/mcp', 'None', TRUE)"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let asked = f.ask(json!({ "content": "Which pods run?" })).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+
+    let chat = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    let first = chat.first().ok_or("the model was asked")?;
+    assert!(
+        first.messages[0]
+            .content
+            .contains("# External MCP servers\n")
+            && first.messages[0].content.contains("\n- kagent\n"),
+        "{}",
+        first.messages[0].content
+    );
+    let offered: Vec<&str> = first
+        .tools
+        .iter()
+        .flatten()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert!(
+        offered.contains(&LIST_MCP_TOOLS) && offered.contains(&CALL_MCP_TOOL),
+        "{offered:?}"
+    );
+    let read = chat
+        .last()
+        .and_then(|call| call.messages.last())
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(
+        read.contains("## kagent\nCould not be reached: "),
+        "{read}"
+    );
+    // The project's own records were not asked for it.
+    assert!(f.tools.seen.lock().is_empty());
     Ok(())
 }
 
