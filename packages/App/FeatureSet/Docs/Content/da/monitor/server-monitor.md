@@ -31,6 +31,7 @@ flowchart TB
 - En Server- / VM-monitor i dit projekt.
 - Tilladelse til at redigere monitorer. Den hemmelige nøgle og de opsætningskommandoer, der indeholder den, vises kun for dem, der kan redigere monitorer.
 - Root-adgang (Linux, macOS) eller administratoradgang (Windows) på serveren. Agenten installerer sig selv som en systemtjeneste.
+- Linux with systemd, macOS or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
 - Udgående HTTPS fra serveren til din OneUptime-URL, direkte eller gennem en HTTP-proxy.
 
 ## Forbind agenten
@@ -151,6 +152,12 @@ Kør `sudo oneuptime-infrastructure-agent status` (uden `sudo` på Windows): den
 :::
 
 ## Agentreference
+
+### Supported systems
+
+The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64: as a systemd service on Linux, a launchd job on macOS and a Windows service on Windows. On any other system, the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+
+No agent is built for FreeBSD or OpenBSD, and on Linux without systemd, such as Alpine Linux or Termux, the agent cannot install itself as a service. A server there can keep the agent of 18.7.0, which goes on reporting to OneUptime but gets none of the fixes that come after it: see [Upgrading](/docs/installation/upgrading).
 
 ### Kommandoer
 

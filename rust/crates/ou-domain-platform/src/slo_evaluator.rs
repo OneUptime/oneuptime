@@ -15,8 +15,12 @@
 //!      (Counter good/total or Histogram threshold), writes `good.count`/`total.count`
 //!      to `SloHistoryLocal`, and computes event SLI.
 //! - Honors `windowType` (`Rolling` vs `Calendar Month` + `timezone`).
-//! - Persists `SloHistoryLocal` series (`sli.percentage`, `error_budget.remaining_percentage`,
-//!   `burn_rate`, `good.count`, `total.count`) and updates `ServiceLevelObjective`.
+//! - Updates `ServiceLevelObjective`, then persists the `SloHistory` series the SLO's
+//!   charts, burn-down and dashboard widget read (`sli.percent`,
+//!   `error.budget.remaining.percent`, `burn.rate`, Node's `SloHistoryMetricName`; and
+//!   `good.count`/`total.count` for event SLIs), and posts the same reading as
+//!   `oneuptime.slo.*` metrics ([`crate::slo_metrics`]). A guard that stops the
+//!   measurement posts the SLO's target only.
 //! - Evaluates enabled `ServiceLevelObjectiveBurnRateRule`s (both long & short windows,
 //!   refire suppression): creates real `"Alert"` (with `AlertState`, `AlertStateTimeline`,
 //!   `AlertOnCallDutyPolicy`, and `on_call_policy_starter` paging) and/or `"Incident"`,
@@ -32,6 +36,10 @@ use crate::slo::{
     compute_time_sli, evaluate_deploy_gate, is_good_request_span, matches_metric_filter,
     plan_request_counting, rolling_compliance_window, validate_metric_query_config,
     CounterSeriesSample, HistogramBucket, TimeSliInput, SLO_REQUEST_STEP_MINUTES,
+};
+use crate::slo_metrics::{
+    save_slo_guard_metrics, save_slo_metrics, status_metric_value, SloMetricSubject,
+    SloMetricValues,
 };
 use crate::state::{
     MonitorTimelineEntry, SliType, SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind,
@@ -50,6 +58,18 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
+
+/// The trailing window the current burn rate is read over, in minutes
+/// (`SLO_CURRENT_BURN_RATE_WINDOW_MINUTES`).
+pub const SLO_CURRENT_BURN_RATE_WINDOW_MINUTES: i64 = 60;
+
+/// `SloHistory.metricName` of the SLI, in percent (`SloHistoryMetricName.SliPercent`).
+pub const SLO_HISTORY_SLI_PERCENT: &str = "sli.percent";
+/// `SloHistory.metricName` of the error budget left, in percent
+/// (`SloHistoryMetricName.ErrorBudgetRemainingPercent`).
+pub const SLO_HISTORY_ERROR_BUDGET_REMAINING_PERCENT: &str = "error.budget.remaining.percent";
+/// `SloHistory.metricName` of the current burn rate (`SloHistoryMetricName.BurnRate`).
+pub const SLO_HISTORY_BURN_RATE: &str = "burn.rate";
 
 /// Summary of an SLO evaluation sweep.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -246,12 +266,22 @@ pub async fn evaluate_single_slo(
     let first_accumulated: Option<DateTime<Utc>> =
         row.try_get("firstAccumulatedBucketStartAt").unwrap_or(None);
 
+    // The SLO's labels, stamped as `oneuptime.label.*` on its metrics.
+    let label_names = load_slo_label_names(&deps.pool, slo_id).await?;
+    let metric_subject = SloMetricSubject {
+        project_id,
+        slo_id,
+        slo_name: Some(name.as_str()),
+        label_names: &label_names,
+    };
+
     // 1. Compute compliance window honoring Calendar Month + timezone vs Rolling days
     let (window_start, window_end) = match window_type {
         SloWindowType::CalendarMonth => match calendar_month_window(timezone.as_deref(), now) {
             Ok(cw) => (cw.start_date, cw.end_date.min(now)),
             Err(err) => {
                 mark_slo_misconfigured(&deps.pool, slo_id, now).await?;
+                save_slo_guard_metrics(deps, &metric_subject, Some(target_percentage)).await;
                 summary.misconfigured += 1;
                 tracing::warn!(slo_id = %slo_id, error = %err, "Invalid calendar timezone");
                 return Ok(summary);
@@ -261,12 +291,12 @@ pub async fn evaluate_single_slo(
     };
 
     // 2. Measure SLI over compliance window (and prepare helper closure for sub-window burn rates)
-    let mut slo_history_points: Vec<(&'static str, DateTime<Utc>, f64)> = Vec::new();
-    let measurement = match sli_type {
+    let mut measurement = match sli_type {
         SliType::MonitorUptime => {
             let m_ctx = load_monitor_uptime_context(&deps.pool, project_id, slo_id).await?;
             if m_ctx.monitor_ids.is_empty() {
                 mark_slo_misconfigured(&deps.pool, slo_id, now).await?;
+                save_slo_guard_metrics(deps, &metric_subject, Some(target_percentage)).await;
                 summary.misconfigured += 1;
                 return Ok(summary);
             }
@@ -310,6 +340,7 @@ pub async fn evaluate_single_slo(
             let service_ids = load_slo_service_ids(&deps.pool, slo_id).await?;
             if service_ids.is_empty() {
                 mark_slo_misconfigured(&deps.pool, slo_id, now).await?;
+                save_slo_guard_metrics(deps, &metric_subject, Some(target_percentage)).await;
                 summary.misconfigured += 1;
                 return Ok(summary);
             }
@@ -368,11 +399,13 @@ pub async fn evaluate_single_slo(
                 metric_cfg_val.and_then(|v| serde_json::from_value::<SloMetricQueryConfig>(v).ok());
             let Some(cfg) = parsed_cfg else {
                 mark_slo_misconfigured(&deps.pool, slo_id, now).await?;
+                save_slo_guard_metrics(deps, &metric_subject, Some(target_percentage)).await;
                 summary.misconfigured += 1;
                 return Ok(summary);
             };
             if validate_metric_query_config(&cfg).is_err() {
                 mark_slo_misconfigured(&deps.pool, slo_id, now).await?;
+                save_slo_guard_metrics(deps, &metric_subject, Some(target_percentage)).await;
                 summary.misconfigured += 1;
                 return Ok(summary);
             }
@@ -425,6 +458,19 @@ pub async fn evaluate_single_slo(
         }
     };
 
+    // The current burn rate is the trailing hour's (`SLO_CURRENT_BURN_RATE_WINDOW_MINUTES`),
+    // not the compliance window's: what the SLO page, its `burn.rate` history and its
+    // `oneuptime.slo.burn.rate` metric say.
+    measurement.burn_rate = measure_subwindow_burn_rate(
+        sli_type,
+        &measurement,
+        multi_mode,
+        target_percentage,
+        now - Duration::minutes(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES),
+        now,
+    )?
+    .0;
+
     // 3. Determine SLO status with hysteresis
     let next_status = if !measurement.has_data {
         SloStatus::Healthy
@@ -441,22 +487,7 @@ pub async fn evaluate_single_slo(
         slo_status_str(next_status)
     };
 
-    // 4. Write SloHistory snapshot points (`sli.percentage`, `error_budget.remaining_percentage`, `burn_rate`)
-    if measurement.has_data {
-        let bucket_ts = floor_to_minute(now);
-        slo_history_points.push(("sli.percentage", bucket_ts, measurement.sli_percentage));
-        slo_history_points.push((
-            "error_budget.remaining_percentage",
-            bucket_ts,
-            measurement.budget_remaining_pct,
-        ));
-        slo_history_points.push(("burn_rate", bucket_ts, measurement.burn_rate));
-        if let Some(ch) = deps.clickhouse.as_ref() {
-            write_slo_history_points(ch, project_id, slo_id, &slo_history_points, now).await?;
-        }
-    }
-
-    // 5. Evaluate Error Budget Policy Tiers (hysteresis + deploy gate + alerts/incidents)
+    // 4. Evaluate Error Budget Policy Tiers (hysteresis + deploy gate + alerts/incidents)
     let tier_rows = load_enabled_policy_tiers(&deps.pool, slo_id).await?;
     let tier_records: Vec<SloErrorBudgetPolicyTierRecord> =
         tier_rows.iter().map(|t| t.record.clone()).collect();
@@ -473,7 +504,7 @@ pub async fn evaluate_single_slo(
     let active_tier_name_opt = active_tier.map(|t| t.name.clone());
     let deploy_gate = evaluate_deploy_gate(active_tier, prev_deployments_frozen_at, now);
 
-    // 6. Persist updated SLO state to PostgreSQL
+    // 5. Persist updated SLO state to PostgreSQL
     let next_eval = now + Duration::minutes(1);
     let active_tier_uuid = active_tier_id_opt
         .as_deref()
@@ -525,6 +556,32 @@ pub async fn evaluate_single_slo(
     .execute(&deps.pool)
     .await
     .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
+
+    if measurement.has_data {
+        // 6. The reading, after the state write: the history rows its charts read, then
+        //    the same values as `oneuptime.slo.*` metrics. Each is non-fatal, as in Node:
+        //    a ClickHouse failure must never cost the burn rate rules and tiers below.
+        write_slo_history_snapshot(deps, project_id, slo_id, &measurement, now).await;
+        let values = SloMetricValues {
+            sli_percent: Some(measurement.sli_percentage),
+            target_percent: Some(target_percentage),
+            error_budget_remaining_percent: Some(measurement.budget_remaining_pct),
+            // A request or metric SLI's budget is in requests: no seconds.
+            error_budget_remaining_seconds: measurement.budget_remaining_seconds,
+            burn_rate: Some(measurement.burn_rate),
+            status: status_metric_value(status_text),
+        };
+        if let Err(err) = save_slo_metrics(deps, &metric_subject, &values).await {
+            tracing::error!(
+                slo_id = %slo_id,
+                project_id = %project_id,
+                "Slo:EvaluateSlos - Error writing SLO metrics for SLO {slo_id}: {err}"
+            );
+        }
+    } else {
+        // Nothing measured: the target only, which keeps the SLO in the dashboard's picker.
+        save_slo_guard_metrics(deps, &metric_subject, Some(target_percentage)).await;
+    }
 
     // 7. Execute Error Budget Policy Tier alert / incident actions
     for tier in &tier_rows {
@@ -1434,6 +1491,61 @@ async fn load_slo_event_buckets_from_ch(
         .collect())
 }
 
+/// The names of the SLO's labels (the `labels` relation `getDueSlos` reads).
+async fn load_slo_label_names(pool: &PgPool, slo_id: Uuid) -> Result<Vec<String>, String> {
+    sqlx::query_scalar(
+        r#"SELECT l."name"
+           FROM "ServiceLevelObjectiveLabel" sl
+           JOIN "Label" l ON l."_id" = sl."labelId" AND l."deletedAt" IS NULL
+           WHERE sl."serviceLevelObjectiveId" = $1
+           ORDER BY l."name" ASC"#,
+    )
+    .bind(slo_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| format!("Failed to load the labels of SLO {slo_id}: {err}"))
+}
+
+/// The evaluation's three history rows, each in the minute-floored bucket of
+/// `now`, with the unrounded values the SLO now shows (`sli.percent`,
+/// `error.budget.remaining.percent`, `burn.rate`). Non-fatal: a failure is
+/// logged.
+async fn write_slo_history_snapshot(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    slo_id: Uuid,
+    measurement: &MeasuredSli,
+    now: DateTime<Utc>,
+) {
+    let Some(ch) = deps.clickhouse.as_ref() else {
+        return;
+    };
+    let bucket_start = floor_to_minute(now);
+    let points = [
+        (
+            SLO_HISTORY_SLI_PERCENT,
+            bucket_start,
+            measurement.sli_percentage,
+        ),
+        (
+            SLO_HISTORY_ERROR_BUDGET_REMAINING_PERCENT,
+            bucket_start,
+            measurement.budget_remaining_pct,
+        ),
+        (SLO_HISTORY_BURN_RATE, bucket_start, measurement.burn_rate),
+    ];
+    if let Err(err) = write_slo_history_points(ch, project_id, slo_id, &points, now).await {
+        tracing::error!(
+            slo_id = %slo_id,
+            project_id = %project_id,
+            "Slo:EvaluateSlos - Error writing history rows for SLO {slo_id}: {err}"
+        );
+    }
+}
+
+/// `SloHistoryService.insertHistoryRows`: one batch sharing one `version`
+/// (the write's milliseconds), so a bucket written twice keeps the later
+/// write; a value that is not a finite number is skipped.
 async fn write_slo_history_points(
     ch: &ClickHouseClient,
     project_id: Uuid,
@@ -1441,13 +1553,16 @@ async fn write_slo_history_points(
     points: &[(&str, DateTime<Utc>, f64)],
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    if points.is_empty() {
+    if points.iter().all(|(_, _, value)| !value.is_finite()) {
         return Ok(());
     }
     let version = u64::try_from(now.timestamp_millis().max(1)).unwrap_or(1);
     let created_at = format_clickhouse_datetime(now);
     let mut ndjson = String::new();
     for (metric_name, bucket, value) in points {
+        if !value.is_finite() {
+            continue;
+        }
         let row = json!({
             "_id": Uuid::new_v4().to_string(),
             "projectId": project_id.to_string(),
