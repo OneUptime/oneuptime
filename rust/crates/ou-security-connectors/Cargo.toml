@@ -1,0 +1,32 @@
+[package]
+name = "ou-security-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A fake of a product's API to ask in tests (`ou_security_connectors::testing`).
+testing = []
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+http.workspace = true
+ou-http-kit.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-security.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+ou-security-connectors = { path = ".", features = ["testing"] }
