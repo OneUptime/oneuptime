@@ -595,13 +595,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
-        table: "ApiKeyPermission",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Refused grants the person does not hold themselves, permissions API keys may never have and allow and block label clashes, locked role-copied rows, and refreshed the key's permissions at once.",
-    },
-    NotPortedHook {
         table: "CloudAccount",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::NotRun,
