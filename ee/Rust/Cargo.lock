@@ -2062,6 +2062,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "ou-base-api",
  "ou-cache",
