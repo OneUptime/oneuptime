@@ -55,6 +55,7 @@ pub mod settings_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
@@ -319,6 +320,7 @@ pub fn register_model_hooks(
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    team_owned_rules::register_team_owned_rule_hooks(registry)?;
     Ok(())
 }
 
@@ -408,6 +410,9 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
+            tables.extend([kind.table, kind.owning_team_table]);
+        }
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
