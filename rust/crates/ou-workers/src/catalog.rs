@@ -526,9 +526,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// resizes, clean-ups), its cloud tags read who created a new resource from the change log
 /// and tell the people who may read it, `ou_domain_incidents`' reminders follow the reminder
 /// rules it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
-/// usage, and `ou_monitor` judges Probe Status monitors and keeps how far behind each probe
-/// is. The domain's executor here refuses them, and a registry without the domain crate's
-/// executors neither schedules nor takes them.
+/// usage and erases the session recordings people ask to have erased, and `ou_monitor` judges
+/// Probe Status monitors and keeps how far behind each probe is. The domain's executor here
+/// refuses them, and a registry without the domain crate's executors neither schedules nor
+/// takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:SyncPullRequestStates",
@@ -542,6 +543,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "IncidentOwner:SendUnresolvedReminderNotification",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
+    "Rum:ProcessSessionErasureRequests",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "Slo:EvaluateSlos",
     "TelemetryUsage:MeterTelemetryUsage",
