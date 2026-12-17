@@ -327,13 +327,20 @@ mod tests {
             now(),
         );
         assert_eq!(fleet.devices.len(), 2);
-        let [till, ipad] = [0, 1].map(|index| fleet.devices.get(index).cloned().unwrap_or_default());
+        let [till, ipad] =
+            [0, 1].map(|index| fleet.devices.get(index).cloned().unwrap_or_default());
         assert_eq!(till.platform, Platform::Android);
         assert_eq!(till.group_id, "My Company/Stores/Lisbon");
         assert_eq!(till.details["complianceState"], "NonCompliant");
         assert_eq!(till.details["isCharging"], true);
-        assert_eq!((ipad.platform, ipad.state), (Platform::IpadOs, Some(state::DISABLED)));
-        assert_eq!(fleet.groups.first().map(|group| group.name.as_str()), Some("Lisbon"));
+        assert_eq!(
+            (ipad.platform, ipad.state),
+            (Platform::IpadOs, Some(state::DISABLED))
+        );
+        assert_eq!(
+            fleet.groups.first().map(|group| group.name.as_str()),
+            Some("Lisbon")
+        );
         let seen: Vec<i64> = fleet
             .check_ins
             .iter()
@@ -347,8 +354,10 @@ mod tests {
         let app = |value: Value| parse_app(&value);
         assert!(app(json!({ "Name": "Maps", "Status": "Needs Redemption" })).is_none());
         assert_eq!(
-            app(json!({ "ApplicationId": "com.maps", "Name": "Maps", "Status": "Managed",
-                        "ShortVersion": "4.1", "Version": "4.1.200" })),
+            app(
+                json!({ "ApplicationId": "com.maps", "Name": "Maps", "Status": "Managed",
+                        "ShortVersion": "4.1", "Version": "4.1.200" })
+            ),
             Some(ProviderApp {
                 package_name: "com.maps".to_string(),
                 app_name: "Maps".to_string(),

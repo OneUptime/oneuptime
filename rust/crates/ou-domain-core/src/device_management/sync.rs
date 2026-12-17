@@ -262,7 +262,11 @@ pub fn plan_sync(
         .collect();
     let mut plan = SyncPlan::default();
     let mut listed: HashSet<&str> = HashSet::new();
-    for device in fleet.devices.iter().filter(|device| listed.insert(&device.id)) {
+    for device in fleet
+        .devices
+        .iter()
+        .filter(|device| listed.insert(&device.id))
+    {
         let stored = by_id.get(device.id.as_str()).copied();
         let columns = columns_of(device, &groups, fleet.is_group_list_complete, stored);
         let check_in = check_ins.get(&device.id).copied();
@@ -279,9 +283,8 @@ pub fn plan_sync(
             .filter(|(column, value)| {
                 let held = stored.columns.get(column).unwrap_or(&Value::Null);
                 // Details that were never written are the same as none.
-                let is_empty = |value: &Value| {
-                    value.is_null() || value.as_object().is_some_and(Map::is_empty)
-                };
+                let is_empty =
+                    |value: &Value| value.is_null() || value.as_object().is_some_and(Map::is_empty);
                 held != value && !(is_empty(held) && is_empty(value))
             })
             .collect();
@@ -473,11 +476,7 @@ pub async fn apply_plan(
 }
 
 /// `getDeviceColumnsUpdateSql`: each device's own changes, and nothing else of it.
-async fn write_columns(
-    pool: &PgPool,
-    owner: Owner,
-    updates: &[Update],
-) -> Result<(), sqlx::Error> {
+async fn write_columns(pool: &PgPool, owner: Owner, updates: &[Update]) -> Result<(), sqlx::Error> {
     let named: HashSet<&String> = updates
         .iter()
         .flat_map(|update| update.changes.keys())
@@ -678,7 +677,10 @@ mod tests {
 
     #[test]
     fn only_what_changed_is_written_and_a_battery_is_no_change_to_count() {
-        let stored = kept(1, &fleet(vec![device("a", "Till 1"), device("b", "Till 2")]));
+        let stored = kept(
+            1,
+            &fleet(vec![device("a", "Till 1"), device("b", "Till 2")]),
+        );
         let mut drained = device("a", "Till 1");
         drained.battery_level = Some(40);
         let renamed = device("b", "Till 3");
@@ -733,9 +735,15 @@ mod tests {
         without.groups.clear();
         without.is_group_list_complete = false;
         let none = HashMap::new();
-        assert_eq!(plan_sync(&stored, &without, &none, now()), SyncPlan::default());
+        assert_eq!(
+            plan_sync(&stored, &without, &none, now()),
+            SyncPlan::default()
+        );
         without.is_group_list_complete = true;
-        assert_eq!(plan_sync(&stored, &without, &none, now()).changed_count(), 1);
+        assert_eq!(
+            plan_sync(&stored, &without, &none, now()).changed_count(),
+            1
+        );
     }
 
     #[test]

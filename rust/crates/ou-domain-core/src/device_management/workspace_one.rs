@@ -172,7 +172,10 @@ pub async fn read_apps(api: &mut Api, device_id: &str) -> Result<Vec<ProviderApp
 /// A device's organization group: its number, or its name where it has none, and its name.
 fn read_group(raw: &Map<String, Value>) -> (String, String) {
     let group = object(raw.get("LocationGroupId"));
-    let name = first([short(raw.get("LocationGroupName")), short(group.get("Name"))]);
+    let name = first([
+        short(raw.get("LocationGroupName")),
+        short(group.get("Name")),
+    ]);
     let id = number(object(group.get("Id")).get("Value"))
         .filter(|id| *id > 0.0)
         .map(|id| format!("{id}"))
@@ -217,7 +220,10 @@ fn parse_device(value: &Value) -> Option<(ProviderDevice, Option<DateTime<Utc>>)
     let id = number(object(raw.get("Id")).get("Value"))
         .filter(|id| *id > 0.0 && id.fract() == 0.0)
         .map(|id| format!("{id}"))?;
-    if !matches!(compact(raw.get("EnrollmentStatus")).as_str(), "" | "enrolled") {
+    if !matches!(
+        compact(raw.get("EnrollmentStatus")).as_str(),
+        "" | "enrolled"
+    ) {
         return None;
     }
     let model = short(raw.get("Model"));
@@ -265,7 +271,11 @@ fn parse_device(value: &Value) -> Option<(ProviderDevice, Option<DateTime<Utc>>)
     let mut ip_addresses: Vec<String> = Vec::new();
     let mut network_mac = String::new();
     let networks = raw.get("DeviceNetworkInfo").and_then(Value::as_array);
-    for network in networks.into_iter().flatten().map(|info| object(Some(info))) {
+    for network in networks
+        .into_iter()
+        .flatten()
+        .map(|info| object(Some(info)))
+    {
         let address = short(network.get("IPAddress"));
         if !address.is_empty()
             && ip_addresses.len() < MAX_IP_ADDRESSES
@@ -357,7 +367,10 @@ mod tests {
         );
         assert_eq!(fleet.devices.len(), 1);
         let device = fleet.devices.first().cloned().unwrap_or_default();
-        assert_eq!((device.id.as_str(), device.group_id.as_str()), ("12", "570"));
+        assert_eq!(
+            (device.id.as_str(), device.group_id.as_str()),
+            ("12", "570")
+        );
         assert_eq!(device.security_patch_level, "2025-11-05");
         assert_eq!(device.battery_level, Some(85));
         assert_eq!(device.mac_address, "aa:bb:cc:00:00:04");
@@ -365,9 +378,15 @@ mod tests {
         assert_eq!(device.details["totalRam"], "4");
         assert_eq!(device.details["isCharging"], false);
         assert_eq!(device.details["storageFreeBytes"], 10_500_000_000_i64);
-        assert_eq!(fleet.groups.first().map(|group| group.name.as_str()), Some("Warehouse"));
+        assert_eq!(
+            fleet.groups.first().map(|group| group.name.as_str()),
+            Some("Warehouse")
+        );
         assert_eq!(fleet.check_ins.len(), 1);
-        assert_eq!(date(Some(&json!("2025-12-17"))).map(|at| at.timestamp()), Some(1_765_929_600));
+        assert_eq!(
+            date(Some(&json!("2025-12-17"))).map(|at| at.timestamp()),
+            Some(1_765_929_600)
+        );
     }
 
     #[test]
@@ -387,11 +406,14 @@ mod tests {
         let page = |status, body: Value| read_page(status, Some(&body), "Devices");
         assert_eq!(page(204, Value::Null), Some((Vec::new(), Some(0))));
         assert_eq!(
-            page(200, json!({ "devices": [1, 2], "Total": 9 })).map(|(items, total)| (items.len(), total)),
+            page(200, json!({ "devices": [1, 2], "Total": 9 }))
+                .map(|(items, total)| (items.len(), total)),
             Some((2, Some(9)))
         );
         assert_eq!(page(200, json!({ "Message": "no" })), None);
-        assert!(parse_app(&json!({ "ApplicationName": "Maps", "Status": "Pending Install" })).is_none());
+        assert!(
+            parse_app(&json!({ "ApplicationName": "Maps", "Status": "Pending Install" })).is_none()
+        );
         assert_eq!(clean(" x ", 5), "x");
     }
 }

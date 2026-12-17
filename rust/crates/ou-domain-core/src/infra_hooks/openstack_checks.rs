@@ -17,8 +17,8 @@
 //! write of the table gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    id_in, is_true, normalize_fingerprint, project_of, read_one, record_in_feed, refuse,
-    select_of, text, uuid_in, words_in, write_server_columns, ServerValue,
+    id_in, is_true, normalize_fingerprint, project_of, read_one, record_in_feed, refuse, select_of,
+    text, uuid_in, words_in, write_server_columns, ServerValue,
 };
 use super::openstack_clouds::{CLOUD_FEED, UPDATED_EVENT};
 use super::openstack_settings::{

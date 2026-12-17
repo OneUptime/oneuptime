@@ -363,7 +363,13 @@ pub fn text(value: Option<&Value>, max: usize) -> String {
 pub fn clean(raw: &str, max: usize) -> String {
     let cleaned: String = substring_utf16(raw, max * 4)
         .chars()
-        .map(|ch| if (ch as u32) < 0x20 || ch as u32 == 0x7f { ' ' } else { ch })
+        .map(|ch| {
+            if (ch as u32) < 0x20 || ch as u32 == 0x7f {
+                ' '
+            } else {
+                ch
+            }
+        })
         .collect();
     substring_utf16(cleaned.trim(), max).trim().to_string()
 }
@@ -582,11 +588,20 @@ mod tests {
         use Platform::{Android, Ios};
         use Provider::{Esper, Intune};
         assert_eq!(seen(Esper, Android, "2026-12-17T09:30:00Z"), Status::Online);
-        assert_eq!(seen(Esper, Android, "2026-12-17T09:29:00Z"), Status::Offline);
+        assert_eq!(
+            seen(Esper, Android, "2026-12-17T09:29:00Z"),
+            Status::Offline
+        );
         // Apple's devices, and Intune's, report once in a few hours.
         assert_eq!(seen(Esper, Ios, "2026-12-16T11:00:00Z"), Status::Online);
-        assert_eq!(seen(Intune, Android, "2026-12-16T11:00:00Z"), Status::Online);
-        assert_eq!(seen(Intune, Android, "2026-12-16T09:00:00Z"), Status::Offline);
+        assert_eq!(
+            seen(Intune, Android, "2026-12-16T11:00:00Z"),
+            Status::Online
+        );
+        assert_eq!(
+            seen(Intune, Android, "2026-12-16T09:00:00Z"),
+            Status::Offline
+        );
         let state = |state| status_of(Esper, Android, Some(state), None, false, now);
         assert_eq!(state(state::ONLINE), Status::Online);
         assert_eq!(state(state::DISABLED), Status::Disabled);
@@ -603,7 +618,12 @@ mod tests {
         assert_eq!(text(Some(&json!(12)), 10), "12");
         assert_eq!(text(Some(&json!({"a": 1})), 10), "");
         assert_eq!(mac(Some(&json!("AA-BB-CC-00-11-22"))), "aa:bb:cc:00:11:22");
-        for none in ["00:00:00:00:00:00", "02:00:00:00:00:00", "not a mac", "aa:bb"] {
+        for none in [
+            "00:00:00:00:00:00",
+            "02:00:00:00:00:00",
+            "not a mac",
+            "aa:bb",
+        ] {
             assert_eq!(mac(Some(&json!(none))), "", "{none}");
         }
         assert_eq!(real_date(Some(&json!("0001-01-01T00:00:00Z"))), None);

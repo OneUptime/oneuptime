@@ -245,10 +245,8 @@ impl FleetReader<'_> {
                 }
                 summary.failure_kind = Some(failure.kind);
                 summary.was_rate_limited = failure.kind == FailureKind::RateLimited;
-                let went = ReadWent::Failed(
-                    failure_kind_word(failure.kind),
-                    failure.message.clone(),
-                );
+                let went =
+                    ReadWent::Failed(failure_kind_word(failure.kind), failure.message.clone());
                 self.record_reading(&connection, interval, went, now, &mut summary)
                     .await;
                 finish(&mut summary);
@@ -293,11 +291,7 @@ impl FleetReader<'_> {
         .transpose()
     }
 
-    async fn read(
-        &self,
-        connection: &Connection,
-        now: DateTime<Utc>,
-    ) -> Result<Finished, Failure> {
+    async fn read(&self, connection: &Connection, now: DateTime<Utc>) -> Result<Finished, Failure> {
         let provider = Provider::read(&connection.provider);
         let did_not_complete = |reason: String| {
             Failure::new(
@@ -769,7 +763,10 @@ mod tests {
             now() - state.check_in_since(now())
         };
         assert_eq!(since(None), Duration::days(30));
-        assert_eq!(since(Some(now() - Duration::hours(1))), Duration::minutes(65));
+        assert_eq!(
+            since(Some(now() - Duration::hours(1))),
+            Duration::minutes(65)
+        );
         assert_eq!(since(Some(now() - Duration::days(90))), Duration::days(30));
         // A cursor yet to come is now.
         assert_eq!(since(Some(now() + Duration::days(1))), Duration::minutes(5));

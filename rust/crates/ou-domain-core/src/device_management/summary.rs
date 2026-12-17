@@ -150,10 +150,19 @@ mod tests {
         summary.failure_kind = Some(FailureKind::Permission);
         let kept = summary.to_json();
         assert_eq!(kept["status"], "failed");
-        assert_eq!((&kept["tenant"], &kept["role"]), (&json!("acme"), &json!("Viewer")));
-        assert_eq!((&kept["deviceCount"], &kept["onlineCount"]), (&json!(12), &json!(9)));
+        assert_eq!(
+            (&kept["tenant"], &kept["role"]),
+            (&json!("acme"), &json!("Viewer"))
+        );
+        assert_eq!(
+            (&kept["deviceCount"], &kept["onlineCount"]),
+            (&json!(12), &json!(9))
+        );
         assert_eq!(kept["appsWaitingDeviceCount"], 2);
-        assert_eq!((&kept["addedCount"], &kept["requestCount"]), (&json!(0), &json!(0)));
+        assert_eq!(
+            (&kept["addedCount"], &kept["requestCount"]),
+            (&json!(0), &json!(0))
+        );
         assert_eq!(kept["failureKind"], "permission");
         assert_eq!(kept["warnings"], json!([]));
         // What the one-call read before this wrote is no summary.

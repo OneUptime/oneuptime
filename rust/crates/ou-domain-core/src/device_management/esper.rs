@@ -99,7 +99,10 @@ async fn read_list(
 
 /// `isEsperId`: an id that goes into an address.
 pub fn is_id(id: &str) -> bool {
-    (8..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    (8..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
 /// `toEsperTime`: to the second.
@@ -397,7 +400,10 @@ fn parse_device(value: &Value) -> Option<ProviderDevice> {
     details.said("agentVersionCode", agent.get("version_code"));
     details.text("ethernetMacAddress", ethernet_mac.clone());
     details.text("wifiMacAddress", wifi_mac.clone());
-    details.number("wifiSignalStrength", number(wifi.get("wifi_signal_strength")));
+    details.number(
+        "wifiSignalStrength",
+        number(wifi.get("wifi_signal_strength")),
+    );
     let total_stats = number(memory_stats.get("total_internal_storage"));
     let free_stats = number(memory_stats.get("available_internal_storage"));
     if is_android {
@@ -427,7 +433,10 @@ fn parse_device(value: &Value) -> Option<ProviderDevice> {
                 if is_sized { "GB" } else { "" }.to_string(),
             ]),
         );
-        details.number("availableRamBytes", number(memory_stats.get("available_ram")));
+        details.number(
+            "availableRamBytes",
+            number(memory_stats.get("available_ram")),
+        );
         details.number("availableStorageBytes", free_stats);
         details.storage(total_stats, free_stats);
         details.said("udid", device.get("udid"));
@@ -513,7 +522,10 @@ fn newest_check_ins(values: &[Value], now: DateTime<Utc>) -> Vec<ProviderCheckIn
             continue;
         };
         let at = at.min(now);
-        match index.get(&device_id).and_then(|index| newest.get_mut(*index)) {
+        match index
+            .get(&device_id)
+            .and_then(|index| newest.get_mut(*index))
+        {
             Some(known) => known.at = known.at.max(at),
             None => {
                 index.insert(device_id.clone(), newest.len());
@@ -578,7 +590,10 @@ mod tests {
         assert_eq!(device.details["storageTotalBytes"], 34_359_738_368_i64);
         assert_eq!(device.details["storageFreeBytes"], 1_073_741_824_i64);
         assert_eq!(device.details["agentVersionCode"], 81);
-        assert_eq!(device.provisioned_at.map(iso).as_deref(), Some("2026-01-02T03:04:05.000Z"));
+        assert_eq!(
+            device.provisioned_at.map(iso).as_deref(),
+            Some("2026-01-02T03:04:05.000Z")
+        );
     }
 
     #[test]
@@ -603,7 +618,10 @@ mod tests {
         assert_eq!(platform(json!(null), json!("MacBook Pro")), Platform::MacOs);
         assert_eq!(platform(json!(null), json!("Apple TV 4K")), Platform::TvOs);
         // A device of another platform is not imported, nor one without an id.
-        assert_eq!(parse_device(&json!({ "id": "x", "platform": "WINDOWS" })), None);
+        assert_eq!(
+            parse_device(&json!({ "id": "x", "platform": "WINDOWS" })),
+            None
+        );
         assert_eq!(parse_device(&json!({ "platform": "ANDROID" })), None);
     }
 

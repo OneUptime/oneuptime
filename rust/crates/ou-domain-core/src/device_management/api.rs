@@ -147,8 +147,8 @@ impl Pacer {
         if !self.has_budget_for(1) {
             return Err(Stop::BudgetSpent);
         }
-        let spacing = Duration::from_secs_f64(1.0 / self.requests_per_second)
-            .min(self.budget.longest_pause);
+        let spacing =
+            Duration::from_secs_f64(1.0 / self.requests_per_second).min(self.budget.longest_pause);
         if let Some(last) = self.last_request_started_at {
             let wait = (last + spacing).saturating_duration_since(Instant::now());
             tokio::time::sleep(wait).await;
@@ -325,11 +325,7 @@ impl Api {
     }
 
     /// Sends one request, twice when it could not be made (`send`).
-    async fn send(
-        &mut self,
-        step: &str,
-        request: impl Fn() -> Request,
-    ) -> Result<Answer, Stop> {
+    async fn send(&mut self, step: &str, request: impl Fn() -> Request) -> Result<Answer, Stop> {
         let mut attempts = 0;
         loop {
             self.pacer.take_turn().await?;
@@ -740,9 +736,8 @@ impl Api {
                 if said.is_empty() {
                     said = whole();
                 }
-                let code = super::device::number(
-                    body.get("errorCode").or_else(|| body.get("ErrorCode")),
-                );
+                let code =
+                    super::device::number(body.get("errorCode").or_else(|| body.get("ErrorCode")));
                 match code {
                     Some(code) if !said.is_empty() => format!("{said} (error code {code})"),
                     _ => said,
@@ -809,7 +804,11 @@ impl Api {
             _ => {}
         }
         let message = if self.settings.provider == Provider::Esper {
-            let said = if said.is_empty() { "no reason given" } else { said };
+            let said = if said.is_empty() {
+                "no reason given"
+            } else {
+                said
+            };
             format!("{answered}: {said}")
         } else {
             let said = if said.is_empty() {
@@ -817,8 +816,8 @@ impl Api {
             } else {
                 format!(": {said}")
             };
-            let is_sentence = self.settings.provider != Provider::Intune
-                && said.ends_with(['.', '?', '!']);
+            let is_sentence =
+                self.settings.provider != Provider::Intune && said.ends_with(['.', '?', '!']);
             let stop = if is_sentence { "" } else { "." };
             let hint = if hint.is_empty() {
                 hint

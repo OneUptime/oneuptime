@@ -128,11 +128,7 @@ impl Guarded {
 
     /// The addresses `host` may be reached at, or why it may not be
     /// (`assertUrlAllowedAndPin`).
-    async fn allowed_addresses(
-        &self,
-        url: &Url,
-        request: &Request,
-    ) -> Result<Vec<IpAddr>, String> {
+    async fn allowed_addresses(&self, url: &Url, request: &Request) -> Result<Vec<IpAddr>, String> {
         let label = request.label;
         let raw = url.host_str().unwrap_or("");
         let host = raw
@@ -254,7 +250,10 @@ impl Transport for Guarded {
             .headers
             .iter()
             .filter_map(|(name, value)| {
-                Some((name.as_str().to_lowercase(), value.to_str().ok()?.to_string()))
+                Some((
+                    name.as_str().to_lowercase(),
+                    value.to_str().ok()?.to_string(),
+                ))
             })
             .collect();
         Ok(Answer {
@@ -293,7 +292,11 @@ mod tests {
                 refusal(guard, "https://127.0.0.1/api").await,
                 refused("SOTI MobiControl server host 127.0.0.1 is not allowed: loopback address.")
             );
-            for address in ["http://93.184.216.34/api", "https://user:pw@93.184.216.34/api", "ftp"] {
+            for address in [
+                "http://93.184.216.34/api",
+                "https://user:pw@93.184.216.34/api",
+                "ftp",
+            ] {
                 assert_eq!(
                     refusal(guard, address).await,
                     refused("That is not an https address."),

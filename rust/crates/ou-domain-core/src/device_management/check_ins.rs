@@ -407,10 +407,7 @@ fn connection_reading(
             Value::String(value),
         );
     };
-    put(
-        "connection.id",
-        connection.owner.connection_id.to_string(),
-    );
+    put("connection.id", connection.owner.connection_id.to_string());
     put("provider", connection.provider.as_str().to_string());
     let name = connection.name.trim();
     put(
@@ -441,7 +438,10 @@ fn connection_reading(
     if let Some(at) = last {
         put("connection.last_successful_read_at", iso(at));
     }
-    if let Some(error) = error.map(|error| short_error(error)).filter(|error| !error.is_empty()) {
+    if let Some(error) = error
+        .map(|error| short_error(error))
+        .filter(|error| !error.is_empty())
+    {
         put("connection.last_error", error);
     }
     if let ReadWent::Failed(kind, _) = went {
@@ -492,7 +492,10 @@ pub async fn record_connection_reads(
             retention_days,
         );
         let project_id = connection.owner.project_id;
-        match projects.iter_mut().find(|(project, _)| *project == project_id) {
+        match projects
+            .iter_mut()
+            .find(|(project, _)| *project == project_id)
+        {
             Some((_, rows)) => rows.push(row),
             None => projects.push((project_id, vec![row])),
         }
@@ -544,7 +547,11 @@ mod tests {
             ),
             // Never checked in, being set up, and gone: no reading.
             device("d2", json!({ "deviceName": "New" }), None),
-            device("d3", json!({ "deviceName": "Setup", "providerState": 80 }), Some(1)),
+            device(
+                "d3",
+                json!({ "deviceName": "Setup", "providerState": 80 }),
+                Some(1),
+            ),
             gone,
             // An iPad has no Android patch, and 0 % is a battery that is not told.
             device(

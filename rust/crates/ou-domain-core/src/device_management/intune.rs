@@ -260,8 +260,8 @@ fn parse_battery(body: Option<&Value>) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::device::iso;
+    use super::*;
     use serde_json::json;
 
     #[test]
@@ -300,7 +300,10 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(names, vec![("d1", "ipados", "Sales"), ("d2", "android", "")]);
+        assert_eq!(
+            names,
+            vec![("d1", "ipados", "Sales"), ("d2", "android", "")]
+        );
         assert_eq!(fleet.groups.len(), 1);
         let first = fleet.devices.first().cloned().unwrap_or_default();
         assert_eq!(first.provisioned_at, None);
@@ -333,7 +336,10 @@ mod tests {
             { "version": "9" }
         ] })));
         assert_eq!(apps.len(), 1);
-        assert_eq!(apps.first().map(|app| app.version_name.as_str()), Some("1.2"));
+        assert_eq!(
+            apps.first().map(|app| app.version_name.as_str()),
+            Some("1.2")
+        );
         let battery = |level: Value| {
             parse_battery(Some(
                 &json!({ "hardwareInformation": { "batteryLevelPercentage": level } }),

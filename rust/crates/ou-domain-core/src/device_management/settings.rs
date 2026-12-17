@@ -198,9 +198,7 @@ pub fn read_esper_tenant(value: &str) -> Result<String, &'static str> {
     }
     let host = host.strip_suffix('.').unwrap_or(host);
     let tenant = if host.contains('.') {
-        let tenant = host
-            .strip_suffix(".esper.cloud")
-            .ok_or(ESPER_TENANT_HELP)?;
+        let tenant = host.strip_suffix(".esper.cloud").ok_or(ESPER_TENANT_HELP)?;
         tenant.strip_suffix("-api").unwrap_or(tenant)
     } else {
         host
@@ -216,15 +214,12 @@ pub fn read_esper_tenant(value: &str) -> Result<String, &'static str> {
 fn is_guid(text: &str) -> bool {
     let groups: Vec<&str> = text.split('-').collect();
     groups.len() == 5
-        && groups
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(group, length)| {
-                group.len() == length
-                    && group
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+            group.len() == length
+                && group
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
 }
 
 /// `readIntuneTenant`: the tenant's id or one of its domains.
@@ -337,15 +332,18 @@ pub fn read_workspace_one_server(value: &str) -> Result<String, &'static str> {
         .strip_prefix("cn")
         .and_then(|rest| rest.strip_suffix(".awmdm.com"))
         .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .map_or_else(|| host.to_string(), |number| format!("as{number}.awmdm.com"));
+        .map_or_else(
+            || host.to_string(),
+            |number| format!("as{number}.awmdm.com"),
+        );
     Ok(format!("{api_host}{port}"))
 }
 
 /// `readGeneratedCredential`: visible ASCII of a length credentials have.
 fn generated(value: &str, help: &'static str, min: usize) -> Result<String, &'static str> {
     let text = value.trim();
-    let is_credential = (min..=512).contains(&text.len())
-        && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte));
+    let is_credential =
+        (min..=512).contains(&text.len()) && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte));
     if is_credential {
         Ok(text.to_string())
     } else {
@@ -389,7 +387,8 @@ fn read_intune_client_secret(value: &str) -> Result<String, &'static str> {
 }
 
 fn has_control_character(text: &str) -> bool {
-    text.chars().any(|ch| (ch as u32) < 0x20 || ch as u32 == 0x7f)
+    text.chars()
+        .any(|ch| (ch as u32) < 0x20 || ch as u32 == 0x7f)
 }
 
 /// `readDeviceManagementUsername`.
@@ -583,7 +582,11 @@ mod tests {
             "https://acme.esper.cloud/devices?x=1",
             "https://acme-api.esper.cloud/api/",
         ] {
-            assert_eq!(read_esper_tenant(written), Ok("acme".to_string()), "{written}");
+            assert_eq!(
+                read_esper_tenant(written),
+                Ok("acme".to_string()),
+                "{written}"
+            );
         }
         for wrong in [
             "acme.example.com",
@@ -594,7 +597,11 @@ mod tests {
         ] {
             assert!(read_esper_tenant(wrong).is_err(), "{wrong}");
         }
-        let esper = settings("esper", json!({ "tenant": "acme" }), json!({ "apiKey": "Bearer 0123456789ab" }));
+        let esper = settings(
+            "esper",
+            json!({ "tenant": "acme" }),
+            json!({ "apiKey": "Bearer 0123456789ab" }),
+        );
         assert_eq!(
             esper.map(|settings| (settings.api_base_url(), settings.secrets())),
             Ok((
@@ -612,7 +619,10 @@ mod tests {
             Ok("acme.mobicontrolcloud.com".to_string())
         );
         assert_eq!(soti("10.1.2.3:8443"), Ok("10.1.2.3:8443".to_string()));
-        assert_eq!(soti("soti.example.com:443"), Ok("soti.example.com".to_string()));
+        assert_eq!(
+            soti("soti.example.com:443"),
+            Ok("soti.example.com".to_string())
+        );
         for wrong in [
             "http://soti.example.com",
             "user@soti.example.com",
@@ -697,7 +707,13 @@ mod tests {
     #[test]
     fn a_connection_is_read_every_fifteen_minutes_unless_it_says_otherwise() {
         assert_eq!(read_interval(None), 15);
-        assert_eq!(read_interval(Some(&json!({ "readIntervalInMinutes": 5 }))), 5);
-        assert_eq!(read_interval(Some(&json!({ "readIntervalInMinutes": 7 }))), 15);
+        assert_eq!(
+            read_interval(Some(&json!({ "readIntervalInMinutes": 5 }))),
+            5
+        );
+        assert_eq!(
+            read_interval(Some(&json!({ "readIntervalInMinutes": 7 }))),
+            15
+        );
     }
 }

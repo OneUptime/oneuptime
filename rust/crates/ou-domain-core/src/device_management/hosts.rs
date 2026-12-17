@@ -156,7 +156,10 @@ fn host_attributes(device: &StoredDevice, provider: Provider) -> BTreeMap<String
             "device.firmware.version".to_string(),
             device.text("buildNumber").to_string(),
         ),
-        ("os.name".to_string(), platform.operating_system(said_system)),
+        (
+            "os.name".to_string(),
+            platform.operating_system(said_system),
+        ),
         (
             "os.version".to_string(),
             device.text("osVersion").to_string(),
@@ -235,7 +238,10 @@ fn merge_attributes(
             is_changed = true;
         }
     }
-    for (key, value) in written.iter().filter(|(key, _)| !desired.contains_key(*key)) {
+    for (key, value) in written
+        .iter()
+        .filter(|(key, _)| !desired.contains_key(*key))
+    {
         if current.get(key).and_then(Value::as_str) == Some(value.as_str()) {
             next.remove(key);
             is_changed = true;
@@ -317,7 +323,9 @@ const ITEM_COLUMNS: &str = r#""_id", "entityKey", "source", "resourceType", "res
 
 fn read_item(row: &sqlx::postgres::PgRow) -> Result<Item, sqlx::Error> {
     let text = |column: &str| -> Result<String, sqlx::Error> {
-        Ok(row.try_get::<Option<String>, _>(column)?.unwrap_or_default())
+        Ok(row
+            .try_get::<Option<String>, _>(column)?
+            .unwrap_or_default())
     };
     let attributes: Option<Value> = row.try_get("descriptiveAttributes")?;
     let custom_fields: Option<Value> = row.try_get("customFields")?;
@@ -536,13 +544,15 @@ async fn record_page(
             archive_removed(pool, device, &hosts, now).await
         } else {
             let name = unique_host_name(device, shared);
-            record_device(pool, owner, provider, device, name, &key_of, &mut hosts, now)
-                .await
-                .map(|(how, is_new, is_released)| {
-                    outcome.matched += usize::from(how != HostMatch::Created);
-                    outcome.created += usize::from(is_new);
-                    outcome.released += usize::from(is_released);
-                })
+            record_device(
+                pool, owner, provider, device, name, &key_of, &mut hosts, now,
+            )
+            .await
+            .map(|(how, is_new, is_released)| {
+                outcome.matched += usize::from(how != HostMatch::Created);
+                outcome.created += usize::from(is_new);
+                outcome.released += usize::from(is_released);
+            })
         };
         if let Err(error) = recorded {
             tracing::error!(
@@ -904,14 +914,20 @@ mod tests {
             merged.as_ref().map(|(next, _)| Value::Object(next.clone())),
             Some(json!({ "os.version": "14", "owner": "Ana", "device.model.name": "Typed" }))
         );
-        assert_eq!(merged.map(|(_, ours)| ours), Some(texts(&[("os.version", "14")])));
+        assert_eq!(
+            merged.map(|(_, ours)| ours),
+            Some(texts(&[("os.version", "14")]))
+        );
         // What the service no longer says goes, if it is still what OneUptime wrote.
         let merged = merge_attributes(&current, &BTreeMap::new(), &texts(&[("os.version", "13")]));
         assert_eq!(
             merged.map(|(next, _)| next.contains_key("os.version")),
             Some(false)
         );
-        assert_eq!(merge_attributes(&current, &BTreeMap::new(), &BTreeMap::new()), None);
+        assert_eq!(
+            merge_attributes(&current, &BTreeMap::new(), &BTreeMap::new()),
+            None
+        );
     }
 
     #[test]
@@ -932,7 +948,10 @@ mod tests {
             choose(None, &[&numbered, &numbered], &none),
             (HostMatch::SerialNumber, Some(numbered.id))
         );
-        assert_eq!(choose(None, &[&numbered, &other], &none), (HostMatch::Created, None));
+        assert_eq!(
+            choose(None, &[&numbered, &other], &none),
+            (HostMatch::Created, None)
+        );
         // Another device is that host already.
         let taken = HashSet::from([named.id, numbered.id]);
         assert_eq!(

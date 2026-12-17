@@ -18,9 +18,8 @@ use crate::device_management::settings;
 use crate::device_management::sync::Owner;
 use crate::device_management::transport::Guarded;
 use crate::live_clients::{
-    connection_read_job, LiveCloudConnectionClient,
-    CLOUD_CONNECTION_READ_QUEUE, DEVICE_MANAGEMENT_READ_QUEUE, NETWORK_CONTROLLER_READ_QUEUE,
-    WORKER_QUEUE_NAME,
+    connection_read_job, LiveCloudConnectionClient, CLOUD_CONNECTION_READ_QUEUE,
+    DEVICE_MANAGEMENT_READ_QUEUE, NETWORK_CONTROLLER_READ_QUEUE, WORKER_QUEUE_NAME,
 };
 use crate::network_controller::runner::{
     is_telemetry_allowed, ControllerReader, ReadOutcome, DEFAULT_READ_INTERVAL,
