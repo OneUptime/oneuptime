@@ -18,6 +18,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (project, team, label) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let other_team = Uuid::new_v4();
     // The project may send 10 GB of logs a day, and 20 GB of everything.
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "logsDailyIngestionBudgetInGB", "totalDailyIngestionBudgetInGB")
@@ -26,13 +27,16 @@ async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
     .bind(project)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Payments', 'payments', 1)"#,
-    )
-    .bind(team)
-    .bind(project)
-    .execute(&pool)
-    .await?;
+    for (id, name) in [(team, "Payments"), (other_team, "Search")] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, lower($3), 1)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .execute(&pool)
+        .await?;
+    }
     sqlx::query(
         r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version") VALUES ($1, $2, 'EU', 'eu', '#3b82f6', 1)"#,
     )
@@ -79,8 +83,9 @@ async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
     let created = add(json!({ "teamId": team, logs: "7.5" })).await?;
     let id = Uuid::parse_str(created.record["_id"].as_str().unwrap_or_default())?;
     let edit = |data: Value| service.update_one_by_id(table, id, row(data), None, &root);
+    // A budget for another team of the project is a new one.
     assert_eq!(
-        edit(json!({ "teamId": Uuid::new_v4() })).await,
+        edit(json!({ "teamId": other_team })).await,
         Err(DbError::BadData(TARGET_CANNOT_CHANGE.to_string()))
     );
     let cleared = json!({
