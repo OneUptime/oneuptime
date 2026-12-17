@@ -1511,6 +1511,13 @@ pub struct AgenticStepToolExecutionSummary {
     pub duration_ms: u64,
     /// Error message when `success == false`.
     pub error_message: Option<String>,
+    /// The arguments the model called it with (empty when they could not be read), for the
+    /// run's activity and the evidence a report cites.
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+    /// When it started, in milliseconds since the epoch.
+    #[serde(default)]
+    pub started_at_ms: i64,
 }
 
 /// Node's `MAX_TOOL_RESULT_CHARS`: the most of one tool result the model is shown, in UTF-16
@@ -1896,6 +1903,8 @@ impl RunTally {
             row_count: None,
             duration_ms,
             error_message: Some(error_message),
+            arguments: Map::new(),
+            started_at_ms: now_ms().saturating_sub(i64::try_from(duration_ms).unwrap_or(i64::MAX)),
         });
     }
 }
@@ -2469,6 +2478,8 @@ impl StepRun<'_> {
                     row_count: None,
                     duration_ms,
                     error_message: Some(error_message),
+                    arguments: call.arguments.clone(),
+                    started_at_ms: tool_started,
                 });
             return Some((capped, true));
         }
@@ -2494,6 +2505,8 @@ impl StepRun<'_> {
                 row_count: outcome.row_count,
                 duration_ms,
                 error_message: None,
+                arguments: call.arguments.clone(),
+                started_at_ms: tool_started,
             });
         Some((framed, false))
     }

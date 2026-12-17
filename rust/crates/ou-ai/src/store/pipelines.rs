@@ -15,6 +15,7 @@ use ou_db_pg::DbError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::code_fix::run_outcome::CodeTaskOutcomeRead;
 use crate::pipelines::{
     CodeFixTaskRecord, ConfidenceSignal, ExternalMcpServerEntry, GlobalLlmEntry,
     InvestigationRecord, InvestigationTldr, RemediationHandoff, SecurityCaseAiRecord,
@@ -171,6 +172,19 @@ pub struct CreateConversationMessageInput {
 // ============================================================================
 // AI Runs & Run Events (`AIRun`, `AIRunEvent`)
 // ============================================================================
+
+/// How a code-fix run's attempt ended, as its worker reported it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CodeFixRunEnd {
+    /// `Completed`, `NoFixFound` or `Error`.
+    pub status: String,
+    /// Why, for a run that failed or had no fix to propose (`AIRun.errorMessage`).
+    pub error_message: Option<String>,
+    /// The run's context with what the report adds to it, when it adds anything.
+    pub task_context: Option<Value>,
+    /// What the turn came to, when the worker said.
+    pub outcome: Option<CodeTaskOutcomeRead>,
+}
 
 /// A persisted AI run from `"AIRun"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1422,27 +1436,27 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         claimer: &CodeFixClaimer,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
 
-    /// Updates a code-fix task's status on `"AIRun"`.
-    async fn update_code_fix_task_status(
-        &self,
-        task_id: &str,
-        status: &str,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError>;
+    /// Ends a code fix as its worker reported it: `Running` -> `end.status` once, whoever
+    /// else ends it at the same moment, with what it came to
+    /// (`AIRunService.attemptStatusTransition`). Whether it did: a run that ended already -
+    /// cancelled, or swept as stale - keeps its own outcome.
+    async fn finish_code_fix_run(&self, run_id: &str, end: &CodeFixRunEnd)
+        -> Result<bool, DbError>;
 
-    /// Updates a code-fix `"AIRun"` status together with optional `statusMessage`
-    /// and `pullRequestUrls` outcome metadata (touching `lastHeartbeatAt` on `InProgress`).
-    async fn update_code_fix_task_outcome(
+    /// Queues a code fix again for its next attempt when its `failure` is one trying again
+    /// can fix and it has written nothing yet (`CodeFixAutoRetry.tryAgainLater`): the note
+    /// its conversation gets, or none when it should fail now.
+    async fn retry_code_fix_run(
         &self,
-        task_id: &str,
-        status: &str,
-        status_message: Option<&str>,
-        pull_request_urls: &[String],
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        let _ = (status_message, pull_request_urls);
-        self.update_code_fix_task_status(task_id, status).await
+        run_id: &str,
+        failure: &str,
+    ) -> Result<Option<String>, DbError> {
+        let _ = (run_id, failure);
+        Ok(None)
     }
 
-    /// Updates `"AIRun"."lastHeartbeatAt"` so a chatty worker is not swept as stale.
+    /// Updates `"AIRun"."lastHeartbeatAt"` of a run that is `Running`, so a chatty worker is
+    /// not swept as stale.
     async fn touch_run_heartbeat(&self, run_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
         let _ = (run_id, at);
         Ok(false)
@@ -1684,6 +1698,12 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
 
     /// Returns the underlying PostgreSQL pool if this store is Postgres-backed.
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
+    /// The model service the store reads records through as a person (Node's services with
+    /// the caller's props), if it holds one.
+    fn pg_service(&self) -> Option<std::sync::Arc<ou_db_pg::PgService>> {
         None
     }
 

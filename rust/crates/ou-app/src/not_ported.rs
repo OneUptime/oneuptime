@@ -98,21 +98,6 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "A breakdown by cost group is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-cost/breakdown",
-        ],
-        issue: 14597,
-    },
-    NotPortedRoute {
-        answer: "A report of a cost view or a cost group is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-cost-report/:id/preview",
-            "POST /api/cloud-cost-report/:id/send-copy",
-        ],
-        issue: 14597,
-    },
-    NotPortedRoute {
         answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
@@ -125,6 +110,15 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Asking OneUptime AI about an investigation is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-investigation/conversation/cancel-run",
+            "POST /api/ai-investigation/conversation/respond-to-approval",
+            "POST /api/ai-investigation/conversation/send-message",
+        ],
+        issue: 14462,
     },
     NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
@@ -339,6 +333,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-investigation/evidence",
+        ],
+        issue: 14462,
+    },
+    NotPortedRoute {
         answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",
         routes: &[
             "GET /api/workspace-user-group/available",
@@ -355,6 +356,20 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/cloud-savings/fix-in-code",
         ],
         issue: 14468,
+    },
+    NotPortedRoute {
+        answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-insight/deploy-regression-revert",
+        ],
+        issue: 14466,
+    },
+    NotPortedRoute {
+        answer: "Reading AI connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/:id/read-now",
+        ],
+        issue: 14466,
     },
     NotPortedRoute {
         answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
@@ -522,6 +537,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14503,
     },
     NotPortedRoute {
+        answer: "Testing AI connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/test",
+        ],
+        issue: 14466,
+    },
+    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
@@ -541,6 +563,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/workspace-notification-summary/test/:workspaceNotificationSummaryId",
         ],
         issue: 14510,
+    },
+    NotPortedRoute {
+        answer: "Testing {title} connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/test",
+        ],
+        issue: 14466,
     },
     NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -600,20 +629,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
-    },
-    NotPortedHook {
-        table: "CloudBudget",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked and tidied budgets (positive amount, currency, thresholds, scope, period, monthly plan summing to the amount) and measured spend against each right after saving.",
-    },
-    NotPortedHook {
-        table: "CloudCostGroup",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the rules, the shared-cost split (Proportional by default), that percentages name groups of the same view and a per-view group limit, and kept people from changing automatic groups.",
     },
     NotPortedHook {
         table: "DashboardOIDC",

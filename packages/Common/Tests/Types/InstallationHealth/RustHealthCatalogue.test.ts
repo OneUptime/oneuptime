@@ -19,6 +19,7 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_SLOW_PING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -39,6 +40,14 @@ import InstallationHealthUtil, {
   TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
   TLS_REASON_LENGTH,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import DatastoreErrorsUtil, {
+  INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
+  INSTALLATION_HEALTH_DATASTORE_ERROR_WORDS,
+  INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_POOL_FULL_WORDS,
+  InstallationHealthDatastoreErrorKind,
+  InstallationHealthPingedDatastore,
+} from "../../../Types/InstallationHealth/DatastoreErrors";
 import { InstallKindWords } from "../../../Types/InstallationHealth/InstallKindWords";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
@@ -204,6 +213,100 @@ const installWords: (words: {
   ]);
 };
 
+type InstallWordsEntry = [string, Record<string, string>];
+
+/*
+ * What to do when a datastore does not answer its ping, by what its error
+ * was, and the settings the fix names for that datastore (DatastoreErrors).
+ */
+const datastoreErrorFixes: () => Array<InstallWordsEntry> =
+  (): Array<InstallWordsEntry> => {
+    // The queues have no Valkey of their own on this server: it keeps jobs in PostgreSQL.
+    const datastores: Array<InstallationHealthPingedDatastore> = [
+      InstallationHealthPingedDatastore.Postgres,
+      InstallationHealthPingedDatastore.Clickhouse,
+      InstallationHealthPingedDatastore.Valkey,
+    ];
+    const installKinds: Array<ServerInstallKind> = [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.DockerComposeQuickstart,
+      ServerInstallKind.Kubernetes,
+    ];
+
+    return [
+      ...Object.entries(INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES).map(
+        ([kind, said]: [
+          string,
+          { both: string; byInstallKind?: InstallKindWords | undefined },
+        ]): InstallWordsEntry => {
+          return [
+            `datastoreError.${kind}`,
+            installWords({
+              both: said.both,
+              byInstallKind: said.byInstallKind || {},
+            }),
+          ];
+        },
+      ),
+      ...datastores.map(
+        (datastore: InstallationHealthPingedDatastore): InstallWordsEntry => {
+          const said: {
+            both: string;
+            byInstallKind?: InstallKindWords | undefined;
+          } = INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES[datastore];
+
+          return [
+            `datastoreTooManyClients.${datastore}`,
+            installWords({
+              both: said.both,
+              byInstallKind: said.byInstallKind || {},
+            }),
+          ];
+        },
+      ),
+      ...datastores.flatMap(
+        (
+          datastore: InstallationHealthPingedDatastore,
+        ): Array<InstallWordsEntry> => {
+          return Object.values(InstallationHealthDatastoreErrorKind).flatMap(
+            (
+              kind: InstallationHealthDatastoreErrorKind,
+            ): Array<InstallWordsEntry> => {
+              const settingsOn: (
+                installKind: ServerInstallKind | null,
+              ) => string = (installKind: ServerInstallKind | null): string => {
+                return DatastoreErrorsUtil.getSettings({
+                  datastore: datastore,
+                  kind: kind,
+                  installKind: installKind,
+                });
+              };
+              const both: string = settingsOn(null);
+
+              return both
+                ? [
+                    [
+                      `datastoreSettings.${datastore}.${kind}`,
+                      sortedObject([
+                        ["both", both],
+                        ...installKinds.map(
+                          (
+                            installKind: ServerInstallKind,
+                          ): [string, string] => {
+                            return [installKind, settingsOn(installKind)];
+                          },
+                        ),
+                      ]),
+                    ],
+                  ]
+                : [];
+            },
+          );
+        },
+      ),
+    ];
+  };
+
 const catalogue: () => Record<string, unknown> = (): Record<
   string,
   unknown
@@ -311,6 +414,12 @@ const catalogue: () => Record<string, unknown> = (): Record<
           heldBySlotFix:
             INSTALLATION_HEALTH_POSTGRES_TABLE_BLOAT_WORDS.heldBy.slot,
         },
+        // Why a datastore did not answer its ping, by what its error was (datastore_failure.rs).
+        datastoreError: {
+          ...INSTALLATION_HEALTH_DATASTORE_ERROR_WORDS,
+          [InstallationHealthDatastoreErrorKind.PoolExhausted]:
+            INSTALLATION_HEALTH_POSTGRES_POOL_FULL_WORDS.withMax,
+        },
         // One scheduled job that is wrong, or several (scheduled_jobs.rs).
         scheduledJobNotRunning:
           INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
@@ -344,6 +453,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
     sentences: sortedObject(
       Object.entries({
         selfHeartbeatRefused: INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+        // A datastore that took longer than its ping may.
+        slowPing: INSTALLATION_HEALTH_SLOW_PING_WORDS.words,
+        slowPingFix: INSTALLATION_HEALTH_SLOW_PING_WORDS.fix,
         databaseMigratedBy: INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
         unusedGlobalProbeFix: INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
         trustedCaNoCertificates:
@@ -428,6 +540,7 @@ const catalogue: () => Record<string, unknown> = (): Record<
           ];
         },
       ),
+      ...datastoreErrorFixes(),
     ]),
     // HOST's TLS fix by what its last order failed on (INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).
     tlsFixByCause: sortedObject(
