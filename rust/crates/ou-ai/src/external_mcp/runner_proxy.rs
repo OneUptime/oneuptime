@@ -594,6 +594,7 @@ pub(crate) fn proxy_redact(text: &str, secrets: &[String], max_chars: usize) -> 
 enum ProxyOperation {
     Initialize,
     ListTools,
+    CallTool,
 }
 
 impl ProxyOperation {
@@ -601,6 +602,7 @@ impl ProxyOperation {
         match self {
             Self::Initialize => "Initialize",
             Self::ListTools => "ListTools",
+            Self::CallTool => "CallTool",
         }
     }
 }
@@ -892,6 +894,27 @@ impl ProxyClient<'_> {
         }
         list.is_complete = cursor.is_none();
         Ok(list)
+    }
+
+    /// `callTool`: one tool called through the Runner, and what the server answered.
+    pub(crate) async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: JsJson,
+        timeout_ms: u64,
+    ) -> Result<JsJson, McpError> {
+        if self.is_closed {
+            return Err(Self::closed());
+        }
+        self.connect().await?;
+        let params = JsJson::Object(vec![
+            ("name".to_string(), JsJson::String(name.to_string())),
+            ("arguments".to_string(), arguments),
+        ]);
+        let response = self
+            .send_operation(ProxyOperation::CallTool, params, timeout_ms)
+            .await?;
+        Ok(response.result.unwrap_or(JsJson::Null))
     }
 
     /// `close`.

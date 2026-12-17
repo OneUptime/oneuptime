@@ -43,14 +43,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::admin_health::{build_admin_health_summary, collect_system_metrics};
+use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
 use crate::health_history::iso;
 use crate::master_admin_auth::MasterAdminPrincipal;
@@ -719,8 +719,6 @@ async fn collect_versions(state: &AdminState) -> Value {
     let now = Utc::now().to_rfc3339();
     let app_version = state.app_version().to_string();
     let install_kind = install_kind_from_state(state);
-    let sys = collect_system_metrics(state);
-    let started_at = (Utc::now() - ChronoDuration::seconds(sys.uptime_seconds as i64)).to_rfc3339();
 
     let mut datastores = Vec::new();
     if let Some(pool) = state.postgres_pool() {
@@ -782,13 +780,23 @@ async fn collect_versions(state: &AdminState) -> Value {
         })
         .unwrap_or_default();
 
-    let processes = vec![json!({
-        "role": "all",
-        "hostname": sys.host,
-        "version": app_version,
-        "build": Value::Null,
-        "startedAt": started_at,
-    })];
+    // Every server process and the release it runs, from the process
+    // registry, as the Node release read them: null while Valkey cannot be read.
+    let processes = read_process_fleet(state).await.map(|fleet| {
+        fleet
+            .running
+            .iter()
+            .map(|process| {
+                json!({
+                    "role": process.view.role,
+                    "hostname": process.view.hostname,
+                    "version": process.view.version,
+                    "build": process.view.build,
+                    "startedAt": process.view.started_at,
+                })
+            })
+            .collect::<Vec<_>>()
+    });
 
     json!({
         "checkedAt": now,
@@ -818,14 +826,43 @@ pub(crate) async fn handle_get_running_processes(State(state): State<AdminState>
     json_ok(collect_running_processes(&state).await)
 }
 
-/// Why `GET /api/admin/health/processes` is refused: the Node release's
-/// `ProcessRegistry` (each process's memory and restarts, and how each of
-/// its runs ended) is not ported, and an answer without the runs would say
-/// that none ended.
-pub(crate) const PROCESSES_REFUSAL: &str = "This OneUptime release does not keep its processes' runs yet, so it cannot say how each run ended, how often a process restarted or how much memory it uses. Running processes, on OneUptime Health > Support Bundle, lists every process that says it runs and the release it runs.";
+/// Every server process, with its release, its memory and its restarts,
+/// and the boots that ended in the last day with how each ended, as the
+/// Node release answered `GET /api/admin/health/processes`
+/// ([`crate::process_registry`]): `{ processes }`, `null` while Valkey cannot
+/// be read, as each process reports to it. The settings' fingerprints are
+/// compared on the server, and never sent.
+pub(crate) async fn collect_processes(state: &AdminState) -> Value {
+    read_process_fleet(state)
+        .await
+        .and_then(|fleet| {
+            serde_json::to_value(crate::process_health::without_fingerprints(fleet)).ok()
+        })
+        .unwrap_or(Value::Null)
+}
 
-pub(crate) async fn handle_get_processes(headers: HeaderMap) -> Response {
-    bad_data(&headers, PROCESSES_REFUSAL)
+/// Every server process as Valkey holds them, this process's own view taken
+/// live (`ProcessRegistry.read`); `None` while Valkey cannot be read.
+pub(crate) async fn read_process_fleet(
+    state: &AdminState,
+) -> Option<crate::process_health::ProcessFleet> {
+    let valkey = state.cache_backend()?.as_valkey()?;
+    let now = Utc::now();
+    let own = crate::process_registry::running().map(|registry| registry.own_view(now));
+    crate::process_registry::read_fleet(
+        valkey,
+        state.process_registry_keys(),
+        own,
+        now,
+        crate::health_catalogue::install_kind_name(state.health_settings().install_kind),
+    )
+    .await
+    .map_err(|err| tracing::debug!("Could not read the server's processes: {err}"))
+    .ok()
+}
+
+pub(crate) async fn handle_get_processes(State(state): State<AdminState>) -> Response {
+    json_ok(json!({ "processes": collect_processes(&state).await }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1502,6 +1539,9 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     let ch_capacity = collect_clickhouse_capacity(state).await;
     let ch_mutations = collect_clickhouse_mutations(state).await;
     let running_processes = collect_running_processes(state).await;
+    // Every server process, and the boots that ended in the last day, without
+    // the settings' fingerprints, which never leave the server.
+    let processes = collect_processes(state).await;
     let fleet = collect_fleet(state).await;
     let versions = collect_versions(state).await;
     let queue_failures = collect_queue_failures(state).await;
@@ -1557,6 +1597,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
         "clickhouseCapacity": ch_capacity,
         "clickhouseMutations": ch_mutations,
         "runningProcesses": running_processes,
+        "processes": processes,
         "fleet": fleet,
         "versions": versions,
         "queueFailures": queue_failures,
@@ -3022,6 +3063,7 @@ async fn adopt_encryption_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration as ChronoDuration;
 
     #[test]
     fn backup_run_preserves_verification_and_merges_restore_checks() {

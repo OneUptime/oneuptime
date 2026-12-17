@@ -24,7 +24,7 @@ use crate::state::{
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
-use crate::unserved::{refusing, Check, Envelope, Permissions, TableRead, Unserved};
+use crate::unserved::{Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
 use crate::{
     assert_authenticated_project_principal, extract_principal, ip_allowlist_allows,
@@ -34,7 +34,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put, MethodFilter};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -365,12 +365,24 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::service_map_details::post_service_operational_status),
         )
         .route(
+            "/telemetry/scrub-rule-value-counts",
+            post(crate::scrub_rule_helpers::post_scrub_rule_value_counts),
+        )
+        .route(
+            "/telemetry/scrub-rules-hiding-addresses",
+            post(crate::scrub_rule_helpers::post_scrub_rules_hiding_addresses),
+        )
+        .route(
+            "/telemetry/scrub-rule-hash-instead",
+            post(crate::scrub_rule_helpers::post_scrub_rule_hash_instead),
+        )
+        .route(
             "/receiving-gaps",
             post(crate::receiving_gaps::post_receiving_gaps),
         )
         .route(
             "/rule-run/{ruleType}/{ruleId}/run",
-            refusing(MethodFilter::POST, &RULE_RUN),
+            post(crate::rule_run::post_rule_run),
         )
 }
 
@@ -1596,6 +1608,7 @@ async fn dashboard_promql_query(
             end_date,
             step_in_seconds: Some(step_secs),
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await
@@ -4591,17 +4604,6 @@ pub static INVENTORY_ITEM_RELATIONSHIP_READ: TableRead = TableRead {
     records: "inventory item relationships",
     permissions: INVENTORY_READERS,
 };
-
-/// `/rule-run/:ruleType/:ruleId/run`: enforces product switch, tenant scope,
-/// `RuleRunType` validation, and `RuleRunPermission.assertCanRun` per rule type.
-static RULE_RUN: Unserved = Unserved::thrown(
-    &[
-        Check::RuleTableProductOn,
-        Check::TenantScoped,
-        Check::RuleRunPermission,
-    ],
-    "Running a rule is not served by this OneUptime server yet.",
-);
 
 // ============================================================================
 // Workspace Connect & Settings Handlers: Slack, Microsoft Teams, Matrix,

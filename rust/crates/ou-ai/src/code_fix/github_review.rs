@@ -6,6 +6,7 @@
 //! it was given, and nothing else.
 
 use ou_code_host::github::app::ReviewComment;
+use ou_code_host::kind::CodeRepositoryType;
 use serde_json::Value;
 
 /// The longest review posted (`MAX_REVIEW_BODY_LENGTH`).
@@ -34,8 +35,9 @@ pub const BODY_REQUIRED_MESSAGE: &str = "body is required";
 /// No GitHub App to read the run's issue or pull request with.
 pub const GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE: &str = "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot read this task's issue or pull request from GitHub.";
 
-/// A CI repair of a pull request on GitLab or Forgejo, which is read from that host.
-pub const CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.";
+/// A CI repair of a pull request whose repository's connection is gone or refused.
+pub const CONNECTION_NOT_REACHABLE_MESSAGE: &str =
+    "The repository connection for this task is no longer reachable.";
 
 /// The most changed files a GitHub run is told of (`MAX_PULL_REQUEST_FILES`): enough of the
 /// diff to review, without trying to review a vendored lockfile.
@@ -68,6 +70,45 @@ fn safe_integer(value: Option<&Value>) -> Option<i64> {
     })
 }
 
+/// A pull request on GitLab, Forgejo or Gitea a run is about
+/// (`CodeHostPullRequestTaskContext`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostPullRequestTaskContext {
+    /// The repository's row.
+    pub code_repository_id: String,
+    /// The pull (or merge) request's number.
+    pub number: i64,
+    /// Its page, when it was known.
+    pub url: Option<String>,
+    /// Whether its branch is in another repository.
+    pub is_from_fork: bool,
+}
+
+impl CodeHostPullRequestTaskContext {
+    /// The pull request a run's `taskContext` carries (`getCodeHostPullRequestTaskContext`):
+    /// whole - its repository, a host with pull requests that is not GitHub, a number - or
+    /// none.
+    pub fn read(task_context: Option<&Value>) -> Option<Self> {
+        let pull_request = task_context?.get("codeHostPullRequest")?;
+        let text = |key: &str| {
+            pull_request
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string)
+        };
+        CodeRepositoryType::from_known(&text("provider")?)
+            .filter(|host| *host != CodeRepositoryType::GitHub && host.has_production_review())?;
+        Some(Self {
+            code_repository_id: text("codeRepositoryId")?,
+            number: safe_integer(pull_request.get("pullRequestNumber"))
+                .filter(|number| *number >= 1)?,
+            url: text("pullRequestUrl"),
+            is_from_fork: pull_request.get("isPullRequestFromFork") == Some(&Value::Bool(true)),
+        })
+    }
+}
+
 /// A repair of a pull request's failing CI a run carries (`CiFailureAutoRepairTaskContext`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiRepairTaskContext {
@@ -77,6 +118,8 @@ pub struct CiRepairTaskContext {
     pub max_attempts: i64,
     /// How the failing CI was found: `github_check_run`, `github_workflow_run` or `polling`.
     pub trigger_source: String,
+    /// The pull request's branch, which the repair is pushed to.
+    pub head_ref_name: String,
     /// The head commit seen when CI failed, when known.
     pub head_sha: Option<String>,
     /// The failing checks, jobs or stages.
@@ -103,7 +146,6 @@ impl CiRepairTaskContext {
         let at_least_one = |key: &str| safe_integer(repair.get(key)).filter(|n| *n >= 1);
         trimmed("pullRequestRecordId")?;
         trimmed("codeRepositoryId")?;
-        trimmed("headRefName")?;
         at_least_one("pullRequestNumber")?;
         let trigger_source = repair
             .get("triggerSource")
@@ -119,6 +161,7 @@ impl CiRepairTaskContext {
             attempt_number: at_least_one("attemptNumber")?,
             max_attempts: at_least_one("maxAttempts")?,
             trigger_source,
+            head_ref_name: trimmed("headRefName")?,
             head_sha: trimmed("headSha"),
             failing_check_names: repair
                 .get("failingCheckNames")
@@ -295,6 +338,7 @@ mod tests {
                 attempt_number: 1,
                 max_attempts: 2,
                 trigger_source: "github_check_run".to_string(),
+                head_ref_name: "oneuptime/fix-1".to_string(),
                 head_sha: None,
                 failing_check_names: vec!["build".to_string(), "test".to_string()],
                 failure_summary: "error[E0308]: mismatched types".to_string(),

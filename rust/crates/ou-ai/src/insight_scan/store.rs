@@ -238,8 +238,8 @@ async fn upsert_candidate(
 }
 
 /// Routes a new insight: it waits for a person, `ActionRequired` (Node's `routeNewInsight`,
-/// without the triage and the fix pull request it then started - neither runs on this
-/// server). A row someone already moved is left as it is.
+/// without the fix's pull request it then opened, which this server does not). Its triage
+/// starts at the end of the project's scan. A row someone already moved is left as it is.
 pub async fn route_new_insight(pool: &PgPool, insight_id: Uuid) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         r#"UPDATE "AIInsight"

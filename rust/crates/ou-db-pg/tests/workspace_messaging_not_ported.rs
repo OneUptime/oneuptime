@@ -5,7 +5,7 @@
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval,
     WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspaceMessagingRelay, WorkspaceRecord,
+    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay, WorkspaceRecord,
     WorkspaceType,
 };
 use parking_lot::Mutex;
@@ -58,10 +58,7 @@ async fn call_everything(messaging: &dyn WorkspaceMessaging) -> TestResult {
         .await;
     assert!(messaging.post_message(&message).await.is_empty());
     messaging
-        .post_messages_together(&[WorkspaceMessageOfMany {
-            message: message.clone(),
-            say_together_as: "declared".to_string(),
-        }])
+        .post_messages_together(&WorkspaceMessagesOfMany::default())
         .await;
     messaging
         .invite_users(&record, &["u".to_string()], WorkspaceInviteReason::Owners)

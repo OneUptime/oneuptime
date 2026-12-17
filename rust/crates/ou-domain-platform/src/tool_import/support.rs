@@ -17,6 +17,7 @@ use super::types::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use ou_monitor::json::{js_number_text, truthy};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -64,6 +65,11 @@ pub struct ReadContext {
     pub request_timeout_ms: u64,
     /// Told what is read next.
     pub progress: Option<Arc<dyn ReadProgress>>,
+    /// The tool's ids of the status page subscribers earlier imports brought
+    /// over that the project still has (`importedSubscriberIds`): a read
+    /// passes over them, so a page with more of them than one read collects
+    /// comes over one import after another. None: none.
+    pub imported_subscriber_ids: Option<Arc<HashSet<String>>>,
 }
 
 impl fmt::Debug for ReadContext {
@@ -201,19 +207,18 @@ pub fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&Value::Null)
 }
 
+/// `value || other`: `value`, or `other` when JavaScript counts `value` as false.
+pub fn either<'a>(value: &'a Value, other: &'a Value) -> &'a Value {
+    if truthy(Some(value)) {
+        value
+    } else {
+        other
+    }
+}
+
 /// `asArray`: the items, or none.
 pub fn as_array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
-}
-
-fn js_number_text(number: f64) -> String {
-    if number.fract() == 0.0 && number.abs() < 1e21 {
-        #[allow(clippy::cast_possible_truncation)]
-        let whole = number as i128;
-        whole.to_string()
-    } else {
-        number.to_string()
-    }
 }
 
 /// `asString`: text trimmed, a finite number as text, anything else empty.
@@ -258,6 +263,20 @@ pub fn as_number(value: &Value) -> Option<f64> {
         _ => return None,
     };
     number.is_finite().then_some(number)
+}
+
+/// `asNumber(value) || undefined`: a number other than 0, or none.
+pub fn non_zero_number(value: &Value) -> Option<f64> {
+    as_number(value).filter(|number| *number != 0.0)
+}
+
+/// A port as a monitor keeps it, a whole number. A fraction is none: the
+/// preview then calls the address one it cannot read, as Node's did of a port
+/// that is not whole (`isPort`).
+pub fn whole_port(port: f64) -> Option<i64> {
+    #[allow(clippy::cast_possible_truncation)]
+    let whole = port as i64;
+    (port.fract() == 0.0).then_some(whole)
 }
 
 /// `asBoolean`.

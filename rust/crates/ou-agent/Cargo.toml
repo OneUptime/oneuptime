@@ -18,6 +18,9 @@ flate2.workspace = true
 hex.workspace = true
 http.workspace = true
 ou-config.workspace = true
+# What Data Observability reads a PostgreSQL or MySQL database with, the server's statements
+# and the agent's alike (#11148): builds wherever the agent does.
+ou-database-agent.workspace = true
 ou-db-ch.workspace = true
 # The kubectl policy the k8s-ai collector enforces, without the Runner and
 # the server crates it needs: the host agent builds for Windows and macOS too.
