@@ -13,6 +13,7 @@ use super::{
     host_collector_config_hash, host_collector_config_restored_note, HostCollectorOsType,
     HOST_COLLECTOR_CONFIG_CHANGED_NOTE, HOST_COLLECTOR_CONFIG_CREATED_NOTE,
 };
+use crate::dsym_hooks::TelemetryDsymHooks;
 use async_trait::async_trait;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
@@ -37,12 +38,14 @@ const EMPTY_CONFIG_MESSAGE: &str =
     "A config cannot be empty. To go back to OneUptime's default, delete the config.";
 const ONE_AT_A_TIME_MESSAGE: &str = "Change the config of one Collector Config at a time.";
 
-/// Registers the Collector Config's hooks.
+/// Registers the hooks of what a host's collector and an app's build send: the Collector
+/// Config's, and a dSYM's.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     registry.register(
         HOST_COLLECTOR_CONFIG_TABLE,
         Arc::new(HostCollectorConfigHooks),
-    )
+    )?;
+    registry.register("TelemetryDsym", Arc::new(TelemetryDsymHooks))
 }
 
 /// The hooks of `HostCollectorConfig`.

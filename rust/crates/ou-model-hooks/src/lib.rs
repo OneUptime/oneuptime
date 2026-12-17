@@ -33,6 +33,7 @@ pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
+pub mod incoming_calls;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod line_items;
@@ -71,6 +72,7 @@ pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
 pub mod status_page_lists;
+pub mod team_compliance;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
@@ -194,6 +196,18 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "RumSessionPin",
             Arc::new(rum_session_pin::RumSessionPinHooks),
+        ),
+        (
+            "TeamComplianceSetting",
+            Arc::new(team_compliance::TeamComplianceSettingHooks),
+        ),
+        (
+            "IncomingCallLogItem",
+            Arc::new(incoming_calls::IncomingCallLogItemHooks),
+        ),
+        (
+            "IncomingCallPolicyPhoneNumber",
+            Arc::new(incoming_calls::IncomingCallPolicyPhoneNumberHooks),
         ),
         ("LlmCostBudget", Arc::new(llm_costs::LlmCostBudgetHooks)),
         ("LlmModelPrice", Arc::new(llm_costs::LlmModelPriceHooks)),

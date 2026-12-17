@@ -597,7 +597,7 @@ fn target_of(table: &PgTableDescriptor, property: &str) -> Result<&'static str, 
         })
 }
 
-fn table_named(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub(crate) fn table_named(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     find_table(name)
         .ok_or_else(|| DbError::Database(format!("{name} is not a table OneUptime has.")))
 }

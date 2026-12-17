@@ -686,32 +686,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Copied role assignments onto the episode's incidents, refused duplicates on reassign, and invited members to the episode's chat channels.",
     },
     NotPortedHook {
-        table: "IncomingCallLogItem",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Filed each call step written through the API under the incoming call policy of its call, whatever policy the write named.",
-    },
-    NotPortedHook {
-        table: "IncomingCallPolicyPhoneNumber",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Copied the policy's oldest remaining number onto the policy's older single-number fields after a number was attached or removed.",
-    },
-    NotPortedHook {
         table: "KubernetesAiAgent",
         when: &[When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14521,
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
-    },
-    NotPortedHook {
-        table: "Metric",
-        when: &[When::Read],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Sped up metric list reads that look for exemplars with an extra filter, so they did not time out; the results were the same.",
     },
     NotPortedHook {
         table: "MonitorOwnerTeam",
@@ -803,13 +782,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
-    },
-    NotPortedHook {
-        table: "ScheduledMaintenanceExternalCalendar",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Capped calendars per project, checked the link and changed webcal to https, picked a colour, rounded the interval and read again at once after a change.",
     },
     NotPortedHook {
         table: "SecurityBlockEnforcement",
@@ -952,25 +924,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Validated and cleaned up system type, address, user, fingerprint and password, reused the array's saved password, capped running tests and woke the probe.",
     },
     NotPortedHook {
-        table: "TeamComplianceSetting",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked the rule type, tidied channels and options, refused a rule identical to another for the team, and refused turning on a rule left without severities.",
-    },
-    NotPortedHook {
-        table: "TelemetryDsym",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked and normalized a binary's UUID, symbols, name and architecture and recorded size and symbol count for writes through the generic API.",
-    },
-    NotPortedHook {
         table: "TelemetryIngestionTeamLabelBudget",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Required exactly one of team or label, budgets above zero and within the project's, and kept the target fixed; ingest does not read these budgets.",
+        missing: "Held a team's or a label's telemetry to its daily budget at ingest, and told ingest of a changed budget at once: ingest reads none of these budgets.",
     },
     NotPortedHook {
         table: "UserOnCallLogTimeline",

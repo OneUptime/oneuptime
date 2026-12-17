@@ -416,7 +416,7 @@ fn budget_active_member(
     format!("{project_id}|{scope}|{scope_id}|{signal_slug}")
 }
 
-fn gb_to_bytes(gb: f64) -> Option<u64> {
+pub(crate) fn gb_to_bytes(gb: f64) -> Option<u64> {
     if !gb.is_finite() || gb <= 0.0 {
         return None;
     }
@@ -635,7 +635,7 @@ fn format_with_commas(n: u64) -> String {
     out
 }
 
-fn format_budget_gb(bytes: u64) -> String {
+pub(crate) fn format_budget_gb(bytes: u64) -> String {
     format!("{} GB", format_amount(bytes as f64 / BYTES_PER_GIB as f64))
 }
 
@@ -808,6 +808,21 @@ impl PgValkeyBudgetGate {
             reconcile_script_sha: sha1_hex(BUDGET_RECONCILE_LUA_SCRIPT),
             last_unavailable_log_ms: AtomicI64::new(0),
         }
+    }
+
+    /// The most `project_id` may send of `signal` a day, in bytes: the tighter of its budget
+    /// for it and its total; `None` for no limit.
+    pub async fn daily_limit_of_project(
+        &self,
+        project_id: &str,
+        signal: BudgetSignal,
+    ) -> Option<u64> {
+        let instance = self.load_instance_settings().await;
+        let project = self.load_project_overrides(project_id).await;
+        resolve_scopes(project_id, "", signal, &instance, project.as_ref(), None)
+            .iter()
+            .filter_map(|scope| scope.daily_bytes)
+            .min()
     }
 
     /// Clears the cached instance settings from `GlobalConfig`.

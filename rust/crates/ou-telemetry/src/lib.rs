@@ -29,6 +29,7 @@ pub mod service_resolution;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
+pub mod team_label_budget;
 pub mod telemetry_config;
 pub mod ttl_cache;
 pub mod validation;
