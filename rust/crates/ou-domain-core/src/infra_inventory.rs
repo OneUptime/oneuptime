@@ -9,9 +9,9 @@
 //! project the request names, and one the caller may read, labels and owners
 //! narrowing it (Node's `findOneById` with the caller's props) - answers
 //! Node's "not found" when it is not one of those, and then counts that
-//! record's inventory table in Postgres as Node's services count it. What
-//! this server cannot work out yet (a cluster's findings, parts and
-//! compliance) is refused after the same checks, never answered empty.
+//! record's inventory table in Postgres as Node's services count it. A
+//! cluster's findings and an object's page are worked out in
+//! `kubernetes_views`, and its compliance in `ou_workers::kubernetes_compliance`.
 
 use crate::network_inventory::auth_project_request;
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project, extract_row_uuid};
@@ -23,6 +23,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_kubernetes::compliance::cluster_compliance::KubernetesComplianceCluster;
+use ou_workers::kubernetes_compliance;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -606,11 +608,6 @@ const LONG_TEXT_LENGTH: usize = 500;
 /// `ColumnLength.ShortText`: the longest namespace a part read takes.
 const SHORT_TEXT_LENGTH: usize = 100;
 
-/// What scoring a cluster against the Pod Security Standards and the CIS
-/// Kubernetes Benchmark answers.
-pub const KUBERNETES_COMPLIANCE_NOT_SERVED_MESSAGE: &str =
-    "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.";
-
 /// The cluster `raw_id` names, as the caller may read it.
 async fn kubernetes_cluster(
     state: &CoreDomainState,
@@ -1082,10 +1079,12 @@ pub(crate) async fn kubernetes_part(
     .await
 }
 
-/// A cluster's compliance: Node's checks of the request, of the product and of
-/// the cluster - and then the honest answer that this server does not score
-/// Kubernetes' compliance yet (#14503), rather than an answer with nothing in it.
-pub(crate) async fn kubernetes_compliance_not_served(
+/// `POST /kubernetes-resource/compliance/:clusterId` (`KubernetesResourceAPI.getCompliance`):
+/// how the cluster stands against the Pod Security Standards, the CIS Kubernetes Benchmark
+/// and the NSA and CISA's hardening guidance, scored now from its inventory for whoever may
+/// read the cluster. The answer just worked out is the cluster's summary too, so Kubernetes'
+/// own Compliance page shows it without waiting for `Kubernetes:RefreshComplianceSummaries`.
+pub(crate) async fn kubernetes_compliance(
     state: &CoreDomainState,
     raw_id: &str,
     headers: &HeaderMap,
@@ -1098,10 +1097,58 @@ pub(crate) async fn kubernetes_compliance_not_served(
     if let Some(pool) = state.store.pg_pool() {
         assert_product_is_on(state, pool, ProductKey::Kubernetes).await?;
     }
-    find_owner_as_caller(state, &KUBERNETES_CLUSTER, cluster_id, &project_id, &props).await?;
-    Err(DomainError::BadData(
-        KUBERNETES_COMPLIANCE_NOT_SERVED_MESSAGE.to_string(),
-    ))
+    let inventory =
+        find_owner_as_caller(state, &KUBERNETES_CLUSTER, cluster_id, &project_id, &props).await?;
+    // The caller may read it (above): its name and platform, as OneUptime.
+    let what = "the cluster";
+    let row = sqlx::query(
+        r#"SELECT "name", "clusterIdentifier", "provider" FROM "KubernetesCluster"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inventory.owner_id)
+    .fetch_optional(&inventory.pool)
+    .await
+    .map_err(read_failed(what))?;
+    let column = |name: &str| -> Result<Option<String>, DomainError> {
+        row.as_ref()
+            .map(|row| row.try_get::<Option<String>, _>(name))
+            .transpose()
+            .map(Option::flatten)
+            .map_err(read_failed(what))
+    };
+    let named = |value: Option<String>| value.filter(|value| !value.is_empty());
+    let cluster = KubernetesComplianceCluster {
+        id: inventory.owner_id.to_string(),
+        name: named(column("name")?)
+            .or(named(column("clusterIdentifier")?))
+            .unwrap_or_else(|| inventory.owner_id.to_string()),
+        provider: named(column("provider")?),
+    };
+
+    // Read before the answer, so a change made while it is worked out stays due.
+    let change_mark = kubernetes_compliance::read_change_mark(&inventory.pool, inventory.owner_id)
+        .await
+        .map_err(read_failed("what changed on the cluster"))?;
+    let compliance = kubernetes_compliance::read_compliance(
+        &inventory.pool,
+        inventory.project_id,
+        inventory.owner_id,
+        cluster,
+        Utc::now(),
+    )
+    .await
+    .map_err(read_failed("the cluster's compliance"))?;
+    kubernetes_compliance::store_summary_quietly(
+        &inventory.pool,
+        inventory.owner_id,
+        &compliance,
+        Utc::now(),
+        change_mark.as_deref(),
+    )
+    .await;
+    serde_json::to_value(&compliance).map_err(|err| {
+        DomainError::Internal(format!("Failed writing the cluster's compliance: {err}"))
+    })
 }
 
 // ============================================================================
