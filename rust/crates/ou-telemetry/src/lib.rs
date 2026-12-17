@@ -3,6 +3,8 @@
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
 pub mod auth;
+pub mod batch_meter;
+pub mod billable;
 pub mod billing_admission;
 pub mod budget_gate;
 pub mod cache_generations;
@@ -14,6 +16,7 @@ pub mod entity_registry;
 pub mod exception;
 pub mod exception_store;
 pub mod host_readings;
+pub mod ingest_attribution;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
@@ -42,12 +45,12 @@ pub use auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,
     encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
     format_refusal_response, is_protobuf_request, resolve_telemetry_client_origin, AuthRefusal,
-    AuthorizedIngest, BudgetLimits, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal,
-    FormattedRefusalResponse, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
-    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, KeyLookupOutcome, OriginAllowList,
-    QueueShedder, RefusalField, RpmDecision, RpmRateLimiter, TelemetryIngestSurface,
-    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
-    ValidateTokenResponse,
+    AuthorizedIngest, BatchCount, BudgetCharge, BudgetLimits, BudgetRefusal, BudgetRefusalKind,
+    BudgetScope, BudgetSignal, ChargedScope, FormattedRefusalResponse, InMemoryBudgetGate,
+    InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup,
+    KeyLookupOutcome, OriginAllowList, QueueShedder, RefusalField, RpmDecision, RpmRateLimiter,
+    TelemetryIngestSurface, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    TelemetryIngestionSwitch, ValidateTokenResponse,
 };
 pub use billing_admission::{
     shared_generation_key, shared_verdict_key, PaymentAuthorization, PgBillingProjectAdmission,
@@ -56,8 +59,8 @@ pub use billing_admission::{
     SHARED_DENIAL_TTL, SHARED_GENERATION_TTL,
 };
 pub use budget_gate::{
-    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, BudgetDay,
-    InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
+    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, AdmissionMode,
+    BudgetDay, InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
     StoredSignalLimits, BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX, BUDGET_LUA_SCRIPT,
     BUDGET_RATE_KEY_PREFIX, BUDGET_RECONCILE_LUA_SCRIPT, BUDGET_SETTINGS_TTL,
     BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,

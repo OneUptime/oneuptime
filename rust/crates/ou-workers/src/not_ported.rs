@@ -639,11 +639,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
     ),
     partial(
-        "TelemetryUsage:PublishTelemetryUsageMetrics",
-        14517,
-        "Posts per-project estimates for logs, traces and metrics; Node posted usage per resource from the ingest counters.",
-    ),
-    partial(
         "ThreatIntel:MatchThreatIntelIndicators",
         14511,
         "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
@@ -667,11 +662,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "VideoCall:GetIncidentCallTranscripts",
         14510,
         "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
-    ),
-    partial(
-        "WorkspaceNotificationSummary:SendSummary",
-        14510,
-        "Posts a count of incidents and alerts; Node built the summary its type, items and filters asked for, on its schedule, to Slack and Teams channels.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",
