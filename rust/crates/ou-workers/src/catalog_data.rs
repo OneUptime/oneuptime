@@ -3330,7 +3330,7 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
         domain: JobDomain::SecuritySiem,
         kind: JobKind::OneOff,
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 600000,
         allow_overlap: false,
         is_enterprise: false,
     },

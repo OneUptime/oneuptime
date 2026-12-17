@@ -15,12 +15,14 @@ testkit = []
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 fred.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
+hyper.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-code-host.workspace = true
@@ -29,6 +31,7 @@ ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-kubectl-policy.workspace = true
 ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.
@@ -39,9 +42,11 @@ ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -52,13 +57,15 @@ uuid.workspace = true
 [dev-dependencies]
 # The tests' GitHub App signs with an RSA key made when they run: no key is committed.
 aws-lc-rs.workspace = true
-base64.workspace = true
 ou-ai = { path = ".", features = ["testkit"] }
+futures.workspace = true
 # The tests reach a Git server on this machine, which the egress guard never lets them.
 ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# Test connection through a Runner runs the Runner's ingress and executor (tests only).
+ou-runbook.workspace = true
 ou-testkit.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

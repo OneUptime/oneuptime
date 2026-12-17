@@ -36164,7 +36164,6 @@
   "POST the case as JSON to a URL: a ticketing system, a firewall's API gateway, or your own automation.": "ケースを JSON として URL に POST します。チケットシステム、ファイアウォールの API ゲートウェイ、独自の自動化などに。",
   "PR #": "PR 番号",
   "PR #{{number}}": "PR #{{number}}",
-  "PR Number": "PR 番号",
   "PR {{number}}: {{title}}": "PR {{number}}: {{title}}",
   "PUT": "PUT",
   "PV": "PV",
