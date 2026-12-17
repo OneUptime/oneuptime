@@ -27,7 +27,6 @@ use crate::query::{
     SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
-use crate::table_permission::column_write_refusal;
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, read_through,
     relation_conditions, service_narrowing, write_narrowing, write_reach, PrivateRecordColumn,
@@ -35,6 +34,7 @@ use crate::record_privacy::{
     PRIVATE_WRITE_REASON,
 };
 use crate::relation_id;
+use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
     unique_when_required_spec,

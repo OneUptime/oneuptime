@@ -424,9 +424,17 @@ async fn a_person_reads_the_shared_views_and_their_own() -> TestResult {
     assert_eq!(names(&rows), ["a mine", "c shared"]);
     assert!(has(&rows, "createdByUserId") && lacks(&rows, "facets"));
 
+    // A read that names no columns answers each of the same views' `_id` alone, as Node's
+    // `findBy` reads one.
+    let ids = |rows: &[PgRow]| -> Vec<Option<Value>> {
+        rows.iter().map(|row| row.get("_id").cloned()).collect()
+    };
+    let named = views(Some(json!({ "_id": true, "name": true })), owner(ADA)).await?;
     let rows = views(None, owner(ADA)).await?;
-    assert_eq!(names(&rows), ["a mine", "c shared"]);
-    assert!(has(&rows, "createdByUserId") && has(&rows, "facets"));
+    assert_eq!(ids(&rows), ids(&named));
+    assert!(rows
+        .iter()
+        .all(|row| row.len() == 1 && row.contains_key("_id")));
 
     let every_view = ["a mine", "b theirs", "c shared", "d said to be shared"];
     let select = json!({ "_id": true, "name": true });
