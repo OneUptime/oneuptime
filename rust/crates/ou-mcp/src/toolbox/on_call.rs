@@ -11,9 +11,7 @@ use serde_json::{json, Map, Value};
 use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
-use super::read::{
-    between, moment_text, natural_names, number, object, plain, text, Page, Reader,
-};
+use super::read::{between, moment_text, natural_names, number, object, plain, text, Page, Reader};
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
 use crate::caller::js_trim;
@@ -122,9 +120,9 @@ impl Escalation {
 
     /// The rules of the policy `policy_id`, in order.
     fn rules_of<'a>(&'a self, policy_id: &'a str) -> impl Iterator<Item = &'a PgRow> {
-        self.rules
-            .iter()
-            .filter(move |rule| text(rule, "onCallDutyPolicyId").is_some_and(|id| same(&id, policy_id)))
+        self.rules.iter().filter(move |rule| {
+            text(rule, "onCallDutyPolicyId").is_some_and(|id| same(&id, policy_id))
+        })
     }
 
     /// Whom the rules of a policy page, rule by rule (`formatEscalationChain`).
@@ -234,7 +232,9 @@ pub(super) async fn query_on_call_policies(
     }
     let page = page_of(&args);
     let query = json!({ "isArchived": false });
-    let total = read.count("OnCallDutyPolicy", object(query.clone())).await?;
+    let total = read
+        .count("OnCallDutyPolicy", object(query.clone()))
+        .await?;
     let policies = read
         .records(
             "OnCallDutyPolicy",
@@ -479,7 +479,11 @@ async fn on_call_for_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, To
             .or_else(|| related_text(link, "onCallDutyPolicySchedule", "_id"))
             .map(|id| id.to_lowercase())
     };
-    let ids: BTreeSet<String> = escalation.schedules.iter().filter_map(schedule_id).collect();
+    let ids: BTreeSet<String> = escalation
+        .schedules
+        .iter()
+        .filter_map(schedule_id)
+        .collect();
     let schedules: HashMap<String, PgRow> = match ids.is_empty() {
         true => HashMap::new(),
         // As many as are named: one left out would be said not to be the caller's to read.
@@ -539,10 +543,7 @@ async fn on_call_for_policy(read: Reader<'_>, id: &str) -> Result<ToolOutput, To
             };
             let name = text(schedule, "name").unwrap_or_default();
             if !pages_next(link) {
-                return schedule_row(
-                    schedule,
-                    format!("Rule {order} \u{2014} schedule '{name}'"),
-                );
+                return schedule_row(schedule, format!("Rule {order} \u{2014} schedule '{name}'"));
             }
             // The one after whoever is on call, and never them.
             let after = match name_of(schedule, "currentUserOnRoster") {
@@ -604,10 +605,7 @@ pub(super) async fn query_on_call_pages(
     let page = page_of(&args);
     let policy_id = args.string("onCallPolicyId");
     let mut query = Map::from_iter([
-        (
-            "createdAt".to_owned(),
-            between(window.start, window.end),
-        ),
+        ("createdAt".to_owned(), between(window.start, window.end)),
         (
             "userNotificationEventType".to_owned(),
             json!({ "_type": "NotEqual", "value": TEST_PAGE }),
@@ -689,12 +687,14 @@ pub(super) async fn query_on_call_pages(
                 && related(log, "onCallDutyPolicy").is_none();
             let started_by = match text(log, "triggeredByWorkflowName") {
                 Some(workflow) => Some(format!("Workflow: {workflow}")),
-                None => related(log, "triggeredByUser").filter(|_| is_direct).map(|_| {
-                    format!(
-                        "Person: {}",
-                        name_of(log, "triggeredByUser").unwrap_or_else(|| "a user".to_owned())
-                    )
-                }),
+                None => related(log, "triggeredByUser")
+                    .filter(|_| is_direct)
+                    .map(|_| {
+                        format!(
+                            "Person: {}",
+                            name_of(log, "triggeredByUser").unwrap_or_else(|| "a user".to_owned())
+                        )
+                    }),
             };
             vec![
                 ("id", json!(id)),

@@ -188,7 +188,10 @@ async fn a_projects_changes_come_in_one_feed_the_newest_first() -> TestResult {
     .iter()
     .map(|words| found(words))
     .collect();
-    assert!(order.iter().all(Option::is_some) && order.is_sorted(), "{feed}");
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{feed}"
+    );
     assert_eq!(
         feed["citation"],
         json!({ "label": format!("Changes {} \u{2192} {} (9 events)", iso(ago(60)), iso(now)) })
@@ -204,7 +207,9 @@ async fn a_projects_changes_come_in_one_feed_the_newest_first() -> TestResult {
         .await?;
     let rows = lines(&of_checkout);
     assert_eq!(rows.len(), 4, "{of_checkout}");
-    assert!(!rows.iter().any(|row| row.contains("payments") || row.contains("Scaled")));
+    assert!(!rows
+        .iter()
+        .any(|row| row.contains("payments") || row.contains("Scaled")));
     assert_eq!(
         of_checkout["citation"]["url"],
         json!(format!("{DASHBOARD}/{PROJECT_A}/service/{CHECKOUT}"))
@@ -230,10 +235,7 @@ async fn a_projects_changes_come_in_one_feed_the_newest_first() -> TestResult {
     assert_eq!(
         mcp.refusal(&mcp.keys.storefront_a, "recent_changes", json!({}))
             .await?,
-        (
-            403,
-            "Permission denied for tool: recent_changes".to_owned()
-        )
+        (403, "Permission denied for tool: recent_changes".to_owned())
     );
     Ok(())
 }

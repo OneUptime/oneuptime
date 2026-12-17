@@ -76,14 +76,30 @@ async fn monitors_are_read_with_what_their_status_is_worth() -> TestResult {
         }
         fields
     };
-    let checkout = make(&pool, "Monitor", PROJECT_A, monitor("Checkout page", &down, json!({}))).await?;
+    let checkout = make(
+        &pool,
+        "Monitor",
+        PROJECT_A,
+        monitor("Checkout page", &down, json!({})),
+    )
+    .await?;
     label(&pool, "MonitorLabel", "monitorId", &checkout).await?;
-    make(&pool, "Monitor", PROJECT_A, monitor("Search API", &up, json!({}))).await?;
     make(
         &pool,
         "Monitor",
         PROJECT_A,
-        monitor("New page", &up, json!({ "firstMeasuredAt": null, "createdAt": iso(now) })),
+        monitor("Search API", &up, json!({})),
+    )
+    .await?;
+    make(
+        &pool,
+        "Monitor",
+        PROJECT_A,
+        monitor(
+            "New page",
+            &up,
+            json!({ "firstMeasuredAt": null, "createdAt": iso(now) }),
+        ),
     )
     .await?;
     let off = make(
@@ -93,8 +109,20 @@ async fn monitors_are_read_with_what_their_status_is_worth() -> TestResult {
         monitor("Old job", &down, json!({ "disableActiveMonitoring": true })),
     )
     .await?;
-    make(&pool, "Monitor", PROJECT_A, monitor("Gone", &down, json!({ "isArchived": true }))).await?;
-    make(&pool, "Monitor", PROJECT_B, monitor("Theirs", &their_down, json!({}))).await?;
+    make(
+        &pool,
+        "Monitor",
+        PROJECT_A,
+        monitor("Gone", &down, json!({ "isArchived": true })),
+    )
+    .await?;
+    make(
+        &pool,
+        "Monitor",
+        PROJECT_B,
+        monitor("Theirs", &their_down, json!({})),
+    )
+    .await?;
     make(
         &pool,
         "MonitorOwnerUser",
@@ -160,12 +188,18 @@ async fn monitors_are_read_with_what_their_status_is_worth() -> TestResult {
             "Monitors (2 found)",
         ),
     ] {
-        let found = mcp.read(member, "query_monitors", arguments.clone()).await?;
+        let found = mcp
+            .read(member, "query_monitors", arguments.clone())
+            .await?;
         assert_eq!(field(&lines(&found), "name"), names, "{arguments}: {found}");
         assert_eq!(found["citation"]["label"], json!(label));
     }
     let unknown = mcp
-        .read(member, "query_monitors", json!({ "monitorStatusName": "Broken" }))
+        .read(
+            member,
+            "query_monitors",
+            json!({ "monitorStatusName": "Broken" }),
+        )
         .await?;
     assert_eq!(
         unknown["data"],
@@ -199,7 +233,11 @@ async fn monitors_are_read_with_what_their_status_is_worth() -> TestResult {
     // A member for one label reads its monitors, and finds no other by its ID.
     let labelled = &mcp.keys.storefront_member_a;
     let theirs = mcp.read(labelled, "query_monitors", json!({})).await?;
-    assert_eq!(field(&lines(&theirs), "name"), ["Checkout page"], "{theirs}");
+    assert_eq!(
+        field(&lines(&theirs), "name"),
+        ["Checkout page"],
+        "{theirs}"
+    );
     let hidden = mcp
         .read(labelled, "query_monitors", json!({ "monitorId": off }))
         .await?;
@@ -380,8 +418,20 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
         json!({ "name": "Nights" }),
     )
     .await?;
-    let policy = make(&pool, "OnCallDutyPolicy", PROJECT_A, json!({ "name": "Primary" })).await?;
-    label(&pool, "OnCallDutyPolicyLabel", "onCallDutyPolicyId", &policy).await?;
+    let policy = make(
+        &pool,
+        "OnCallDutyPolicy",
+        PROJECT_A,
+        json!({ "name": "Primary" }),
+    )
+    .await?;
+    label(
+        &pool,
+        "OnCallDutyPolicyLabel",
+        "onCallDutyPolicyId",
+        &policy,
+    )
+    .await?;
     let archived = make(
         &pool,
         "OnCallDutyPolicy",
@@ -389,7 +439,13 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
         json!({ "name": "Old", "isArchived": true }),
     )
     .await?;
-    make(&pool, "OnCallDutyPolicy", PROJECT_A, json!({ "name": "Second" })).await?;
+    make(
+        &pool,
+        "OnCallDutyPolicy",
+        PROJECT_A,
+        json!({ "name": "Second" }),
+    )
+    .await?;
     let mut rules = Vec::new();
     for (order, name) in [(1, "First"), (2, "Then")] {
         rules.push(
@@ -407,7 +463,11 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     }
     for (table, rule, more) in [
         ("User", 0, json!({ "userId": bo })),
-        ("Schedule", 0, json!({ "onCallDutyPolicyScheduleId": weekly })),
+        (
+            "Schedule",
+            0,
+            json!({ "onCallDutyPolicyScheduleId": weekly }),
+        ),
         ("Team", 1, json!({ "teamId": team })),
         (
             "Schedule",
@@ -432,7 +492,9 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     let mcp = mcp(&pool, client, "")?;
     let member = &mcp.keys.member_a;
 
-    let policies = mcp.read(member, "query_on_call_policies", json!({})).await?;
+    let policies = mcp
+        .read(member, "query_on_call_policies", json!({}))
+        .await?;
     let rows = lines(&policies);
     assert_eq!(field(&rows, "name"), ["Primary", "Second"], "{policies}");
     assert_eq!(
@@ -577,7 +639,8 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     // An API key is no person, so it is refused those statuses, and the pages with them, as Node
     // refused it.
     assert_eq!(
-        mcp.refusal(member, "query_on_call_pages", json!({})).await?,
+        mcp.refusal(member, "query_on_call_pages", json!({}))
+            .await?,
         (
             403,
             "A user session is required to read User Notification Log.".to_owned()
@@ -638,7 +701,11 @@ async fn a_runbook_says_what_each_step_does_and_how_its_runs_went() -> TestResul
 
     let listed = mcp.read(member, "query_runbooks", json!({})).await?;
     let rows = lines(&listed);
-    assert_eq!(field(&rows, "name"), ["Restart checkout", "Empty"], "{listed}");
+    assert_eq!(
+        field(&rows, "name"),
+        ["Restart checkout", "Empty"],
+        "{listed}"
+    );
     assert_eq!(field(&rows, "stepCount"), ["2", "0"]);
     assert_eq!(field(&rows, "enabled"), ["true", "false"]);
 

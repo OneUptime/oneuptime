@@ -438,7 +438,10 @@ fn slo_row(slo: &PgRow) -> Row {
         ("targetPercentage", value("targetPercentage")),
         ("window", json!(window_of(slo))),
         ("timezone", value("timezone")),
-        ("atRiskThresholdPercentage", value("atRiskThresholdPercentage")),
+        (
+            "atRiskThresholdPercentage",
+            value("atRiskThresholdPercentage"),
+        ),
         ("sloStatus", value("sloStatus")),
         ("currentSliPercentage", value("currentSliPercentage")),
         (
@@ -529,13 +532,19 @@ fn burn_rate_row(rule: &PgRow) -> Row {
             value("refireSuppressionMinutes"),
         ),
         ("createsAlert", json!(alerts)),
-        ("alertSeverity", json!(related(rule, "alertSeverity", "name"))),
+        (
+            "alertSeverity",
+            json!(related(rule, "alertSeverity", "name")),
+        ),
         ("createsIncident", json!(declares)),
         (
             "incidentSeverity",
             json!(related(rule, "incidentSeverity", "name")),
         ),
-        ("lastAlertCreatedAt", moment_text(rule, "lastAlertCreatedAt")),
+        (
+            "lastAlertCreatedAt",
+            moment_text(rule, "lastAlertCreatedAt"),
+        ),
         (
             "lastAlertResolvedAt",
             moment_text(rule, "lastAlertResolvedAt"),
@@ -552,12 +561,7 @@ fn burn_rate_row(rule: &PgRow) -> Row {
     // A blank template is none: the rule's default text is used.
     let has_template =
         |key: &str| json!(text(rule, key).is_some_and(|text| !js_trim(&text).is_empty()));
-    let count = |key: &str| {
-        json!(rule
-            .get(key)
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len))
-    };
+    let count = |key: &str| json!(rule.get(key).and_then(Value::as_array).map_or(0, Vec::len));
     let is_set = |key: &str| json!(flag(rule, key) == Some(true));
     let unless_unset = |key: &str| json!(flag(rule, key) != Some(false));
     if alerts {
@@ -611,12 +615,11 @@ fn tier_row(tier: &PgRow, current: Option<&str>) -> Row {
         .as_deref()
         .zip(current)
         .is_some_and(|(id, current)| id.eq_ignore_ascii_case(current));
-    let what_we_do = text(tier, "whatWeDo").map(|words| {
-        match words.char_indices().nth(MAX_WHAT_WE_DO) {
+    let what_we_do =
+        text(tier, "whatWeDo").map(|words| match words.char_indices().nth(MAX_WHAT_WE_DO) {
             Some((end, _)) => format!("{}\u{2026}", &words[..end]),
             None => words,
-        }
-    });
+        });
     vec![
         ("record", json!("errorBudgetPolicyTier")),
         ("id", json!(id)),
@@ -635,7 +638,10 @@ fn tier_row(tier: &PgRow, current: Option<&str>) -> Row {
         ("freezesDeployments", is_set("freezesDeployments")),
         ("createsAlert", is_set("shouldCreateAlert")),
         ("createsIncident", is_set("shouldCreateIncident")),
-        ("lastAlertCreatedAt", moment_text(tier, "lastAlertCreatedAt")),
+        (
+            "lastAlertCreatedAt",
+            moment_text(tier, "lastAlertCreatedAt"),
+        ),
         (
             "lastAlertResolvedAt",
             moment_text(tier, "lastAlertResolvedAt"),
@@ -795,10 +801,7 @@ async fn one_slo(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
 }
 
 /// `query_slos`: the project's SLOs by name, or one of them in full.
-pub(super) async fn query_slos(
-    read: Reader<'_>,
-    args: Args<'_>,
-) -> Result<ToolOutput, ToolError> {
+pub(super) async fn query_slos(read: Reader<'_>, args: Args<'_>) -> Result<ToolOutput, ToolError> {
     if let Some(id) = args.string("sloId") {
         return one_slo(read, id).await;
     }
@@ -985,13 +988,21 @@ mod tests {
         ];
         let note = missing_rules_note(&slo, &rules);
         assert!(
-            note.starts_with("Note: this SLO does not have this burn-rate rule OneUptime recommends"),
+            note.starts_with(
+                "Note: this SLO does not have this burn-rate rule OneUptime recommends"
+            ),
             "{note}"
         );
-        assert!(note.contains("Slow leak (burn rate 1x over 4320 minutes"), "{note}");
+        assert!(
+            note.contains("Slow leak (burn rate 1x over 4320 minutes"),
+            "{note}"
+        );
         assert!(!note.contains("Fast burn (burn rate"), "{note}");
         let archived = object(json!({ "windowType": "Calendar Month", "isArchived": true }));
         let note = missing_rules_note(&archived, &[]);
-        assert!(note.contains("unarchive the SLO first, then add them"), "{note}");
+        assert!(
+            note.contains("unarchive the SLO first, then add them"),
+            "{note}"
+        );
     }
 }

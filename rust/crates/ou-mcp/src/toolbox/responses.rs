@@ -211,7 +211,10 @@ fn common_fields(kind: &Kind, record: &PgRow) -> Row {
         (kind.number_key, value(kind.number_key)),
         ("title", value("title")),
         ("state", json!(related(record, kind.state_key, "name"))),
-        ("severity", json!(related(record, kind.severity_key, "name"))),
+        (
+            "severity",
+            json!(related(record, kind.severity_key, "name")),
+        ),
     ]
 }
 

@@ -8,8 +8,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::harness::{
-    insert_row, iso, lines, mcp, seed, Mcp, TestResult, DASHBOARD, MEMBER_TOKEN, PROJECT_A, PROJECT_B,
-    USER,
+    insert_row, iso, lines, mcp, seed, Mcp, TestResult, DASHBOARD, MEMBER_TOKEN, PROJECT_A,
+    PROJECT_B, USER,
 };
 
 /// Ids by what they are of, so a test names what it means.

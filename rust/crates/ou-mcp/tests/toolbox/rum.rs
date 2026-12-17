@@ -18,7 +18,12 @@ async fn web_vitals_are_rated_and_compared_with_the_time_before() -> TestResult 
     let mut ids = Vec::new();
     for (project, name, status, seen) in [
         (PROJECT_A, "Shop", "connected", json!(iso(now))),
-        (PROJECT_A, "Admin", "disconnected", json!(iso(now - Duration::days(1)))),
+        (
+            PROJECT_A,
+            "Admin",
+            "disconnected",
+            json!(iso(now - Duration::days(1))),
+        ),
         (PROJECT_A, "Beta", "disconnected", Value::Null),
         (PROJECT_B, "Theirs", "connected", json!(iso(now))),
     ] {

@@ -290,9 +290,10 @@ pub(super) async fn query_rum_web_vitals(
         // The first of its names with data. Only a count says an average was observed: an
         // interval of a histogram with nothing in it averages zero, as a page that never moved
         // does.
-        let found = vital.names.iter().find_map(|name| {
-            Some((*name, *now.get(*name)?, counted(&now_counted, name)?))
-        });
+        let found = vital
+            .names
+            .iter()
+            .find_map(|name| Some((*name, *now.get(*name)?, counted(&now_counted, name)?)));
         let Some((name, average, observations)) = found else {
             missing.push(key);
             continue;
@@ -364,7 +365,10 @@ mod tests {
     #[test]
     fn an_application_nobody_uses_is_not_disconnected() {
         for (application, wanted) in [
-            (json!({ "otelCollectorStatus": "Connected" }), "Receiving data"),
+            (
+                json!({ "otelCollectorStatus": "Connected" }),
+                "Receiving data",
+            ),
             (
                 json!({ "otelCollectorStatus": "disconnected", "lastSeenAt": "2026-01-01T00:00:00Z" }),
                 "No recent traffic",

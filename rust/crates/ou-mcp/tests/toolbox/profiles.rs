@@ -94,18 +94,8 @@ async fn a_profile_says_where_the_time_goes_and_what_took_more_of_it() -> TestRe
                 false => &["total@src/cart.ts:14", "main@src/main.ts:1"],
             },
         ));
-        samples.push(sample(
-            PROJECT_A,
-            PAYMENTS,
-            is,
-            &["settle@src/pay.ts:3"],
-        ));
-        samples.push(sample(
-            PROJECT_B,
-            BILLING,
-            is,
-            &["theirs@src/bill.ts:9"],
-        ));
+        samples.push(sample(PROJECT_A, PAYMENTS, is, &["settle@src/pay.ts:3"]));
+        samples.push(sample(PROJECT_B, BILLING, is, &["theirs@src/bill.ts:9"]));
     }
     insert(&client, "ProfileSampleItemV3", &samples).await?;
     insert(
@@ -159,7 +149,9 @@ async fn a_profile_says_where_the_time_goes_and_what_took_more_of_it() -> TestRe
     assert!(
         own["citation"]["url"]
             .as_str()
-            .is_some_and(|url| url.starts_with(&format!("{DASHBOARD}/{PROJECT_A}/profiles?serviceId={CHECKOUT}"))),
+            .is_some_and(|url| url.starts_with(&format!(
+                "{DASHBOARD}/{PROJECT_A}/profiles?serviceId={CHECKOUT}"
+            ))),
         "{own}"
     );
 

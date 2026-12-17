@@ -82,9 +82,9 @@ fn said(event: &Map<String, Value>, column: &str) -> Value {
 /// injection or an end.
 fn event_row(event: &Map<String, Value>) -> Row {
     let acted = text(event, "principalProcess").map(|process| js_trim(&process).to_lowercase());
-    let is_named_already = PROCESS_COLUMNS.iter().any(|column| {
-        text(event, column).map(|process| js_trim(&process).to_lowercase()) == acted
-    });
+    let is_named_already = PROCESS_COLUMNS
+        .iter()
+        .any(|column| text(event, column).map(|process| js_trim(&process).to_lowercase()) == acted);
     let mut row: Row = vec![("time", moment_text(event, "time"))];
     row.extend(
         SHOWN
@@ -210,9 +210,8 @@ pub(super) async fn security_event_summary(
         window_words(window.start, window.end)
     );
     if events.len() >= SUMMARIZED as usize {
-        let sampled = format!(
-            " (based on the most recent {SUMMARIZED} events \u{2014} counts are a floor)"
-        );
+        let sampled =
+            format!(" (based on the most recent {SUMMARIZED} events \u{2014} counts are a floor)");
         result.text.push_str(&sampled);
         label.push_str(&sampled);
     }

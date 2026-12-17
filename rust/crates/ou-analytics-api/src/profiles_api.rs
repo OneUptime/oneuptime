@@ -1114,16 +1114,16 @@ pub async fn profiles_function_comparison(
 
     // A function is the same one in both windows by its name and file: its lines move with every
     // deploy, which is what the two are compared across.
-    let by_function = |groups: &[HydratedStackGroup]| -> BTreeMap<(String, String), FunctionAggregate> {
-        aggregate_functions(groups)
-            .into_iter()
-            .map(|f| ((f.function_name.clone(), f.file_name.clone()), f))
-            .collect()
-    };
+    let by_function =
+        |groups: &[HydratedStackGroup]| -> BTreeMap<(String, String), FunctionAggregate> {
+            aggregate_functions(groups)
+                .into_iter()
+                .map(|f| ((f.function_name.clone(), f.file_name.clone()), f))
+                .collect()
+        };
     let before_map = by_function(&before_groups);
     let after_map = by_function(&after_groups);
-    let all_keys: BTreeSet<&(String, String)> =
-        before_map.keys().chain(after_map.keys()).collect();
+    let all_keys: BTreeSet<&(String, String)> = before_map.keys().chain(after_map.keys()).collect();
 
     let share = |val: u64, total: u64| -> f64 {
         if total == 0 {

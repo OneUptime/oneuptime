@@ -7,7 +7,9 @@
 //! holds whoever it reads for to what they may read ([`crate::AnalyticsApiState::read_scope_of`]).
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, Timelike, Utc};
-use ou_db_ch::{ChParamType, ClickHouseClient, ClickHouseError, ParamOptions, QuerySettings, Statement};
+use ou_db_ch::{
+    ChParamType, ClickHouseClient, ClickHouseError, ParamOptions, QuerySettings, Statement,
+};
 use serde_json::{Map, Value};
 
 use crate::telemetry_api::json_to_f64;
@@ -303,7 +305,10 @@ fn level_move(days: &[&DayRow]) -> f64 {
     // A day's last reading stands for it, as a map keeps it.
     let mean_of = |day: Option<NaiveDate>| {
         let day = day?;
-        days.iter().rev().find(|row| row.day == day).map(|row| row.mean)
+        days.iter()
+            .rev()
+            .find(|row| row.day == day)
+            .map(|row| row.mean)
     };
     let before = |day: NaiveDate, by: u64| day.checked_sub_days(Days::new(by));
     let mut seen: Vec<NaiveDate> = Vec::new();

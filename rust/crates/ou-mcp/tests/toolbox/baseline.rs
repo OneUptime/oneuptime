@@ -24,14 +24,42 @@ async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResul
             let at = hour - Duration::weeks(week) + Duration::minutes(minute);
             // Around 100: 99, 100 and 101 in turn.
             let value = 99.0 + (minute % 3) as f64;
-            points.push(metric_point(PROJECT_A, CHECKOUT, "cart.size", at, value, json!({})));
-            points.push(metric_point(PROJECT_B, BILLING, "cart.size", at, 5000.0, json!({})));
+            points.push(metric_point(
+                PROJECT_A,
+                CHECKOUT,
+                "cart.size",
+                at,
+                value,
+                json!({}),
+            ));
+            points.push(metric_point(
+                PROJECT_B,
+                BILLING,
+                "cart.size",
+                at,
+                5000.0,
+                json!({}),
+            ));
         }
     }
     for minute in 16..30 {
         let at = hour + Duration::minutes(minute);
-        points.push(metric_point(PROJECT_A, CHECKOUT, "cart.size", at, 180.0, json!({})));
-        points.push(metric_point(PROJECT_A, PAYMENTS, "declines", at, 3.0, json!({})));
+        points.push(metric_point(
+            PROJECT_A,
+            CHECKOUT,
+            "cart.size",
+            at,
+            180.0,
+            json!({}),
+        ));
+        points.push(metric_point(
+            PROJECT_A,
+            PAYMENTS,
+            "declines",
+            at,
+            3.0,
+            json!({}),
+        ));
     }
     insert(&client, "MetricItemV3", &points).await?;
     let mcp = mcp(&pool, client, "")?;
@@ -73,9 +101,15 @@ async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResul
         .await?;
     // One earlier week alone does not judge it, and is not said to be normal.
     let said = lines(&normal).join("\n");
-    assert!(said.contains("verdict=insufficient baseline data"), "{said}");
+    assert!(
+        said.contains("verdict=insufficient baseline data"),
+        "{said}"
+    );
     assert!(said.contains("30 earlier sample(s)"), "{said}");
-    assert!(said.contains("Do NOT treat this as \"not anomalous\""), "{said}");
+    assert!(
+        said.contains("Do NOT treat this as \"not anomalous\""),
+        "{said}"
+    );
 
     let unknown = mcp
         .read(
@@ -98,7 +132,8 @@ async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResul
         json!({ "metricName": "declines", "atTime": at, "entityId": PAYMENTS }),
     ] {
         assert_eq!(
-            mcp.refusal(storefront, "baseline_anomaly", arguments).await?,
+            mcp.refusal(storefront, "baseline_anomaly", arguments)
+                .await?,
             scoped
         );
     }
@@ -110,7 +145,9 @@ async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResul
         )
         .await?;
     assert!(
-        lines(&own).join("\n").contains("verdict=ANOMALOUS \u{2014} above"),
+        lines(&own)
+            .join("\n")
+            .contains("verdict=ANOMALOUS \u{2014} above"),
         "{own}"
     );
 

@@ -146,10 +146,7 @@ pub(super) async fn baseline_anomaly(
     let baseline = hour_baseline(&analytics.client, of, at, window_days).await?;
 
     // No baseline, or too short a one: it cannot judge, which is not the same as normal.
-    let Some(baseline) = baseline
-        .as_ref()
-        .filter(|baseline| baseline.is_reliable)
-    else {
+    let Some(baseline) = baseline.as_ref().filter(|baseline| baseline.is_reliable) else {
         let (total, oldest) = coverage(&analytics.client, of).await?;
         let has = match &baseline {
             Some(baseline) => format!(
@@ -171,7 +168,11 @@ pub(super) async fn baseline_anomaly(
             ("hourOfWeek", json!(hour)),
             ("windowDays", json!(window_days)),
         ];
-        return Ok(ToolOutput::of(serialize_rows(&[row], HIDE_ALL), label, target));
+        return Ok(ToolOutput::of(
+            serialize_rows(&[row], HIDE_ALL),
+            label,
+            target,
+        ));
     };
 
     let current = current_value(read, metric, entity, at).await?;
@@ -209,7 +210,11 @@ pub(super) async fn baseline_anomaly(
         ("hourOfWeek", json!(hour)),
         ("sensitivity", json!(sensitivity)),
     ];
-    Ok(ToolOutput::of(serialize_rows(&[row], HIDE_ALL), label, target))
+    Ok(ToolOutput::of(
+        serialize_rows(&[row], HIDE_ALL),
+        label,
+        target,
+    ))
 }
 
 #[cfg(test)]

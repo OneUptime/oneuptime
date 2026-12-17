@@ -89,7 +89,9 @@ fn is_set(record: &Map<String, Value>, key: &str) -> bool {
 }
 
 fn status_of(monitor: &PgRow) -> Option<&Map<String, Value>> {
-    monitor.get("currentMonitorStatus").and_then(Value::as_object)
+    monitor
+        .get("currentMonitorStatus")
+        .and_then(Value::as_object)
 }
 
 /// Whether a monitor's monitoring is turned off (`MonitoringOff.isOff`).
@@ -116,8 +118,7 @@ fn is_first_check_overdue(monitor: &PgRow, now: DateTime<Utc>) -> bool {
             Some((first, next_execution(&cron, first)? - first))
         });
     // A schedule nobody can read is a run a minute.
-    let (due, spacing) =
-        runs.unwrap_or((created_at + Duration::minutes(1), Duration::minutes(1)));
+    let (due, spacing) = runs.unwrap_or((created_at + Duration::minutes(1), Duration::minutes(1)));
     now - due > (spacing * 2).max(Duration::minutes(5))
 }
 
@@ -213,7 +214,12 @@ async fn one_monitor(
     let mut notes: Vec<&str> = Vec::new();
     if let Some(monitor) = &monitor {
         let (teams, users) = read
-            .owners(["MonitorOwnerTeam", "MonitorOwnerUser"], "monitorId", id, 10)
+            .owners(
+                ["MonitorOwnerTeam", "MonitorOwnerUser"],
+                "monitorId",
+                id,
+                10,
+            )
             .await?;
         let is_archived = is_set(monitor, "isArchived");
         let waits = not_checked_yet(monitor, now);
@@ -269,7 +275,10 @@ async fn one_monitor(
 
 /// The project's statuses whose name is `wanted`, or else holds it: their ids. `Err` with every
 /// status there is when none does, for the agent to ask again with one.
-async fn status_ids(read: Reader<'_>, wanted: &str) -> Result<Result<Vec<String>, String>, ToolError> {
+async fn status_ids(
+    read: Reader<'_>,
+    wanted: &str,
+) -> Result<Result<Vec<String>, String>, ToolError> {
     let statuses = read
         .records(
             "MonitorStatus",
@@ -283,9 +292,7 @@ async fn status_ids(read: Reader<'_>, wanted: &str) -> Result<Result<Vec<String>
     let named = |matches: &dyn Fn(&str) -> bool| -> Vec<String> {
         statuses
             .iter()
-            .filter(|status| {
-                matches(&text(status, "name").unwrap_or_default().to_lowercase())
-            })
+            .filter(|status| matches(&text(status, "name").unwrap_or_default().to_lowercase()))
             .filter_map(|status| text(status, "_id"))
             .collect()
     };
@@ -497,7 +504,11 @@ mod tests {
                 60,
                 Some("Paused"),
             ),
-            (json!({ "firstMeasuredAt": "2026-01-01T00:01:00Z" }), 60, None),
+            (
+                json!({ "firstMeasuredAt": "2026-01-01T00:01:00Z" }),
+                60,
+                None,
+            ),
             (json!({ "monitorType": "Manual" }), 60, None),
             (json!({ "disableActiveMonitoring": true }), 60, None),
             (
@@ -506,7 +517,11 @@ mod tests {
                 None,
             ),
         ] {
-            assert_eq!(not_checked_yet(&monitor(more.clone()), at(minutes)?), wanted, "{more}");
+            assert_eq!(
+                not_checked_yet(&monitor(more.clone()), at(minutes)?),
+                wanted,
+                "{more}"
+            );
         }
         Ok(())
     }
@@ -527,7 +542,10 @@ mod tests {
             named("down", 3, false, false),
         ];
         monitors.sort_by(problems_first);
-        let order: Vec<_> = monitors.iter().filter_map(|row| text(row, "name")).collect();
+        let order: Vec<_> = monitors
+            .iter()
+            .filter_map(|row| text(row, "name"))
+            .collect();
         assert_eq!(order, ["down", "slow", "A up", "b up", "off"]);
     }
 }

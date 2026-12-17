@@ -59,7 +59,11 @@ async fn security_events_name_who_did_what_for_whoever_may_read_them() -> TestRe
                 }),
             ),
             event(PROJECT_A, ago(20), json!({ "message": "Signed in" })),
-            event(PROJECT_A, ago(3 * 24 * 60), json!({ "message": "Long ago" })),
+            event(
+                PROJECT_A,
+                ago(3 * 24 * 60),
+                json!({ "message": "Long ago" }),
+            ),
             event(PROJECT_B, ago(5), json!({ "message": "Theirs" })),
         ],
     )
@@ -67,9 +71,7 @@ async fn security_events_name_who_did_what_for_whoever_may_read_them() -> TestRe
     let mcp = mcp(&pool, client, "")?;
     let owner = &mcp.keys.owner_a;
 
-    let found = mcp
-        .read(owner, "search_security_events", json!({}))
-        .await?;
+    let found = mcp.read(owner, "search_security_events", json!({})).await?;
     let rows = lines(&found);
     assert_eq!(rows.len(), 3, "{found}");
     assert!(
@@ -101,9 +103,7 @@ async fn security_events_name_who_did_what_for_whoever_may_read_them() -> TestRe
         assert_eq!(found["rowCount"], json!(wanted), "{arguments}: {found}");
     }
 
-    let summary = mcp
-        .read(owner, "security_event_summary", json!({}))
-        .await?;
+    let summary = mcp.read(owner, "security_event_summary", json!({})).await?;
     assert_eq!(
         lines(&summary),
         [

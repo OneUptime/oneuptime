@@ -246,14 +246,23 @@ async fn change_events(
             .telemetry(
                 "ChangeEventV1",
                 query,
-                &["_id", "time", "eventType", "title", "primaryEntityId", "attributes"],
+                &[
+                    "_id",
+                    "time",
+                    "eventType",
+                    "title",
+                    "primaryEntityId",
+                    "attributes",
+                ],
                 json!({ "time": "DESC" }),
                 Page::first(limit),
             )
             .await?;
-        events.extend(found.into_iter().filter(|event| {
-            text(event, "_id").is_none_or(|id| seen.insert(id))
-        }));
+        events.extend(
+            found
+                .into_iter()
+                .filter(|event| text(event, "_id").is_none_or(|id| seen.insert(id))),
+        );
     }
     let names = service_names(read, &events).await;
     Ok(events
@@ -510,9 +519,7 @@ pub(super) async fn recent_changes(
     // One service's feed opens its page, which draws its deploys on its charts; the whole
     // project's is on no single page.
     let target = match (scope.service, scope.cloud_resource) {
-        (Some(service), _) => {
-            Some(CitationTarget::page("ServiceView").with("serviceId", service))
-        }
+        (Some(service), _) => Some(CitationTarget::page("ServiceView").with("serviceId", service)),
         (None, Some(resource)) => Some(
             CitationTarget::page("TelemetryResourceView")
                 .with("resourceType", "CloudResource")
@@ -548,7 +555,9 @@ mod tests {
             "2.3.0 \u{2192} 2.3.1, commit 1a2b3c4, production, recorded from the change-events API"
         );
         assert_eq!(
-            described(json!({ "version": " 2 ", "sha": "main", "pr": 41, "branch": "", "env": "qa" })),
+            described(
+                json!({ "version": " 2 ", "sha": "main", "pr": 41, "branch": "", "env": "qa" })
+            ),
             "version 2, commit main, PR 41, qa"
         );
         assert_eq!(

@@ -104,12 +104,7 @@ fn unit_of(name: &str, declared: Option<&str>) -> Unit {
     if let Some((_, unit)) = raw_type(name) {
         return unit;
     }
-    match declared
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase()
-        .as_str()
-    {
+    match declared.unwrap_or_default().trim().to_lowercase().as_str() {
         "nanoseconds" | "nanosecond" | "ns" => Unit::Nanoseconds,
         "bytes" | "byte" => Unit::Bytes,
         _ => Unit::Count,
@@ -166,7 +161,10 @@ fn available(activity: &[Map<String, Value>]) -> Vec<Available> {
         .filter_map(|category| {
             let mut units: Vec<(Unit, Vec<String>, f64)> = Vec::new();
             for row in activity {
-                let name = text(row, "profileType").unwrap_or_default().trim().to_owned();
+                let name = text(row, "profileType")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
                 let samples = number(row, "sampleCount").unwrap_or(0.0);
                 if samples <= 0.0 || raw_type(&name).map(|(of, _)| of) != Some(category) {
                     continue;
@@ -273,7 +271,11 @@ pub(super) fn format_value(value: f64, unit: Unit) -> String {
         Unit::Bytes => &BYTES,
         Unit::Count => &COUNT,
     };
-    let value = if value.is_finite() { value.max(0.0) } else { 0.0 };
+    let value = if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    };
     // A step holds its figure while it reads under 1,000 once rounded.
     let at = steps
         .iter()
@@ -365,7 +367,10 @@ mod tests {
         let raw = resolve_kind(&window, Some("custom_latency"));
         assert_eq!(
             raw.map(|kind| (kind.describe(), kind.unit)),
-            Some(("the \"custom_latency\" profile".to_owned(), Unit::Nanoseconds))
+            Some((
+                "the \"custom_latency\" profile".to_owned(),
+                Unit::Nanoseconds
+            ))
         );
         // With no CPU time and none asked for, the first kind there is, and why.
         let instead = resolve_kind(&activity(&[("heap", "bytes", 10)]), None);

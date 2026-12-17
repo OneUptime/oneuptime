@@ -11,7 +11,7 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::profile_kinds::{format_share, format_value, resolve_kind, share_of, Kind};
 use super::read::{number, rows_of, text, Reader};
-use super::serialize::{serialize_rows, serialize_text, HIDE_ALL, Row, Serialized};
+use super::serialize::{serialize_rows, serialize_text, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
 
 /// The longest window a profile is read in.
@@ -30,7 +30,11 @@ fn window_text(window: TimeRange) -> String {
 }
 
 /// The Profiler, opened on what was read.
-fn profiler_page(service_id: Option<&str>, kind: Option<&Kind>, window: TimeRange) -> CitationTarget {
+fn profiler_page(
+    service_id: Option<&str>,
+    kind: Option<&Kind>,
+    window: TimeRange,
+) -> CitationTarget {
     let mut page = CitationTarget::page("Profiles")
         .with("startTime", iso(window.start))
         .with("endTime", iso(window.end));
@@ -192,7 +196,10 @@ pub(super) async fn get_profile_hotspots(
                         false => Value::Null,
                     },
                 ),
-                ("selfValue", json!(format_value(value("selfValue"), kind.unit))),
+                (
+                    "selfValue",
+                    json!(format_value(value("selfValue"), kind.unit)),
+                ),
             ]
         })
         .collect();
@@ -444,7 +451,10 @@ struct Node {
 
 impl Node {
     fn of(value: Option<&Value>) -> Self {
-        let row = value.and_then(Value::as_object).cloned().unwrap_or_default();
+        let row = value
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         Self {
             function: Function::of(&row),
             self_value: number(&row, "selfValue").unwrap_or(0.0),
@@ -601,7 +611,10 @@ pub(super) async fn get_profile_function(
         .string("functionName")
         .ok_or_else(|| ToolError::bad_data("functionName is required."))?;
     let window = args.time_range(1, MAX_WINDOW_DAYS)?;
-    let before_window = match args.string("beforeStartTime").and(args.string("beforeEndTime")) {
+    let before_window = match args
+        .string("beforeStartTime")
+        .and(args.string("beforeEndTime"))
+    {
         Some(_) => {
             Some(args.time_range_of("beforeStartTime", "beforeEndTime", 1, MAX_WINDOW_DAYS)?)
         }
@@ -613,7 +626,8 @@ pub(super) async fn get_profile_function(
         return Ok(no_profiles(service_id, window, label));
     };
     let page = profiler_page(service_id, Some(&kind), window);
-    let not_there = |label: String, page: CitationTarget| ToolOutput {
+    let not_there = |label: String, page: CitationTarget| {
+        ToolOutput {
         result: Serialized {
             text: format!(
                 "{name} took no {} between {}{}. Check its name against get_profile_hotspots, or try a wider window.",
@@ -627,6 +641,7 @@ pub(super) async fn get_profile_function(
         },
         label,
         target: Some(page),
+    }
     };
 
     // Its file, when the call names none: the one it took the most time in.
@@ -665,7 +680,15 @@ pub(super) async fn get_profile_function(
         )),
         None => None,
     };
-    let mut written = evidence(name, &file, &found, before.as_ref(), &other_files, &kind, window);
+    let mut written = evidence(
+        name,
+        &file,
+        &found,
+        before.as_ref(),
+        &other_files,
+        &kind,
+        window,
+    );
     let note = kind.note();
     if !note.is_empty() {
         written.push_str(&format!("\nNote:{note}"));
@@ -747,9 +770,9 @@ fn evidence(
     if !callees.is_empty() {
         lines.push("Spends its time calling:".to_owned());
         lines.extend(
-            callees
-                .into_iter()
-                .map(|(function, whose, value)| format!("- {}: {function} ({whose})", share(value))),
+            callees.into_iter().map(|(function, whose, value)| {
+                format!("- {}: {function} ({whose})", share(value))
+            }),
         );
     }
     if !other_files.is_empty() {
@@ -835,7 +858,9 @@ mod tests {
             )
         );
         assert_eq!(
-            windows(json!({ "changeTime": "2026-01-01T13:00:00Z" })).err().as_deref(),
+            windows(json!({ "changeTime": "2026-01-01T13:00:00Z" }))
+                .err()
+                .as_deref(),
             Some("changeTime must be in the past: there is nothing after it to compare yet.")
         );
         assert_eq!(points(3.24), "+3.2 points");
