@@ -1590,6 +1590,14 @@ impl AppDatabase {
         self.licensing.set(licensing);
     }
 
+    /// The relay the server's license is read through once the Enterprise
+    /// module has booted: what the edition write gate reads, and what tells
+    /// Community code whether an Enterprise feature works now
+    /// ([`crate::licensing::LicensedFeatures`]).
+    pub fn licensing(&self) -> LicensingRelay {
+        self.licensing.clone()
+    }
+
     /// Installs the server's shared [`BillingProvider`] into the live billing
     /// relay used by `ProjectHooks` and pay-as-you-go CRUD gates.
     pub fn set_billing_provider(&self, provider: Arc<dyn BillingProvider>) {

@@ -21,6 +21,9 @@ use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
 use super::{DetectorContext, InsightCandidate, InsightDetector};
+use crate::insight_triage::start_waiting_triages;
+use crate::investigation_start::InvestigationStarter;
+use crate::service::ProjectLlm;
 
 /// How many projects are scanned at once.
 pub const INSIGHT_SCAN_CONCURRENCY: usize = 5;
@@ -100,6 +103,8 @@ pub struct InsightScanSummary {
     pub dropped_by_cap: u64,
     /// The insights moved from `Detected` to `ActionRequired`.
     pub routed: u64,
+    /// The triages started.
+    pub triages: u64,
     /// Whether the run stopped before every project was reached.
     pub stopped_early: bool,
 }
@@ -112,6 +117,7 @@ impl InsightScanSummary {
         self.suppressed += project.suppressed;
         self.dropped_by_cap += project.dropped_by_cap;
         self.routed += project.routed;
+        self.triages += project.triages;
     }
 }
 
@@ -128,6 +134,8 @@ pub struct ProjectScanSummary {
     pub dropped_by_cap: u64,
     /// The insights moved from `Detected` to `ActionRequired`, stranded ones included.
     pub routed: u64,
+    /// The triages started.
+    pub triages: u64,
 }
 
 /// The `AIInsight:ScanForInsights` job.
@@ -137,6 +145,8 @@ pub struct InsightScanner {
     clickhouse: Option<ClickHouseClient>,
     server_products: ServerProducts,
     cache: Option<Arc<dyn CacheBackend>>,
+    /// The projects' AI service: with it, the insights that wait for a triage get one.
+    project_llm: Option<Arc<dyn ProjectLlm>>,
 }
 
 impl std::fmt::Debug for InsightScanner {
@@ -166,7 +176,15 @@ impl InsightScanner {
             clickhouse,
             server_products,
             cache,
+            project_llm: None,
         }
+    }
+
+    /// Triages what is found with the projects' AI service.
+    #[must_use]
+    pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
+        self.project_llm = Some(project_llm);
+        self
     }
 
     /// One run across the projects with AI Insights or a lane on. `out_of_time` says when no
@@ -319,8 +337,28 @@ impl InsightScanner {
 
     /// One project's scan (Node's `scanProjectForInsights`): the insights an earlier scan left
     /// `Detected` are routed first, then every detector runs on its own - one failing does not
-    /// blind the others - and the new rows are routed.
+    /// blind the others - the new rows are routed, and what waits for a triage gets one.
     pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
+        let mut summary = self.find_insights(project).await;
+        if let Some(project_llm) = &self.project_llm {
+            let starter = InvestigationStarter {
+                pool: &self.pool,
+                project_llm: Some(project_llm.as_ref()),
+                server_products: None,
+            };
+            match start_waiting_triages(&starter, project.id).await {
+                Ok(triages) => summary.triages = triages,
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI Insights: could not start the triages that wait; the next scan starts them"
+                ),
+            }
+        }
+        summary
+    }
+
+    async fn find_insights(&self, project: &ScannedProject) -> ProjectScanSummary {
         let mut summary = ProjectScanSummary::default();
         match reroute_stranded_insights(&self.pool, project.id).await {
             Ok(routed) => summary.routed += routed,
