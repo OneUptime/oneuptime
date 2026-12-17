@@ -61,8 +61,7 @@ impl Scene {
             encryption_secret: SECRET.to_string(),
             ..CoreDomainConfig::default()
         };
-        let state =
-            CoreDomainState::with_in_memory_providers(config, resolver.clone(), store);
+        let state = CoreDomainState::with_in_memory_providers(config, resolver.clone(), store);
         // As the app fills it: the resolver that keeps people's permissions builds them again.
         assert!(state.permissions.relay_to(resolver));
         let scene = Self {
@@ -108,7 +107,11 @@ impl Scene {
     }
 
     /// Somebody signed in, a member of `teams`: each membership's id, in order.
-    async fn person(&self, is_master_admin: bool, teams: &[Uuid]) -> TestResult<(Person, Vec<Uuid>)> {
+    async fn person(
+        &self,
+        is_master_admin: bool,
+        teams: &[Uuid],
+    ) -> TestResult<(Person, Vec<Uuid>)> {
         let id = Uuid::new_v4();
         let email = format!("{}@example.com", id.simple());
         sqlx::query(
@@ -211,8 +214,8 @@ impl Scene {
 }
 
 #[tokio::test]
-async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_request(
-) -> TestResult {
+async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_request() -> TestResult
+{
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let scene = Scene::start(pool).await?;
     let owners = scene.team("ProjectOwner").await?;
@@ -226,7 +229,12 @@ async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_re
     let (stays_a_viewer, stays_teams) = scene.person(false, &[members, viewers]).await?;
 
     // Each reads the project once, so what they may do there is kept.
-    for person in [&removed_by_owner, &removed_by_admin, &leaver, &stays_a_viewer] {
+    for person in [
+        &removed_by_owner,
+        &removed_by_admin,
+        &leaver,
+        &stays_a_viewer,
+    ] {
         assert!(scene.may_read(person).await?, "{}", person.id);
     }
 
