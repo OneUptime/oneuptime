@@ -101,7 +101,7 @@ pub use query::{
     compile_paged_find_with_sort_keys, compile_sort, compile_sort_with_order, compile_update,
     decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
     escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, pg_table_sql_name, quote_ident, quote_table_ident, sanitize_retired_query,
+    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
     sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
     single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
     FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,

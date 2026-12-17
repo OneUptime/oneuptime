@@ -7,6 +7,7 @@
 //! [`register_model_hooks`] registers them; the server calls it, as it calls
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
+use crate::account_emails::AccountEmailHooks;
 use crate::billing_projects::{
     recharge_if_balance_is_low, AI_AUTO_RECHARGE_FAILED_PREFIX, DIRECT_PLAN_UPDATE_REFUSED_MESSAGE,
     SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
@@ -223,6 +224,7 @@ pub fn register_model_hooks_with_billing(
         Arc::new(MonitorStatusTimelineHooks),
     )?;
     registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
+    registry.register_additional("User", Arc::new(AccountEmailHooks::default()))?;
     registry.register(
         "TeamMember",
         Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
@@ -2127,7 +2129,8 @@ impl TeamMemberHooks {
     }
 }
 
-fn team_invitation_origin_from_env(env: &EnvSource) -> String {
+/// Where the emails hooks send link to: the server's own address.
+pub(crate) fn hook_home_url(env: &EnvSource) -> String {
     let protocol = env
         .get_non_empty("HTTP_PROTOCOL")
         .filter(|p| p.eq_ignore_ascii_case("http") || p.eq_ignore_ascii_case("http://"))
@@ -2138,7 +2141,8 @@ fn team_invitation_origin_from_env(env: &EnvSource) -> String {
     format!("{protocol}://{}", host.trim_end_matches('/'))
 }
 
-fn build_team_invitation_mail_service(
+/// What sends the emails of hooks, with the server's own email settings.
+pub(crate) fn build_hook_mail_service(
     pool: &PgPool,
     encryption_secret: &str,
     billing_enabled: bool,
@@ -2745,13 +2749,13 @@ impl ModelHooks for TeamMemberHooks {
         // and a live mailer/PG pool is configured (`#14452` F1).
         if !is_accepted && !on_create.create_by.props.ignore_hooks {
             let env = EnvSource::from_process_env().unwrap_or_default();
-            let home_url = team_invitation_origin_from_env(&env);
+            let home_url = hook_home_url(&env);
             let billing_enabled = self
                 .billing_enabled
                 .unwrap_or_else(|| ctx.service.rbac().is_billing_enabled);
             let live_mail = self.mail_service.clone().or_else(|| {
                 ctx.service.primary_pool().map(|pool| {
-                    build_team_invitation_mail_service(
+                    build_hook_mail_service(
                         pool,
                         ctx.service.encryption_secret(),
                         billing_enabled,

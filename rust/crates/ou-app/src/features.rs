@@ -1401,6 +1401,11 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.env,
         crate::billing_enabled(context.env),
     )));
+    // The Enterprise module's license, for when it expires (none on the Community Edition).
+    let state = state.with_license_source(Arc::new(crate::licensing::health::HealthLicense::new(
+        context.database.licensing(),
+        crate::billing_enabled(context.env),
+    )));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

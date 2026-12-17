@@ -114,23 +114,9 @@ impl ParamBinder {
     }
 }
 
-/// Validates and double-quotes a PostgreSQL identifier (`[A-Za-z_][A-Za-z0-9_]*`).
-/// Maps a schema-IR `table_name` to its actual PostgreSQL table identifier in
-/// `baseline/schema.sql` for the two legacy TypeORM entities whose `@TableMetadata.tableName`
-/// differs from `@Entity.name` (`ResellerPlan` and `DataMigrations`).
-pub fn pg_table_sql_name(table_name: &str) -> &str {
-    match table_name {
-        "Reseller Plan" => "ResellerPlan",
-        "DataMigration" => "DataMigrations",
-        other => other,
-    }
-}
-
-/// Validates and double-quotes a PostgreSQL table identifier after normalizing
-/// legacy TypeORM entity table names (`"Reseller Plan"` -> `"ResellerPlan"`,
-/// `"DataMigration"` -> `"DataMigrations"`).
+/// A table's name, validated and double-quoted.
 pub fn quote_table_ident(table_name: &str) -> Result<String, DbError> {
-    quote_ident(pg_table_sql_name(table_name))
+    quote_ident(table_name)
 }
 
 /// Returns `true` when `(table_name, col_name)` is one of Node's TypeORM `@VirtualColumn`
