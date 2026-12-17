@@ -1683,6 +1683,7 @@ async fn judge(
                     ),
                     root_cause: root_cause(&rule.name),
                     entities: group_entities(rule, group),
+                    ..AlertableMatch::default()
                 }
             })
             .collect();

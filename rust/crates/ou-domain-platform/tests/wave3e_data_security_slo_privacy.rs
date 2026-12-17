@@ -31,6 +31,7 @@ use ou_domain_platform::privacy_erasure::{
     process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
 };
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
+use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::slo_evaluator::evaluate_single_slo;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
@@ -233,13 +234,13 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     // Pure classifier sanity checks
     assert!(classify_sensitive_value("4111-1111-1111-1111", "card")
         .iter()
-        .any(|m| m.data_type_id == "credit-card"));
+        .any(|m| m.data_type.id == "credit-card-number"));
     assert!(classify_sensitive_value("123-45-6789", "ssn")
         .iter()
-        .any(|m| m.data_type_id == "us-ssn"));
+        .any(|m| m.data_type.id == "us-ssn"));
     assert!(classify_sensitive_value("AKIAIOSFODNN7EXAMPLE", "key")
         .iter()
-        .any(|m| m.data_type_id == "aws-access-key"));
+        .any(|m| m.data_type.id == "aws-access-key-id"));
 
     let encrypted_conn = encrypt(target_db.url(), TEST_SECRET);
     let live_store_id = Uuid::new_v4();
@@ -295,6 +296,8 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     assert_eq!(scan_out.status, SCAN_STATUS_SUCCEEDED);
     assert!(scan_out.findings_found >= 3);
 
+    // The evaluation the scan queues judges what it found.
+    evaluate_project(&deps, project_id, chrono::Utc::now()).await?;
     let store_after = sqlx::query(
         r#"SELECT "contentScanStatus", "findingCount", "openIssueCount" FROM "DataStore" WHERE "_id" = $1"#,
     )

@@ -274,19 +274,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Queued custom data type discovery for projects with types to prove; nothing here discovers them.",
     ),
     not_run(
-        "DataSecurity:Discover",
-        14516,
-        "Queued store discovery for projects with cloud connections; nothing here discovers stores.",
-    ),
-    not_run(
         "DataSecurity:DiscoverDataTypes",
         14516,
         "Had OneUptime AI discover a project's custom data types; nothing here does.",
-    ),
-    not_run(
-        "DataSecurity:DiscoverProject",
-        14516,
-        "Discovered a project's data stores through its cloud connections; nothing here calls a cloud.",
     ),
     not_run(
         "DataSecurity:DraftRecords",
@@ -299,24 +289,19 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Queued record drafting for projects with automatic AI on; nothing here drafts them.",
     ),
     partial(
-        "DataSecurity:EvaluateAll",
-        14516,
-        "Runs one posture check of its own over up to 500 stores; Node ran about 35 posture checks per project and opened and resolved issues.",
-    ),
-    not_run(
         "DataSecurity:GroupIssues",
         14516,
-        "Had OneUptime AI group related Data Security issues; nothing here does.",
+        "Groups a project's issues by what made their stores; Node also looked for the code that declares them, named each group and proposed its fix with OneUptime AI.",
     ),
     not_run(
         "DataSecurity:JudgeFindings",
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
     ),
-    not_run(
+    partial(
         "DataSecurity:NotifyOwners",
         14516,
-        "Told a store's owners about a new Data Security issue; the job here emailed project members instead.",
+        "Emails a store's owners about their issues still open; Node waited for OneUptime AI's analysis of them first and wrote it in the email.",
     ),
     not_run(
         "DataSecurity:ProposeOwnerRules",

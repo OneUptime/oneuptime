@@ -1,0 +1,341 @@
+//! Discovery against a real PostgreSQL: the stores of the cloud inventory, the Database product
+//! and the service map, made, kept in step, archived once their source is gone and back once it
+//! is - and the projects the schedules queue.
+
+use crate::support::{at, texts, Harness, TestResult};
+use ou_domain_platform::data_security::access::AccessEntry;
+use ou_domain_platform::data_security::discovery::{
+    discover_project, record_cloud_reads, CloudStoreRead, DiscoveryResult,
+};
+use ou_domain_platform::data_security::kinds::kind;
+use ou_domain_platform::data_security::schedules::{discovery_projects, evaluation_projects};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+const STORES: &str = r#"SELECT "name", "kind", "storeKey", "discoveredFrom", "environment", "region",
+    "posture", "cloudTags", "isArchived", "lastSeenAt", "openIssueCount"
+    FROM "DataStore" WHERE "projectId" = '{project}' ORDER BY "name""#;
+const FEED: &str = r#"SELECT store."name", feed."dataStoreFeedEventType" AS "type",
+    feed."feedInfoInMarkdown" AS "line" FROM "DataStoreFeed" feed
+    JOIN "DataStore" store ON store."_id" = feed."dataStoreId"
+    ORDER BY feed."createdAt", store."name""#;
+
+/// An RDS instance of the cloud inventory, a database server, and two databases services talk to:
+/// one the Database product has already, by its name.
+async fn sources(h: &Harness) -> TestResult {
+    h.run(&[
+        r#"INSERT INTO "CloudAccount" ("version", "projectId", "name", "provider", "accountId")
+           VALUES (1, '{project}', 'Main', 'aws', '111122223333')"#,
+        r#"INSERT INTO "CloudResource" ("version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudRegion", "cloudAccountId", "cloudResourceType",
+               "providerResourceId", "cloudTags", "cloudProperties", "inventoriedAt")
+           VALUES (1, '{project}', 'orders', 'orders', 'orders', 'aws', 'eu-west-1', '111122223333',
+               'AWS::RDS::DBInstance', 'arn:aws:rds:eu-west-1:111122223333:db:orders',
+               '{"env": "production"}',
+               '{"StorageEncrypted": false, "PubliclyAccessible": true, "BackupRetentionPeriod": 7}',
+               '2026-12-17T07:00:00Z'),
+              (1, '{project}', 'web', 'web', 'web', 'aws', 'eu-west-1', '111122223333',
+               'AWS::EC2::Instance', 'i-1', null, null, '2026-12-17T07:00:00Z')"#,
+        r#"INSERT INTO "DatabaseServer" ("version", "projectId", "name", "slug", "databaseIdentifier",
+               "dbSystem", "serverAddress")
+           VALUES (1, '{project}', 'ledger.internal', 'ledger', 'ledger', 'mysql', 'ledger.internal')"#,
+        r#"INSERT INTO "InventoryItem" ("version", "projectId", "entityType", "entityKey",
+               "identifyingAttributes")
+           VALUES (1, '{project}', 'database', 'a',
+                   '{"db.system.name": "postgresql", "server.address": "shadow.internal", "db.namespace": "crm"}'),
+                  (1, '{project}', 'database', 'b',
+                   '{"db.system.name": "mysql", "server.address": "ledger.internal"}'),
+                  (1, '{project}', 'service', 'c', '{"service.name": "web"}')"#,
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    sources(&h).await?;
+    let found = discover_project(&h.deps, h.project, at("2026-12-17T08:00:00Z")).await?;
+    assert_eq!(
+        found,
+        DiscoveryResult {
+            found: 3,
+            created: 3,
+            archived: 0
+        }
+    );
+    let stores = h.read(STORES).await?;
+    let orders = stores
+        .iter()
+        .find(|store| store["name"] == "orders")
+        .ok_or("the inventory's database was not found")?;
+    assert_eq!(
+        (
+            &orders["kind"],
+            &orders["discoveredFrom"],
+            &orders["environment"],
+            &orders["region"],
+            &orders["posture"],
+        ),
+        (
+            &json!("AWS RDS Instance"),
+            &json!("Cloud inventory"),
+            &json!("Production"),
+            &json!("eu-west-1"),
+            &json!({
+                "readAt": "2026-12-17T07:00:00.000Z",
+                "encryptedAtRest": false,
+                "publicNetworkAccess": true,
+                "backupRetentionDays": 7,
+                "backupsEnabled": true,
+            }),
+        )
+    );
+    // The database server is one store, though services' traces name it too.
+    assert_eq!(
+        texts(&stores, "name"),
+        ["crm on shadow.internal", "ledger.internal", "orders"]
+    );
+    assert_eq!(
+        texts(&stores, "discoveredFrom"),
+        ["Service map", "Database product", "Cloud inventory"]
+    );
+    // Each has the project evaluated, once.
+    let jobs = h.take_jobs().await?;
+    assert_eq!(
+        jobs,
+        vec![(
+            "DataSecurity:EvaluateProject".to_string(),
+            json!({ "projectId": h.project.to_string() })
+        )]
+    );
+    let feed = h.read(FEED).await?;
+    assert_eq!(feed.len(), stores.len());
+    assert!(feed
+        .iter()
+        .all(|item| item["type"] == "DataStoreCreated"
+            && item["line"]
+                .as_str()
+                .is_some_and(|line| line.ends_with(" was discovered by Data Security."))));
+
+    // A quarter of an hour later nothing has changed: nothing is written, or queued.
+    let again = discover_project(&h.deps, h.project, at("2026-12-17T08:15:00Z")).await?;
+    assert_eq!((again.created, again.archived), (0, 0));
+    assert_eq!(h.read(STORES).await?, stores);
+    assert!(h.take_jobs().await?.is_empty());
+
+    // The instance is made private, and a person says it is staging: what changed is written,
+    // and what the person said stays.
+    h.run(&[
+        r#"UPDATE "DataStore" SET "environment" = 'Staging' WHERE "name" = 'orders'"#,
+        r#"UPDATE "CloudResource" SET "cloudProperties" =
+             '{"StorageEncrypted": false, "PubliclyAccessible": false, "BackupRetentionPeriod": 7}'
+           WHERE "name" = 'orders'"#,
+    ])
+    .await?;
+    discover_project(&h.deps, h.project, at("2026-12-17T08:30:00Z")).await?;
+    let orders = h
+        .read(r#"SELECT "environment", "posture"->'publicNetworkAccess' AS "public" FROM "DataStore" WHERE "name" = 'orders'"#)
+        .await?;
+    assert_eq!(orders, vec![json!({ "environment": "Staging", "public": false })]);
+    assert_eq!(h.take_jobs().await?.len(), 1);
+
+    // Gone from the inventory: archived, with its issues resolved - never deleted.
+    h.run(&[
+        r#"UPDATE "CloudResource" SET "isArchived" = true WHERE "name" = 'orders'"#,
+        r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey",
+               "checkId", "title", "severity", "status")
+           SELECT 1, "projectId", "_id", 'k', 'no-owner', 'Nobody owns this sensitive store',
+                  'Medium', 'Open' FROM "DataStore" WHERE "name" = 'orders'"#,
+    ])
+    .await?;
+    let gone = discover_project(&h.deps, h.project, at("2026-12-17T08:45:00Z")).await?;
+    assert_eq!((gone.created, gone.archived), (0, 1));
+    assert_eq!(
+        h.read(r#"SELECT store."isArchived", issue."status", issue."resolution"
+                  FROM "DataStore" store JOIN "DataSecurityIssue" issue ON issue."dataStoreId" = store."_id""#)
+            .await?,
+        vec![json!({ "isArchived": true, "status": "Resolved", "resolution": "StoreArchived" })]
+    );
+    let feed = h.read(FEED).await?;
+    let last = feed.last().ok_or("no feed")?;
+    assert_eq!(last["type"], "DataStoreArchived");
+    assert!(
+        last["line"].as_str().is_some_and(|line| line.contains("https://app.example.com/dashboard/")
+            && line.contains("is gone from its cloud account's inventory")),
+        "{last}"
+    );
+
+    // And back once it is listed again, as the same store.
+    h.run(&[r#"UPDATE "CloudResource" SET "isArchived" = false WHERE "name" = 'orders'"#])
+        .await?;
+    let back = discover_project(&h.deps, h.project, at("2026-12-17T09:00:00Z")).await?;
+    assert_eq!((back.created, back.archived), (0, 0));
+    assert_eq!(
+        h.read(r#"SELECT "isArchived" FROM "DataStore" WHERE "name" = 'orders'"#)
+            .await?,
+        vec![json!({ "isArchived": false })]
+    );
+    assert_eq!(
+        h.read(FEED).await?.last().map(|item| item["type"].clone()),
+        Some(json!("DataStoreRestored"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let connection = Uuid::new_v4();
+    let reader = |principal: &str| AccessEntry {
+        principal: principal.to_string(),
+        principal_name: None,
+        principal_type: "Role".to_string(),
+        access_level: "Read".to_string(),
+        granted_via: "IAM policy".to_string(),
+        is_external: false,
+        is_public: false,
+        last_used_at: None,
+        is_unused: false,
+    };
+    let read = |public: bool, readers: &[&str]| CloudStoreRead {
+        kind: kind::AWS_S3_BUCKET,
+        provider_resource_id: "arn:aws:s3:::invoices".to_string(),
+        name: "invoices".to_string(),
+        account_number: "111122223333".to_string(),
+        region: Some("us-east-1".to_string()),
+        tags: Map::new(),
+        posture: Map::from_iter([
+            ("publicRead".to_string(), json!(public)),
+            ("readAt".to_string(), json!("2026-12-17T07:59:00.000Z")),
+        ]),
+        access: readers.iter().map(|principal| reader(principal)).collect(),
+        size_in_bytes: Some(5_000_000_000),
+        object_count: Some(12),
+        last_activity_at: None,
+    };
+    let connection_row = format!(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled")
+           VALUES ('{connection}', 1, '{{project}}', 'AWS', 'aws', true)"#
+    );
+    h.run(&[&connection_row]).await?;
+    let first = at("2026-12-17T08:00:00Z");
+    let recorded = record_cloud_reads(
+        &h.deps,
+        h.project,
+        connection,
+        "aws",
+        &[read(true, &["role/app", "role/old"])],
+        first,
+    )
+    .await?;
+    assert_eq!(recorded, 1);
+    const STORE: &str = r#"SELECT "name", "discoveredFrom", "exposure", "posture", "sizeInBytes",
+        "configurationReadAt" FROM "DataStore""#;
+    let stores = h.read(STORE).await?;
+    assert_eq!(stores.len(), 1);
+    assert_eq!(stores[0]["discoveredFrom"], "Cloud read");
+    assert_eq!(stores[0]["exposure"], "Public");
+    assert_eq!(stores[0]["sizeInBytes"], json!(5_000_000_000_i64));
+    let access = r#"SELECT "principal" FROM "DataStoreAccess" WHERE "deletedAt" IS NULL ORDER BY "principal""#;
+    assert_eq!(texts(&h.read(access).await?, "principal"), ["role/app", "role/old"]);
+
+    // Read again, private now, and one role gone: both are written.
+    let later = at("2026-12-17T20:00:00Z");
+    record_cloud_reads(
+        &h.deps,
+        h.project,
+        connection,
+        "aws",
+        &[read(false, &["role/app"])],
+        later,
+    )
+    .await?;
+    let stores = h.read(STORE).await?;
+    assert_eq!(stores[0]["posture"]["publicRead"], false);
+    assert_eq!(
+        stores[0]["configurationReadAt"].as_str().map(at),
+        Some(later)
+    );
+    assert_eq!(texts(&h.read(access).await?, "principal"), ["role/app"]);
+    assert!(h
+        .take_jobs()
+        .await?
+        .iter()
+        .any(|(name, _)| name == "DataSecurity:EvaluateProject"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_schedules_queue_the_projects_with_something_to_do() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let project = |name: &str, id: Uuid| {
+        format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{id}', 1, '{name}', '{name}')"#
+        )
+    };
+    let (idle, scanned, unchecked) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let store = |of: Uuid, kind: &str, from: &str| {
+        format!(
+            r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "discoveredFrom")
+               VALUES (1, '{of}', 'x', '{}', '{kind}', '{from}')"#,
+            Uuid::new_v4()
+        )
+    };
+    h.run(&[
+        &project("idle", idle),
+        &project("scanned", scanned),
+        &project("unchecked", unchecked),
+        // Only sends telemetry, which no sweep finds.
+        &store(scanned, "Logs", "Telemetry"),
+        // Its checks are off.
+        &store(unchecked, "PostgreSQL", "Service map"),
+        &format!(
+            r#"INSERT INTO "DataSecuritySetting" ("version", "projectId", "isConfigurationScanEnabled")
+               VALUES (1, '{unchecked}', false)"#
+        ),
+        r#"INSERT INTO "DatabaseServer" ("version", "projectId", "name", "slug", "databaseIdentifier", "dbSystem")
+           VALUES (1, '{project}', 'a', 'a', 'a', 'mysql')"#,
+    ])
+    .await?;
+    let sorted = |mut ids: Vec<Uuid>| {
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        sorted(discovery_projects(&h.pool).await?),
+        sorted(vec![h.project, unchecked])
+    );
+    assert_eq!(evaluation_projects(&h.pool).await?, vec![scanned]);
+
+    // The jobs queue one piece of work for each.
+    h.job("DataSecurity:Discover", Value::Null).await?;
+    h.job("DataSecurity:EvaluateAll", Value::Null).await?;
+    let jobs = h.take_jobs().await?;
+    let names: Vec<&str> = jobs.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "DataSecurity:DiscoverProject",
+            "DataSecurity:DiscoverProject",
+            "DataSecurity:EvaluateProject"
+        ]
+    );
+    assert_eq!(jobs[2].1, json!({ "projectId": scanned.to_string() }));
+
+    // With both products a data store serves off on the server, neither queues anything.
+    h.run(&[
+        r#"UPDATE "GlobalConfig" SET "serverProducts" =
+             '{"off": ["data-security", "data-observability"]}'"#,
+    ])
+    .await?;
+    h.job("DataSecurity:Discover", Value::Null).await?;
+    h.job("DataSecurity:EvaluateAll", Value::Null).await?;
+    assert!(h.take_jobs().await?.is_empty());
+    Ok(())
+}
