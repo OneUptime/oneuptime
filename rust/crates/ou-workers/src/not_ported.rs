@@ -665,11 +665,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14515,
         "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
     ),
-    partial(
-        "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
-        14515,
-        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
-    ),
     not_run(
         "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
         14513,

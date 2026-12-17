@@ -11,7 +11,8 @@
 //! - a field the device has no entry for is filled in; one the list now says differently, or
 //!   whose row or row name changed, is updated; one the list no longer has is dropped;
 //! - nothing saved on the device is touched: these are entries of its discovered details,
-//!   never its columns;
+//!   never its columns. Its manufacturer, worked out of them among the rest, is written again
+//!   when they change it;
 //! - an entry is written again only when it changes, or once it is a day old.
 //!
 //! Hourly, a bounded amount of work a run: the projects holding both a discovered and a
@@ -19,6 +20,7 @@
 //! order, until the run's [`INVENTORY_SYNC_TIME_BUDGET`] is spent; the next run carries on
 //! where this one stopped. A device another writer holds is left for the next run.
 
+use crate::network_manufacturer::{changes_manufacturer, refresh_manufacturer};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -392,7 +394,8 @@ async fn matched_devices_page(
 
 /// Writes `patches` into the project's live devices as `(details - unset) || set`, leaving a
 /// device another writer holds for the next run (`mergeDiscoveredDetails` with
-/// `skipLockedDevices`). Returns how many it wrote.
+/// `skipLockedDevices`), and works out again who made those whose details say so. Returns how
+/// many it wrote.
 pub async fn merge_discovered_details(
     pool: &PgPool,
     project_id: Uuid,
@@ -411,6 +414,12 @@ pub async fn merge_discovered_details(
             })
         })
         .collect();
+    let says_maker: Vec<Uuid> = patches
+        .iter()
+        .filter(|patch| changes_manufacturer(patch.set.keys().chain(&patch.unset)))
+        .map(|patch| patch.device_id)
+        .collect();
+    let mut refreshed: Vec<Uuid> = Vec::new();
     let mut written = 0u64;
     for chunk in rows.chunks(500) {
         let merged: Vec<Uuid> = sqlx::query_scalar(
@@ -435,6 +444,13 @@ pub async fn merge_discovered_details(
         .fetch_all(pool)
         .await?;
         written += merged.len() as u64;
+        refreshed.extend(merged.into_iter().filter(|id| says_maker.contains(id)));
+    }
+    if let Err(err) = refresh_manufacturer(pool, &refreshed).await {
+        tracing::error!(
+            "The maker of {} network device(s) was not worked out again after their discovered details were merged: {err}",
+            refreshed.len()
+        );
     }
     Ok(written)
 }

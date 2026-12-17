@@ -4,6 +4,9 @@
 
 use crate::monitors_parity::{is_device_address_monitor_type, is_device_url_monitor_type};
 use crate::network_alert_policy_engine::{MonitorPlanCheck, PolicyEngine, PolicyRunContext};
+use crate::network_import::names::DeviceNameSource;
+use crate::network_manufacturer::{refresh_manufacturer, ManufacturerInputs, MANUFACTURER_INPUTS};
+use crate::network_site_assignment::assign_site;
 use crate::state::NetworkDeviceRecord;
 use crate::DomainError;
 use async_trait::async_trait;
@@ -2735,6 +2738,85 @@ struct NetworkDeviceUpdateCarry {
     project_id: Uuid,
     old_site_id: Option<Uuid>,
     new_site_id: Option<Uuid>,
+    /// Whether the write changes what the site rules look at, and none of where the device is.
+    reapplies_site_rules: bool,
+    /// Whether it changes what the manufacturer is worked out of.
+    changes_manufacturer: bool,
+    /// Whether it changes what alert policies cover a device by.
+    changes_policies: bool,
+}
+
+/// What alert policies cover a device by (`isAlertPolicyRelevantWrite`).
+const ALERT_POLICY_COLUMNS: [&str; 10] = [
+    "siteId",
+    "site",
+    "networkDeviceRoleId",
+    "networkDeviceRole",
+    "labels",
+    "isArchived",
+    "monitoringMethod",
+    "isPollingEnabled",
+    "probeId",
+    "probe",
+];
+
+/// The devices one write reconciles with the policies at once; more are left to the sweep
+/// (`MAX_INLINE_RECONCILE_DEVICES`).
+const MAX_INLINE_RECONCILE_DEVICES: usize = 50;
+
+/// What the site assignment rules look at of a device (`SITE_RULE_IDENTITY_COLUMNS`).
+const SITE_RULE_COLUMNS: [&str; 4] = ["hostname", "name", "sysName", "dnsName"];
+
+/// Puts the device where the site rules put it. A failure is logged: the device is written.
+async fn assign_site_by_rules(service: &PgService, pool: &PgPool, device_id: Uuid) {
+    if let Err(err) = assign_site(service, pool, device_id).await {
+        tracing::error!("The site rules could not be applied to network device {device_id}: {err}");
+    }
+}
+
+/// What a create says of the name discovery or a rule gave the device
+/// (`recordDiscoveredNameOnCreate`): a rule's name is kept as one only while it is the
+/// device's, and the discovered name is the device's unless a rule named it.
+fn record_discovered_name(data: &mut PgRow) -> Result<(), DbError> {
+    let text = |data: &PgRow, column: &str| {
+        data.get(column)
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let source = match data.get("discoveredNameSource") {
+        None | Some(Value::Null) => None,
+        Some(_) => match text(data, "discoveredNameSource") {
+            None => None,
+            Some(source) => Some(DeviceNameSource::read(Some(&source)).ok_or_else(|| {
+                DbError::BadData(
+                    "Discovered Name Source must be one of: system-name, netbios-name, dns-name, address."
+                        .to_string(),
+                )
+            })?),
+        },
+    };
+    let name = text(data, "name");
+    let is_named_by_rule = name.is_some() && text(data, "ruleAssignedName") == name;
+    let discovered_name = if is_named_by_rule {
+        text(data, "discoveredName")
+    } else {
+        name
+    };
+    if !is_named_by_rule {
+        data.remove("ruleAssignedName");
+    }
+    match (source, discovered_name) {
+        (Some(source), Some(discovered_name)) => {
+            data.insert("discoveredNameSource".to_string(), json!(source.as_str()));
+            data.insert("discoveredName".to_string(), json!(discovered_name));
+        }
+        _ => {
+            data.remove("discoveredNameSource");
+            data.remove("discoveredName");
+        }
+    }
+    Ok(())
 }
 
 struct NetworkDeviceDeleteCarry {
@@ -2759,6 +2841,11 @@ impl ModelHooks for NetworkDeviceHooks {
             create_by.data.insert("macAddress".to_string(), json!(norm));
         }
         enforce_device_oid_limits(&create_by.data)?;
+        record_discovered_name(&mut create_by.data)?;
+        let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
+        create_by
+            .data
+            .insert("manufacturer".to_string(), json!(manufacturer));
 
         let is_monitor_backed = create_by
             .data
@@ -2814,12 +2901,16 @@ impl ModelHooks for NetworkDeviceHooks {
             return Ok(created_row);
         };
         if let Some(project_id) = json_uuid_field(&created_row, "projectId") {
-            PolicyEngine::new(ctx.service, pool, &self.plans)
-                .sync_project(project_id)
-                .await;
+            // Its site first: the alert policies of the site are the device's.
+            let device_id = json_uuid_field(&created_row, "_id");
             if let Some(site_id) = json_uuid_field(&created_row, "siteId") {
                 request_network_site_rollup(pool, project_id, site_id).await;
+            } else if let Some(device_id) = device_id {
+                assign_site_by_rules(ctx.service, pool, device_id).await;
             }
+            PolicyEngine::new(ctx.service, pool, &self.plans)
+                .sync_devices(project_id, device_id.as_slice())
+                .await;
         }
         Ok(created_row)
     }
@@ -2848,7 +2939,8 @@ impl ModelHooks for NetworkDeviceHooks {
             return Ok(OnUpdate::new(update_by));
         };
         let cur = sqlx::query(
-            r#"SELECT "projectId", "siteId", COALESCE("monitoringMethod", 'Probe') AS "monitoringMethod"
+            r#"SELECT "projectId", "siteId", COALESCE("monitoringMethod", 'Probe') AS "monitoringMethod",
+                      "hostname", "name", "sysName", "dnsName"
                FROM "NetworkDevice"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -2910,11 +3002,27 @@ impl ModelHooks for NetworkDeviceHooks {
                 .insert("nextPollAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
 
-        let new_site_id = if update_by.data.contains_key("siteId") {
+        let moves = update_by.data.contains_key("siteId");
+        let new_site_id = if moves {
             json_uuid_field(&update_by.data, "siteId")
         } else {
             old_site_id
         };
+        let identity = |value: Option<&str>| value.unwrap_or_default().trim().to_lowercase();
+        let reapplies_site_rules = !moves
+            && SITE_RULE_COLUMNS.iter().any(|column| {
+                update_by.data.get(*column).is_some_and(|value| {
+                    let stored: Option<&str> = cur_row.try_get(*column).ok().flatten();
+                    old_site_id.is_none() || identity(value.as_str()) != identity(stored)
+                })
+            });
+        let writes = |columns: &[&str]| {
+            columns
+                .iter()
+                .any(|column| update_by.data.contains_key(*column))
+        };
+        let changes_manufacturer = writes(&MANUFACTURER_INPUTS);
+        let changes_policies = writes(&ALERT_POLICY_COLUMNS);
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
@@ -2922,6 +3030,9 @@ impl ModelHooks for NetworkDeviceHooks {
                 project_id,
                 old_site_id,
                 new_site_id,
+                reapplies_site_rules,
+                changes_manufacturer,
+                changes_policies,
             }),
         ))
     }
@@ -2930,7 +3041,7 @@ impl ModelHooks for NetworkDeviceHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(carry) = on_update.carry_forward.take::<NetworkDeviceUpdateCarry>() else {
             return Ok(());
@@ -2938,9 +3049,21 @@ impl ModelHooks for NetworkDeviceHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        PolicyEngine::new(ctx.service, pool, &self.plans)
-            .sync_project(carry.project_id)
-            .await;
+        if carry.reapplies_site_rules {
+            for device_id in updated_ids {
+                assign_site_by_rules(ctx.service, pool, *device_id).await;
+            }
+        }
+        if carry.changes_manufacturer {
+            if let Err(err) = refresh_manufacturer(pool, updated_ids).await {
+                tracing::error!("The updated network devices' makers were not worked out again: {err}");
+            }
+        }
+        if carry.changes_policies && updated_ids.len() <= MAX_INLINE_RECONCILE_DEVICES {
+            PolicyEngine::new(ctx.service, pool, &self.plans)
+                .sync_devices(carry.project_id, updated_ids)
+                .await;
+        }
         if let Some(old_s) = carry.old_site_id {
             request_network_site_rollup(pool, carry.project_id, old_s).await;
         }

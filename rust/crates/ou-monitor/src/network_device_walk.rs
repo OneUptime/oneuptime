@@ -25,6 +25,7 @@ use crate::snmp_trap_routing::{canonicalize_ip_or_host, find_monitors_for_networ
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -466,6 +467,14 @@ pub async fn process_network_device_poll(
 
         if cas.rows_affected() > 0 {
             result.inventory_updated = true;
+            // What the device answered is what its maker is worked out of.
+            if last_snmp_seen_at.is_some() {
+                if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
+                    tracing::error!(
+                        "The maker of network device {device_id} was not worked out again after its poll: {err}"
+                    );
+                }
+            }
 
             // 5. NetworkEndpoint upsert & CAS ARP MAC learning.
             if let Some(snmp_ref) = snmp {

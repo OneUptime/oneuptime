@@ -394,11 +394,12 @@ impl<'a> PolicyEngine<'a> {
     }
 
     /// The project's devices `scope` covers that can be monitored (`buildScopeDeviceQuery`,
-    /// `isDeviceProvisionable`).
+    /// `isDeviceProvisionable`), of `only` when given.
     async fn covered_devices(
         &self,
         project_id: Uuid,
         raw_scope: Option<&Value>,
+        only: Option<&[Uuid]>,
     ) -> Result<Vec<CoveredDevice>, DbError> {
         let (scope, unmatchable) = policy_scope(raw_scope);
         if unmatchable {
@@ -415,12 +416,14 @@ impl<'a> PolicyEngine<'a> {
                  AND (cardinality($4::uuid[]) = 0 OR EXISTS (
                      SELECT 1 FROM "NetworkDeviceLabel" dl
                      WHERE dl."networkDeviceId" = d."_id" AND dl."labelId" = ANY($4)))
+                 AND ($5::uuid[] IS NULL OR d."_id" = ANY($5))
                ORDER BY d."_id" ASC"#,
         )
         .bind(project_id)
         .bind(&scope.site_ids)
         .bind(&scope.role_ids)
         .bind(&scope.label_ids)
+        .bind(only)
         .fetch_all(self.pool)
         .await
         .map_err(db)?;
@@ -695,6 +698,17 @@ impl<'a> PolicyEngine<'a> {
         policy_id: Uuid,
         ctx: &mut PolicyRunContext,
     ) -> Result<Option<PolicySyncResult>, DbError> {
+        self.sync_policy_for(policy_id, ctx, None).await
+    }
+
+    /// The same, for the devices `only` alone: the policy says nothing of itself then, as a run
+    /// over all it covers does.
+    async fn sync_policy_for(
+        &self,
+        policy_id: Uuid,
+        ctx: &mut PolicyRunContext,
+        only: Option<&[Uuid]>,
+    ) -> Result<Option<PolicySyncResult>, DbError> {
         let row = sqlx::query(
             r#"SELECT "projectId", "name", "isEnabled", "monitorTemplateId", "scope"
                FROM "NetworkAlertPolicy" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -732,10 +746,12 @@ impl<'a> PolicyEngine<'a> {
             r#"SELECT "_id", "autoProvisionedNetworkDeviceId", COALESCE("disableActiveMonitoring", false)
                FROM "Monitor"
                WHERE "projectId" = $1 AND "networkAlertPolicyId" = $2 AND "deletedAt" IS NULL
+                 AND ($3::uuid[] IS NULL OR "autoProvisionedNetworkDeviceId" = ANY($3))
                ORDER BY "_id" ASC"#,
         )
         .bind(project_id)
         .bind(policy_id)
+        .bind(only)
         .fetch_all(self.pool)
         .await
         .map_err(db)?;
@@ -748,14 +764,18 @@ impl<'a> PolicyEngine<'a> {
                     self.set_paused(ctx, *monitor_id, policy_id, true).await?;
                 }
             }
-            self.stamp(policy_id, None, None).await;
+            if only.is_none() {
+                self.stamp(policy_id, None, None).await;
+            }
             return Ok(Some(PolicySyncResult {
                 monitors_updated: ctx.monitors_paused - paused,
                 ..PolicySyncResult::default()
             }));
         };
 
-        let covered = self.covered_devices(project_id, scope.as_ref()).await?;
+        let covered = self
+            .covered_devices(project_id, scope.as_ref(), only)
+            .await?;
         let covered_ids: HashSet<Uuid> = covered.iter().map(|device| device.id).collect();
         let mut owned_devices: HashSet<Uuid> = HashSet::new();
         for (monitor_id, device_id, is_paused) in &owned {
@@ -795,12 +815,14 @@ impl<'a> PolicyEngine<'a> {
             .plan_exception
             .clone()
             .or_else(|| ctx.failures.first().cloned());
-        self.stamp(
-            policy_id,
-            error.as_deref(),
-            is_complete.then_some(covered.len()),
-        )
-        .await;
+        if only.is_none() {
+            self.stamp(
+                policy_id,
+                error.as_deref(),
+                is_complete.then_some(covered.len()),
+            )
+            .await;
+        }
         Ok(Some(PolicySyncResult {
             covered_devices: covered.len(),
             monitors_created: ctx.monitors_created - created,
@@ -811,8 +833,9 @@ impl<'a> PolicyEngine<'a> {
         }))
     }
 
-    /// Every policy of `project_id` synced in one run (a device of it changed).
-    pub async fn sync_project(&self, project_id: Uuid) -> PolicyRunContext {
+    /// Every policy of `project_id` synced for `device_ids` alone, in one run: the devices were
+    /// made, or changed what a policy covers them by (`reconcileDevices`).
+    pub async fn sync_devices(&self, project_id: Uuid, device_ids: &[Uuid]) -> PolicyRunContext {
         let mut ctx = PolicyRunContext::new(project_id);
         let ids: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "NetworkAlertPolicy"
@@ -826,7 +849,7 @@ impl<'a> PolicyEngine<'a> {
             if ctx.is_stopped || ctx.is_truncated {
                 break;
             }
-            if let Err(err) = self.sync_policy(id, &mut ctx).await {
+            if let Err(err) = self.sync_policy_for(id, &mut ctx, Some(device_ids)).await {
                 ctx.record_failure(format!("Could not sync policy {id}: {err}"));
             }
         }
