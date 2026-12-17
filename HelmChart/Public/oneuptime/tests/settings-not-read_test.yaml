@@ -141,3 +141,81 @@ tests:
         notMatchRegex:
           path: data["findings.txt"]
           pattern: 'setting-no-longer-read'
+
+  # The queues are in PostgreSQL, so a Valkey for them alone held a pod and a volume that nothing used (#14694).
+  - it: runs no Valkey for the queues under a scale profile, and gives the app no address of one
+    templates:
+      - templates/valkey-statefulset.yaml
+      - templates/app.yaml
+      - templates/NOTES.txt
+    set:
+      scale: large
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: metadata.name
+          value: ou-valkey
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+          any: true
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'valkey\.queue'
+
+  - it: renders with the values of a queue Valkey, and says that each does nothing
+    templates:
+      - templates/valkey-statefulset.yaml
+      - templates/app.yaml
+      - templates/secrets.yaml
+      - templates/NOTES.txt
+    set:
+      valkey:
+        queue:
+          enabled: true
+          master:
+            persistence:
+              enabled: true
+              size: 8Gi
+              storageClass: ""
+          auth:
+            password: ""
+      externalValkey:
+        queue:
+          host: queue.example.com
+          port: 6380
+          password: the-queues-password
+          sentinel:
+            enabled: false
+            nodes: []
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+          any: true
+      - template: templates/secrets.yaml
+        notMatchRegexRaw:
+          pattern: 'the-queues-password|valkey-queue'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  externalValkey\.queue\.host: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them\.\n  externalValkey\.queue\.password: [^\n]+\n  externalValkey\.queue\.port: [^\n]+\n  valkey\.queue\.enabled: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them\.\n\n'
+      # What a release shipped is not the install's own.
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'queue\.sentinel|queue\.master|queue\.auth'

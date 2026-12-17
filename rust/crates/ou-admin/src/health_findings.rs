@@ -136,7 +136,6 @@ pub const CHECKS_MADE: &[&str] = &[
     "postgres",
     "clickhouse",
     "valkey",
-    "queue-valkey",
     VALKEY_HEALTH_CHECK,
     POSTGRES_HEALTH_CHECK,
     CLICKHOUSE_HEALTH_CHECK,
@@ -169,6 +168,10 @@ pub const CHECKS_MADE: &[&str] = &[
 /// the ten seconds `npm run doctor` waits for it
 /// (`INSTALLATION_HEALTH_READ_DEADLINE_IN_MS`).
 const READ_DEADLINE: Duration = Duration::from_secs(6);
+
+/// Node's check of the Valkey its queues had of their own. They are in
+/// PostgreSQL now (#14694), so there is none to check, and none to say was not.
+const QUEUE_VALKEY_CHECK: &str = "queue-valkey";
 
 /// The queues whose workers OneUptime Health looks for: on-call paging, the
 /// notifications, and the rest of the background work (`MONITORED_QUEUES`).
@@ -1183,6 +1186,9 @@ impl PgInstallationHealthFindings {
         let mut unchecked_checks = Vec::new();
         for entry in &catalogue().checks {
             let check = entry.check.as_str();
+            if check == QUEUE_VALKEY_CHECK {
+                continue;
+            }
             match not_run.get(check) {
                 Some(reason) => unchecked_checks.push(unchecked(check, reason)),
                 None if CHECKS_MADE.contains(&check) => checked.push(check.to_string()),

@@ -1,5 +1,9 @@
 import { SettingNoLongerReadDefinition } from "../../../packages/Common/Types/Configuration/Setting";
 
+// Why each setting of the second Valkey, the one for the queues, does nothing.
+const QUEUES_ARE_IN_POSTGRES: string =
+  "OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -559,5 +563,130 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
       lastShippedIn: "18.7.0",
       shipped: ["1610612736"],
+    },
+    {
+      name: "VALKEY_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.enabled",
+        "valkey.queue.master.persistence.size",
+        "externalValkey.queue.host",
+      ],
+      shipped: ["8Gi"],
+    },
+    {
+      name: "VALKEY_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.port"],
+    },
+    {
+      name: "VALKEY_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.username"],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "valkey.queue.auth.password",
+        "valkey.queue.auth.existingSecret.name",
+        "externalValkey.queue.password",
+        "externalValkey.queue.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.database"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.enabled",
+        "externalValkey.queue.sentinel.nodes",
+      ],
+      shipped: ["false", "[]"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.queue.sentinel.masterName"],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+      helm: [
+        "externalValkey.queue.sentinel.password",
+        "externalValkey.queue.sentinel.existingSecret.name",
+      ],
+    },
+    {
+      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_HOST",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PORT",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_DB",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINELS",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_NAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_USERNAME",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
+      why: QUEUES_ARE_IN_POSTGRES,
+      lastShippedIn: "18.7.0",
     },
   ];

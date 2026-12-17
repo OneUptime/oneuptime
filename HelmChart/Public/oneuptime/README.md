@@ -109,8 +109,8 @@ nodes when it installs, and keep that choice on every upgrade. `helm template`
 No profile makes the databases highly available: PostgreSQL, ClickHouse and
 Valkey run one pod each. On a new install, `--set highAvailability=true` runs
 PostgreSQL on CloudNativePG (a primary and two standbys) and ClickHouse on the
-Altinity operator (two replicas and a three-node Keeper), with the queue
-Valkey; the cache Valkey stays a single pod (see
+Altinity operator (two replicas and a three-node Keeper); Valkey stays a
+single pod (see
 [High availability](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#high-availability)).
 
 ## Documentation

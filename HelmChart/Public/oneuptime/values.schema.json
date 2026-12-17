@@ -3724,7 +3724,7 @@
                 }
             },
             "additionalProperties": false,
-            "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
+            "description": "The in-cluster cache (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
         "chartDefaultsVersion": {
             "type": "string",
