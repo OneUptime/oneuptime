@@ -16,14 +16,17 @@
 
 pub mod catalog;
 pub mod crowdstrike_falcon;
+pub mod elastic_security;
 mod microsoft;
 pub mod microsoft_defender_xdr;
+pub mod microsoft_entra_id;
 pub mod microsoft_sentinel;
 pub mod okta;
 mod ordered_read;
 pub mod redaction;
 pub mod response_http;
 pub mod settings;
+pub mod splunk;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod transport;
@@ -42,7 +45,10 @@ pub const fn is_read_by_this_server(provider: Provider) -> bool {
         provider,
         Provider::OktaSystemLog
             | Provider::CrowdStrikeFalcon
+            | Provider::SplunkEnterpriseSecurity
+            | Provider::ElasticSecurity
             | Provider::MicrosoftDefenderXdr
+            | Provider::MicrosoftEntraId
             | Provider::MicrosoftSentinel
     )
 }
@@ -62,9 +68,16 @@ pub fn connector(
         Provider::CrowdStrikeFalcon => {
             Arc::new(crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport))
         }
+        Provider::SplunkEnterpriseSecurity => Arc::new(splunk::SplunkConnector::new(transport)),
+        Provider::ElasticSecurity => {
+            Arc::new(elastic_security::ElasticSecurityConnector::new(transport))
+        }
         Provider::MicrosoftDefenderXdr => Arc::new(
             microsoft_defender_xdr::MicrosoftDefenderXdrConnector::new(transport),
         ),
+        Provider::MicrosoftEntraId => {
+            Arc::new(microsoft_entra_id::MicrosoftEntraIdConnector::new(transport))
+        }
         Provider::MicrosoftSentinel => {
             Arc::new(microsoft_sentinel::MicrosoftSentinelConnector::new(transport))
         }

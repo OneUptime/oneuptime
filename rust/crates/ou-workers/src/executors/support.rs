@@ -25,6 +25,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -119,6 +120,10 @@ pub struct ExecutorDeps {
     /// engine, which the server sets; [`NotPortedWorkspaceMessaging`], which posts nothing and
     /// says so, where none is set.
     pub workspace_messaging: Arc<dyn WorkspaceMessaging>,
+    /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
+    /// tags) in step: the server's, which keeps what it reads between runs;
+    /// one made from these stores for each run where none is set.
+    pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -136,6 +141,10 @@ impl fmt::Debug for ExecutorDeps {
             )
             .field("installation_health", &self.installation_health)
             .field("workspace_messaging", &self.workspace_messaging)
+            .field(
+                "has_workspace_user_groups",
+                &self.workspace_user_groups.is_some(),
+            )
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
@@ -163,6 +172,7 @@ impl ExecutorDeps {
             installation_health: None,
             is_enterprise_edition: false,
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
+            workspace_user_groups: None,
         }
     }
 
@@ -257,6 +267,17 @@ impl ExecutorDeps {
         workspace_messaging: Arc<dyn WorkspaceMessaging>,
     ) -> Self {
         self.workspace_messaging = workspace_messaging;
+        self
+    }
+
+    /// The same stores, keeping the on-call user groups in step through
+    /// `workspace_user_groups`.
+    #[must_use]
+    pub fn with_workspace_user_groups(
+        mut self,
+        workspace_user_groups: Arc<WorkspaceUserGroupSync>,
+    ) -> Self {
+        self.workspace_user_groups = Some(workspace_user_groups);
         self
     }
 

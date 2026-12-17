@@ -64,6 +64,8 @@ struct FakeHost {
     /// Whether GitLab refuses to make project access tokens (a Developer's token, a
     /// GitLab.com project on the Free plan).
     refuses_access_tokens: Arc<Mutex<bool>>,
+    /// The repository's CODEOWNERS, as the main branch has it.
+    code_owners: Arc<Mutex<Option<&'static str>>>,
 }
 
 /// The project access token GitLab makes for a run.
@@ -128,7 +130,13 @@ async fn answer(
         );
     }
     let is_open_already = *host.is_open_already.lock();
-    if method == Method::POST {
+    let code_owners = *host.code_owners.lock();
+    let file = |text: &str| {
+        use base64::Engine as _;
+        let content = base64::engine::general_purpose::STANDARD.encode(text);
+        json!({"type": "file", "encoding": "base64", "size": text.len(), "content": content})
+    };
+    if matches!(method, Method::POST | Method::PUT) {
         host.writes.lock().push((
             uri.path().to_string(),
             serde_json::from_slice(&body).unwrap_or(Value::Null),
@@ -181,6 +189,67 @@ async fn answer(
             StatusCode::CREATED,
             json!({"id": 4012, "number": 12, "state": "open", "html_url": format!("{base}/acme/api/pulls/12")}),
         ),
+        ("GET", "/api/v4/projects/101/merge_requests/7") => json_answer(
+            StatusCode::OK,
+            json!({
+                "iid": 7, "state": "opened", "title": "Guard the cart, ask ada@example.com",
+                "web_url": format!("{base}/acme/api/-/merge_requests/7"),
+                "author": {"id": 9, "username": "oneuptime-bot"},
+                "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+                "source_branch": "oneuptime/fix-1", "target_branch": "main",
+                "source_project_id": 101, "target_project_id": 101,
+            }),
+        ),
+        ("GET", "/api/v4/projects/101/merge_requests/7/diffs") => json_answer(
+            StatusCode::OK,
+            json!([
+                {"old_path": "src/cart.rs", "new_path": "src/cart.rs", "diff": "@@ -1 +1,2 @@\n-old\n+new\n+more\n"},
+                {"old_path": "logo.png", "new_path": "logo.png", "new_file": true, "diff": ""},
+            ]),
+        ),
+        ("GET", "/api/v1/repos/acme/api/pulls/12") => json_answer(
+            StatusCode::OK,
+            json!({
+                "number": 12, "state": "open", "title": "Guard the cart",
+                "html_url": format!("{base}/acme/api/pulls/12"),
+                "user": {"id": 3, "login": "oneuptime-bot"},
+                "head": {"ref": "oneuptime/fix-1", "sha": "abc", "repo": {"id": 5}},
+                "base": {"ref": "main", "repo": {"id": 5}},
+            }),
+        ),
+        ("GET", "/api/v1/repos/acme/api/pulls/12.diff") => (
+            StatusCode::OK,
+            "diff --git a/src/cart.rs b/src/cart.rs\n--- a/src/cart.rs\n+++ b/src/cart.rs\n@@ -1 +1 @@\n-old\n+new\n",
+        )
+            .into_response(),
+        // GitLab knows Ada and Grace; Grace's account is blocked.
+        ("GET", "/api/v4/users") => {
+            let known = [(31, "ada", "active"), (32, "grace", "blocked")];
+            let users: Vec<Value> = known
+                .into_iter()
+                .filter(|(_, name, _)| uri.query() == Some(&format!("username={name}")))
+                .map(|(id, name, state)| json!({"id": id, "username": name, "state": state}))
+                .collect();
+            json_answer(StatusCode::OK, json!(users))
+        }
+        ("PUT", "/api/v4/projects/101/merge_requests/7") => {
+            json_answer(StatusCode::OK, json!({"iid": 7}))
+        }
+        ("POST", "/api/v1/repos/acme/api/pulls/12/requested_reviewers") => {
+            json_answer(StatusCode::CREATED, json!([]))
+        }
+        // The file is where each host looks second.
+        (
+            "GET",
+            "/api/v4/projects/101/repository/files/docs%2FCODEOWNERS"
+            | "/api/v1/repos/acme/api/contents/.forgejo/CODEOWNERS",
+        ) if uri.query() == Some("ref=main") => match code_owners {
+            Some(text) => json_answer(StatusCode::OK, file(text)),
+            None => json_answer(
+                StatusCode::NOT_FOUND,
+                json!({"message": "404 File Not Found"}),
+            ),
+        },
         _ => json_answer(StatusCode::NOT_FOUND, json!({"message": "404 Not Found"})),
     }
 }
@@ -468,6 +537,7 @@ impl Harness {
                 "baseRefName": "main",
                 "title": "Fix the checkout",
                 "body": "Guards a null cart.",
+                "changedFiles": ["src/cart.rs", "docs/cart.md"],
             }),
         )
         .await
@@ -642,6 +712,177 @@ async fn a_fix_opens_its_pull_request_on_forgejo_and_a_refused_token_is_said_and
         json!("Forgejo refused this repository's access token, so AI cannot work in it. It may have expired: replace it on the repository's Settings page in Code.")
     );
     assert!(reply.get("token").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_runner_is_told_the_merge_request_whose_failing_ci_it_repairs() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let base = FakeHost::default().serve().await?;
+    let repair_of = |provider: &str, repository: &CodeFixRepositoryRecord, number: i64| {
+        let mut run = AiRunRecord::new(
+            Uuid::new_v4().to_string(),
+            h.project_id.to_string(),
+            "CodeFix",
+            "Running",
+        );
+        run.code_fix_task_type = Some("GitHubPullRequestRevision".to_string());
+        run.ai_agent_id = Some(h.runner_id.clone());
+        run.task_context = Some(json!({
+            "codeHostPullRequest": {
+                "provider": provider, "codeRepositoryId": repository.id, "pullRequestNumber": number,
+                "isPullRequestFromFork": false,
+            },
+            "ciFailureAutoRepair": {
+                "pullRequestRecordId": "pr-1", "codeRepositoryId": repository.id,
+                "pullRequestNumber": number, "headRefName": "oneuptime/fix-1",
+                "attemptNumber": 1, "maxAttempts": 2, "triggerSource": "polling",
+                "failingCheckNames": ["unit"], "failureSummary": "### GitLab Job: unit",
+            },
+        }));
+        run
+    };
+    let details = |run_id: &str| json!({ "aiAgentId": h.runner_id, "aiAgentKey": RUNNER_KEY, "taskId": run_id });
+    let route = "/api/ai-agent-data/get-github-task-details";
+
+    let (gitlab, connection) = h.repository("GitLab", &base, true).await?;
+    let run = repair_of("GitLab", &gitlab, 7);
+    let run_id = run.id.clone();
+    h.store.create_run(run).await?;
+    let (status, told) = h.post(route, details(&run_id)).await?;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["commandType"], json!("Revise"));
+    assert_eq!(
+        told["instruction"],
+        json!("Automated CI repair (attempt 1 of 2)")
+    );
+    let pull_request = &told["pullRequest"];
+    assert!(
+        pull_request["title"]
+            .as_str()
+            .is_some_and(|title| title.starts_with("Guard the cart") && !title.contains("ada@")),
+        "{pull_request}"
+    );
+    for (key, value) in [
+        ("number", json!(7)),
+        ("headRefName", json!("oneuptime/fix-1")),
+        ("baseRefName", json!("main")),
+        ("isFromFork", json!(false)),
+        (
+            "htmlUrl",
+            json!(format!("{base}/acme/api/-/merge_requests/7")),
+        ),
+        ("changedFilesCount", json!(2)),
+        ("additions", json!(2)),
+        ("deletions", json!(1)),
+    ] {
+        assert_eq!(pull_request[key], value, "{key}: {pull_request}");
+    }
+    assert_eq!(
+        told["files"],
+        json!([
+            { "filename": "src/cart.rs", "status": "modified", "additions": 2, "deletions": 1,
+              "patch": "@@ -1 +1,2 @@\n-old\n+new\n+more" },
+            { "filename": "logo.png", "status": "added", "additions": 0, "deletions": 0, "patch": null },
+        ])
+    );
+    assert_eq!(told["filesTruncated"], json!(false));
+    assert_eq!(told["repository"]["id"], json!(gitlab.id));
+    assert_eq!(told["ciRepair"]["failingCheckNames"], json!(["unit"]));
+
+    let (forgejo, _) = h.repository("Forgejo", &base, true).await?;
+    let run = repair_of("Forgejo", &forgejo, 12);
+    let on_forgejo = run.id.clone();
+    h.store.create_run(run).await?;
+    let (status, told) = h.post(route, details(&on_forgejo)).await?;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["pullRequest"]["number"], json!(12));
+    assert_eq!(
+        told["files"],
+        json!([{ "filename": "src/cart.rs", "status": "modified", "additions": 1, "deletions": 1,
+                 "patch": "@@ -1 +1 @@\n-old\n+new" }])
+    );
+
+    // Its connection refused since: the Runner is told so, not that there is nothing to do.
+    sqlx::query(r#"UPDATE "CodeRepositoryConnection" SET "refusedAt" = now() WHERE "_id" = $1"#)
+        .bind(connection)
+        .execute(&h.pool)
+        .await?;
+    let (status, refused) = h.post(route, details(&run_id)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["message"],
+        json!("The repository connection for this task is no longer reachable.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_code_owners_of_what_a_fix_changes_are_asked_to_review_it() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    const CODE_OWNERS: &str =
+        "* @acme/core\n/src/ @ada @grace @oneuptime-bot @acme/backend\n/docs/ @ada docs@acme.com\n";
+
+    // GitLab takes people only, by their ids: one it does not know, or whose account is
+    // blocked, is left out, and OneUptime's own account, which opened it, is never asked.
+    let host = FakeHost::default();
+    *host.code_owners.lock() = Some(CODE_OWNERS);
+    let base = host.serve().await?;
+    let (repository, _) = h.repository("GitLab", &base, true).await?;
+    let (status, reply) = h.open(&h.run().await?, &repository).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["requestedReviewers"], json!(["ada"]), "{reply}");
+    assert_eq!(reply["requestedTeamReviewers"], Value::Null);
+    let writes = host.writes();
+    assert_eq!(
+        writes.last(),
+        Some(&(
+            "/api/v4/projects/101/merge_requests/7".to_string(),
+            json!({"reviewer_ids": [31]})
+        )),
+        "{writes:?}"
+    );
+
+    // Forgejo takes people and its organization's teams, those who own the most of it first.
+    let host = FakeHost::default();
+    *host.code_owners.lock() = Some(CODE_OWNERS);
+    let base = host.serve().await?;
+    let (repository, _) = h.repository("Forgejo", &base, true).await?;
+    let (status, reply) = h.open(&h.run().await?, &repository).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["requestedReviewers"], json!(["ada", "grace"]));
+    assert_eq!(reply["requestedTeamReviewers"], json!(["backend"]));
+    let writes = host.writes();
+    assert_eq!(
+        writes.last(),
+        Some(&(
+            "/api/v1/repos/acme/api/pulls/12/requested_reviewers".to_string(),
+            json!({"reviewers": ["ada", "grace"], "team_reviewers": ["backend"]})
+        )),
+        "{writes:?}"
+    );
+
+    // One found open already is not asked about again, and a repository with no such file
+    // asks nobody: the pull request is opened all the same.
+    *host.is_open_already.lock() = true;
+    let asked = host.writes().len();
+    h.open(&h.run().await?, &repository).await?;
+    *host.is_open_already.lock() = false;
+    *host.code_owners.lock() = None;
+    let (status, reply) = h.open(&h.run().await?, &repository).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["requestedReviewers"], Value::Null);
+    let after: Vec<String> = host
+        .writes()
+        .split_off(asked)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(after, vec!["/api/v1/repos/acme/api/pulls"; 2]);
     Ok(())
 }
 

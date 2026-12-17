@@ -54,7 +54,11 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::network_parity::register_network_hooks(&mut each_crates)?;
     ou_domain_core::network_rules::register_network_rule_hooks(&mut each_crates)?;
-    ou_domain_core::infra_hooks::register_infra_hooks(&mut each_crates)?;
+    ou_domain_core::infra_hooks::register_infra_hooks(&mut each_crates, None)?;
+    ou_domain_core::probe_work_hooks::register_probe_work_hooks(&mut each_crates, None)?;
+    ou_domain_platform::network_address_names::register_network_address_name_hooks(
+        &mut each_crates,
+    )?;
     each_crates.register_additional(
         "Monitor",
         Arc::new(ou_domain_core::monitors_parity::MonitorLifecycleHooks),
@@ -65,7 +69,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
-    register_telemetry_validation_hooks(&mut each_crates)?;
+    register_telemetry_validation_hooks(&mut each_crates, None)?;
     ou_ingest::host_collector::register_model_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
     // The incidents', the on-call policies', the AI models', the chat links',
@@ -122,6 +126,19 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "NetworkTopologySuppression",
         "NetworkSiteStatusTimeline",
         "VMwareHealthSetting",
+        "VMwareHealthRuleOverride",
+        "VMwareVCenterConnectionTest",
+        "HostConnectionTest",
+        "OpenStackCloudConnectionTest",
+        "StorageArrayConnectionTest",
+        "XcpNgConnectionTest",
+        "HostLogSession",
+        "NetworkDeviceDiagnostic",
+        "PacketCapture",
+        "NetworkDeviceLink",
+        "NetworkEndpoint",
+        "NetworkDeviceAutoImportRule",
+        "NetworkAddressName",
         "VideoCallConnection",
         "IncidentVideoCall",
         "AlertVideoCall",
