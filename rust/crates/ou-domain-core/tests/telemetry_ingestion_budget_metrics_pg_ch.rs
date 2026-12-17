@@ -231,7 +231,7 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
     // there, so it neither turns over while the test runs nor is anyone
     // else's.
     let now = Utc::now();
-    let zone: chrono_tz::Tz = TIMEZONE.parse()?;
+    let zone: ou_tz::Tz = TIMEZONE.parse()?;
     let reset_time = format!("{:02}:47", (now.with_timezone(&zone).hour() + 12) % 24);
     let day = compute_budget_day(now, Some(&reset_time), Some(TIMEZONE));
 
