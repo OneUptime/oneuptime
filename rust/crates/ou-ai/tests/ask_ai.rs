@@ -812,10 +812,7 @@ async fn an_answer_reads_the_projects_own_mcp_servers() -> TestResult {
         .and_then(|call| call.messages.last())
         .map(|message| message.content.clone())
         .unwrap_or_default();
-    assert!(
-        read.contains("## kagent\nCould not be reached: "),
-        "{read}"
-    );
+    assert!(read.contains("## kagent\nCould not be reached: "), "{read}");
     // The project's own records were not asked for it.
     assert!(f.tools.seen.lock().is_empty());
     Ok(())
