@@ -157,7 +157,15 @@ Ein Wert über dem Maximum wird auf das Maximum gesenkt.
 
 ### Integrierte Windows-Authentifizierung
 
-Für Microsoft SQL Server bietet **Authentifizierung** die Option **Integrierte Windows-Authentifizierung**, die eine vertrauenswürdige Verbindung mit der Identität des Sondenprozesses statt mit Benutzername und Passwort öffnet. Die Sonde dieses Releases kann sich so noch nicht anmelden: Eine Prüfung schlägt mit `Windows Integrated Authentication is not available in this probe build` fehl, oder, wenn die Sonde kein Kerberos-Ticket hat, mit `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Bis sie es kann, geben Sie dem Monitor eine schreibgeschützte SQL-Server-Anmeldung unter **Benutzername und Passwort**.
+Für Microsoft SQL Server wählen Sie unter **Authentifizierung** die Option **Integrierte Windows-Authentifizierung**, um eine vertrauenswürdige Verbindung mit der Identität des Sondenprozesses zu öffnen. Das Formular blendet dann **Benutzername** und **Passwort** aus, und keines von beiden wird an den Treiber übergeben. Weil die Sonde eine Identität braucht, der Ihre Domäne vertraut, verwenden Sie für diesen Authentifizierungsmodus eine selbst gehostete Sonde.
+
+Die Sonde meldet sich mit Kerberos an, das nur das offizielle Sonden-Image (`oneuptime/probe`) enthält. Sie braucht:
+
+1. **Ein Konto** Ihrer Domäne für die Sonde, mit einer schreibgeschützten SQL-Server-Anmeldung.
+2. **Die Kerberos-Konfiguration** der SQL-Server-Domäne. Binden Sie sie als `/etc/krb5.conf` in den Container ein, oder setzen Sie `KRB5_CONFIG` auf ihren Ort. Die Sonde muss einen Domänencontroller auf Port `88` erreichen.
+3. **Eine Keytab** dieses Kontos. Binden Sie sie in den Container ein, machen Sie sie für den Sondenprozess lesbar, der als Benutzer `65532` läuft, und setzen Sie `KRB5_CLIENT_KTNAME` auf ihren Pfad. Die Sonde holt sich ihre Kerberos-Tickets dann selbst und erneuert sie. Wenn Sie selbst einen Ticket-Cache pflegen, setzen Sie stattdessen `KRB5CCNAME` darauf.
+
+SQL Server braucht einen passenden Service Principal Name `MSSQLSvc`, die Uhren von Sonde und Domänencontroller müssen synchron laufen, und die Sonde muss den SQL Server unter dem Hostnamen auflösen und erreichen, den dieser Service Principal abdeckt. Geben Sie der vertrauenswürdigen Identität nur die Datenbankrechte, die die Überwachungsabfrage braucht.
 
 ## Die Abfrage schreiben
 
@@ -265,7 +273,7 @@ Das Zertifikat der Datenbank ist selbstsigniert, oder die Sonde vertraut ihm nic
 :::
 
 :::details Die integrierte Windows-Authentifizierung schlägt fehl
-Die Sonde dieses Releases kann sich noch nicht mit einem Windows-Konto bei SQL Server anmelden: siehe [Integrierte Windows-Authentifizierung](#integrierte-windows-authentifizierung). Geben Sie dem Monitor eine schreibgeschützte SQL-Server-Anmeldung unter **Benutzername und Passwort**.
+Die Sonde braucht das offizielle Sonden-Image und eine Identität, der Ihre Domäne vertraut. Der Fehler der Prüfung sagt, warum Kerberos abgelehnt hat, zum Beispiel weil die Sonde kein Ticket hat oder weil die Domäne keinen solchen Service Principal Name kennt. Prüfen Sie die Einrichtung unter [Integrierte Windows-Authentifizierung](#integrierte-windows-authentifizierung).
 :::
 
 ## Nächste Schritte
