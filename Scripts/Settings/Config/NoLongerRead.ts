@@ -171,11 +171,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "INGEST_SNAPSHOT_THROTTLE_MS",
-      why: "OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
       why: "OneUptime does not create message queues from the spans it receives yet (#14440).",
       lastShippedIn: "18.7.0",
@@ -573,5 +568,17 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",
       helm: ["externalValkey.ipFamily", "valkey.ipFamily"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["268435456"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["1610612736"],
     },
   ];
