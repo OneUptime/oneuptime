@@ -69,6 +69,8 @@ const GLOBAL_VARIABLE: &str = "34000000-0000-4000-8000-000000000003";
 /// A monitor group labelled Payments.
 const PAYMENTS_GROUP: &str = "35000000-0000-4000-8000-000000000001";
 /// Inventory of the incident on Payments, of the one on Search, and of nothing.
+const SEARCH_GROUP: &str = "37000000-0000-4000-8000-000000000001";
+const PAGE_RESOURCE: &str = "38000000-0000-4000-8000-000000000001";
 const PAYMENTS_ITEM: &str = "36000000-0000-4000-8000-000000000001";
 const SEARCH_ITEM: &str = "36000000-0000-4000-8000-000000000002";
 const PLAIN_ITEM: &str = "36000000-0000-4000-8000-000000000003";
@@ -304,8 +306,12 @@ async fn seed_parts_of_other_records(service: &PgService) -> TestResult {
         let data = json!({ "_id": variable, "projectId": PROJECT, "workflowId": workflow, "name": "HOST", "content": "db-1" });
         create("WorkflowVariable", data).await?;
     }
-    let data = json!({ "_id": PAYMENTS_GROUP, "projectId": PROJECT, "name": "Card", "slug": "card", "labels": [PAYMENTS] });
-    create("MonitorGroup", data).await?;
+    for (group, label) in [(PAYMENTS_GROUP, PAYMENTS), (SEARCH_GROUP, SEARCH)] {
+        let data = json!({ "_id": group, "projectId": PROJECT, "name": "Card", "slug": group, "labels": [label] });
+        create("MonitorGroup", data).await?;
+    }
+    let data = json!({ "_id": PAGE_RESOURCE, "projectId": PROJECT, "statusPageId": PAGE, "displayName": "Cards", "order": 1 });
+    create("StatusPageResource", data).await?;
     for (item, resource) in [
         (PAYMENTS_ITEM, Some(ON_PAYMENTS)),
         (SEARCH_ITEM, Some(ON_SEARCH)),
@@ -857,6 +863,33 @@ async fn a_change_of_labels_keeps_to_its_editors_permission(service: &PgService)
     );
     // On no page at all it is about no label, as a read takes it.
     assert_eq!(put_on(&[]).await?, 1);
+    // And of a record it named none of before: a page's resource is given a group.
+    let resources = table("StatusPageResource")?;
+    let placer = reader(vec![
+        grant("ReadProjectStatusPage"),
+        grant("ReadStatusPageResource"),
+        grant("EditStatusPageResource"),
+        UserPermission::block("EditStatusPageResource")
+            .with_labels([SEARCH])
+            .with_team(TEAM, Some("SRE")),
+    ]);
+    let give = |group: &str| {
+        let (placer, data) = (&placer, row(json!({ "monitorGroupId": group })));
+        async move {
+            let id = uuid(PAGE_RESOURCE).map_err(|error| DbError::BadData(error.to_string()))?;
+            service
+                .update_one_by_id(resources, id, data, None, placer)
+                .await
+        }
+    };
+    assert_eq!(
+        give(SEARCH_GROUP).await,
+        Err(DbError::NotAuthorized(
+            "You are not authorized to change this Status Page Resource because Edit Status Page Resource is in the \"SRE\" team's permission block list for the label \"Search\"."
+                .to_string()
+        ))
+    );
+    assert_eq!(give(PAYMENTS_GROUP).await?, 1);
     // Beside a permission scoped to Owned: a group its editor's team owns carries none of them.
     let mut root = InteractionProps::root();
     root.ignore_hooks = true;

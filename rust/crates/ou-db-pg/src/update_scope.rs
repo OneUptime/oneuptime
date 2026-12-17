@@ -107,13 +107,13 @@ impl LabelColumns {
         select
     }
 
-    /// `row` as it will be once `update_by` is written: the columns read with `select`, with what
-    /// the update writes in their place (Node's `getRecordAfterUpdate`).
-    fn after(&self, row: &PgRow, update_by: &UpdateBy) -> PgRow {
+    /// `row` as it will be once `update_by` is written: the columns `read` of it, with what the
+    /// update writes in their place (Node's `getRecordAfterUpdate`).
+    fn after(&self, row: &PgRow, update_by: &UpdateBy, read: &Map<String, Value>) -> PgRow {
         let mut after = row.clone();
         after.remove("_id");
         for (column, value) in &update_by.data {
-            if after.contains_key(column) || self.lists.contains(column) {
+            if read.contains_key(column) {
                 after.insert(column.clone(), value.clone());
             }
         }
@@ -173,13 +173,14 @@ impl PgService {
         if scope.granted_label_ids.is_empty() && scope.labelled_blocks.is_empty() {
             return Ok(written);
         }
+        let read = columns.select(table);
         let rows = self
-            .rows_an_update_writes(table, update_by, branches, &columns.select(table))
+            .rows_an_update_writes(table, update_by, branches, &read)
             .await?;
         // Rows left carrying the same labels are looked up once.
         let mut labels_of: HashMap<String, Option<HashSet<String>>> = HashMap::new();
         for row in &rows {
-            let after = columns.after(row, update_by);
+            let after = columns.after(row, update_by, &read);
             let key = Value::Object(after.clone()).to_string();
             if !labels_of.contains_key(&key) {
                 let labels = self.record_label_ids(table, &after, None).await?;
