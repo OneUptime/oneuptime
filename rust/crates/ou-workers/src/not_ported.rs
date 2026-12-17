@@ -129,26 +129,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checked merged fixes against production telemetry and marked them verified, regressed or unverifiable; nothing here checks them.",
     ),
     partial(
-        "AIChat:InvestigateAfterDailyLimitReset",
-        14466,
-        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
-    ),
-    partial(
-        "AIChat:InvestigateAfterRuleWait",
-        14466,
-        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
-    ),
-    partial(
-        "AIChat:ProcessQueuedInvestigations",
-        14466,
-        "Expires and re-sends queued investigations, but writes its own decision instead of handing expired ones to the auto-remediation rules as Node did.",
-    ),
-    partial(
-        "AIChat:TimeoutStuckRuns",
-        14466,
-        "Handles stuck chat and investigation runs, but allows three attempts, never requeues remediation and security runs, and hands nothing to remediation.",
-    ),
-    partial(
         "AIInsight:ScanForInsights",
         14466,
         "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, and triaged, ranked and correlated what it filed.",
