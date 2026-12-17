@@ -1,4 +1,9 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import { JSONArray } from "../../Types/JSON";
+import TrialFeatureGate, {
+  runbookStepsRunCode,
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import RunbookLabelRuleEngineService from "./RunbookLabelRuleEngineService";
 import RunbookOwnerRuleEngineService from "./RunbookOwnerRuleEngineService";
 import Model from "../../Models/DatabaseModels/Runbook";
@@ -104,6 +109,47 @@ export const RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE: string =
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  /*
+   * A runbook whose steps run code or call out (JavaScript, HTTP requests,
+   * Bash, SSH, kubectl) is held back from a trial without a card
+   * (Utils/Billing/TrialFeatureGate); a checklist of Manual steps is not.
+   */
+  protected override async onBeforeCreate(
+    createBy: CreateBy<Model>,
+  ): Promise<OnCreate<Model>> {
+    const onCreate: OnCreate<Model> = await super.onBeforeCreate(createBy);
+
+    if (runbookStepsRunCode(createBy.data.steps as JSONArray | undefined)) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId || createBy.data.projectId,
+        feature: TrialHeldBackFeature.Runbooks,
+        props: createBy.props,
+      });
+    }
+
+    return onCreate;
+  }
+
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<OnUpdate<Model>> {
+    const onUpdate: OnUpdate<Model> = await super.onBeforeUpdate(updateBy);
+
+    if (
+      runbookStepsRunCode(
+        (updateBy.data as unknown as { steps?: JSONArray | undefined }).steps,
+      )
+    ) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: updateBy.props.tenantId,
+        feature: TrialHeldBackFeature.Runbooks,
+        props: updateBy.props,
+      });
+    }
+
+    return onUpdate;
   }
 
   /*

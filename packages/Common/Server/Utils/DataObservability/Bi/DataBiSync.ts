@@ -1,4 +1,8 @@
 import DataAsset from "../../../../Models/DatabaseModels/DataAsset";
+import TrialFeatureGate, {
+  getTrialHeldBackFeatureMessage,
+  TrialHeldBackFeature,
+} from "../../Billing/TrialFeatureGate";
 import DataBiConnection from "../../../../Models/DatabaseModels/DataBiConnection";
 import DataDashboard from "../../../../Models/DatabaseModels/DataDashboard";
 import {
@@ -240,6 +244,17 @@ export default class DataBiSync {
         dashboardCount: 0,
         matchedTableCount: 0,
         error: "No such BI tool.",
+      };
+    }
+
+    // Reading a BI tool calls the host the project named: held back from a trial without a card.
+    if (!(await TrialFeatureGate.mayUse(connection.projectId))) {
+      return {
+        dashboardCount: 0,
+        matchedTableCount: 0,
+        error: getTrialHeldBackFeatureMessage(
+          TrialHeldBackFeature.BiConnections,
+        ),
       };
     }
 

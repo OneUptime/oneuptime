@@ -1,4 +1,9 @@
 import ProjectMilestoneService from "./ProjectMilestoneService";
+import TrialFeatureGate, {
+  getHeldBackMonitorFeature,
+  getHeldBackMonitorUse,
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import DatabaseConfig from "../DatabaseConfig";
@@ -1117,6 +1122,22 @@ export class Service extends ProjectReferencesService<Model> {
     const isSyntheticTypeWritten: boolean =
       isMonitorTypeWritten &&
       updateBy.data.monitorType === MonitorType.SyntheticMonitor;
+
+    // Turning a monitor into one that is held back from a trial without a card.
+    const heldBackTypeWritten: TrialHeldBackFeature | null =
+      isMonitorTypeWritten
+        ? getHeldBackMonitorFeature(
+            updateBy.data.monitorType as MonitorType | undefined,
+          )
+        : null;
+
+    if (heldBackTypeWritten) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: updateBy.props.tenantId,
+        feature: heldBackTypeWritten,
+        props: updateBy.props,
+      });
+    }
     const isMonitorTemplateWritten: boolean = RelationIdUtil.isWritten(
       updateDataKeys,
       MONITOR_TEMPLATE_RELATION_KEYS,
@@ -1149,6 +1170,32 @@ export class Service extends ProjectReferencesService<Model> {
           networkDeviceId: true,
         },
       );
+
+      /*
+       * New steps for a monitor that is held back from a trial without a
+       * card, or steps that bring a JavaScript expression to any monitor.
+       */
+      const heldBackStepsWritten: TrialHeldBackFeature | null =
+        isMonitorStepsWritten
+          ? monitors
+              .map((monitor: Model) => {
+                return getHeldBackMonitorUse({
+                  monitorType: monitor.monitorType,
+                  monitorSteps: updateBy.data.monitorSteps,
+                });
+              })
+              .find((feature: TrialHeldBackFeature | null) => {
+                return feature !== null;
+              }) || null
+          : null;
+
+      if (heldBackStepsWritten) {
+        await TrialFeatureGate.assertMayUse({
+          projectId: updateBy.props.tenantId,
+          feature: heldBackStepsWritten,
+          props: updateBy.props,
+        });
+      }
 
       const writtenMonitorTemplateId: ObjectID | null =
         RelationIdUtil.readConsistent(
@@ -3459,6 +3506,24 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!createBy.props.tenantId) {
       throw new BadDataException("ProjectId required to create monitor.");
+    }
+
+    /*
+     * A monitor that runs the project's own code, connects to a database it
+     * names, or checks a JavaScript expression is held back from a trial
+     * without a card (Utils/Billing/TrialFeatureGate).
+     */
+    const heldBackFeature: TrialHeldBackFeature | null = getHeldBackMonitorUse({
+      monitorType: createBy.data.monitorType,
+      monitorSteps: createBy.data.monitorSteps,
+    });
+
+    if (heldBackFeature) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId,
+        feature: heldBackFeature,
+        props: createBy.props,
+      });
     }
 
     // A Synthetic step with no browser or no screen size would run nothing.

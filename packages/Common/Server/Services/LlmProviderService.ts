@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/LlmProvider";
 import CreateBy from "../Types/Database/CreateBy";
@@ -23,6 +26,13 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: createBy.props.tenantId || createBy.data.projectId,
+      feature: TrialHeldBackFeature.LlmProviders,
+      props: createBy.props,
+    });
+
     // When creating a new LLM provider, set it as default by default
     if (createBy.data.isDefault === undefined) {
       createBy.data.isDefault = true;
@@ -41,6 +51,13 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: updateBy.props.tenantId,
+      feature: TrialHeldBackFeature.LlmProviders,
+      props: updateBy.props,
+    });
+
     if (
       (updateBy.data as Record<string, unknown>)["baseUrl"] !== undefined &&
       !Service.mayChangeBaseUrl(updateBy.props)

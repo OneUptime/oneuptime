@@ -147,6 +147,9 @@ import {
 import Response from "../Utils/Response";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import ResourceDataSecurity from "../Utils/DataSecurity/ResourceDataSecurity";
 import DataSecurityButtons, {
@@ -1620,6 +1623,19 @@ export default class DataSecurityAPI extends BaseAPI<
             errorMessage:
               "You do not have permission to do this in Data Security.",
           });
+
+          /*
+           * Every Data Security action but a read - one that connects to a store, a
+           * BI tool or a cloud account, or makes one due - is held back from a
+           * trial without a card (Utils/Billing/TrialFeatureGate).
+           */
+          if (permissions !== READ_PERMISSIONS) {
+            await TrialFeatureGate.assertMayUse({
+              projectId: projectId,
+              feature: TrialHeldBackFeature.DataSecurityScans,
+              props: props,
+            });
+          }
 
           const answer: JSONObject = await handler(projectId, req, props);
 

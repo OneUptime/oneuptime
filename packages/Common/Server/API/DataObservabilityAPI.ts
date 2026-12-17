@@ -159,6 +159,9 @@ import {
 import Response from "../Utils/Response";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import ProductKey from "../../Types/Product/ProductKey";
 import {
@@ -2710,6 +2713,19 @@ export default class DataObservabilityAPI extends BaseAPI<
             errorMessage:
               "You do not have permission to do this in Data Observability.",
           });
+
+          /*
+           * Every Data Observability action but a read - one that connects to a store, a
+           * BI tool or a cloud account, or makes one due - is held back from a
+           * trial without a card (Utils/Billing/TrialFeatureGate).
+           */
+          if (permissions !== READ_PERMISSIONS) {
+            await TrialFeatureGate.assertMayUse({
+              projectId: projectId,
+              feature: TrialHeldBackFeature.DataStores,
+              props: props,
+            });
+          }
 
           const answer: JSONObject = await handler(projectId, req, props);
           const statusCode: number | null = options.getStatusCode

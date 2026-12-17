@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import { normalizeWatchedPaths } from "../../Types/DataObservability/StoragePaths";
 import { normalizeWatchedDataverseTables } from "../../Types/DataObservability/DataverseWatchedTables";
 import ProjectReferencesService from "./ProjectReferencesService";
@@ -301,6 +304,20 @@ export class Service extends ProjectReferencesService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    /*
+     * A store outside OneUptime - a database, a cloud account, an object
+     * store - is held back from a trial without a card
+     * (Utils/Billing/TrialFeatureGate). OneUptime's own record of the
+     * project's telemetry is not.
+     */
+    if (Service.isOutsideOneUptime(createBy.data.kind)) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: createBy.props.tenantId || createBy.data.projectId,
+        feature: TrialHeldBackFeature.DataStores,
+        props: createBy.props,
+      });
+    }
 
     /*
      * What a new store's exposure is before anything reads it (#11140):
@@ -663,11 +680,62 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * Whether a store of this kind is one OneUptime's workers reach outside
+   * OneUptime for, rather than OneUptime's own record of the project's
+   * telemetry. A kind OneUptime does not know counts as outside.
+   */
+  private static isOutsideOneUptime(kind: unknown): boolean {
+    const info: DataStoreKindInfo | undefined = getDataStoreKindInfo(
+      typeof kind === "string" ? kind : undefined,
+    );
+
+    return info?.provider !== DataStoreProvider.OneUptime;
+  }
+
+  /*
+   * Whether an update writes a store outside OneUptime: it moves a store to
+   * such a kind, or one of the stores it writes is one. OneUptime's own
+   * writes and a master admin's are never held back, so they are not read.
+   */
+  private async updateReachesOutsideOneUptime(
+    updateBy: UpdateBy<Model>,
+  ): Promise<boolean> {
+    if (updateBy.props.isRoot || updateBy.props.isMasterAdmin) {
+      return false;
+    }
+
+    if (
+      updateBy.data.kind !== undefined &&
+      Service.isOutsideOneUptime(updateBy.data.kind)
+    ) {
+      return true;
+    }
+
+    const rows: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      { _id: true, kind: true },
+    );
+
+    return rows.some((row: Model) => {
+      return Service.isOutsideOneUptime(row.kind);
+    });
+  }
+
   @CaptureSpan()
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
+
+    // A store outside OneUptime: held back from a trial without a card.
+    if (await this.updateReachesOutsideOneUptime(updateBy)) {
+      await TrialFeatureGate.assertMayUse({
+        projectId: updateBy.props.tenantId,
+        feature: TrialHeldBackFeature.DataStores,
+        props: updateBy.props,
+      });
+    }
 
     const data: JSONObject = updateBy.data as unknown as JSONObject;
 

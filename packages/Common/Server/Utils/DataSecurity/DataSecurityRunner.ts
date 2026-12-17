@@ -1,4 +1,5 @@
 import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
+import TrialFeatureGate from "../Billing/TrialFeatureGate";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import DataSecurityCustomDataType from "../../../Models/DatabaseModels/DataSecurityCustomDataType";
@@ -1525,6 +1526,11 @@ export default class DataSecurityRunner {
     if (
       !(await isDataStoreContentScannableByWorkers({ projectId, dataStoreId }))
     ) {
+      return;
+    }
+
+    // Scanning connects OneUptime's own workers to the store: held back from a trial without a card.
+    if (!(await TrialFeatureGate.mayUse(projectId))) {
       return;
     }
 

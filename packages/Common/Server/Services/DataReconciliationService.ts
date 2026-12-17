@@ -1,4 +1,7 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import DataCheckService from "./DataCheckService";
 import MonitorService from "./MonitorService";
 import Model from "../../Models/DatabaseModels/DataReconciliation";
@@ -103,6 +106,13 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
 
+    // A reconciliation runs the project's SQL in its stores: held back from a trial without a card.
+    await TrialFeatureGate.assertMayUse({
+      projectId: createBy.props.tenantId || createBy.data.projectId,
+      feature: TrialHeldBackFeature.DataChecks,
+      props: createBy.props,
+    });
+
     readSideTables(createBy.data as unknown as Record<string, unknown>);
 
     if (!createBy.data.sourceDataAssetId || !createBy.data.targetDataAssetId) {
@@ -132,6 +142,13 @@ export class Service extends ProjectReferencesService<Model> {
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
+
+    // A reconciliation runs the project's SQL in its stores: held back from a trial without a card.
+    await TrialFeatureGate.assertMayUse({
+      projectId: updateBy.props.tenantId,
+      feature: TrialHeldBackFeature.DataChecks,
+      props: updateBy.props,
+    });
 
     readSideTables(updateBy.data as unknown as Record<string, unknown>);
 

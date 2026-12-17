@@ -1,3 +1,6 @@
+import TrialFeatureGate, {
+  TrialHeldBackFeature,
+} from "../Utils/Billing/TrialFeatureGate";
 import ProjectReferencesService from "./ProjectReferencesService";
 import MonitorService from "./MonitorService";
 import Model from "../../Models/DatabaseModels/DataBiConnection";
@@ -36,6 +39,13 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
 
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: createBy.props.tenantId || createBy.data.projectId,
+      feature: TrialHeldBackFeature.BiConnections,
+      props: createBy.props,
+    });
+
     const tool: unknown = createBy.data.tool;
 
     if (!isDataBiTool(tool)) {
@@ -64,6 +74,13 @@ export class Service extends ProjectReferencesService<Model> {
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
+
+    // Held back from a trial without a card (Utils/Billing/TrialFeatureGate).
+    await TrialFeatureGate.assertMayUse({
+      projectId: updateBy.props.tenantId,
+      feature: TrialHeldBackFeature.BiConnections,
+      props: updateBy.props,
+    });
 
     const data: { baseUrl?: unknown; credentials?: unknown } =
       updateBy.data as unknown as { baseUrl?: unknown; credentials?: unknown };
