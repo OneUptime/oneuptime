@@ -24,6 +24,7 @@ use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::workspace_summaries;
 use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -271,8 +272,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             "ToolImport:RunToolImport" => run_tool_import(&self.deps, ctx).await?,
             "WorkspaceNotificationSummary:SendSummary" => {
-                platform_jobs::send_workspace_notification_summaries(&self.deps, &ctx.deadline)
-                    .await?
+                workspace_summaries::send_workspace_summaries(&self.deps, &ctx.deadline).await?
             }
             "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
                 platform_jobs::delete_transcripts_of_removed_video_sign_ins(
