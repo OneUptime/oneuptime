@@ -15,7 +15,7 @@ use ou_db_pg::{InteractionProps, PgHookRegistry};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::fake_git::{gitlab_token, FakeGit};
+use crate::fake_git::{forgejo_token, git_password, gitlab_token, FakeGit};
 use crate::support::{table, Db, TestResult, OTHER_PROJECT, PROJECT};
 
 fn row(value: Value) -> Map<String, Value> {
@@ -48,6 +48,108 @@ pub async fn connection(
         )
         .await?;
     Ok(id)
+}
+
+/// The reader of a repository of `PROJECT` on `provider`, through a connection that signs in as
+/// `username` with `token`.
+async fn reader_of(
+    db: &Db,
+    provider: &str,
+    base: &str,
+    (username, token): (&str, String),
+    (owner, name): (&str, &str),
+) -> Result<CodeHostConnectionApi, Box<dyn std::error::Error>> {
+    let connection_id = connection(db, PROJECT, provider, base, true).await?;
+    db.service
+        .update_one_by_id(
+            table(CONNECTION_TABLE)?,
+            connection_id,
+            row(json!({
+                "credentials": json!({"token": token, "username": username}).to_string(),
+            })),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    let url = format!("{base}/{owner}/{name}.git");
+    let repository_url = (provider == "Git").then_some(url.as_str());
+    let repository_id =
+        repository(db, PROJECT, provider, Some(connection_id), repository_url).await?;
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "organizationName" = $2, "repositoryName" = $3 WHERE "_id" = $1"#,
+    )
+    .bind(repository_id)
+    .bind(owner)
+    .bind(name)
+    .execute(&db.pool)
+    .await?;
+    let api = CodeHostConnectionApi::for_reading(
+        db.service.clone(),
+        Arc::new(UnguardedTransportForTests),
+        repository_id,
+    )
+    .await?;
+    Ok(api.ok_or("the repository's connection is usable")?)
+}
+
+#[tokio::test]
+async fn a_repositorys_branches_and_files_are_read_whichever_server_it_is_on() -> TestResult {
+    let Some(db) = Db::fresh(PgHookRegistry::new()).await? else {
+        return Ok(());
+    };
+    db.add_project(PROJECT, None).await?;
+    let base = FakeGit::default().serve().await?;
+
+    let mut gitlab = reader_of(
+        &db,
+        "GitLab",
+        &base,
+        ("oneuptime-bot", gitlab_token()),
+        ("acme/backend", "api"),
+    )
+    .await?;
+    let listed = gitlab.branch_names("", 100).await?;
+    assert_eq!(listed.names, vec!["develop", "feature/cart", "old-feature"]);
+    assert!(listed.is_complete);
+    assert!(!gitlab.branch_names("", 3).await?.is_complete);
+    assert_eq!(
+        gitlab.branch_names("feature", 100).await?.names,
+        vec!["feature/cart"]
+    );
+    assert!(gitlab.has_branch("feature/cart").await?);
+    assert!(!gitlab.has_branch("gone").await?);
+    assert_eq!(
+        gitlab.tree_paths("develop").await?,
+        vec!["src/a.ts", "src/b.ts"]
+    );
+
+    let mut forgejo = reader_of(
+        &db,
+        "Forgejo",
+        &base,
+        ("ada", forgejo_token()),
+        ("ada", "app"),
+    )
+    .await?;
+    let found = forgejo.branch_names("release/", 1).await?;
+    assert_eq!(found.names, vec!["release/1"]);
+    assert!(!found.is_complete);
+    assert!(forgejo.branch_names("release/", 2).await?.is_complete);
+    assert!(forgejo.has_branch("release/1").await?);
+    assert!(!forgejo.has_branch("release/9").await?);
+    assert_eq!(
+        forgejo.tree_paths("release/1").await?,
+        vec!["main.go", "jobs/run.go"]
+    );
+
+    // A plain Git server lists its branches to a clone, and has no API for its files.
+    let mut git = reader_of(&db, "Git", &base, ("ada", git_password()), ("team", "app")).await?;
+    let listed = git.branch_names("", 100).await?;
+    assert!(listed.is_complete && !listed.names.is_empty());
+    assert!(git.has_branch(&listed.names[0]).await?);
+    assert!(!git.has_branch("gone").await?);
+    assert!(git.tree_paths("main").await.is_err());
+    Ok(())
 }
 
 /// A repository of `project` on `hosted_at`, reached with `connection`.

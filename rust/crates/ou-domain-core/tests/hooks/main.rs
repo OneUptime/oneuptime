@@ -3,5 +3,8 @@
 //! services refused is refused in their words, and what they tidied is saved tidied.
 
 mod api;
+mod connection_tests;
 mod infra;
+mod network_devices;
 mod network_rules;
+mod probe_work;

@@ -9,6 +9,7 @@
 
 mod calendar_feeds;
 mod episode_roles;
+mod external_calendars;
 mod feeds;
 mod incident_templates;
 mod incidents;
@@ -27,6 +28,7 @@ pub use episode_roles::{
     EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE, EPISODE_ROLE_REQUIRED_MESSAGE,
     MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
 };
+pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
 pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
 pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
@@ -196,6 +198,7 @@ pub fn register_model_hooks(
     paging::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
+    external_calendars::register(registry, deps)?;
     shift_reminder_logs::register(registry)?;
     state_lists::register(registry, deps.postgres.as_ref())?;
     feeds::register(registry, deps)?;
