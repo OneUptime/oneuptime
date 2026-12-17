@@ -11,6 +11,7 @@
 
 use super::common::{id_of, select, text_of, SecurityDataHookDeps};
 use crate::slo::{calendar_month_window, validate_metric_query_config};
+use crate::slo_request_filter::{normalize_slo_request_filter, parse_slo_request_filter};
 use crate::state::SloMetricQueryConfig;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -218,13 +219,6 @@ fn validate_slo_extra_fields(data: &PgRow) -> Result<(), DbError> {
     if let Some(tz) = text_of(data, "timezone").filter(|s| !s.trim().is_empty()) {
         calendar_month_window(Some(tz), Utc::now()).map_err(|e| DbError::BadData(e.to_string()))?;
     }
-    if let Some(rf) = text_of(data, "requestFilter") {
-        if rf.chars().count() > 500 {
-            return Err(DbError::BadData(
-                "requestFilter can be at most 500 characters long.".to_string(),
-            ));
-        }
-    }
     let is_metric = text_of(data, "sliType") == Some("Metric");
     if let Some(cfg_val) = data.get("metricQueryConfig").filter(|v| !v.is_null()) {
         let cfg: SloMetricQueryConfig = serde_json::from_value(cfg_val.clone()).map_err(|_| {
@@ -239,6 +233,30 @@ fn validate_slo_extra_fields(data: &PgRow) -> Result<(), DbError> {
             "A Metric SLO requires metricQueryConfig specifying the metric name and good-event rule.".to_string(),
         ));
     }
+    Ok(())
+}
+
+/// A request filter as it is kept (`validateRequestFilter`): a traces search of span
+/// attributes and the span's name, trimmed, and none when blank. One the counting cannot read
+/// is refused, with what to write instead, rather than counted as every request.
+fn normalize_request_filter(data: &mut PgRow) -> Result<(), DbError> {
+    let normalized =
+        match data.get("requestFilter") {
+            None => return Ok(()),
+            Some(Value::Null) => Value::Null,
+            Some(Value::String(filter)) => {
+                if let Err(error) = parse_slo_request_filter(Some(filter)) {
+                    return Err(DbError::BadData(error.message()));
+                }
+                normalize_slo_request_filter(Some(filter))
+                    .map_or(Value::Null, |filter| Value::String(filter.to_string()))
+            }
+            Some(_) => return Err(DbError::BadData(
+                "The request filter must be text: a traces search such as @http.route:/checkout*."
+                    .to_string(),
+            )),
+        };
+    data.insert("requestFilter".to_string(), normalized);
     Ok(())
 }
 
@@ -267,9 +285,10 @@ impl ModelHooks for SloValidationAndCleanupHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         validate_slo_extra_fields(&create_by.data)?;
+        normalize_request_filter(&mut create_by.data)?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -279,6 +298,7 @@ impl ModelHooks for SloValidationAndCleanupHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_slo_extra_fields(&update_by.data)?;
+        normalize_request_filter(&mut update_by.data)?;
         let disabling = update_by.data.get("isEnabled") == Some(&Value::Bool(false))
             || update_by.data.get("isArchived") == Some(&Value::Bool(true));
         if disabling {

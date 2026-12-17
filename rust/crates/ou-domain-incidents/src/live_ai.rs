@@ -19,6 +19,8 @@ use ou_ai::{
     INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -924,6 +926,7 @@ pub struct LiveAiDraftProvider {
     llm: Arc<dyn ProjectLlm>,
     pool: PgPool,
     encryption_secret: Option<String>,
+    slack: SlackClient,
 }
 
 impl std::fmt::Debug for LiveAiDraftProvider {
@@ -942,7 +945,14 @@ impl LiveAiDraftProvider {
             llm,
             pool,
             encryption_secret: None,
+            slack: SlackClient::default(),
         }
+    }
+
+    /// The Slack the records' channels are read on; Slack's own unless said.
+    pub fn with_slack_client(mut self, slack: SlackClient) -> Self {
+        self.slack = slack;
+        self
     }
 
     /// Convenience constructor wrapping an [`AiService`] directly.
@@ -957,15 +967,15 @@ impl LiveAiDraftProvider {
     }
 
     /// The database as the draft's reader reads it.
-    fn reader_service(&self) -> PgService {
+    fn reader_service(&self) -> Arc<PgService> {
         let mut config = PgServiceConfig::default();
         if let Some(secret) = &self.encryption_secret {
             config.encryption_secret.clone_from(secret);
         }
-        PgService::new(
+        Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
             config,
-        )
+        ))
     }
 
     /// The prompt of a draft of `request`, from what is recorded on its record.
@@ -976,7 +986,9 @@ impl LiveAiDraftProvider {
         project_id: Uuid,
     ) -> Result<Vec<LLMMessage>, DomainError> {
         let service = self.reader_service();
-        let read = DraftContextReader::new(&self.pool, &service, &request.reader);
+        let channels = LiveWorkspaceMessaging::new(self.pool.clone(), Arc::clone(&service), "")
+            .with_slack_client(self.slack.clone());
+        let read = DraftContextReader::new(&self.pool, &service, &request.reader, &channels);
         let template = request.template.as_deref();
         match request.kind {
             DraftKind::IncidentPostmortem => {
@@ -1151,6 +1163,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         } else {
             NOTE_MAX_TOKENS
         });
+        ai_request.llm_provider_id = request.llm_provider_id;
         ai_request.temperature = Some(DRAFT_TEMPERATURE);
         // The browser waits on this answer behind the proxy's budget: one bounded attempt.
         ai_request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);

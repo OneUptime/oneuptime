@@ -1317,7 +1317,7 @@ struct PagerState {
 }
 
 /// A count as JavaScript's `toLocaleString("en-US")` writes it: 12,345.
-fn en_us_count(count: usize) -> String {
+pub(crate) fn en_us_count(count: usize) -> String {
     to_en_us(u64::try_from(count).unwrap_or(u64::MAX))
 }
 

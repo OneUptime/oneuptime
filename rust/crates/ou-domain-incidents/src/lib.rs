@@ -28,6 +28,7 @@ pub mod paging_feed;
 pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;
+pub mod postmortem_drafts;
 pub mod record_access;
 pub mod record_locks;
 pub mod record_on_call;

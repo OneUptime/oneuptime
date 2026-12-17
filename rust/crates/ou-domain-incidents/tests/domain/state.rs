@@ -764,6 +764,7 @@ async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
         record_title: "Checkout down".to_string(),
         template: None,
         reader: InteractionProps::root(),
+        llm_provider_id: None,
     };
     assert_eq!(
         ai.generate_draft(&request).await?,

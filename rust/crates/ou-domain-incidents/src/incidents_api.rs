@@ -915,6 +915,7 @@ async fn generate_incident_postmortem_from_ai(
             record_title: incident.title,
             template: template_in(&body_map),
             reader: props,
+            llm_provider_id: None,
         })
         .await?;
 
@@ -984,6 +985,7 @@ async fn generate_incident_note_from_ai(
             record_title: incident.title,
             template: template_in(&body_map),
             reader: props,
+            llm_provider_id: None,
         })
         .await?;
 
@@ -1897,6 +1899,7 @@ async fn generate_episode_postmortem_from_ai(
             record_title: episode.title,
             template: template_in(&body_map),
             reader: props,
+            llm_provider_id: None,
         })
         .await?;
 
@@ -2330,6 +2333,7 @@ async fn generate_alert_note_from_ai(
             record_title: alert.title,
             template: template_in(&body_map),
             reader: props,
+            llm_provider_id: None,
         })
         .await?;
 
@@ -2418,6 +2422,7 @@ async fn generate_scheduled_maintenance_note_from_ai(
             record_title: title,
             template: template_in(&body_map),
             reader: props,
+            llm_provider_id: None,
         })
         .await?;
 
