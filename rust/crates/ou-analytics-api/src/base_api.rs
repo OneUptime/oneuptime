@@ -1772,7 +1772,7 @@ fn list_csv_response(csv: String) -> Response {
 ///   keyed `[HASHED:<16 hex>]` tokens on `LogItemV3`, `SpanItemV3`, and `ExceptionItemV3`.
 /// - `SecurityWatchlistQueryBinder`: authorizes and binds `OnWatchlist` / `NotOnWatchlist`
 ///   operators into server-bound `__BoundWatchlist` predicates on `SecurityEventItemV1`.
-async fn bind_post_auth_read_query(
+pub(crate) async fn bind_post_auth_read_query(
     state: &AnalyticsApiState,
     caller: &CallerContext,
     table: &ChTableDescriptor,

@@ -3077,7 +3077,7 @@ fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(days))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(days)))
 }
 
 fn days_in_month_for_report(year: i32, month: u32) -> u32 {
@@ -3094,7 +3094,7 @@ fn days_in_month_for_report(year: i32, month: u32) -> u32 {
 }
 
 fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
-    let total_months = (dt.year() * 12 + (dt.month0() as i32)) + months;
+    let total_months = (dt.year() * 12 + (dt.month0() as i32)).saturating_add(months);
     let new_year = total_months.div_euclid(12);
     let new_month0 = total_months.rem_euclid(12) as u32;
     let max_day = days_in_month_for_report(new_year, new_month0 + 1);
@@ -3109,7 +3109,7 @@ fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(i64::from(months) * 30))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(i64::from(months) * 30)))
 }
 
 fn parse_report_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
@@ -3150,7 +3150,10 @@ pub fn compute_status_page_send_next_report_by(
 
     for step in 1..=2000i64 {
         let candidate = match interval_type {
-            "Hour" | "Hours" => anchor + ChronoDuration::hours(count.saturating_mul(step)),
+            "Hour" | "Hours" => ou_tz::later(
+                anchor,
+                ChronoDuration::try_hours(count.saturating_mul(step)),
+            ),
             "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
             "Week" | "Weeks" => {
                 add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
@@ -3224,6 +3227,10 @@ impl ModelHooks for StatusPageHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        // Only this hook says when the next report is due, a stage later: never the request.
+        create_by
+            .misc_data_props
+            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY);
         let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
             return Err(DbError::BadData(
                 "The status page has no project.".to_string(),
@@ -3536,6 +3543,10 @@ impl ModelHooks for StatusPageHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook says when the next report is due, a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY);
         validate_status_page_write(&mut update_by.data)?;
 
         // Normalize `reportRecurringTime` alias onto `reportRecurringInterval`.
@@ -6076,6 +6087,10 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the columns it writes a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY);
         let wants_renotify_on_publish = is_strict_yes(
             update_by
                 .misc_data_props
@@ -6510,6 +6525,10 @@ impl ModelHooks for SubscriberUpdateNotificationHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the columns it writes a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(SUBSCRIBER_UPDATE_CARRY_KEY);
         let data_flag = update_by
             .data
             .remove(SHOULD_SEND_SUBSCRIBER_NOTIFICATION_KEY);
@@ -7513,6 +7532,175 @@ mod tests {
         .await?;
         assert_eq!(sp_next_off, None);
 
+        Ok(())
+    }
+    /// What the subscriber and report hooks keep between their stages is theirs alone: a write
+    /// whose own misc data carries their keys changes what its data names, and nothing else.
+    #[tokio::test]
+    async fn live_pg_hook_state_keys_are_written_by_the_hooks_never_the_request(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mut registry = PgHookRegistry::new();
+        registry.register("StatusPage", Arc::new(StatusPageHooks::new(false)))?;
+        register_subscriber_notification_hooks(&mut registry)?;
+        let svc = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig {
+                hooks: registry,
+                ..ou_db_pg::PgServiceConfig::default()
+            },
+        );
+        let (project_id, state_id, severity_id, incident_id, ann_id) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ($1, NOW(), NOW(), 1, 'ModelHooks State Keys', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("mh-keys-{}", project_id.simple()))
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version")
+               VALUES ($1, $2, 'Investigating', 'investigating', '#ef4444', 1, true, 1)"#,
+        )
+        .bind(state_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, $2, 'Major', 'major', '#ef4444', 1, 1)"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("RESET session_replication_role")
+            .execute(&mut *conn)
+            .await?;
+        drop(conn);
+        sqlx::query(
+            r#"INSERT INTO "Incident" (
+                   "_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId",
+                   "subscriberNotificationStatusOnIncidentCreated", "version"
+               ) VALUES ($1, $2, 'DB Outage', $3, $4, $5, 'Skipped', 1)"#,
+        )
+        .bind(incident_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", incident_id.simple()))
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageAnnouncement" ("_id", "projectId", "title", "description", "showAnnouncementAt", "version")
+               VALUES ($1, $2, 'Maintenance', 'Initial', NOW(), 1)"#,
+        )
+        .bind(ann_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let by_id = |id: String| {
+            let mut query = Map::new();
+            query.insert("_id".to_string(), json!(id));
+            query
+        };
+        let only = |key: &str, value: Value| {
+            let mut map = Map::new();
+            map.insert(key.to_string(), value);
+            map
+        };
+
+        // An incident's title changed, with the subscriber hook's key in the write's misc data.
+        let inc_table = find_table("Incident").ok_or("Incident table")?;
+        let mut renamed = UpdateBy::new(
+            by_id(incident_id.to_string()),
+            only("title", json!("DB Outage (EU)")),
+            root_props(),
+        );
+        renamed.misc_data_props = only(
+            INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY,
+            json!({"description": "Planted", "subscriberNotificationStatusOnIncidentCreated": "Pending"}),
+        );
+        assert_eq!(svc.update_by(inc_table, renamed).await?, 1);
+        let (title, description, status): (String, Option<String>, Option<String>) =
+            sqlx::query_as(
+                r#"SELECT "title", "description", "subscriberNotificationStatusOnIncidentCreated" FROM "Incident" WHERE "_id" = $1"#,
+            )
+            .bind(incident_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            (title.as_str(), description, status.as_deref()),
+            ("DB Outage (EU)", None, Some("Skipped"))
+        );
+
+        // An announcement's description changed, with the update notification's key.
+        let ann_table =
+            find_table("StatusPageAnnouncement").ok_or("StatusPageAnnouncement table")?;
+        let mut described = UpdateBy::new(
+            by_id(ann_id.to_string()),
+            only("description", json!("Updated")),
+            root_props(),
+        );
+        described.misc_data_props = only(
+            SUBSCRIBER_UPDATE_CARRY_KEY,
+            json!({"title": "Planted", "subscriberNotificationStatusOnAnnouncementUpdated": "Pending"}),
+        );
+        assert_eq!(svc.update_by(ann_table, described).await?, 1);
+        let (ann_title, ann_description, ann_status): (String, String, Option<String>) =
+            sqlx::query_as(
+                r#"SELECT "title", "description", "subscriberNotificationStatusOnAnnouncementUpdated" FROM "StatusPageAnnouncement" WHERE "_id" = $1"#,
+            )
+            .bind(ann_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            (ann_title.as_str(), ann_description.as_str(), ann_status),
+            ("Maintenance", "Updated", None)
+        );
+
+        // A status page without reports, made and renamed with the report hook's key.
+        let sp_table = find_table("StatusPage").ok_or("StatusPage table")?;
+        let planted_report = only(
+            STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY,
+            json!("2001-01-01T00:00:00.000Z"),
+        );
+        let mut sp_data = only("projectId", json!(project_id.to_string()));
+        sp_data.insert("name".to_string(), json!("Public Status"));
+        let mut made = CreateBy::new(sp_data, root_props());
+        made.misc_data_props = planted_report.clone();
+        let sp_id = svc
+            .create_with(sp_table, made)
+            .await?
+            .record
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("created status page _id")?;
+        let mut sp_renamed = UpdateBy::new(
+            by_id(sp_id.clone()),
+            only("name", json!("Status")),
+            root_props(),
+        );
+        sp_renamed.misc_data_props = planted_report;
+        assert_eq!(svc.update_by(sp_table, sp_renamed).await?, 1);
+        let (sp_name, sp_next): (String, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "name", "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&sp_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!((sp_name.as_str(), sp_next), ("Status", None));
         Ok(())
     }
 }

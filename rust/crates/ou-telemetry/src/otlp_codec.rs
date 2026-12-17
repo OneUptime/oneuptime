@@ -3863,9 +3863,15 @@ pub fn format_ch_datetime(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// Computes ClickHouse `retentionDate` string (`now + retention_days`).
+/// Computes ClickHouse `retentionDate` string (`now + retention_days`), at most the longest a
+/// retention may be set to.
 pub fn format_retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
-    format_ch_datetime(now + ChronoDuration::days(retention_days.max(1)))
+    format_ch_datetime(
+        now + ChronoDuration::days(retention_days.clamp(
+            1,
+            crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+        )),
+    )
 }
 
 /// Maps OTLP SpanKind integer to ClickHouse stored enum string.

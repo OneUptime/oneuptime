@@ -3810,3 +3810,44 @@ async fn security_events_ingest_normalizes_cef_and_leef_lines_with_retention() -
         .is_some_and(|d| !d.is_empty() && !d.starts_with("1970-01-01")));
     Ok(())
 }
+
+/// A device writes its lines in any language: each is logged as it was sent, and only a line that
+/// starts with an English month has the old format's date.
+#[tokio::test]
+async fn syslog_lines_in_any_language_are_logged() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "sec-key"));
+    let app = secondary::router(state);
+
+    let messages = [
+        "Привет, это тестовое сообщение",
+        "Καλημέρα κόσμε από το τείχος",
+        "مرحبا بالعالم من جدار الحماية",
+        "שלום עולם מחומת האש של הרשת",
+        "火墙拒绝了来自外部的连接请求",
+        "aé é é é é é é é é é é é",
+        "🔥🔥🔥🔥🔥🔥🔥",
+        "Окт 11 22:14:15 mymachine su: failed",
+    ];
+    let body: String = messages
+        .iter()
+        .map(|text| format!("<14>{text}\n"))
+        .collect();
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/syslog/v1/logs")
+            .header("x-oneuptime-token", "sec-key")
+            .body(Body::from(body))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let logged: Vec<String> = buffer
+        .rows_for_table("LogItemV3")
+        .iter()
+        .filter_map(|row| row["body"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(logged, messages);
+    Ok(())
+}
