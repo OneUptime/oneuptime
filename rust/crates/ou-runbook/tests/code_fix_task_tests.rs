@@ -497,6 +497,146 @@ async fn every_repository_gets_a_tested_pull_request_from_nodes_branch_and_the_l
     Ok(())
 }
 
+/// The details of an exception task in `REPO_A` whose fix the agent makes, with the token
+/// OneUptime hands for a repository that is not on GitHub.
+fn exception_task_on_a_code_host(mock: &Mock, bare: &Path, code_host: Value) {
+    pending(mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({ "exception": { "message": "division by zero", "stackTrace": "at src/lib.rs:2" } }),
+    )
+    .answer(
+        "/api/ai-agent-data/get-code-repositories",
+        200,
+        json!({ "repositories": [repository(REPO_A, None)] }),
+    )
+    .answer(
+        "/api/ai-agent-data/get-repository-token",
+        200,
+        json!({
+            "token": "glpat-made-for-this-run",
+            "repositoryUrl": format!("file://{}", bare.display()),
+            "organizationName": "acme",
+            "repositoryName": "app",
+            "serverOpensPullRequest": false,
+            "codeHost": code_host,
+        }),
+    );
+    let mut llm = mock.llm.lock();
+    llm.push_back(edit_divide());
+    llm.push_back(json!({ "content": "Fixed divide-by-zero.", "toolCalls": [] }));
+}
+
+#[tokio::test]
+async fn a_git_repository_gets_its_branch_pushed_and_the_task_says_where_to_open_its_pull_request(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let mock = Mock::default();
+    exception_task_on_a_code_host(
+        &mock,
+        &bare,
+        json!({
+            "type": "Git",
+            "hostUrl": "https://gitlab.com",
+            "webUrl": "https://gitlab.com/acme/app",
+            "hasPullRequests": false,
+            "isPrivateNetworkAllowed": true,
+        }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+
+    let branch = "oneuptime-fix-exception-0f8fad5b";
+    let pushed = git(&bare, &["show", &format!("{branch}:src/lib.rs")])?;
+    assert!(pushed.contains("if b == 0"), "{pushed}");
+    // No pull request is claimed: none was asked of OneUptime, none recorded, none named.
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+    assert!(mock
+        .calls_to("/api/ai-agent-data/record-pull-request")
+        .is_empty());
+    let status = final_status(&mock);
+    assert_eq!(status["pullRequestUrls"], Value::Null, "{status}");
+    let message = status["statusMessage"].as_str().unwrap_or_default();
+    assert!(
+        message
+            .starts_with("Pushed 1 branch(es) for a pull request to be opened on the Git server."),
+        "{message}"
+    );
+    assert!(message.contains("Fixed divide-by-zero."), "{message}");
+    assert!(
+        message.contains(&format!(
+            "Pushed the branch `{branch}` to acme/app. [Open a pull request](https://gitlab.com/acme/app/-/merge_requests/new?merge_request%5Bsource_branch%5D={branch}&merge_request%5Btarget_branch%5D=main) from it into `main`."
+        )),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merge_request_the_runner_could_not_open_ends_the_task_in_error_never_completed(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let mock = Mock::default();
+    // A GitLab server only this Runner reaches, at an address the egress guard refuses on
+    // every installation: the Runner opens the merge request itself, and fails to.
+    exception_task_on_a_code_host(
+        &mock,
+        &bare,
+        json!({
+            "type": "GitLab",
+            "hostUrl": "http://127.0.0.1:9",
+            "apiUrl": "http://127.0.0.1:9/api/v4",
+            "webUrl": "http://127.0.0.1:9/acme/app",
+            "username": "oauth2",
+            "projectId": "42",
+            "hasPullRequests": true,
+            "isPrivateNetworkAllowed": true,
+        }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error", "{}", mock.timeline());
+    // The change is pushed, but OneUptime was never asked to open what it cannot reach, and
+    // nothing claims a merge request.
+    let branch = "oneuptime-fix-exception-0f8fad5b";
+    let pushed = git(&bare, &["show", &format!("{branch}:src/lib.rs")])?;
+    assert!(pushed.contains("if b == 0"), "{pushed}");
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+    assert!(mock
+        .calls_to("/api/ai-agent-data/record-pull-request")
+        .is_empty());
+    let status = final_status(&mock);
+    let message = status["statusMessage"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(&format!(
+            "The change is on branch {branch}, but no merge request was opened"
+        )),
+        "{message}"
+    );
+    assert!(
+        mock.log_lines()
+            .iter()
+            .any(|line| line.contains("Opening the merge request...")),
+        "{:?}",
+        mock.log_lines()
+    );
+    assert!(
+        mock.log_lines()
+            .iter()
+            .all(|line| !line.contains("glpat-made-for-this-run")),
+        "the token never reaches the log"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn failing_tests_are_repaired_first_and_a_pull_request_that_still_fails_says_so() -> TestResult
 {

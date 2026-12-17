@@ -510,7 +510,8 @@ pub async fn sync_all_custom_roles(pool: &PgPool) -> Result<Vec<CustomRoleSyncOu
     Ok(outcomes)
 }
 
-async fn refresh_team_members(
+/// Has the members of `team_ids` asked what they may do in the project again.
+pub(crate) async fn refresh_team_members(
     pool: &PgPool,
     permissions: &PermissionRefreshRelay,
     project_id: Uuid,
@@ -547,7 +548,11 @@ async fn refresh_team_members(
     }
 }
 
-async fn bump_api_key_permissions_generation(cache: Option<&Arc<dyn HookCache>>, project_id: Uuid) {
+/// Has every server read what the project's API keys may do again.
+pub(crate) async fn bump_api_key_permissions_generation(
+    cache: Option<&Arc<dyn HookCache>>,
+    project_id: Uuid,
+) {
     let Some(cache) = cache else {
         return;
     };

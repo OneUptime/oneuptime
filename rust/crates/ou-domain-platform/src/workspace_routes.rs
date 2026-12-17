@@ -10,13 +10,15 @@
 //!   number prefixes, for the rule form's channel name preview;
 //! - `GET /workspace-ask-to-connect/:workspaceType`: how many members the
 //!   project has, how many connected their Slack or Microsoft Teams
-//!   account, and how the last ask of them all went (`WorkspaceAskToConnect`).
+//!   account, and how the last ask of them all went (`WorkspaceAskToConnect`);
+//! - `POST /workspace-ask-to-connect/:workspaceType`: asks every member who
+//!   has not connected to connect, by a direct message from the bot.
 //!
 //! The rest of these routes are not served yet. Each refuses first as
 //! Node's route refuses a caller it would not let through, then says it is
-//! not served ([`crate::unserved`]): testing a rule or a summary, asking the
-//! members to connect, who is in a record's channels and adding people to
-//! them, and the on-call schedules' user groups in Slack and Microsoft Teams.
+//! not served ([`crate::unserved`]): testing a rule or a summary, who is in
+//! a record's channels and adding people to them, and the on-call
+//! schedules' user groups in Slack and Microsoft Teams.
 
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
@@ -32,6 +34,7 @@ use ou_cache::CacheBackend;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, PlanType};
 use ou_notifications::teams::MicrosoftTeamsCloud;
+use ou_notifications::workspace_ask_to_connect::{AskError, AskWorkspace, WorkspaceAskToConnect};
 use ou_wire::ExceptionCode;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -979,10 +982,6 @@ const ASK_MAX_NAMED: usize = 50;
 /// The states of a run (`WorkspaceAskToConnectState`).
 const ASK_STATES: [&str; 3] = ["asking", "done", "stopped"];
 
-/// What asking the project's members to connect their accounts is refused
-/// with here.
-pub const ASK_TO_CONNECT_NOT_SERVED: &str = "Asking the project's members to connect their accounts is not served by this OneUptime server yet.";
-
 /// Node's refusals of a caller of either ask-to-connect route, in Node's
 /// order: no one signed in, then a workspace other than Slack or Microsoft
 /// Teams, then anyone but a Project Owner or Project Admin of the project.
@@ -1041,10 +1040,14 @@ async fn ask_to_connect_status(
     }
 }
 
-/// Asks every member of the project who has not connected an account to
-/// connect one. Refused as Node refuses its callers, then as not served:
-/// finding each member in Slack or Microsoft Teams and messaging them is
-/// not done here yet.
+/// Asks every member of the project who has not connected an account in
+/// the workspace, and was not asked lately, to connect one
+/// (`WorkspaceAskToConnect.start`): each is looked for by email and sent the
+/// bot's direct message with a Connect button, after the answer, on this
+/// server. Answers at once with who it set out to ask:
+/// `{ memberCount, connectedCount, run }`. For a signed-in Project Owner or
+/// Project Admin; refused when the workspace is not connected, or while a run
+/// is asking.
 async fn ask_to_connect_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1053,7 +1056,49 @@ async fn ask_to_connect_start(
     if let Some(refused) = ask_to_connect_refusal(&state, &headers, &workspace_type).await {
         return refused;
     }
-    thrown(ExceptionCode::BadDataException, ASK_TO_CONNECT_NOT_SERVED)
+    let Some(workspace) = AskWorkspace::parse(&workspace_type) else {
+        return thrown(ExceptionCode::BadDataException, UNKNOWN_WORKSPACE);
+    };
+    let caller = headers.props().ok().and_then(|props| {
+        let project = props
+            .tenant_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())?;
+        let user = props
+            .user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())?;
+        Some((project, user))
+    });
+    let not_connected = || {
+        thrown(
+            ExceptionCode::BadDataException,
+            format!(
+                "{} is not connected to this project. Connect it first.",
+                workspace.display_name()
+            ),
+        )
+    };
+    let (Some((project_id, user_id)), Some(pool)) = (caller, state.store.pg_pool()) else {
+        return not_connected();
+    };
+    let asker = WorkspaceAskToConnect::new(
+        pool.clone(),
+        Arc::new(dashboard_pg_service(pool, &state)),
+        Arc::clone(&state.workspace_cache),
+        Arc::clone(&state.workspace_lock_cache),
+    )
+    .with_dashboard_url(Some(format!(
+        "{}://{}/dashboard",
+        state.config.http_protocol.trim_end_matches("://"),
+        state.config.host.trim().trim_end_matches('/')
+    )));
+    // The run goes on after the answer: its handle is let go.
+    match asker.start(project_id, workspace, user_id).await {
+        Ok((status, _run)) => no_cache_json(status.to_json()),
+        Err(AskError::Refused(message)) => thrown(ExceptionCode::BadDataException, message),
+        Err(AskError::Failed(reason)) => PlatformError::Internal(reason).into_response(),
+    }
 }
 
 /// `WorkspaceAskToConnect.getStatus`.

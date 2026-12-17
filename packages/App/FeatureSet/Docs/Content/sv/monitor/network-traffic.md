@@ -263,8 +263,6 @@ Klicka på en adress, eller sök fram den, så smalnar sidan av till den, med et
 
 ### DNS-namn från sonden
 
-Sonden i den här releasen slår ännu inte upp adresser i DNS: tills den gör det kommer flödena utan DNS-namn, en adress som inget annat namnger visar inget namn, och variablerna nedan har ingen verkan.
-
 DNS-namn slås upp av sonden som tog emot flödena, med den resolver som dess värd använder: inne i ert nätverk, där privata adresser har namn. Sonden behåller bara ett namn när namnets egna A- eller AAAA-poster pekar tillbaka på adressen, så en inaktuell eller förfalskad omvänd post namnger inget, och ett namn i hosts-filen på sondens värd används som det är. Den skickar namnen med flödena, och de sparas med dem: ett tidsintervall visar de namn dess adresser hade då.
 
 Uppslagen håller aldrig upp flödena. De mest trafikerade adresserna slås upp först, högst 300 i minuten och åtta åt gången; ett namn sparas i en timme, en adress utan namn i 30 minuter, och ett uppslag som misslyckades görs om efter 5 minuter. Loopback-, länklokala, multicast- och broadcast-adresser slås aldrig upp. De globala sonderna i en driftad OneUptime, som alla konton delar, slår bara upp offentliga adresser; era egna sonder, och sonderna i er egen OneUptime-installation, slår även upp privata adresser.
@@ -305,7 +303,8 @@ Om Trafik-sidan fortfarande visar sina konfigurationssteg:
 Om en adress inte visar något namn:
 
 - **Ge den ett.** Klicka på adressen och sedan på **Ge adressen ett namn** på kortet ovanför siffrorna.
-- **DNS-namn.** Sonden i den här releasen slår ännu inte upp adresser i DNS, så varken en DNS-post eller `PROBE_FLOW_NAME_DNS_SERVERS` ger en adress ett namn: ge den ett namn som ovan.
+- **Dess DNS-namn.** Namnets egen A- eller AAAA-post måste peka tillbaka på adressen; en reverse-post räcker inte ensam. Ett namn som läggs till i DNS namnger de flöden som kommer efter det.
+- **Sondens resolver.** Om sondens värd inte ser er interna DNS anger ni `PROBE_FLOW_NAME_DNS_SERVERS` till en DNS-server som har era reverse-zoner.
 
 Om en Meraki-anslutning säger att den inte kan läsa:
 

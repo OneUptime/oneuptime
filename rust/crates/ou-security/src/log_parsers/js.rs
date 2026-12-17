@@ -9,7 +9,7 @@
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 
 /// `String.prototype.length`: the text's UTF-16 code units.
-pub(crate) fn js_len(text: &str) -> usize {
+pub fn js_len(text: &str) -> usize {
     // A UTF-16 code unit is never more than a UTF-8 byte, so short texts need no count.
     if text.is_ascii() {
         return text.len();
@@ -41,7 +41,7 @@ pub(crate) fn byte_offset_of_units(text: &str, units: usize) -> usize {
 }
 
 /// `text.slice(0, units)`.
-pub(crate) fn js_prefix(text: &str, units: usize) -> &str {
+pub fn js_prefix(text: &str, units: usize) -> &str {
     let end = byte_offset_of_units(text, units);
 
     text.get(..end).unwrap_or(text)
@@ -61,7 +61,7 @@ pub(crate) fn js_suffix(text: &str, units: usize) -> &str {
 }
 
 /// Whether JavaScript's `trim()` removes the character.
-pub(crate) fn is_js_whitespace(character: char) -> bool {
+pub fn is_js_whitespace(character: char) -> bool {
     matches!(
         character,
         '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
@@ -76,7 +76,7 @@ pub(crate) fn is_js_whitespace(character: char) -> bool {
 }
 
 /// `String.prototype.trim`.
-pub(crate) fn js_trim(text: &str) -> &str {
+pub fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_whitespace)
 }
 
@@ -91,7 +91,7 @@ pub(crate) fn js_trim_end(text: &str) -> &str {
 }
 
 /// `String.prototype.toLowerCase`.
-pub(crate) fn js_lower(text: &str) -> String {
+pub fn js_lower(text: &str) -> String {
     text.to_lowercase()
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn js_lower_index_of(text: &str, needle: &str) -> Option<usize> {
 
 /// `String(n)` for a number: JavaScript's shortest round-trip form (`1e+21`, `0.000001`,
 /// `1e-7`, `123.456`, `-0` as `0`).
-pub(crate) fn js_number_to_string(value: f64) -> String {
+pub fn js_number_to_string(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
     }
@@ -164,12 +164,12 @@ pub(crate) fn js_number_to_string(value: f64) -> String {
 }
 
 /// Whether the text is one or more ASCII digits.
-pub(crate) fn is_ascii_digits(text: &str) -> bool {
+pub fn is_ascii_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// `Number(text)` for a text: JavaScript's ToNumber, `NaN` for anything it is not.
-pub(crate) fn js_string_to_number(text: &str) -> f64 {
+pub fn js_string_to_number(text: &str) -> f64 {
     let trimmed = js_trim(text);
 
     if trimmed.is_empty() {
@@ -282,7 +282,7 @@ pub(crate) fn date_from_millis(ms: f64) -> Option<DateTime<Utc>> {
 /// `new Date(text)`: the date-time forms V8 reads (ISO 8601 and its space-separated form,
 /// RFC 2822 and its kin), `None` for an Invalid Date. A time without a zone is read as UTC,
 /// the zone the server runs in.
-pub(crate) fn js_date_parse(text: &str) -> Option<DateTime<Utc>> {
+pub fn js_date_parse(text: &str) -> Option<DateTime<Utc>> {
     let trimmed = js_trim(text);
 
     if trimmed.is_empty() {

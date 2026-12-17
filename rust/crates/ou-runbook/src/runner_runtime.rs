@@ -6,9 +6,9 @@
 
 use crate::code_agent::{
     is_same_server_redirect, without_runner_own_environment, CodeAgentRunOutcome,
-    CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent, RunnerSandboxConfig,
-    RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec,
-    RUNNER_SANDBOX_HOST_INFO_KEY,
+    CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent, RecordPullRequestRequest,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry,
+    TaskHandlerSpec, RUNNER_SANDBOX_HOST_INFO_KEY,
 };
 use crate::code_fix_log::{CodeFixTaskLog, CodeFixTaskLogger};
 use crate::code_fix_task::{execute_code_fix_task, CodeFixTaskFinish, CodeFixTaskRun};
@@ -3866,11 +3866,18 @@ async fn report_code_fix_final_status(
     status: &str,
     status_message: Option<&str>,
     pull_request_urls: &[String],
+    unrecorded_pull_requests: &[RecordPullRequestRequest],
 ) -> String {
     let mut rejected_with_400 = false;
     for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
         match client
-            .update_task_status_report(task_id, status, status_message, pull_request_urls)
+            .update_task_status_report(
+                task_id,
+                status,
+                status_message,
+                pull_request_urls,
+                unrecorded_pull_requests,
+            )
             .await
         {
             Ok(_) => return status.to_string(),
@@ -3888,7 +3895,7 @@ async fn report_code_fix_final_status(
     if status == "NoFixFound" && rejected_with_400 {
         for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
             if client
-                .update_task_status_report(task_id, "Completed", status_message, &[])
+                .update_task_status_report(task_id, "Completed", status_message, &[], &[])
                 .await
                 .is_ok()
             {
@@ -3991,7 +3998,7 @@ pub async fn poll_code_fix_work_once(
         }
     };
 
-    let (status, message, urls, run_outcome, error_message) = match result {
+    let (status, message, urls, unrecorded, run_outcome, error_message) = match result {
         Ok(finish) => {
             if finish.status == "Completed" {
                 log.info(format!("Task completed: {}", finish.message));
@@ -4002,6 +4009,7 @@ pub async fn poll_code_fix_work_once(
                 finish.status,
                 finish.message,
                 finish.pull_request_urls,
+                finish.unrecorded_pull_requests,
                 finish.run_outcome,
                 None,
             )
@@ -4009,7 +4017,14 @@ pub async fn poll_code_fix_work_once(
         Err(reason) => {
             let reason = redactor.redact(&reason, &[]);
             log.error(format!("Task failed: {reason}"));
-            ("Error", reason.clone(), Vec::new(), None, Some(reason))
+            (
+                "Error",
+                reason.clone(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                Some(reason),
+            )
         }
     };
     // Every line reaches the task's page before the status that ends it.
@@ -4017,7 +4032,8 @@ pub async fn poll_code_fix_work_once(
 
     let status_message = (!message.is_empty()).then_some(message.as_str());
     let reported =
-        report_code_fix_final_status(client, &task_id, status, status_message, &urls).await;
+        report_code_fix_final_status(client, &task_id, status, status_message, &urls, &unrecorded)
+            .await;
     Ok(Some(CodeFixPollOutcome {
         task_id,
         task_type,
@@ -4065,6 +4081,8 @@ async fn run_code_fix_task(
         redactor,
         workspace_dir: &workspace_dir,
         temp_dir: &config.temp_dir,
+        is_global_runner: standing.is_global_runner(),
+        unrecorded_pull_requests: parking_lot::Mutex::new(Vec::new()),
     };
     let result = execute_code_fix_task(&run).await;
     log.info("Cleaning up workspace...");

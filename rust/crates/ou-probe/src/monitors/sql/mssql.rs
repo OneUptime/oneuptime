@@ -1,8 +1,11 @@
 //! Microsoft SQL Server for the SQL Query and Database monitors, as the TS probe ran it with
 //! mssql and tedious (`SqlMonitor.runMicrosoftSqlServerQuery`,
 //! `buildMicrosoftSqlServerPoolConfig`, `DatabaseMonitor.openSqlServerSession`). A request
-//! that fails keeps every message SQL Server sent, as mssql did. Windows Integrated
-//! Authentication (msnodesqlv8) is not supported, and TLS is rustls's, not tedious's.
+//! that fails keeps every message SQL Server sent, as mssql did. TLS is rustls's, not
+//! tedious's. Windows Integrated Authentication, which msnodesqlv8 and Microsoft's ODBC driver
+//! did, is tiberius's, with Kerberos's own library (GSSAPI), and only in the builds that link
+//! it: `--cfg ou_mssql_integrated_auth`, which `rust/Dockerfile.probe` sets. The other images
+//! hold this code too, and have no Kerberos.
 
 use crate::monitors::custom_code::js_number_to_string;
 use crate::monitors::sql::{
@@ -13,16 +16,16 @@ use crate::trusted_ca::NODE_EXTRA_CA_CERTS;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
 use serde_json::Value;
+#[cfg(ou_mssql_integrated_auth)]
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, FromSql, Row};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::process::Command;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use tracing::field::{Field, Visit};
 use tracing::instrument::WithSubscriber;
@@ -37,19 +40,16 @@ const APPLICATION_NAME: &str = "OneUptimeProbe-SQLMonitor";
 /// How long the TS probe waited for the rollback and for the pool to close.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Error returned when Windows Integrated Authentication is requested on a probe without an
-/// active Kerberos ticket (`klist -s` / `KRB5CCNAME`), matching `SqlMonitor.ts`'s guidance.
-pub(crate) const WINDOWS_AUTH_NO_KERBEROS_TICKET: &str = "Windows Integrated Authentication \
-    requires a valid Kerberos ticket on the probe (no active ticket found via klist or \
-    KRB5CCNAME). Run the probe under the trusted Windows account or obtain a Kerberos ticket \
-    with kinit and a configured krb5.conf, or use a SQL Server login (username and password).";
+/// What a monitor set to Windows Integrated Authentication is told by a build without Kerberos.
+#[cfg(not(ou_mssql_integrated_auth))]
+pub(crate) const WINDOWS_AUTHENTICATION_UNAVAILABLE: &str = "Windows Integrated Authentication \
+    is not available in this probe build. Run the probe from its own image (oneuptime/probe), \
+    which can sign in to SQL Server with Kerberos, or use a SQL Server login (username and \
+    password) for this monitor.";
 
-/// Error returned when a Kerberos ticket is present but this probe binary was compiled without
-/// `tiberius/integrated-auth-gssapi` (`libkrb5-dev` build headers).
-pub(crate) const WINDOWS_AUTHENTICATION_UNAVAILABLE: &str = "Windows Integrated \
-    Authentication is not available in this probe build: Kerberos GSSAPI support requires \
-    compiling with libkrb5-dev and tiberius/integrated-auth-gssapi. Use a SQL Server login \
-    (username and password) for this monitor.";
+/// What GSSAPI says before the mechanism's own words, which name the problem.
+#[cfg(any(test, ou_mssql_integrated_auth))]
+const GSSAPI_PREFIX: &str = "Unspecified GSS failure.  Minor code may provide more information (";
 
 /// Exact tedious 20 `EENCRYPT` error when the step enables SSL (`encrypt: true`) but the server
 /// declines encryption (`OFF` or `NOT_SUP`).
@@ -74,48 +74,6 @@ const PRELOGIN_OPTION_ENCRYPTION: u8 = 0x01;
 const PRELOGIN_OPTION_TERMINATOR: u8 = 0xff;
 const PRELOGIN_ENCRYPT_ON: u8 = 0x01;
 const PRELOGIN_ENCRYPT_REQ: u8 = 0x03;
-
-/// Result of checking whether the probe currently holds a Kerberos ticket for Windows auth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KerberosTicketStatus {
-    Available,
-    NoTicket,
-}
-
-async fn check_kerberos_ticket_available() -> KerberosTicketStatus {
-    // Non-blocking bounded check mirroring SqlMonitor.ts's 3-second child process bound.
-    let mut cmd = Command::new("klist");
-    cmd.arg("-s")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    match tokio::time::timeout(Duration::from_secs(3), cmd.status()).await {
-        Ok(Ok(status)) => {
-            return if status.success() {
-                KerberosTicketStatus::Available
-            } else {
-                KerberosTicketStatus::NoTicket
-            };
-        }
-        Ok(Err(err)) if err.kind() != io::ErrorKind::NotFound => {
-            return KerberosTicketStatus::NoTicket;
-        }
-        Err(_) => return KerberosTicketStatus::NoTicket,
-        Ok(Err(_)) => {}
-    }
-    // Fallback when `klist` binary is not installed: inspect KRB5CCNAME file cache if configured.
-    if let Some(ccname) = std::env::var_os("KRB5CCNAME") {
-        let raw = ccname.to_string_lossy();
-        let path = raw.strip_prefix("FILE:").unwrap_or(&raw);
-        if !path.is_empty()
-            && std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
-        {
-            return KerberosTicketStatus::Available;
-        }
-    }
-    KerberosTicketStatus::NoTicket
-}
 
 /// Validates a server TDS PRELOGIN response payload against tedious 20's encryption rules.
 fn validate_prelogin_encryption(payload: &[u8], use_ssl: bool) -> Result<(), DbError> {
@@ -371,27 +329,53 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
     let extra_ca_pem = std::env::var_os(NODE_EXTRA_CA_CERTS)
         .and_then(|path| std::fs::read(path).ok())
         .filter(|bytes| !bytes.is_empty());
-    connect_with_options(
-        config,
-        extra_ca_pem.as_deref(),
-        check_kerberos_ticket_available().await,
-    )
+    connect_with_options(config, extra_ca_pem.as_deref()).await
+}
+
+/// How the session signs in: with the step's SQL Server login, or as the domain account whose
+/// Kerberos ticket or keytab the probe holds. Kerberos's library finds either itself
+/// (`KRB5CCNAME`, `KRB5_CLIENT_KTNAME`).
+fn authentication(config: &SqlConnectionConfig) -> Result<AuthMethod, DbError> {
+    if !config.use_windows_integrated_authentication {
+        return Ok(AuthMethod::sql_server(&config.username, &config.password));
+    }
+    #[cfg(ou_mssql_integrated_auth)]
+    return Ok(AuthMethod::Integrated);
+    #[cfg(not(ou_mssql_integrated_auth))]
+    Err(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE))
+}
+
+/// Runs a sign-in with Kerberos on a blocking thread: its library blocks while it reads the
+/// ticket and asks the domain controller for one, which would hold up the probe's other checks.
+/// Any other sign-in runs where it is.
+#[cfg(ou_mssql_integrated_auth)]
+async fn on_a_blocking_thread<T: Send + 'static>(
+    sign_in: impl Future<Output = tiberius::Result<T>> + Send + 'static,
+    config: &SqlConnectionConfig,
+) -> tiberius::Result<T> {
+    if !config.use_windows_integrated_authentication {
+        return sign_in.await;
+    }
+    let stopped = |why: String| tiberius::error::Error::Io {
+        kind: io::ErrorKind::Other,
+        message: why,
+    };
+    // The caller stops waiting at the same time; this one ends the thread's work too.
+    let timeout = config.connection_timeout();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        runtime.block_on(async { tokio::time::timeout(timeout, sign_in).await })
+    })
     .await
+    .map_err(|error| stopped(error.to_string()))?
+    .map_err(|error| stopped(error.to_string()))?
 }
 
 async fn connect_with_options(
     config: &SqlConnectionConfig,
     extra_ca_pem: Option<&[u8]>,
-    kerberos_ticket: KerberosTicketStatus,
 ) -> Result<MsSqlSession, DbError> {
-    if config.use_windows_integrated_authentication {
-        return match kerberos_ticket {
-            KerberosTicketStatus::NoTicket => Err(DbError::new(WINDOWS_AUTH_NO_KERBEROS_TICKET)),
-            KerberosTicketStatus::Available => {
-                Err(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE))
-            }
-        };
-    }
+    let authentication = authentication(config)?;
     let port = config.port()?;
     let mut tds = Config::new();
     tds.host(&config.host);
@@ -400,7 +384,7 @@ async fn connect_with_options(
         tds.database(&config.database_name);
     }
     tds.application_name(APPLICATION_NAME);
-    tds.authentication(AuthMethod::sql_server(&config.username, &config.password));
+    tds.authentication(authentication);
     // `encrypt: useSsl`, and `trustServerCertificate` unless the step checks the certificate.
     if config.use_ssl {
         tds.encryption(EncryptionLevel::Required);
@@ -428,18 +412,22 @@ async fn connect_with_options(
         })?;
         let inspected =
             PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
-        let login_res = SERVER_ERRORS
-            .scope(
-                Arc::clone(&said),
-                Client::connect(tds, inspected.compat_write())
-                    .with_subscriber(SERVER_ERROR_LOG.clone()),
-            )
-            .await;
-        match login_res {
+        let sign_in = SERVER_ERRORS.scope(
+            Arc::clone(&said),
+            Client::connect(tds, inspected.compat_write())
+                .with_subscriber(SERVER_ERROR_LOG.clone()),
+        );
+        #[cfg(ou_mssql_integrated_auth)]
+        let sign_in = on_a_blocking_thread(sign_in, config);
+        match sign_in.await {
             Ok(client) => Ok(client),
             Err(error) => {
                 if let Some(eencrypt) = prelogin_error.lock().take() {
                     return Err(eencrypt);
+                }
+                #[cfg(ou_mssql_integrated_auth)]
+                if let tiberius::error::Error::Gssapi(said) = &error {
+                    return Err(DbError::new(kerberos_error(said, host, port)));
                 }
                 let mapped = mssql_connect_error(error, config.use_ssl);
                 Err(request_error(mapped, said.lock().split_off(0)))
@@ -564,6 +552,22 @@ fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool) -> DbError 
         }
     }
     mssql_error(error)
+}
+
+/// Why Kerberos would not sign the probe in to `host`, in its own words, with the service
+/// principal it was asked for, which those words leave out, and what to look at.
+#[cfg(any(test, ou_mssql_integrated_auth))]
+fn kerberos_error(said: &str, host: &str, port: u16) -> String {
+    let said = said
+        .strip_prefix(GSSAPI_PREFIX)
+        .and_then(|said| said.strip_suffix(')'))
+        .unwrap_or(said);
+    format!(
+        "Windows Integrated Authentication failed on the probe: {said}. The probe asked Kerberos \
+         for MSSQLSvc/{host}:{port}. Check that the SQL Server has this service principal name, \
+         and that the probe holds a ticket (KRB5CCNAME) or a keytab (KRB5_CLIENT_KTNAME) of a \
+         domain account. Or use a SQL Server login (username and password)."
+    )
 }
 
 /// A driver error as mssql worded it: the server's message and number, or the socket's.
@@ -981,20 +985,15 @@ mod tests {
             ))
         );
         let mut config = config_for(server.addr);
-        config.use_windows_integrated_authentication = true;
-        assert_eq!(
-            connect_with_options(&config, None, KerberosTicketStatus::NoTicket)
-                .await
-                .err(),
-            Some(DbError::new(WINDOWS_AUTH_NO_KERBEROS_TICKET))
-        );
-        assert_eq!(
-            connect_with_options(&config, None, KerberosTicketStatus::Available)
-                .await
-                .err(),
-            Some(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE))
-        );
-        config.use_windows_integrated_authentication = false;
+        #[cfg(not(ou_mssql_integrated_auth))]
+        {
+            config.use_windows_integrated_authentication = true;
+            assert_eq!(
+                connect(&config).await.err(),
+                Some(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE))
+            );
+            config.use_windows_integrated_authentication = false;
+        }
         config.port = Err(-1.0);
         assert!(connect(&config).await.is_err());
         // A step naming no database signs in to the login's default one.
@@ -1143,21 +1142,13 @@ mod tests {
         let mut cfg_strict = config_for(tls_srv.addr);
         cfg_strict.use_ssl = true;
         cfg_strict.reject_unauthorized_ssl = true;
-        assert!(
-            connect_with_options(&cfg_strict, None, KerberosTicketStatus::NoTicket)
-                .await
-                .is_err()
-        );
+        assert!(connect_with_options(&cfg_strict, None).await.is_err());
 
         // 4c. use_ssl=true, reject_unauthorized_ssl=true WITH custom CA bundle -> succeeds & queries!
         let ca_pem = ca.pem();
-        let mut session = connect_with_options(
-            &cfg_strict,
-            Some(ca_pem.as_bytes()),
-            KerberosTicketStatus::NoTicket,
-        )
-        .await
-        .map_err(|e| e.message)?;
+        let mut session = connect_with_options(&cfg_strict, Some(ca_pem.as_bytes()))
+            .await
+            .map_err(|e| e.message)?;
         let rows = session.fetch("SELECT 1").await.map_err(|e| e.message)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("n"), Some(&json!(42)));
@@ -1171,6 +1162,83 @@ mod tests {
         let rows2 = session2.fetch("SELECT 1").await.map_err(|e| e.message)?;
         assert_eq!(rows2[0].get("n"), Some(&json!(42)));
         session2.close().await;
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_kerberos_sign_in_says_why_and_for_which_service() {
+        let no_ticket = "No Kerberos credentials available (default cache: FILE:/tmp/krb5cc_65532)";
+        let said = kerberos_error(
+            &format!("{GSSAPI_PREFIX}{no_ticket})"),
+            "sql.corp.example",
+            1433,
+        );
+        assert!(
+            said.starts_with(&format!(
+                "Windows Integrated Authentication failed on the probe: {no_ticket}. The probe \
+                 asked Kerberos for MSSQLSvc/sql.corp.example:1433. "
+            )),
+            "{said}"
+        );
+        assert!(said.contains("KRB5_CLIENT_KTNAME"), "{said}");
+        // Words without the prefix are kept as they are.
+        assert!(
+            kerberos_error("The context has expired", "sql.corp.example", 1433)
+                .contains("on the probe: The context has expired. ")
+        );
+    }
+
+    /// A real SQL Server, one that trusts a domain, and the keytab of an account of it:
+    /// `Scripts/GHA/test_sql_server_kerberos.sh` starts them and runs this test. Without them it
+    /// has nothing to sign in to.
+    #[cfg(ou_mssql_integrated_auth)]
+    #[tokio::test]
+    async fn windows_authentication_signs_in_as_the_probe_s_domain_account(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (Ok(server), Ok(login)) = (
+            std::env::var("OU_TEST_KERBEROS_SQL_SERVER"),
+            std::env::var("OU_TEST_KERBEROS_LOGIN"),
+        ) else {
+            return Ok(());
+        };
+        let (host, port) = server.rsplit_once(':').ok_or("host:port")?;
+        let config = |host: &str, use_ssl: bool| {
+            SqlConnectionConfig::from_json(
+                &json!({
+                    "databaseType": "Microsoft SQL Server",
+                    "host": host,
+                    "port": port.parse::<u16>().ok(),
+                    "databaseName": "master",
+                    "useWindowsIntegratedAuthentication": true,
+                    "useSsl": use_ssl,
+                    "rejectUnauthorizedSsl": false,
+                    "connectionTimeoutInMs": 30_000,
+                }),
+                30_000.0,
+            )
+        };
+        let who = "SELECT SUSER_SNAME() AS login, \
+                   CAST(CONNECTIONPROPERTY('auth_scheme') AS nvarchar(40)) AS scheme";
+        for use_ssl in [true, false] {
+            let rows = run_query(&config(host, use_ssl), who, 10)
+                .await
+                .map_err(|error| error.message)?;
+            assert_eq!(rows[0].get("login"), Some(&json!(login)), "SSL: {use_ssl}");
+            assert_eq!(rows[0].get("scheme"), Some(&json!("KERBEROS")));
+        }
+        // The same server by a name no service principal has: the error names the one asked for.
+        let refused = run_query(&config("127.0.0.1", true), who, 10)
+            .await
+            .err()
+            .ok_or("signed in without a service principal")?
+            .message;
+        assert!(
+            refused.contains(&format!(
+                "Server not found in Kerberos database. The probe asked Kerberos for \
+                 MSSQLSvc/127.0.0.1:{port}. "
+            )),
+            "{refused}"
+        );
         Ok(())
     }
 }

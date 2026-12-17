@@ -2266,12 +2266,15 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     .execute(&pool)
     .await?;
 
-    let settled = ou_domain_incidents::policy_runs::user_on_call_pending::settle_stuck_user_on_call_timelines(
-        &pool,
-        Utc::now(),
-    )
-    .await?;
-    assert_eq!(settled, 1);
+    let settled =
+        ou_domain_incidents::policy_runs::user_on_call_pending::run_stuck_notification_check(
+            &svc,
+            &pool,
+            Utc::now(),
+        )
+        .await?;
+    assert_eq!(settled.within_the_look_back.settled, 1);
+    assert_eq!(settled.before_the_look_back.settled, 0);
     let (st, msg, ver): (String, String, i32) = sqlx::query_as(
         r#"SELECT "status", "statusMessage", "version" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
     )
