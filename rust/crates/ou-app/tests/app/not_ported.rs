@@ -206,12 +206,20 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-analytics-api created_rows: a created cost row's efficiency weight and weighted efficiency are worked out from its costs",
     ),
     (
+        "KubernetesAiAgent",
+        "ou-runbook server_api: an agent's key is checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
+    ),
+    (
         "Log",
         "ou-analytics-api base_api: picked resources become the entity keys logs carry",
     ),
     (
         "ProfileSample",
         "ou-analytics-api base_api and pprof: stored frames are filled in on read",
+    ),
+    (
+        "ResourceAiAgent",
+        "ou-runbook server_api: an agent's credentials are checked against PostgreSQL on every request, and an agent deleted there is forgotten, so an edit or a delete applies at once on every process",
     ),
     (
         "ScheduledMaintenanceCalendarFeed",

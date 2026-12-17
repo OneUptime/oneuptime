@@ -129,7 +129,8 @@ impl std::fmt::Debug for BaseApiState {
 pub struct MountedRouteSummary {
     /// Total Postgres models in `ou-schema-ir::pg_tables()`.
     pub total_pg_models: usize,
-    /// Total CRUD-enabled models mounted (`crud_api_path.is_some()`).
+    /// Total CRUD-enabled models mounted (`crud_api_path.is_some()`, but
+    /// [`TABLES_WITHOUT_ROUTES`]).
     pub mounted_crud_models: usize,
     /// Models with conditional `/:id/markdown-files` routes mounted.
     pub markdown_files_models: usize,
@@ -139,12 +140,24 @@ pub struct MountedRouteSummary {
     pub move_in_list_models: usize,
 }
 
+/// The tables with a CRUD path that no route serves, as Node served none: their rows are
+/// OneUptime's own to write and to end - the sessions people and private pages' readers are
+/// signed in with, which Identity lists and ends, and the links that open a license.
+pub const TABLES_WITHOUT_ROUTES: [&str; 5] = [
+    "DashboardPrivateUserSession",
+    "EnterpriseLicenseAccessLink",
+    "FormPrivateUserSession",
+    "StatusPagePrivateUserSession",
+    "UserSession",
+];
+
 /// Generic `BaseAPI` router factory mounting all CRUD endpoints from `ou-schema-ir`.
 #[derive(Debug, Clone, Copy)]
 pub struct BaseApiRouter;
 
 impl BaseApiRouter {
-    /// Builds an Axum `Router` mounting every CRUD-enabled table in `ou-schema-ir::pg_tables()`.
+    /// Builds an Axum `Router` mounting every CRUD-enabled table in `ou-schema-ir::pg_tables()`
+    /// but [`TABLES_WITHOUT_ROUTES`].
     pub fn build(config: BaseApiConfig) -> Router {
         Self::build_with_summary(config).0
     }
@@ -178,6 +191,9 @@ impl BaseApiRouter {
             let Some(crud_path) = table.crud_api_path else {
                 continue;
             };
+            if TABLES_WITHOUT_ROUTES.contains(&table.table_name) {
+                continue;
+            }
             summary.mounted_crud_models += 1;
             let base = format!("{prefix}{crud_path}");
 
@@ -1939,7 +1955,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mounts_all_659_crud_models_and_exercises_every_http_route(
+    async fn mounts_all_654_crud_models_and_exercises_every_http_route(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let TestApp {
             app,
@@ -1954,7 +1970,7 @@ mod tests {
             exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
         }
         assert_eq!(summary.total_pg_models, 707);
-        assert_eq!(summary.mounted_crud_models, 659);
+        assert_eq!(summary.mounted_crud_models, 654);
         assert_eq!(summary.markdown_files_models, 73);
         assert!(summary.record_ownership_models >= 42);
         assert_eq!(summary.move_in_list_models, 45);

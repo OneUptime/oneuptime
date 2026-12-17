@@ -31,8 +31,8 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
 use ou_db_pg::{find_table, AuditEmitter, AuditEvent};
-use ou_ee::audit_export::SessionAuditDetails;
 use ou_ee::backup_scheduler::BackupScheduler;
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
@@ -2537,19 +2537,19 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     .await?;
 
     // 3. PgAuditLogRecorder edge paths:
-    //    - record_user_session_event with 0 eligible projects -> hits write_audit_rows(&[]) (829)!
+    //    - a session's event with no project that records audit logs
     //    - exempt table (881), excluded op (885), empty update changes (916)
     //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
     let license = make_license_provider(true, false)?;
     let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license.clone(), false);
     assert_eq!(
         recorder
-            .record_user_session_event(
-                uid,
-                None,
-                "SignIn",
-                Some("Chrome"),
-                &SessionAuditDetails::default(),
+            .record_session_event(
+                &SessionAuditEvent::new(
+                    SessionAuditAction::SignIn,
+                    Uuid::new_v4(),
+                    SessionOwner::User { user_id: uid },
+                ),
                 now,
             )
             .await?,

@@ -1288,6 +1288,7 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
+    ou_auth::session_audit::register_session_audit_hooks(registry)?;
     register_telemetry_validation_hooks(registry)?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;

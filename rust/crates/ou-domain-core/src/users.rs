@@ -2146,7 +2146,7 @@ async fn admin_set_password(
     state.store.upsert_user(user).await?;
     state
         .store
-        .revoke_all_user_sessions(&target_uid, "Password changed by admin")
+        .revoke_all_user_sessions(&target_uid, "Password changed")
         .await?;
     if !user_email.trim().is_empty() {
         if let Some(pool) = state.store.pg_pool() {
@@ -2373,7 +2373,7 @@ async fn admin_set_two_factor_auth_required(
     if required {
         state
             .store
-            .revoke_all_user_sessions(&target_uid, "Two-factor authentication required")
+            .revoke_all_user_sessions(&target_uid, "Two factor auth required by admin")
             .await?;
     }
     Ok(Json(json!({})))
@@ -2399,7 +2399,7 @@ async fn admin_reset_two_factor_auth(
     state.store.upsert_user(user).await?;
     state
         .store
-        .revoke_all_user_sessions(&target_uid, "Two-factor authentication reset")
+        .revoke_all_user_sessions(&target_uid, "Two factor auth reset by admin")
         .await?;
     clear_two_factor_wrong_codes(&state, &target_uid).await;
     Ok(Json(json!({})))

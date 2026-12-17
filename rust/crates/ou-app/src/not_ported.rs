@@ -714,13 +714,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Copied the policy's oldest remaining number onto the policy's older single-number fields after a number was attached or removed.",
     },
     NotPortedHook {
-        table: "KubernetesAiAgent",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
-    },
-    NotPortedHook {
         table: "LlmCostBudget",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -831,13 +824,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14523,
         missing: "Checked the probe's capability and interface, the device, filter, limits and free capture slots, reset name, status and results, and deleted the stored capture file on delete.",
-    },
-    NotPortedHook {
-        table: "ResourceAiAgent",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
     },
     NotPortedHook {
         table: "RumProductAnalyticsSavedView",
@@ -994,13 +980,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the match criteria and patterns, published matching monitors on the page on save, and on delete handed them to the remaining rules.",
     },
     NotPortedHook {
-        table: "StatusPagePrivateUserSession",
-        when: &[When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
         table: "StorageArrayConnection",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -1055,13 +1034,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14525,
         missing: "Looked again at a level once one of its notifications was reported undelivered, and moved its run on at once when none of the level's pages could reach anybody; an answer an alternative provider's keypad or a custom channel's button writes straight to the table redraws neither the run's chat message nor the step's channel list.",
-    },
-    NotPortedHook {
-        table: "UserSession",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
         table: "VMwareHealthRuleOverride",

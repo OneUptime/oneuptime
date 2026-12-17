@@ -32,6 +32,7 @@ pub mod relation_id;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
+pub mod session_audit;
 pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
