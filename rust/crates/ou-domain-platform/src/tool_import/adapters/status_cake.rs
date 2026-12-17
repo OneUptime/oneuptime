@@ -238,7 +238,7 @@ pub fn to_uptime_monitor(test: &Value) -> ImportedMonitor {
         address.clone()
     };
     let interval_seconds = match as_number(field(test, "check_rate")) {
-        Some(rate) if rate == 0.0 => Some(CONSTANT_CHECK_SECONDS),
+        Some(0.0) => Some(CONSTANT_CHECK_SECONDS),
         rate => rate,
     };
     let check = Check {
