@@ -676,3 +676,79 @@ async fn the_enterprise_license_in_its_grace_period_is_to_fix() -> TestResult {
     );
     Ok(())
 }
+
+/// On-call pages that fail are found from what each process counted in
+/// Valkey (#14998, the Node release's `notificationDeliveryFindings`): six
+/// of seven pages of the last hour failed, which is something to fix. Keys
+/// of this test's own, taken out after.
+#[tokio::test]
+async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
+    use ou_admin::delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey,
+        NOTIFICATION_DELIVERY_CHECK,
+    };
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-admin-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let failed = LedgerKey {
+        channel: DeliveryChannel::Sms,
+        config: DeliveryConfig::Server,
+        is_on_call_page: true,
+        outcome: DeliveryOutcome::Failed,
+        reason: String::new(),
+    };
+    for _ in 0..6 {
+        ledger.write(&failed, Utc::now()).await?;
+    }
+    ledger
+        .write(
+            &LedgerKey {
+                outcome: DeliveryOutcome::Sent,
+                ..failed.clone()
+            },
+            Utc::now(),
+        )
+        .await?;
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_delivery_ledger_prefix(&prefix)
+        .evaluate_detailed()
+        .await;
+    let hour_ms = Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+    for hour in [hour_ms - 3_600_000, hour_ms] {
+        valkey
+            .delete(&format!("{prefix}notification-delivery-minutes:{hour}"))
+            .await?;
+        valkey
+            .delete(&format!("{prefix}notification-delivery-hours:{hour}"))
+            .await?;
+    }
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == NOTIFICATION_DELIVERY_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let pages = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "on-call-pages-failing")
+        .ok_or_else(|| format!("the pages: {:?}", ids(&report)))?;
+    assert_eq!(pages.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        pages.sentence,
+        "6 on-call pages failed to deliver in the last hour: SMS: no error code (6)."
+    );
+    Ok(())
+}

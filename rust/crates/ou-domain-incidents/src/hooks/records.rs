@@ -22,6 +22,7 @@ use super::{
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
     group_record_in_postgres_with_options, GroupingOutcome, GROUPING_RULE_ADDITIONS_KEY,
+    GROUPING_RULE_REOPEN_KEY,
 };
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::record_on_call::{
@@ -3865,8 +3866,9 @@ impl ModelHooks for EpisodeTimelineHooks {
     ) -> Result<OnCreate, DbError> {
         let names = self.episode.names();
         let [state_column, state_relation] = names.timeline_state_keys;
-        let is_grouping_reopen =
-            create_by.misc_data_props.get("isGroupingRuleReopen") == Some(&json!(true));
+        // OneUptime's own reopen for a grouping rule's reopen window, never a request's.
+        let is_grouping_reopen = create_by.props.is_root
+            && create_by.misc_data_props.get(GROUPING_RULE_REOPEN_KEY) == Some(&json!(true));
         let data = &mut create_by.data;
         let Some(record_id) = data.get(names.record_column).and_then(read_id) else {
             return refuse(format!("{} is null", names.record_column));

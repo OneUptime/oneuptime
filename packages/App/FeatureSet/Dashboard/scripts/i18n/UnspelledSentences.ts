@@ -11,6 +11,7 @@ import {
   LocaleTree,
   PLURAL_ONE_SUFFIX,
 } from "./LocaleFiles";
+import { getRustLiterals } from "./RustLiterals";
 import fs from "fs";
 import path from "path";
 
@@ -31,8 +32,11 @@ import path from "path";
  * the Dashboard draws, the text of its JSX included), or when code spells it
  * whole, as a literal, in any TypeScript of the repository's packages and of
  * ee: the reading the build gives the server's code (getSourceLiterals), here
- * over every package that can hand a page a sentence. Tests spell no
- * sentence: a test that the old wording is gone keeps nothing alive.
+ * over every package that can hand a page a sentence. The server's Rust, in
+ * rust/ and ee/, is read as Rust reads it (getRustLiterals, #15073): a
+ * string there runs over lines, and a quote opens a lifetime as often as a
+ * character. Tests spell no sentence: a test that the old wording is gone
+ * keeps nothing alive.
  *
  * A sentence is spelled, too, when a page makes it of a name while it runs,
  * for no code spells those: a name the code writes, read as words
@@ -172,6 +176,21 @@ export const listCodeFiles: (
   return { code: code, tests: tests };
 };
 
+const RUST_FILE_NAME: RegExp = /\.rs$/;
+
+/*
+ * The strings a code file writes whole: a Rust file's as Rust reads them
+ * (RustLiterals.ts), any other as TypeScript does (getSourceLiterals).
+ */
+export const getFileLiterals: (
+  file: string,
+  source: string,
+) => Array<string> = (file: string, source: string): Array<string> => {
+  return RUST_FILE_NAME.test(file)
+    ? getRustLiterals(source)
+    : getSourceLiterals(source);
+};
+
 // The first file of each that spells a sentence of `sentences` whole.
 const getSpellers: (
   repositoryRoot: string,
@@ -185,7 +204,8 @@ const getSpellers: (
   const spellers: Map<string, string> = new Map<string, string>();
 
   for (const file of files) {
-    for (const literal of getSourceLiterals(
+    for (const literal of getFileLiterals(
+      file,
       fs.readFileSync(path.join(repositoryRoot, file), "utf8"),
     )) {
       if (sentences.has(literal) && !spellers.has(literal)) {

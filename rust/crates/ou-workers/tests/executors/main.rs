@@ -14,6 +14,7 @@ mod kubernetes_cleanup;
 mod kubernetes_compliance;
 mod llm_budgets;
 mod llm_connections;
+mod on_call_page_counts;
 mod recording_rules;
 mod registry;
 mod retention;

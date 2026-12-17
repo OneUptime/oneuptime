@@ -1696,6 +1696,10 @@
       "one": "{{count}} time",
       "other": "{{count}} times"
     },
+    "onCallPages": {
+      "one": "{{count}} on-call page",
+      "other": "{{count}} on-call pages"
+    },
     "postgresDeadRows": {
       "one": "{{count}} million dead rows",
       "other": "{{count}} million dead rows"
