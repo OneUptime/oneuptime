@@ -8,6 +8,7 @@ mod domains;
 mod fixtures;
 mod health_record;
 mod llm_connections;
+mod monitor_status_follow_up;
 mod monitor_status_timelines;
 mod monitor_template_sweep;
 mod registry;

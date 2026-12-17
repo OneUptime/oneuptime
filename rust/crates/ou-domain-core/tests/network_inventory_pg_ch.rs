@@ -1288,7 +1288,7 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
 
     // -----------------------------------------------------------------------
     // 5. #14433 + #14429 — MonitorStatusTimelineEngine status change triggers:
-    //    MonitorFeed, WorkflowLog + queue, FollowUpStatusChanges job,
+    //    WorkflowLog + queue, FollowUpStatusChanges job (the feed item),
     //    NetworkDevice.currentMonitorStatusId, NetworkSite rollup + Site Alert!
     // -----------------------------------------------------------------------
     let wf_id = Uuid::new_v4();
@@ -1324,18 +1324,17 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     )
     .await?;
 
-    // Verify MonitorFeed row written
-    let feed_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "MonitorFeed"
-           WHERE "monitorId" = $1 AND "monitorFeedEventType" = 'MonitorStatusUpdated'"#,
+    // The status change's follow-up job is queued, to file its feed item and post it to
+    // the monitor's channels (`MonitorStatusTimeline:FollowUpStatusChanges`).
+    let follow_up: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT payload FROM "ou_jobs"
+           WHERE payload->>'jobName' = 'MonitorStatusTimeline:FollowUpStatusChanges'
+             AND payload->'data'->>'monitorId' = $1"#,
     )
-    .bind(policy_monitor_id)
+    .bind(policy_monitor_id.to_string())
     .fetch_one(&pool)
     .await?;
-    assert!(
-        feed_count >= 1,
-        "MonitorFeed row must be written on status change"
-    );
+    assert!(follow_up["data"]["monitorStatusTimelineId"].is_string());
 
     // Verify WorkflowLog created for listening workflow
     let wf_log_count: i64 = sqlx::query_scalar(

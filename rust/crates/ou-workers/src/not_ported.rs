@@ -638,7 +638,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "MonitorStatusTimeline:FollowUpStatusChanges",
         14514,
-        "Bridges network sites and writes the feed item, under a type Node does not have, and posts to no Slack, Teams or Mattermost channel.",
+        "Followed up a monitor's status changes one at a time, in the order they were made; here two made moments apart can be posted to a channel in either order.",
     ),
     partial(
         "NetworkAlertPolicy:ReconcilePolicies",
