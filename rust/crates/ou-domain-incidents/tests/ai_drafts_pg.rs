@@ -796,6 +796,8 @@ impl World {
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
             PgServiceConfig {
                 hooks,
+                // The secret the drafts read with: what this service encrypts, they decrypt.
+                encryption_secret: "test-secret".to_string(),
                 ..PgServiceConfig::default()
             },
         ));
