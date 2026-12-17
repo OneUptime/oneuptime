@@ -19,8 +19,9 @@ use ou_ee::marketplace::{
     verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
     MarketplaceAdapter, MarketplaceError, MarketplacePurchaseResolver,
     MarketplaceSubscriptionStatus, MarketplaceTokenRefusal, PendingMarketplaceClaim,
-    ResolvedMarketplacePurchase, SelfHostedMarketplaceConfig, SelfHostedReportOutcome,
-    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, MARKETPLACE_CLAIM_COOKIE,
+    ResolvedMarketplacePurchase, SelfHostedMarketplaceConfig, SelfHostedMarketplaceSetup,
+    SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore,
+    SelfHostedUsageTransport, StoredSelfHostedBilling, MARKETPLACE_CLAIM_COOKIE,
     MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use parking_lot::RwLock;
@@ -1205,39 +1206,64 @@ fn the_marketplace_setting_names_a_marketplace_or_none() -> TestResult {
             None
         );
     }
-    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(
-        &EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", "Vercel")]),
-    ))?;
-    assert!(message.contains("cloud-only"), "{message}");
-    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(
-        &EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", "oracle")]),
-    ))?;
-    assert_eq!(message, "unsupported ENTERPRISE_MARKETPLACE 'oracle'");
-    // Each Azure setting is required, and the chart's placeholder is none.
-    for key in [
-        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
-        "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID",
-        "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID",
-    ] {
-        let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&azure_env(&[(
-            key, "",
-        )])))?;
-        assert_eq!(message, format!("{key} is required"));
-        let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&azure_env(&[(
-            key,
-            "donotmodify",
-        )])))?;
+    // Vercel sells OneUptime Cloud only: no self-hosted installation is billed there.
+    for name in ["Vercel", "oracle"] {
         assert_eq!(
-            message,
-            format!("{key} still contains placeholder DONOTMODIFY")
+            SelfHostedMarketplaceConfig::read(&EnvSource::from_pairs([(
+                "ENTERPRISE_MARKETPLACE",
+                name
+            )])),
+            SelfHostedMarketplaceSetup::Incomplete {
+                marketplace: None,
+                problems: vec![format!(
+                    "ENTERPRISE_MARKETPLACE is \"{name}\", which is not aws, azure or google-cloud."
+                )],
+            }
         );
     }
+    // Each Azure setting is required, and the chart's placeholder is none.
+    for (key, words) in [
+        (
+            "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
+            "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID (global.azure.extension.resourceId) is not set. Azure sets it when it installs OneUptime from Microsoft Marketplace.",
+        ),
+        (
+            "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID",
+            "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID (global.azure.marketplace.planId) is not set.",
+        ),
+        (
+            "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID",
+            "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID (global.azure.identity.clientId) is not set.",
+        ),
+    ] {
+        for unset in ["", "donotmodify"] {
+            let message = configuration_error(SelfHostedMarketplaceConfig::from_env(
+                &azure_env(&[(key, unset)]),
+            ))?;
+            assert_eq!(message, words);
+        }
+    }
+    // Every problem is named at once, for the log and the admin dialog.
+    assert_eq!(
+        SelfHostedMarketplaceConfig::read(&EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", "azure")])),
+        SelfHostedMarketplaceSetup::Incomplete {
+            marketplace: Some(CloudMarketplaceKind::Azure),
+            problems: vec![
+                "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID (global.azure.extension.resourceId) is not set. Azure sets it when it installs OneUptime from Microsoft Marketplace.".to_string(),
+                "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID (global.azure.marketplace.planId) is not set.".to_string(),
+                "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID (global.azure.identity.clientId) is not set.".to_string(),
+            ],
+        }
+    );
     // An AWS product code may only pick one of the compiled-in codes.
-    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&aws_env(&[(
-        "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE",
-        "cheaper-product",
-    )])))?;
-    assert!(message.contains("'cheaper-product'"), "{message}");
+    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&aws_env(&[
+        ("ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE", "cheaper-product"),
+        ("AWS_ROLE_ARN", ""),
+    ])))?;
+    assert!(
+        message.starts_with("ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE \"cheaper-product\" is not a OneUptime product on AWS Marketplace. OneUptime's Kubernetes service account has no IAM role"),
+        "{message}"
+    );
     assert!(matches!(
         SelfHostedMarketplaceConfig::from_env(&aws_env(&[(
             "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE",
@@ -1270,11 +1296,14 @@ struct UntouchedStore;
 
 #[async_trait::async_trait]
 impl SelfHostedUsageStore for UntouchedStore {
-    async fn load(&self) -> Result<SelfHostedUsageState, String> {
+    async fn load(&self) -> Result<Option<StoredSelfHostedBilling>, String> {
         Err("must not be loaded".to_string())
     }
     async fn save(&self, _: &SelfHostedUsageState) -> Result<(), String> {
         Err("must not be saved".to_string())
+    }
+    async fn count_users(&self) -> Result<u64, String> {
+        Err("must not be counted".to_string())
     }
 }
 
@@ -1283,18 +1312,47 @@ struct UncalledTransport;
 
 #[async_trait::async_trait]
 impl SelfHostedUsageTransport for UncalledTransport {
-    async fn report_usage(&self, _: DateTime<Utc>, _: u64) -> SelfHostedReportOutcome {
-        SelfHostedReportOutcome::TransientError
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        CloudMarketplaceKind::Aws
+    }
+    fn max_report_age(&self) -> ChronoDuration {
+        ChronoDuration::hours(5)
+    }
+    fn accepts_zero_quantity(&self) -> bool {
+        true
+    }
+    async fn report(&self, _: &SelfHostedUsageReport) -> SelfHostedUsageOutcome {
+        SelfHostedUsageOutcome::Retry {
+            detail: "must not be sent".to_string(),
+        }
     }
 }
 
 #[tokio::test]
 async fn without_the_lock_no_usage_is_claimed_or_reported() -> TestResult {
+    let transport: Arc<dyn SelfHostedUsageTransport> = Arc::new(UncalledTransport);
+    assert_eq!(transport.marketplace(), CloudMarketplaceKind::Aws);
+    assert_eq!(transport.max_report_age(), ChronoDuration::hours(5));
+    assert!(transport.accepts_zero_quantity());
+    assert_eq!(
+        transport
+            .report(&SelfHostedUsageReport {
+                hour_start: Utc::now(),
+                quantity: 1,
+                idempotency_key: "k".to_string(),
+            })
+            .await
+            .kind(),
+        "retry"
+    );
+    let reporter = |_: &SelfHostedMarketplaceConfig| Arc::clone(&transport);
+    let configured = SelfHostedMarketplaceConfig::from_env(&aws_env(&[]))?.ok_or("configured")?;
     let result = run_self_hosted_usage_job(
+        &SelfHostedMarketplaceSetup::Configured(configured),
+        false,
+        &reporter,
         &BrokenLock,
         &UntouchedStore,
-        &UncalledTransport,
-        12,
         Utc::now(),
     )
     .await;
@@ -1304,6 +1362,19 @@ async fn without_the_lock_no_usage_is_claimed_or_reported() -> TestResult {
         }
         other => return Err(format!("expected a transient error, got {other:?}").into()),
     }
+    // With the lock, a store that cannot be read stops the run before anything is sent.
+    let failed = run_self_hosted_usage_job(
+        &SelfHostedMarketplaceConfig::read(&aws_env(&[])),
+        false,
+        &reporter,
+        &ou_cache::LocalCacheBackend::new(4),
+        &UntouchedStore,
+        Utc::now(),
+    )
+    .await;
+    assert!(
+        matches!(failed, Err(MarketplaceError::Transient(message)) if message == "must not be loaded")
+    );
     Ok(())
 }
 

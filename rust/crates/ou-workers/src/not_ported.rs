@@ -490,11 +490,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
     ),
-    partial(
-        "EnterpriseMarketplace:ReportUsage",
-        14512,
-        "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",
-    ),
     not_run(
         "FormCerts:CheckOrderStatus",
         14509,
