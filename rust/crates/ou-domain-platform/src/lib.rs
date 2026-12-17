@@ -46,8 +46,9 @@ pub mod rule_run_permission;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
 pub mod security_case_notifications;
+pub mod security_case_summary;
 pub mod security_case_targets;
-mod security_case_values;
+pub mod security_case_values;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
@@ -70,6 +71,7 @@ pub mod status_page_uptime;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threat_intel_indicators;
 pub mod tool_import;
 pub mod topology;
 pub mod unserved;

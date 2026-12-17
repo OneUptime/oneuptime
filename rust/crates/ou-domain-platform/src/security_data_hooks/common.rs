@@ -58,13 +58,13 @@ impl std::fmt::Debug for SecurityDataHookDeps {
 }
 
 /// The table `name`, which a hook reads or writes beside its own.
-pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     ou_db_pg::metadata::find_table(name)
         .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
 }
 
 /// A select of `columns`.
-pub(crate) fn select(columns: &[&str]) -> Map<String, Value> {
+pub fn select(columns: &[&str]) -> Map<String, Value> {
     columns
         .iter()
         .map(|column| ((*column).to_string(), Value::Bool(true)))
@@ -72,7 +72,7 @@ pub(crate) fn select(columns: &[&str]) -> Map<String, Value> {
 }
 
 /// An object of `entries`: a query, or a record.
-pub(crate) fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+pub fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
     entries
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
@@ -80,25 +80,25 @@ pub(crate) fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String,
 }
 
 /// The id `row` holds under `column`, if any.
-pub(crate) fn id_of(row: &PgRow, column: &str) -> Option<String> {
+pub fn id_of(row: &PgRow, column: &str) -> Option<String> {
     row.get(column).and_then(ou_db_pg::relation_id::read)
 }
 
 /// The text `row` holds under `column`, if any.
-pub(crate) fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     row.get(column).and_then(Value::as_str)
 }
 
 /// The text `row` holds under `column`, when JavaScript reads it as true: neither absent, `null`
 /// nor empty.
-pub(crate) fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     text_of(row, column).filter(|text| !text.is_empty())
 }
 
 /// The moment `value` holds as Node's `new Date(value)` reads what a request or a row holds:
 /// text with its offset, or in UTC without one; a number of milliseconds; a `Date` or
 /// `DateTime` on the wire. `None` for anything else, Node's invalid date.
-pub(crate) fn date_of(value: &Value) -> Option<DateTime<Utc>> {
+pub fn date_of(value: &Value) -> Option<DateTime<Utc>> {
     let text = match value {
         Value::String(text) => text.as_str(),
         Value::Number(ms) => return DateTime::from_timestamp_millis(ms.as_i64()?),
@@ -142,24 +142,24 @@ pub(crate) fn date_of(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 /// A moment as Node writes a `Date` to JSON: UTC, to the millisecond.
-pub(crate) fn date_text(at: DateTime<Utc>) -> String {
+pub fn date_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Now, as a JavaScript `Date` holds it: whole milliseconds.
-pub(crate) fn now() -> DateTime<Utc> {
+pub fn now() -> DateTime<Utc> {
     let now = Utc::now();
     DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
 }
 
 /// Whether a person makes the write: a signed-in user or a master admin, never OneUptime itself
 /// nor an API key or a workflow (Node's `isPerson`).
-pub(crate) fn is_person(props: &InteractionProps) -> bool {
+pub fn is_person(props: &InteractionProps) -> bool {
     !props.is_root && matches!(props.user_type, UserType::User | UserType::MasterAdmin)
 }
 
 /// The person who makes the write, when a person does.
-pub(crate) fn person_of(props: &InteractionProps) -> Option<&str> {
+pub fn person_of(props: &InteractionProps) -> Option<&str> {
     props.user_id.as_deref().filter(|_| is_person(props))
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn person_of(props: &InteractionProps) -> Option<&str> {
 /// permission for one of them, and no block with no labels on any of them; a project awaiting
 /// the session's SSO sign-in is weighed with its own rows alone. Never a bypass for OneUptime or
 /// a master admin, which each caller weighs itself (Node's `CallerPermission.holdsAnyOf`).
-pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, accepted: &[&str]) -> bool {
+pub fn holds_any_of(props: &InteractionProps, project_id: &str, accepted: &[&str]) -> bool {
     let access = props.tenant_access(project_id);
     let rows = access.map_or(&[][..], |access| access.permissions.as_slice());
     let global = match &props.user_global_access_permission {
@@ -184,7 +184,7 @@ pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, accepted:
 /// the Rust worker reads it (`WorkerRuntime::enqueue_named_job`'s envelope): `name` with `data`,
 /// due after `delay`, and - Node's `deduplication.id` - never queued twice while one with the
 /// same key waits or runs.
-pub(crate) fn worker_job(
+pub fn worker_job(
     name: &str,
     data: Value,
     delay: Duration,
@@ -212,7 +212,7 @@ pub(crate) fn worker_job(
 /// Queues `job` on the worker queue in `postgres`, or logs why it could not be under `what`:
 /// whether it is queued - or waits already, under its key. What queues a job never fails for
 /// its queue, as Node's never does.
-pub(crate) async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) -> bool {
+pub async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) -> bool {
     let Some(pool) = postgres else {
         tracing::error!("{what} the worker queue is not reachable from this process");
         return false;

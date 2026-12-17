@@ -39,6 +39,7 @@ use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use crate::security_signals::entities::{merge_security_entities, SecurityEntity};
+use crate::security_case_summary::CaseSummary;
 use crate::security_signals::mitre::describe_mitre_id;
 use crate::security_signals::security_case_grouping_key;
 use chrono::{DateTime, Utc};
@@ -82,8 +83,6 @@ const NEW_CASE_WINDOW_MS: i64 = 60 * 60 * 1000;
 /// At most this many entities are named in a message; the rest are counted.
 const ENTITY_NAME_LIMIT: usize = 10;
 
-/// At most this many entities are listed in a case's summary (`SUMMARY_ENTITY_LIMIT`).
-const SUMMARY_ENTITY_LIMIT: usize = 10;
 
 /// The address the setup test's case is about (`SETUP_TEST_SOURCE_IP`).
 pub const SETUP_TEST_SOURCE_IP: &str = "203.0.113.77";
@@ -594,110 +593,21 @@ fn case_email_vars(facts: &Facts) -> Map<String, Value> {
     vars
 }
 
-/// The case in a few lines, for an email, a Slack or Teams post, or a note
-/// (`securityCaseSummaryMarkdown`).
-fn case_summary_markdown(facts: &Facts) -> MarkdownText {
-    let mut lines: Vec<MarkdownText> = Vec::new();
-    lines.push(if facts.url.is_empty() {
-        FeedMarkdown::builder()
-            .lit("**")
-            .text(&facts.number)
-            .lit("** ")
-            .text(&facts.title)
-            .build()
-    } else {
-        FeedMarkdown::builder()
-            .lit("**[")
-            .text(&facts.number)
-            .lit("](")
-            .text(&facts.url)
-            .lit(")** ")
-            .text(&facts.title)
-            .build()
-    });
-    let assigned = if facts.assignee == "Unassigned" {
-        FeedMarkdown::as_markdown("Unassigned")
-    } else {
-        FeedMarkdown::builder()
-            .lit("Assigned to **")
-            .text(&facts.assignee)
-            .lit("**")
-            .build()
-    };
-    lines.push(
-        FeedMarkdown::builder()
-            .lit("Priority **")
-            .text(&facts.priority)
-            .lit("** · Status **")
-            .text(&facts.status)
-            .lit("** · ")
-            .markdown(&assigned)
-            .build(),
-    );
-    let detections = format!(
-        "{} detection{}",
-        facts.detection_count,
-        if facts.detection_count == 1 { "" } else { "s" }
-    );
-    lines.push(FeedMarkdown::builder().text(&detections).build());
-    if !facts.entities.is_empty() {
-        let shown: Vec<MarkdownText> = facts
-            .entities
-            .iter()
-            .take(SUMMARY_ENTITY_LIMIT)
-            .map(|entity| {
-                let code = FeedMarkdown::code(&entity.value);
-                FeedMarkdown::builder()
-                    .markdown(&code)
-                    .lit(" (")
-                    .text(&entity.entity_type)
-                    .lit(")")
-                    .build()
-            })
-            .collect();
-        let more = facts.entities.len().saturating_sub(shown.len());
-        let args: Vec<MarkdownArg<'_>> = shown.iter().map(MarkdownArg::Markdown).collect();
-        let joined = FeedMarkdown::join(&args, ", ");
-        let more_text = more.to_string();
-        let line = if more > 0 {
-            FeedMarkdown::builder()
-                .lit("Entities: ")
-                .markdown(&joined)
-                .lit(", and ")
-                .text(&more_text)
-                .lit(" more")
-                .build()
-        } else {
-            FeedMarkdown::builder()
-                .lit("Entities: ")
-                .markdown(&joined)
-                .build()
-        };
-        lines.push(line);
-    }
-    if !facts.mitre_tactics.is_empty() {
-        let described: Vec<String> = facts
-            .mitre_tactics
-            .iter()
-            .map(|tactic| describe_mitre_id(tactic))
-            .collect();
-        let args: Vec<MarkdownArg<'_>> = described.iter().map(MarkdownArg::from).collect();
-        let joined = FeedMarkdown::join(&args, ", ");
-        lines.push(
-            FeedMarkdown::builder()
-                .lit("MITRE ATT&CK: ")
-                .markdown(&joined)
-                .build(),
-        );
-    }
-    let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
-    FeedMarkdown::join(&args, "\n\n")
-}
-
 /// What happened, then the case in a few lines, for Slack and Microsoft Teams
 /// (`buildChannelMarkdown`).
 fn channel_markdown(headline: &MarkdownText, facts: &Facts) -> String {
-    let summary = case_summary_markdown(facts);
+    let summary = CaseSummary {
+        number: &facts.number,
+        title: &facts.title,
+        priority: &facts.priority,
+        status: &facts.status,
+        assignee: Some(facts.assignee.as_str()).filter(|name| *name != "Unassigned"),
+        detection_count: facts.detection_count,
+        entities: &facts.entities,
+        mitre_tactics: &facts.mitre_tactics,
+        url: &facts.url,
+    }
+    .to_markdown();
     FeedMarkdown::join(
         &[
             MarkdownArg::Markdown(headline),

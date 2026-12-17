@@ -38,7 +38,7 @@
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
-pub(crate) mod common;
+pub mod common;
 pub mod compliance_catalog;
 pub mod data_asset;
 pub mod data_bi_connection;
