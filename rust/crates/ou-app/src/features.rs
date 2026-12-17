@@ -1909,11 +1909,20 @@ fn ai(
         context.datastores.postgres.clone(),
     )))
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
-    // each repository's connection, its server reached through the egress guard.
-    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-        context.database.service(),
-        block_private,
-    ));
+    // each repository's connection, its server reached through the egress guard. A Runner
+    // too old for a repository is told to update to the release this server runs.
+    .with_code_hosts(
+        ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+            context.database.service(),
+            block_private,
+        )
+        .with_server_version(Some(
+            context
+                .env
+                .get_non_empty("APP_VERSION")
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
+        )),
+    );
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

@@ -157,7 +157,15 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows 集成身份验证
 
-对于 Microsoft SQL Server，**认证** 提供 **Windows Integrated Authentication**，它以探测器进程的身份而不是用户名和密码打开受信任的连接。本版本的探测器还不能以这种方式登录：检查会因 `Windows Integrated Authentication is not available in this probe build` 而失败；探测器没有 Kerberos 票据时，会因 `Windows Integrated Authentication requires a valid Kerberos ticket on the probe` 而失败。在此之前，请在 **用户名和密码** 下为监视器设置一个只读的 SQL Server 登录名。
+对于 Microsoft SQL Server，在 **认证** 下选择 **Windows Integrated Authentication**，即可使用探测器进程的身份打开受信任的连接。表单随后会隐藏 **用户名** 和 **密码**，两者都不会传给驱动程序。由于探测器需要一个受你的域信任的身份，请为这种身份验证模式使用自托管的探测器。
+
+探测器使用 Kerberos 登录，只有官方探测器镜像（`oneuptime/probe`）包含 Kerberos。它需要：
+
+1. **一个账户**：供探测器使用的域账户，拥有只读的 SQL Server 登录名。
+2. **Kerberos 配置**：SQL Server 所在域的配置。把它作为 `/etc/krb5.conf` 挂载到容器中，或把 `KRB5_CONFIG` 设置为它的位置。探测器必须能访问域控制器的 `88` 端口。
+3. **一个 keytab**：该账户的 keytab。把它挂载到容器中，确保以用户 `65532` 运行的探测器进程可以读取，并把 `KRB5_CLIENT_KTNAME` 设置为它的路径。之后探测器会自行获取并续订 Kerberos 票据。如果你自己维护票据缓存，请改为把 `KRB5CCNAME` 设置为该缓存。
+
+SQL Server 必须有合适的 `MSSQLSvc` 服务主体名称，探测器与域控制器的时钟必须同步，并且探测器必须能通过该服务主体名称所覆盖的主机名解析并访问 SQL Server。只给受信任的身份授予监控查询所需的数据库权限。
 
 ## 编写查询
 
@@ -265,7 +273,7 @@ OneUptime 会在把配置交给探测器之前，在服务器端解析密钥。O
 :::
 
 :::details Windows 集成身份验证失败
-本版本的探测器还不能用 Windows 账户登录 SQL Server：请参阅 [Windows 集成身份验证](#windows-集成身份验证)。请在 **用户名和密码** 下为监视器设置一个只读的 SQL Server 登录名。
+探测器需要官方探测器镜像，以及一个受你的域信任的身份。检查的错误会说明 Kerberos 拒绝的原因，例如探测器没有票据，或者域中没有这个服务主体名称。请按照 [Windows 集成身份验证](#windows-集成身份验证) 检查设置。
 :::
 
 ## 后续步骤

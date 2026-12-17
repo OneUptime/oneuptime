@@ -239,7 +239,19 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "/api/ai-agent-data/record-pull-request",
             json!({"taskId": "t"}),
             bad,
+            "codeRepositoryId is required",
+        ),
+        (
+            "/api/ai-agent-data/record-pull-request",
+            json!({"taskId": "t", "codeRepositoryId": "r"}),
+            bad,
             "pullRequestUrl is required",
+        ),
+        (
+            "/api/ai-agent-data/record-pull-request",
+            json!({"taskId": "t", "codeRepositoryId": "r", "pullRequestUrl": "https://x/pr/1"}),
+            bad,
+            "title is required",
         ),
         (
             "/api/ai-agent-data/run-telemetry-tool",
@@ -389,13 +401,21 @@ async fn records_that_do_not_exist_are_left_alone() -> TestResult {
         let (status, _) = post(&app, uri, json!({})).await?;
         assert_eq!(status, StatusCode::OK, "{uri}");
     }
+    // A pull request is recorded only on a run that is there: none is made up for one that
+    // is not (Node's `record-pull-request`).
     let (status, reply) = post(
         &app,
         "/api/ai-agent-data/record-pull-request",
-        json!({"taskId": "t", "pullRequestUrl": "https://x/pr/1"}),
+        json!({
+            "taskId": "t",
+            "codeRepositoryId": "r",
+            "pullRequestUrl": "https://x/pr/1",
+            "title": "Fix",
+        }),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(reply["message"], json!("Task not found"));
     Ok(())
 }
 

@@ -2280,7 +2280,7 @@ async fn resolve_unresolved_state_ids(
 }
 
 /// Resolves in-progress scheduled maintenance state IDs (`ScheduledMaintenanceStartUtil.getInProgressStateIds`).
-async fn resolve_in_progress_maintenance_state_ids(
+pub(crate) async fn resolve_in_progress_maintenance_state_ids(
     service: &PgService,
     project_id: &str,
 ) -> Result<Vec<String>, DbError> {
