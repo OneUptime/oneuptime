@@ -245,14 +245,6 @@ const CHANGED_DEFAULTS = [
     why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
     migrate: "auto",
   },
-  {
-    key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
-    oldShipped: ["1610612736"],
-    newDefault: "",
-    lastShippedIn: "18.4.0",
-    why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
-    migrate: "auto",
-  },
   /*
    * #13107: a new config.env has PostgreSQL's certificate checked. Without
    * TLS to PostgreSQL the setting changes nothing yet, so it is moved; a

@@ -2320,14 +2320,35 @@ fn judge_probe_status_filter(response: &Value, filter: &Map<String, Value>) -> O
     let ft = text_of(filter, "filterType");
     let threshold = parse_float(filter.get("value"));
 
+    // Node's names (`ProbeStatusMonitorResponse`), then the ones this server once wrote.
+    let count = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| response.get(*name).and_then(Value::as_f64))
+    };
     let val = match check_on {
-        extra_check_on::CONNECTED_PROBES => {
-            response.get("connectedProbesCount").and_then(Value::as_f64)
+        extra_check_on::CONNECTED_PROBES => count(["connectedProbeCount", "connectedProbesCount"]),
+        extra_check_on::DISCONNECTED_PROBES => {
+            count(["disconnectedProbeCount", "disconnectedProbesCount"])
         }
-        extra_check_on::DISCONNECTED_PROBES => response
-            .get("disconnectedProbesCount")
-            .and_then(Value::as_f64),
-        extra_check_on::PROBES_BEHIND => response.get("probesBehindCount").and_then(Value::as_f64),
+        // An evaluation from before the count was kept: the probes behind, from its probes
+        // (`ProbeStatusMonitorUtil.getBehindProbeCount`).
+        extra_check_on::PROBES_BEHIND => {
+            count(["behindProbeCount", "probesBehindCount"]).or_else(|| {
+                response
+                    .get("probes")
+                    .and_then(Value::as_array)
+                    .map(|probes| {
+                        probes
+                            .iter()
+                            .filter(|probe| {
+                                probe.get("isConnected") == Some(&Value::Bool(true))
+                                    && probe.get("isBehind") == Some(&Value::Bool(true))
+                            })
+                            .count() as f64
+                    })
+            })
+        }
         _ => None,
     };
     cmp_num(check_on, val, threshold, ft)
