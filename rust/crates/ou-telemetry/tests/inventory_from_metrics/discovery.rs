@@ -26,7 +26,8 @@ async fn a_service_s_telemetry_keeps_what_it_runs_on() -> TestResult {
                WHERE "projectId" = $1"#,
         )
         .await?,
-        &json!({"name": "prod", "provider": "eks", "otelCollectorStatus": "connected"}),
+        // The platform as Node's `getKubernetesClusterProvider` labels `aws_eks`.
+        &json!({"name": "prod", "provider": "EKS", "otelCollectorStatus": "connected"}),
     );
     Ok(())
 }
