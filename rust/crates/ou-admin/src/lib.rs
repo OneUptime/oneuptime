@@ -60,6 +60,7 @@ pub mod scheduled_jobs;
 pub mod status_health;
 pub mod text;
 pub mod tls_certificates;
+pub mod update_available;
 pub mod valkey_health;
 pub mod version_util;
 
@@ -137,6 +138,7 @@ pub struct AdminState {
     migrations_runner: Option<MigrationsRunner>,
     migration_run: MigrationRun,
     scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
+    updates: Option<Arc<dyn update_available::UpdateSource>>,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -396,6 +398,7 @@ impl AdminState {
             migrations_runner: None,
             migration_run: MigrationRun::default(),
             scheduled_jobs: None,
+            updates: None,
         }
     }
 
@@ -468,6 +471,14 @@ impl AdminState {
 
     pub(crate) fn scheduled_jobs(&self) -> Option<&Arc<dyn scheduled_jobs::ScheduledJobsSource>> {
         self.scheduled_jobs.as_ref()
+    }
+
+    /// What the update check stored: OneUptime Health says from it what lies
+    /// between this server's release and the latest. Without one, a newer
+    /// release is said in the catalogue's words.
+    pub fn with_update_source(mut self, updates: Arc<dyn update_available::UpdateSource>) -> Self {
+        self.updates = Some(updates);
+        self
     }
 
     /// The pending migrations, run as a start of this server runs them:
@@ -689,7 +700,8 @@ impl AdminState {
             .with_clickhouse_cluster(&self.health_settings.clickhouse_cluster)
             .with_telemetry_refused_from(self.health_settings.telemetry_refused_from_percent)
             .with_server_products(&self.health_settings.server_products)
-            .with_scheduled_jobs(self.scheduled_jobs.clone());
+            .with_scheduled_jobs(self.scheduled_jobs.clone())
+            .with_update_source(self.updates.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

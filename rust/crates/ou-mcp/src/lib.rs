@@ -16,6 +16,7 @@
 
 pub mod api_client;
 pub mod authorization;
+mod caller;
 pub mod catalog;
 pub mod closed_loop_events;
 pub mod closed_loop_tools;
@@ -30,6 +31,7 @@ mod sdk_schema;
 pub mod server;
 pub mod setup_health_tool;
 pub mod telemetry_tools;
+mod toolbox;
 pub mod workflow_tools;
 
 use axum::Router;
