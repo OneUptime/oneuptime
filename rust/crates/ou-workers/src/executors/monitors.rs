@@ -32,7 +32,6 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
-const SERVER_MONITOR_STALE_MINUTES: i64 = 5;
 /// A change Running that has not written anything for this long was left by a worker that
 /// stopped (`MONITOR_TEMPLATE_CHANGE_STALE_RUNNING_MS`).
 const TEMPLATE_CHANGE_STALE_RUNNING_MINUTES: i64 = 5;
@@ -126,32 +125,22 @@ impl DomainJobExecutor for MonitorsExecutor {
             "MonitorStatusTimeline:FollowUpStatusChanges" => {
                 monitor_status_follow_up::follow_up_status_changes(&self.deps, ctx).await?
             }
-            "IncomingRequestMonitor:CheckHeartbeat" => {
-                check_incoming_request_heartbeat(&self.deps, &ctx.deadline).await?
-            }
-            "IncomingEmailMonitor:CheckOnlineStatus" => {
-                return Err(HandlerError::Failed(format!(
-                    "{} is run by ou_monitor's incoming email sweep (ou_monitor::incoming_email_sweep), which this process did not register.",
-                    spec.name
-                )));
-            }
-            "ServerMonitor:CheckOnlineStatus" => {
-                check_server_monitor_online_status(&self.deps, &ctx.deadline).await?
-            }
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }
-            "Probe:UpdateBehind" | "ProbeStatusMonitor:CheckProbeStatus" => {
+            "IncomingEmailMonitor:CheckOnlineStatus"
+            | "IncomingRequestMonitor:CheckHeartbeat"
+            | "Probe:UpdateBehind"
+            | "ProbeStatusMonitor:CheckProbeStatus"
+            | "ServerMonitor:CheckOnlineStatus"
+            | "TelemetryMonitor:MonitorTelemetryMonitor" => {
                 return Err(HandlerError::Failed(format!(
-                    "{} is run by ou_monitor's probe executors (ou_monitor::probe_behind, ou_monitor::telemetry_monitor), which this process did not register.",
+                    "{} is run by ou_monitor, whose executor for it this process did not register.",
                     spec.name
                 )));
             }
             probe_major_release::PROBE_MAJOR_RELEASE_JOB_NAME => {
                 return probe_major_release::run(&self.deps, ctx).await;
-            }
-            "TelemetryMonitor:MonitorTelemetryMonitor" => {
-                monitor_telemetry_monitors(&self.deps, &ctx.deadline).await?
             }
             _ => {
                 return Err(HandlerError::Failed(format!(
@@ -2173,130 +2162,6 @@ async fn resolve_removed_criteria_in_worker(
     (resolved_inc, resolved_alrt)
 }
 
-/// Checks active incoming-request monitors and updates their heartbeat check timestamps.
-async fn check_incoming_request_heartbeat(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "incomingRequestMonitorHeartbeatCheckedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = 'Incoming Request'
-                 AND "disableActiveMonitoring" = FALSE
-                 AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND "disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND "isArchived" = FALSE
-               ORDER BY "incomingRequestMonitorHeartbeatCheckedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Checks active server monitors whose heartbeat timed out and transitions them offline when configured.
-async fn check_server_monitor_online_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let stale_before = now - ChronoDuration::minutes(SERVER_MONITOR_STALE_MINUTES);
-    let rows = sqlx::query(
-        r#"SELECT m."_id", m."projectId", m."currentMonitorStatusId"
-           FROM "Monitor" AS m
-           WHERE m."deletedAt" IS NULL
-             AND m."monitorType" = 'Server'
-             AND m."disableActiveMonitoring" = FALSE
-             AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-             AND m."disableActiveMonitoringBecauseOfManualIncident" = FALSE
-             AND m."isArchived" = FALSE
-             AND m."serverMonitorRequestReceivedAt" IS NOT NULL
-             AND m."serverMonitorRequestReceivedAt" < $1
-           ORDER BY m."_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(stale_before)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut transitioned = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let monitor_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let current_status: Option<Uuid> = row.try_get("currentMonitorStatusId").map_err(failed)?;
-
-        let offline_status: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "MonitorStatus"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isOfflineState" = TRUE
-               ORDER BY "priority" ASC, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if let Some(offline_id) = offline_status {
-            if current_status != Some(offline_id) {
-                let tl_id = Uuid::new_v4();
-                sqlx::query(
-                    r#"INSERT INTO "MonitorStatusTimeline"
-                       ("_id", "version", "projectId", "monitorId", "monitorStatusId",
-                        "startsAt", "isOwnerNotified", "rootCause")
-                       VALUES ($1, 1, $2, $3, $4, $5, FALSE, 'Server monitor heartbeat timed out.')"#,
-                )
-                .bind(tl_id)
-                .bind(project_id)
-                .bind(monitor_id)
-                .bind(offline_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-
-                sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "currentMonitorStatusId" = $2,
-                           "updatedAt" = $3
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(monitor_id)
-                .bind(offline_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-                transitioned = transitioned.saturating_add(1);
-            }
-        }
-    }
-    Ok(transitioned)
-}
-
 /// Checks the shared Redis/Valkey post-downtime grace window for `Probe:UpdateConnectionStatus`
 /// (`ProbeConnectionDowntimeGrace.canMarkProbesDisconnected`). Fails open on cache error.
 pub async fn can_mark_probes_disconnected_in_cache(
@@ -2884,95 +2749,6 @@ async fn update_probe_connection_status(
     }
 
     Ok(updated_count)
-}
-
-/// All 19 telemetry, metric, and infrastructure monitor types scheduled by the telemetry sweep.
-const TELEMETRY_SWEEP_MONITOR_TYPES: [&str; 19] = [
-    "Logs",
-    "Metrics",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-];
-
-/// Schedules evaluation timestamps for all due telemetry & infrastructure monitors
-/// using keyset pagination until none remain or `deadline` passes (`#14431`).
-async fn monitor_telemetry_monitors(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    let now = Utc::now();
-    let next_at = now + ChronoDuration::minutes(1);
-    let types: Vec<&str> = TELEMETRY_SWEEP_MONITOR_TYPES.to_vec();
-    let mut after_id: Option<Uuid> = None;
-    let mut total_updated: u64 = 0;
-
-    while !deadline.has_passed() {
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT m."_id"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId"
-               WHERE m."deletedAt" IS NULL
-                 AND m."monitorType" = ANY($1::text[])
-                 AND m."disableActiveMonitoring" = FALSE
-                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND m."disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND m."isArchived" = FALSE
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = FALSE
-                 AND (m."telemetryMonitorNextMonitorAt" IS NULL OR m."telemetryMonitorNextMonitorAt" <= $2)
-                 AND ($3::uuid IS NULL OR m."_id" > $3)
-               ORDER BY m."_id" ASC
-               LIMIT $4"#,
-        )
-        .bind(&types)
-        .bind(now)
-        .bind(after_id)
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if ids.is_empty() {
-            break;
-        }
-        let page_len = ids.len() as i64;
-        after_id = ids.last().copied();
-
-        let res = sqlx::query(
-            r#"UPDATE "Monitor"
-               SET "telemetryMonitorLastMonitorAt" = $1,
-                   "telemetryMonitorNextMonitorAt" = $2,
-                   "updatedAt" = $1
-               WHERE "_id" = ANY($3::uuid[])"#,
-        )
-        .bind(now)
-        .bind(next_at)
-        .bind(&ids)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        total_updated += res.rows_affected();
-
-        if page_len < BATCH_LIMIT {
-            break;
-        }
-    }
-    Ok(total_updated)
 }
 
 #[cfg(test)]
