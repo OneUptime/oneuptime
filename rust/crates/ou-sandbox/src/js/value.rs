@@ -15,6 +15,7 @@ use crate::js::regexp::JsRegExp;
 use parking_lot::Mutex;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
@@ -621,6 +622,20 @@ pub fn nesting_too_deep() -> SandboxError {
     SandboxError::RuntimeError(format!(
         "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
     ))
+}
+
+/// What V8 throws when a value is too deep for `JSON.stringify` to walk.
+pub const TOO_DEEP_TO_COPY: &str = "RangeError: Maximum call stack size exceeded";
+
+/// Appends `text` to `out` unless `out` would pass `room` bytes: then `Err`
+/// with the bytes it would need.
+pub(crate) fn push_within(out: &mut String, text: &str, room: usize) -> Result<(), usize> {
+    let needed = out.len().saturating_add(text.len());
+    if needed > room {
+        return Err(needed);
+    }
+    out.push_str(text);
+    Ok(())
 }
 
 /// JavaScript's `Number(text)`: decimal, `0x`/`0o`/`0b` integers,
@@ -1600,12 +1615,78 @@ impl JsValue {
     }
 
     /// JavaScript string formatting (`String(val)`).
+    ///
+    /// The text of an array (or of a byte array) is a new string, made in one
+    /// buffer held to the memory the run has left: an array holding one large
+    /// string many times is small, but its text is not. Past that room the run
+    /// is out of memory from then on ([`heap::exceed`]), so its next step
+    /// fails as V8's isolate would, and the text is only as long as it fit.
     pub fn to_js_string(&self) -> String {
-        let mut visited = Vec::new();
-        self.to_js_string_inner(&mut visited)
+        match self {
+            Self::Array(_) | Self::Bytes(_) => {
+                let mut out = String::new();
+                if let Err(needed) = self.write_js_string(&mut out, heap::room()) {
+                    heap::exceed(needed);
+                }
+                out
+            }
+            other => other.to_js_string_inner(),
+        }
     }
 
-    fn to_js_string_inner(&self, visited: &mut Vec<usize>) -> String {
+    /// [`Self::to_js_string`] written into `out`, which may grow to `room`
+    /// bytes: `Err` with the bytes the text needs once it would pass them,
+    /// `out` then holding as much of it as fit.
+    pub fn write_js_string(&self, out: &mut String, room: usize) -> Result<(), usize> {
+        let mut visited = Vec::new();
+        self.write_js_string_inner(out, room, &mut visited)
+    }
+
+    fn write_js_string_inner(
+        &self,
+        out: &mut String,
+        room: usize,
+        visited: &mut Vec<usize>,
+    ) -> Result<(), usize> {
+        match self {
+            Self::String(s) => push_within(out, s, room),
+            Self::Bytes(bytes) => {
+                for (index, byte) in bytes.iter().enumerate() {
+                    if index > 0 {
+                        push_within(out, ",", room)?;
+                    }
+                    push_within(out, &byte.to_string(), room)?;
+                }
+                Ok(())
+            }
+            Self::Array(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return Ok(());
+                }
+                visited.push(addr);
+                let items = cell.snapshot();
+                let mut written = Ok(());
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        written = push_within(out, ",", room);
+                    }
+                    if written.is_ok() && !matches!(item, Self::Null | Self::Undefined) {
+                        written = item.write_js_string_inner(out, room, visited);
+                    }
+                    if written.is_err() {
+                        break;
+                    }
+                }
+                visited.pop();
+                written
+            }
+            other => push_within(out, &other.to_js_string_inner(), room),
+        }
+    }
+
+    /// The text of a value that is no array, string or byte array.
+    fn to_js_string_inner(&self) -> String {
         match self {
             Self::Undefined => "undefined".to_string(),
             Self::Null => "null".to_string(),
@@ -1614,29 +1695,7 @@ impl JsValue {
             Self::BigInt(b) => b.to_string(),
             Self::Symbol(sym) => sym.display(),
             Self::String(s) => s.to_string(),
-            Self::Bytes(bytes) => bytes
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
-            Self::Array(cell) => {
-                let addr = cell.addr();
-                if visited.contains(&addr) {
-                    return String::new();
-                }
-                visited.push(addr);
-                let items = cell.snapshot();
-                let out = items
-                    .iter()
-                    .map(|item| match item {
-                        Self::Null | Self::Undefined => String::new(),
-                        other => other.to_js_string_inner(visited),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                visited.pop();
-                out
-            }
+            Self::Bytes(_) | Self::Array(_) => self.to_js_string(),
             Self::Object(cell) => {
                 let guard = cell.lock();
                 if let ObjectProto::Error(default_name) = guard.proto {
@@ -1863,20 +1922,30 @@ impl JsValue {
     /// `assertNoFunctions` names it from `path`: `path.key` in an object,
     /// `path[i]` in an array. Cycle-safe.
     pub fn function_path(&self, path: &str) -> Option<String> {
-        let mut visited = Vec::new();
-        self.function_path_inner(path, &mut visited)
+        let mut seen = HashSet::new();
+        self.function_path_inner(path, &mut seen, 0)
     }
 
-    fn function_path_inner(&self, path: &str, visited: &mut Vec<usize>) -> Option<String> {
+    /// Each array and object is looked into once: one held in many places
+    /// (`a = [a, a]`, again and again) has as many paths to it as it has
+    /// places, which a walk of every path would follow for ever. Nothing
+    /// deeper than [`MAX_VALUE_DEPTH`] is looked into: a copy fails there.
+    fn function_path_inner(
+        &self,
+        path: &str,
+        seen: &mut HashSet<usize>,
+        depth: usize,
+    ) -> Option<String> {
+        if depth >= MAX_VALUE_DEPTH {
+            return None;
+        }
         match self {
             Self::Array(cell) => {
-                let addr = cell.addr();
-                if visited.contains(&addr) {
+                if !seen.insert(cell.addr()) {
                     return None;
                 }
-                visited.push(addr);
                 let items = cell.snapshot();
-                let found = items
+                items
                     .iter()
                     .enumerate()
                     .filter(|(_, item)| item.may_hold_a_function())
@@ -1885,20 +1954,16 @@ impl JsValue {
                         if item.is_function() {
                             Some(place)
                         } else {
-                            item.function_path_inner(&place, visited)
+                            item.function_path_inner(&place, seen, depth + 1)
                         }
-                    });
-                visited.pop();
-                found
+                    })
             }
             Self::Object(cell) => {
-                let addr = cell.addr();
-                if visited.contains(&addr) {
+                if !seen.insert(cell.addr()) {
                     return None;
                 }
-                visited.push(addr);
                 let entries = cell.lock().enumerable_entries_cloned();
-                let found = entries
+                entries
                     .iter()
                     .filter(|(_, item)| item.may_hold_a_function())
                     .find_map(|(key, item)| {
@@ -1906,11 +1971,9 @@ impl JsValue {
                         if item.is_function() {
                             Some(place)
                         } else {
-                            item.function_path_inner(&place, visited)
+                            item.function_path_inner(&place, seen, depth + 1)
                         }
-                    });
-                visited.pop();
-                found
+                    })
             }
             _ => None,
         }
@@ -1956,27 +2019,72 @@ impl JsValue {
     /// Converts a `JsValue` into a `serde_json::Value` (`None` for
     /// `Undefined`/functions). Detects circular references and fails with a
     /// `TypeError` as V8 does.
+    ///
+    /// The copy is held to the memory the run has left, each of its values
+    /// charged as it is made (an array holding one large string many times is
+    /// small, but its copy is not), and to [`MAX_VALUE_DEPTH`] levels of arrays
+    /// and objects, past which it fails as V8's `JSON.stringify` does on a value
+    /// too deep for its stack ([`TOO_DEEP_TO_COPY`]): whoever reads the copy
+    /// walks it on a stack of its own.
     pub fn to_json(&self, memory: &MemoryTracker) -> Result<Option<Value>, SandboxError> {
-        let mut visited = Vec::new();
-        self.to_json_inner(memory, &mut visited)
+        JsonCopy {
+            memory,
+            taken: 0,
+            visited: Vec::new(),
+        }
+        .copy(self, 0)
+    }
+}
+
+/// One [`JsValue::to_json`]: the bytes its copy has taken so far, and the
+/// arrays and objects it is inside of.
+struct JsonCopy<'a> {
+    memory: &'a MemoryTracker,
+    taken: usize,
+    visited: Vec<usize>,
+}
+
+impl JsonCopy<'_> {
+    /// Charges `bytes` more of the copy, failing once it would take the run
+    /// past its memory.
+    fn take(&mut self, bytes: usize) -> Result<(), SandboxError> {
+        self.taken = self.taken.saturating_add(bytes);
+        self.memory.ensure_room(self.taken)
     }
 
-    fn to_json_inner(
-        &self,
-        memory: &MemoryTracker,
-        visited: &mut Vec<usize>,
-    ) -> Result<Option<Value>, SandboxError> {
-        Ok(match self {
-            Self::Native(NativeHandle::Date(time)) => {
-                Some(date::iso_string(*time.lock()).map_or(Value::Null, Value::String))
-            }
-            Self::BigInt(_) => {
+    /// Enters the array or object at `addr`, `depth` levels down.
+    fn enter(&mut self, addr: usize, depth: usize) -> Result<(), SandboxError> {
+        if self.visited.contains(&addr) {
+            return Err(SandboxError::RuntimeError(
+                "TypeError: Converting circular structure to JSON".to_string(),
+            ));
+        }
+        if depth >= MAX_VALUE_DEPTH {
+            return Err(SandboxError::RuntimeError(TOO_DEEP_TO_COPY.to_string()));
+        }
+        self.visited.push(addr);
+        Ok(())
+    }
+
+    fn copy(&mut self, value: &JsValue, depth: usize) -> Result<Option<Value>, SandboxError> {
+        self.take(size_of::<Value>())?;
+        Ok(match value {
+            JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time.lock()) {
+                Some(iso) => {
+                    self.take(iso.len())?;
+                    Some(Value::String(iso))
+                }
+                None => Some(Value::Null),
+            },
+            JsValue::BigInt(_) => {
                 return Err(SandboxError::RuntimeError(
                     "TypeError: Do not know how to serialize a BigInt".to_string(),
                 ));
             }
-            Self::Undefined | Self::Symbol(_) | Self::Function(_) | Self::Class(_) => None,
-            Self::Native(
+            JsValue::Undefined | JsValue::Symbol(_) | JsValue::Function(_) | JsValue::Class(_) => {
+                None
+            }
+            JsValue::Native(
                 NativeHandle::Map(_)
                 | NativeHandle::Set(_)
                 | NativeHandle::WeakMap(_)
@@ -1984,29 +2092,34 @@ impl JsValue {
                 | NativeHandle::ArrayBuffer(_)
                 | NativeHandle::DataView(_),
             )
-            | Self::RegExp(_)
-            | Self::Promise(_) => Some(Value::Object(Map::new())),
-            Self::Native(NativeHandle::TypedArray(ta)) => {
+            | JsValue::RegExp(_)
+            | JsValue::Promise(_) => Some(Value::Object(Map::new())),
+            JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                if depth >= MAX_VALUE_DEPTH {
+                    return Err(SandboxError::RuntimeError(TOO_DEEP_TO_COPY.to_string()));
+                }
                 let bytes = ta.buffer.lock();
                 let mut out = Map::new();
                 for i in 0..ta.length {
-                    if let Some(jv) = ta
-                        .kind
-                        .read_element(&bytes, ta.byte_offset, i)
-                        .to_json_inner(memory, visited)?
-                    {
-                        out.insert(i.to_string(), jv);
+                    let element = ta.kind.read_element(&bytes, ta.byte_offset, i);
+                    if let Some(jv) = self.copy(&element, depth + 1)? {
+                        let key = i.to_string();
+                        self.take(OBJECT_ENTRY_BYTES.saturating_add(key.len()))?;
+                        out.insert(key, jv);
                     }
                 }
                 Some(Value::Object(out))
             }
-            Self::Native(NativeHandle::Proxy(p)) => {
-                return p.target.to_json_inner(memory, visited);
+            JsValue::Native(NativeHandle::Proxy(p)) => {
+                if depth >= MAX_VALUE_DEPTH {
+                    return Err(SandboxError::RuntimeError(TOO_DEEP_TO_COPY.to_string()));
+                }
+                return self.copy(&p.target, depth + 1);
             }
-            Self::Native(_) => None,
-            Self::Null => Some(Value::Null),
-            Self::Bool(b) => Some(Value::Bool(*b)),
-            Self::Number(n) => {
+            JsValue::Native(_) => None,
+            JsValue::Null => Some(Value::Null),
+            JsValue::Bool(b) => Some(Value::Bool(*b)),
+            JsValue::Number(n) => {
                 if !n.is_finite() {
                     Some(Value::Null)
                 } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n < (i64::MAX as f64) {
@@ -2017,9 +2130,12 @@ impl JsValue {
                         .or(Some(Value::Null))
                 }
             }
-            Self::String(s) => Some(Value::String(s.to_string())),
-            Self::Bytes(bytes) => {
-                memory.ensure_room(bytes.len().saturating_mul(BYTE_ENTRY_BYTES))?;
+            JsValue::String(s) => {
+                self.take(s.len())?;
+                Some(Value::String(s.to_string()))
+            }
+            JsValue::Bytes(bytes) => {
+                self.take(bytes.len().saturating_mul(BYTE_ENTRY_BYTES))?;
                 Some(Value::Object(
                     bytes
                         .iter()
@@ -2028,41 +2144,30 @@ impl JsValue {
                         .collect(),
                 ))
             }
-            Self::Array(cell) => {
-                let addr = cell.addr();
-                if visited.contains(&addr) {
-                    return Err(SandboxError::RuntimeError(
-                        "TypeError: Converting circular structure to JSON".to_string(),
-                    ));
-                }
-                visited.push(addr);
+            JsValue::Array(cell) => {
+                self.enter(cell.addr(), depth)?;
                 let items = cell.snapshot();
                 let mut out = Vec::with_capacity(items.len());
                 for item in &items {
-                    out.push(item.to_json_inner(memory, visited)?.unwrap_or(Value::Null));
+                    out.push(self.copy(item, depth + 1)?.unwrap_or(Value::Null));
                 }
-                visited.pop();
+                self.visited.pop();
                 Some(Value::Array(out))
             }
-            Self::Object(cell) => {
-                let addr = cell.addr();
-                if visited.contains(&addr) {
-                    return Err(SandboxError::RuntimeError(
-                        "TypeError: Converting circular structure to JSON".to_string(),
-                    ));
-                }
-                visited.push(addr);
+            JsValue::Object(cell) => {
+                self.enter(cell.addr(), depth)?;
                 let entries = cell.lock().enumerable_entries_cloned();
                 let mut out = Map::new();
                 for (k, v) in entries {
                     if is_symbol_property_key(&k) {
                         continue;
                     }
-                    if let Some(jv) = v.to_json_inner(memory, visited)? {
+                    if let Some(jv) = self.copy(&v, depth + 1)? {
+                        self.take(OBJECT_ENTRY_BYTES.saturating_add(k.len()))?;
                         out.insert(k, jv);
                     }
                 }
-                visited.pop();
+                self.visited.pop();
                 Some(Value::Object(out))
             }
         })

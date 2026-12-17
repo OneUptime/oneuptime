@@ -596,6 +596,17 @@ async fn a_new_incident_past_the_daily_limit_says_why_and_is_not_queued() -> Tes
     )
     .await?;
 
+    // The project has a provider: without one, that is what stops its work first
+    // (`AIInvestigationEngine.getDisabledReason`).
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (version, name, slug, "llmType", "modelName", "projectId", "isGlobalLlm", "isDefault")
+           VALUES (1, 'Provider', $1, 'OpenAI', 'gpt-5.1', $2, FALSE, TRUE)"#,
+    )
+    .bind(format!("llm-{}", Uuid::new_v4().simple()))
+    .bind(limited)
+    .execute(&pool)
+    .await?;
+
     let incident = open_incident(&pool, limited).await?;
     let outcome = trigger_investigation_on_create(
         &pool,

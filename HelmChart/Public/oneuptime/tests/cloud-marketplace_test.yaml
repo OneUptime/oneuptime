@@ -40,12 +40,11 @@ tests:
           content:
             name: AZURE_MARKETPLACE_CLIENT_SECRET
             value: ""
-      # Retired: nothing reads it (#14400, #14512).
-      - notContains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
-          any: true
+            value: ""
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -179,30 +178,33 @@ tests:
             name: GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID
             value: oneuptime-public
         template: templates/app.yaml
-      # The service account key, service name and usage metric are retired: a values file that sets them still renders, and no pod or Secret gets them (#14400, #14512).
-      - notContains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
-          any: true
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
         template: templates/app.yaml
-      - notExists:
+      - equal:
           path: stringData.GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
+          value: '{"client_email":"x"}'
         template: templates/integrations-secret.yaml
         documentSelector:
           path: kind
           value: Secret
-      - notContains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME
-          any: true
+            value: oneuptime.gcpmarketplace.oneuptime.com
         template: templates/app.yaml
-      - notContains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC
-          any: true
+            value: oneuptime/usage_units
         template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
@@ -291,6 +293,9 @@ tests:
       cloudMarketplace.azure.existingSecret:
         name: azure-marketplace
         clientSecretKey: clientSecret
+      cloudMarketplace.googleCloud.existingSecret:
+        name: google-cloud-marketplace
+        serviceAccountKeyKey: serviceAccountKey
       cloudMarketplace.vercel.existingSecret:
         name: vercel-marketplace
         clientSecretKey: clientSecret
@@ -335,6 +340,14 @@ tests:
               secretKeyRef:
                 name: azure-marketplace
                 key: clientSecret
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
+            valueFrom:
+              secretKeyRef:
+                name: google-cloud-marketplace
+                key: serviceAccountKey
       - contains:
           path: spec.template.spec.containers[0].env
           content:
