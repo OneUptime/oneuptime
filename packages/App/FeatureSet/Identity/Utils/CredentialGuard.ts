@@ -3,7 +3,6 @@ import Email from "Common/Types/Email";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import HashedString from "Common/Types/HashedString";
 import ObjectID from "Common/Types/ObjectID";
-import { FindOperator } from "typeorm/find-options/FindOperator";
 
 /*
  * Guards for identifiers that unauthenticated identity routes use as query predicates.
@@ -37,6 +36,15 @@ export default class CredentialGuard {
    * `toString()`, so an "empty" instance -- e.g. `new HashedString("")`, which `hashValue()`
    * leaves unhashed -- is rejected too.
    */
+  private static isTypeOrmFindOperator(value: unknown): boolean {
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      (value as Record<string, unknown>)["@instanceof"] ===
+        Symbol.for("FindOperator")
+    );
+  }
+
   public static isPresent(value: unknown): boolean {
     if (value === undefined || value === null) {
       return false;
@@ -49,7 +57,7 @@ export default class CredentialGuard {
     if (typeof value === "object") {
       if (
         value instanceof QueryOperator ||
-        value instanceof FindOperator ||
+        CredentialGuard.isTypeOrmFindOperator(value) ||
         Array.isArray(value)
       ) {
         return false;
