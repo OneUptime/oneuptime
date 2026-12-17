@@ -353,7 +353,7 @@ async fn hash_instead_switches_the_rule_for_who_may_edit_it() -> TestResult {
             .bind(id)
             .fetch_one(&pool)
             .await?;
-            Ok::<_, Box<dyn std::error::Error>>(read)
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(read)
         }
     };
     let ask = |rule: &str| json!({ "signal": "log", "ruleId": rule });
