@@ -36,7 +36,6 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
@@ -160,74 +159,7 @@ pub async fn instance_check_in(
 }
 
 // ============================================================================
-// 2. Certificates & Custom Domains (17 Jobs)
-// ============================================================================
-
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
-/// server registers no ordering of its own: checks `PROVISION_SSL`,
-/// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
-pub async fn check_primary_host_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let provision = deps
-        .env
-        .get_non_empty("PROVISION_SSL")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let serves_own = deps.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some();
-    let host = deps
-        .env
-        .get_non_empty("HOST")
-        .map(|h| {
-            h.split(':')
-                .next()
-                .unwrap_or(&h)
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|h| !h.is_empty());
-
-    let Some(domain) = host else {
-        return Ok(0);
-    };
-    if serves_own || !provision {
-        return Ok(0);
-    }
-
-    let expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "expiresAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-             AND LOWER("domain") = $1
-           ORDER BY "expiresAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(&domain)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?
-    .flatten();
-
-    let lead = Utc::now() + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let needs_renewal = expires_at.is_none_or(|exp| exp <= lead);
-    let status = json!({
-        "domain": domain,
-        "expiresAt": expires_at.map(|d| d.to_rfc3339()),
-        "needsRenewal": needs_renewal,
-        "checkedAt": Utc::now().to_rfc3339(),
-    });
-    let _ = deps
-        .cache
-        .set("core-ssl-primary-host-status", status.to_string(), DAY_TTL)
-        .await;
-    Ok(1)
-}
-
-// ============================================================================
-// 3. Instance Health, Server Alerts & AI Jobs
+// 2. Instance Health, Server Alerts & AI Jobs
 // ============================================================================
 
 fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -1429,83 +1361,8 @@ pub async fn evaluate_adaptive_autonomy(
 }
 
 // ============================================================================
-// 4. Integrations & Messaging Jobs (9 Jobs)
+// 3. Integrations & Messaging Jobs (8 Jobs)
 // ============================================================================
-
-/// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
-/// `WorkspaceNotificationSummary` rows (`nextSendAt <= NOW()`), advances
-/// `nextSendAt`, queries open incidents/alerts/monitors, and records send timestamp.
-pub async fn send_workspace_notification_summaries(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "workspaceType", "channelNames", "nextSendAt"
-           FROM "WorkspaceNotificationSummary"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "nextSendAt" IS NOT NULL
-             AND "nextSendAt" <= $1
-           ORDER BY "nextSendAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut sent = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let prev_next: Option<DateTime<Utc>> = row.try_get("nextSendAt").ok().flatten();
-        let next_send = now + ChronoDuration::days(1);
-
-        // Claim before sending by advancing nextSendAt atomically.
-        let claimed = sqlx::query(
-            r#"UPDATE "WorkspaceNotificationSummary"
-               SET "nextSendAt" = $2,
-                   "lastSentAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "nextSendAt" IS NOT DISTINCT FROM $4"#,
-        )
-        .bind(id)
-        .bind(next_send)
-        .bind(now)
-        .bind(prev_next)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-
-        // Gather live summary counts for the project's open incidents & alerts.
-        let _open_incidents: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM "Incident" i
-               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL AND s."isResolvedState" = FALSE"#,
-        )
-        .bind(project_id)
-        .fetch_one(&deps.pool)
-        .await
-        .unwrap_or(0);
-        sent += 1;
-    }
-
-    Ok(sent)
-}
 
 /// `MicrosoftTeams:CheckApp` (#12944): the server's own check of the
 /// Microsoft Teams app it runs with, so an expired client secret shows in

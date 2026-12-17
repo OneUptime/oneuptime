@@ -1,0 +1,436 @@
+//! What an account's person is emailed of a change to it, asked as the dashboards ask for the
+//! change - `PUT /api/user/:id` - of the CRUD routes over the server's hooks (Node's
+//! `UserService.onUpdateSuccess`): the link that confirms a new address, or word that it is
+//! taken; a changed password; an address a server admin moved, at both ends; and a profile an
+//! admin changed. The emails are read where the mail server would take them.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::Router;
+use http::{Method, Request, StatusCode};
+use http_body_util::BodyExt as _;
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{DbError, PgHookRegistry, PgRow, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::account_emails::AccountEmailHooks;
+use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_log::EmailLogRow;
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+};
+use ou_notifications::email_store::EmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
+use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const SECRET: &str = concat!("account-", "emails-", "secret");
+const NEW_PASSWORD: &str = "a quiet harbour at dusk";
+
+/// The emails handed to the mail server.
+type Sent = Arc<Mutex<Vec<EmailMessage>>>;
+
+/// A mail server set up in the admin's settings.
+#[derive(Debug)]
+struct Settings;
+
+#[async_trait]
+impl NotificationRecords for Settings {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    async fn record_send_result(
+        &self,
+        _timeline_id: &str,
+        _succeeded: bool,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl EmailStore for Settings {
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
+        Ok(Some(ServerEmailSettings {
+            smtp_host: Some("smtp.example.com".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@example.com".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..ServerEmailSettings::default()
+        }))
+    }
+
+    async fn create_email_log(&self, _row: &EmailLogRow) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Outbox(Sent);
+
+#[async_trait]
+impl MailTransport for Outbox {
+    fn provider_name(&self) -> &'static str {
+        "Outbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Outbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(self.clone())
+    }
+}
+
+struct World {
+    _db: TestPgDatabase,
+    pool: PgPool,
+    app: Router,
+    cache: Arc<LocalCacheBackend>,
+    sent: Sent,
+}
+
+/// Somebody signed in.
+struct Person {
+    id: String,
+    session: String,
+    token: String,
+}
+
+async fn world() -> TestResult<Option<World>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    let cache = Arc::new(LocalCacheBackend::new(10_000));
+    let hook_cache: Arc<dyn HookCache> = cache.clone();
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_cache(hook_cache),
+    )?;
+    let sent = Sent::default();
+    let mail = MailService::new(
+        Arc::new(Settings),
+        Arc::new(Outbox(sent.clone())),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.example.com/admin".to_string(),
+    );
+    hooks.register_additional(
+        "User",
+        Arc::new(AccountEmailHooks::with_mail_service(Arc::new(mail))),
+    )?;
+    let resolver = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        SECRET.to_string(),
+    );
+    let app = BaseApiRouter::build(BaseApiConfig {
+        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        auth_resolver: Arc::new(resolver),
+        service_config: PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+    Ok(Some(World {
+        _db: db,
+        pool,
+        app,
+        cache,
+        sent,
+    }))
+}
+
+impl World {
+    /// Somebody signed in, who has just confirmed it's them: named `name`, with a password or
+    /// none yet.
+    async fn person(
+        &self,
+        name: &str,
+        (is_master_admin, has_password): (bool, bool),
+    ) -> TestResult<Person> {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "password", "isMasterAdmin", "isBlocked", "isEmailVerified", "timezone")
+               VALUES ($1::uuid, 1, $2, $2 || '@example.com', $1, CASE WHEN $4 THEN 'stored' END, $3, false, true, 'Europe/London')"#,
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(is_master_admin)
+        .bind(has_password)
+        .execute(&self.pool)
+        .await?;
+        let session = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+            VALUES ($1::uuid, 1, $2::uuid, $1, now() + interval '1 day', false)"#,
+        )
+        .bind(&session)
+        .bind(&id)
+        .execute(&self.pool)
+        .await?;
+        let now = chrono::Utc::now();
+        let token = sign_session_token(
+            SECRET,
+            &SessionTokenFields {
+                user_id: id.clone(),
+                email: format!("{name}@example.com"),
+                name: name.to_string(),
+                timezone: None,
+                is_master_admin,
+                is_global_login: true,
+                session_id: session.clone(),
+                signed_in_at_ms: None,
+                last_active_at_ms: None,
+            },
+            now.timestamp() - 1,
+            900,
+        );
+        let person = Person { id, session, token };
+        let confirmed = json!({ "userId": person.id, "confirmedAt": now.timestamp_millis() });
+        self.cache
+            .set(
+                &format!("reauthentication:confirmed:{}", person.session),
+                confirmed.to_string(),
+                Duration::from_secs(600),
+            )
+            .await?;
+        Ok(person)
+    }
+
+    /// `by` saves `data` on `whose` account, and the `emails` it sends are handed back, in order
+    /// of whom they go to. One more than that would be handed back with them.
+    async fn saves(
+        &self,
+        by: &Person,
+        whose: &Person,
+        data: Value,
+        emails: usize,
+    ) -> TestResult<Vec<EmailMessage>> {
+        let request = Request::builder()
+            .method(Method::PUT)
+            .uri(format!("/api/user/{}", whose.id))
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", by.token))
+            .body(Body::from(serde_json::to_vec(&json!({ "data": data }))?))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        // They are sent once the change is answered.
+        for _ in 0..200 {
+            if self.sent.lock().len() >= emails {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut sent = std::mem::take(&mut *self.sent.lock());
+        sent.sort_by(|one, other| one.to.cmp(&other.to));
+        assert_eq!(
+            sent.len(),
+            emails,
+            "{:?}",
+            sent.iter()
+                .map(|email| (&email.to, &email.subject))
+                .collect::<Vec<_>>()
+        );
+        Ok(sent)
+    }
+
+    async fn text<T>(&self, sql: &str, id: &str) -> TestResult<T>
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres>
+            + sqlx::Type<sqlx::Postgres>
+            + Send
+            + Unpin
+            + 'static,
+    {
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+}
+
+async fn a_new_address_is_emailed_its_link_or_that_it_is_taken(world: &World) -> TestResult {
+    let rosa = world.person("rosa", (false, true)).await?;
+    world.person("ivan", (false, true)).await?;
+    let sent = world
+        .saves(&rosa, &rosa, json!({ "email": "rosa@new.example.com" }), 1)
+        .await?;
+    let email = &sent[0];
+    let token: String = world
+        .text(
+            r#"SELECT "token"::text FROM "EmailVerificationToken" WHERE "userId" = $1::uuid AND "email" = 'rosa@new.example.com'"#,
+            &rosa.id,
+        )
+        .await?;
+    assert_eq!(
+        (email.to.as_str(), email.subject.as_str()),
+        (
+            "rosa@new.example.com",
+            "Confirm your new OneUptime email address"
+        )
+    );
+    assert!(
+        email
+            .html
+            .contains(&format!("/accounts/verify-email/{token}")),
+        "the email carries the link"
+    );
+    let still: String = world
+        .text(
+            r#"SELECT "email" FROM "User" WHERE "_id" = $1::uuid"#,
+            &rosa.id,
+        )
+        .await?;
+    assert_eq!(still, "rosa@example.com");
+
+    // Another account's address is told so, and is handed no link.
+    let sent = world
+        .saves(&rosa, &rosa, json!({ "email": "ivan@example.com" }), 1)
+        .await?;
+    assert_eq!(
+        (sent[0].to.as_str(), sent[0].subject.as_str()),
+        (
+            "ivan@example.com",
+            "This address already has a OneUptime account"
+        )
+    );
+    assert!(!sent[0].html.contains("verify-email"));
+    Ok(())
+}
+
+async fn a_changed_password_is_told_to_its_person_and_a_first_one_is_not(
+    world: &World,
+) -> TestResult {
+    let owner = world.person("owner", (false, true)).await?;
+    let password = json!({ "password": NEW_PASSWORD });
+    let sent = world.saves(&owner, &owner, password.clone(), 1).await?;
+    assert_eq!(
+        (sent[0].to.as_str(), sent[0].subject.as_str()),
+        ("owner@example.com", "Password Changed.")
+    );
+    assert!(sent[0].html.contains("/accounts/forgot-password"));
+    assert!(!sent[0].html.contains(NEW_PASSWORD));
+
+    let invited = world.person("invited", (false, false)).await?;
+    world.saves(&invited, &invited, password, 0).await?;
+    Ok(())
+}
+
+async fn an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(
+    world: &World,
+) -> TestResult {
+    let admin = world.person("admin", (true, true)).await?;
+    let mila = world.person("mila", (false, true)).await?;
+    let moved = json!({ "email": "mila@new.example.org" });
+    let sent = world.saves(&admin, &mila, moved, 2).await?;
+    let (left, reached) = (&sent[0], &sent[1]);
+    assert_eq!(
+        (left.to.as_str(), left.subject.as_str()),
+        (
+            "mila@example.com",
+            "Your OneUptime email address was changed"
+        )
+    );
+    // Where it went is masked: the old mailbox may be read by somebody else by now.
+    assert!(left.html.contains("m•••@n•••.org") && !left.html.contains("mila@new.example.org"));
+    assert_eq!(
+        (reached.to.as_str(), reached.subject.as_str()),
+        (
+            "mila@new.example.org",
+            "Verify the new email address of your OneUptime account"
+        )
+    );
+    let is_verified: bool = world
+        .text(
+            r#"SELECT "isEmailVerified" FROM "User" WHERE "_id" = $1::uuid"#,
+            &mila.id,
+        )
+        .await?;
+    assert!(!is_verified);
+
+    // Which fields of a profile changed, and by whom - never what they hold.
+    let profile = json!({ "name": "Ludmila", "timezone": "Europe/London" });
+    let sent = world.saves(&admin, &mila, profile, 1).await?;
+    assert_eq!(
+        (sent[0].to.as_str(), sent[0].subject.as_str()),
+        (
+            "mila@new.example.org",
+            "Your profile was updated by an administrator"
+        )
+    );
+    assert!(sent[0].html.contains("<strong>Name</strong>"));
+    assert!(sent[0].html.contains("admin@example.com"));
+    assert!(!sent[0].html.contains("Ludmila") && !sent[0].html.contains("Timezone"));
+    // An admin's own profile, and a save that changes nothing, are told to nobody.
+    world
+        .saves(&admin, &admin, json!({ "name": "Root" }), 0)
+        .await?;
+    world
+        .saves(&admin, &mila, json!({ "name": "Ludmila" }), 0)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
+    let Some(world) = world().await? else {
+        return Ok(());
+    };
+    a_new_address_is_emailed_its_link_or_that_it_is_taken(&world).await?;
+    a_changed_password_is_told_to_its_person_and_a_first_one_is_not(&world).await?;
+    an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(&world).await
+}

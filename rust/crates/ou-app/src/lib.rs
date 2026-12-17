@@ -187,6 +187,9 @@ pub struct ServerInputs<'a> {
 
 /// The pending migrations, run as this server's start runs them (`ServerInputs::migrations`).
 pub use ou_admin::health_actions::MigrationsRunner;
+/// Says that this process is a server process, which keeps its record in
+/// Valkey for Health > Processes (#14998): the `oneuptime` binary says so.
+pub use ou_admin::process_registry::record_this_process;
 
 impl std::fmt::Debug for ServerInputs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
