@@ -657,24 +657,27 @@ type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
 async fn fake_slack() -> TestResult<(String, SlackCalls)> {
     let calls: SlackCalls = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&calls);
-    let app = Router::new()
-        .route(
-            "/api/{method}",
-            post(
-                move |Path(method): Path<String>, State(calls): State<SlackCalls>, body: Bytes| async move {
-                    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                    calls.lock().push((method, parsed.clone()));
-                    Json(json!({
-                        "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"],
-                        "channels": [
-                            { "id": "C_STATUS", "name": "slo-status" },
-                            { "id": "C_POLICY", "name": "slo-policy" },
-                        ],
-                    }))
-                },
-            ),
-        )
-        .with_state(kept);
+    let app =
+        Router::new()
+            .route(
+                "/api/{method}",
+                post(
+                    move |Path(method): Path<String>,
+                          State(calls): State<SlackCalls>,
+                          body: Bytes| async move {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        calls.lock().push((method, parsed.clone()));
+                        Json(json!({
+                            "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"],
+                            "channels": [
+                                { "id": "C_STATUS", "name": "slo-status" },
+                                { "id": "C_POLICY", "name": "slo-policy" },
+                            ],
+                        }))
+                    },
+                ),
+            )
+            .with_state(kept);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     tokio::spawn(async move {

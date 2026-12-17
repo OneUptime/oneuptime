@@ -18,11 +18,13 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
-use ou_db_pg::{CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
 use ou_db_pg::SqlxPgExecutor;
+use ou_db_pg::{CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_model_hooks::{register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -82,14 +84,16 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
     let next = state.next;
     let ok = |answer: Value| Json(answer).into_response();
     match (method.as_str(), path.as_str()) {
-        ("POST", "/api/conversations.create") => ok(
-            json!({ "ok": true, "channel": { "id": format!("C{next}"), "name": body["name"] } }),
-        ),
+        ("POST", "/api/conversations.create") => {
+            ok(json!({ "ok": true, "channel": { "id": format!("C{next}"), "name": body["name"] } }))
+        }
         ("POST", "/api/conversations.info") => ok(json!({ "ok": true, "channel": {
             "id": body["channel"], "name": "incident-1", "topic": { "value": "", "creator": "" },
         } })),
         ("POST", "/api/conversations.members") => ok(json!({ "ok": true, "members": ["U_BOT"] })),
-        ("POST", "/api/users.lookupByEmail") => ok(json!({ "ok": false, "error": "users_not_found" })),
+        ("POST", "/api/users.lookupByEmail") => {
+            ok(json!({ "ok": false, "error": "users_not_found" }))
+        }
         ("POST", "/api/chat.postMessage") => {
             ok(json!({ "ok": true, "channel": body["channel"], "ts": format!("{next}.1") }))
         }
@@ -98,7 +102,9 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
             ok(json!({ "access_token": "fresh", "expires_in": 3599 }))
         }
         ("POST", create) if create.starts_with("/v1.0/teams/") && create.ends_with("/channels") => {
-            ok(json!({ "id": format!("19:channel{next}@thread.tacv2"), "displayName": body["displayName"] }))
+            ok(
+                json!({ "id": format!("19:channel{next}@thread.tacv2"), "displayName": body["displayName"] }),
+            )
         }
         ("GET", channel) if channel.contains("/channels/19:") => {
             ok(json!({ "displayName": "incident-1", "membershipType": "standard" }))
@@ -533,9 +539,16 @@ async fn an_incident_opens_its_slack_channel_and_is_told_there_as_it_changes() -
     let channel = "C1";
     let posts = world.sent_soon("chat.postMessage", 2).await;
     assert!(posts.len() >= 2, "{posts:?}");
-    assert!(posts.iter().all(|post| post["channel"] == channel), "{posts:?}");
+    assert!(
+        posts.iter().all(|post| post["channel"] == channel),
+        "{posts:?}"
+    );
     // The Created card first, the note after it.
-    assert!(words(&posts[0]).contains("Checkout down"), "{}", words(&posts[0]));
+    assert!(
+        words(&posts[0]).contains("Checkout down"),
+        "{}",
+        words(&posts[0])
+    );
     assert!(
         posts[1..]
             .iter()
@@ -545,9 +558,9 @@ async fn an_incident_opens_its_slack_channel_and_is_told_there_as_it_changes() -
     // Bob, its owner, is in its channel.
     let invited = world.sent_soon("conversations.invite", 1).await;
     assert!(
-        invited
-            .iter()
-            .any(|invite| invite["users"].as_str().is_some_and(|users| users.contains("U_BOB"))),
+        invited.iter().any(|invite| invite["users"]
+            .as_str()
+            .is_some_and(|users| users.contains("U_BOB"))),
         "{invited:?}"
     );
 
@@ -650,7 +663,11 @@ async fn alerts_episodes_and_maintenance_events_open_their_channels_and_hear_the
     ];
     for (event_type, _, ..) in &kinds {
         world
-            .rule_for(event_type, "Slack", json!({ "shouldCreateNewChannel": true }))
+            .rule_for(
+                event_type,
+                "Slack",
+                json!({ "shouldCreateNewChannel": true }),
+            )
             .await?;
     }
     for (event_type, table, record, note_table, note_column) in kinds {
@@ -664,16 +681,23 @@ async fn alerts_episodes_and_maintenance_events_open_their_channels_and_hear_the
         assert_eq!(created.len(), opened + 1, "{event_type}: {created:?}");
         let posts = world.sent_soon("chat.postMessage", posted + 1).await;
         let card = posts.get(posted).ok_or("no Created card")?;
-        assert!(words(card).contains(&title), "{event_type}: {}", words(card));
+        assert!(
+            words(card).contains(&title),
+            "{event_type}: {}",
+            words(card)
+        );
         let channel = card["channel"].clone();
 
-        let mut note = json!({ "projectId": world.project, "note": format!("Looking into {title}") });
+        let mut note =
+            json!({ "projectId": world.project, "note": format!("Looking into {title}") });
         note[note_column] = json!(id);
         world.create(note_table, note, json!({})).await?;
         let posts = world.sent_soon("chat.postMessage", posted + 2).await;
         assert!(
-            posts[posted + 1..].iter().any(|post| post["channel"] == channel
-                && words(post).contains(&format!("Looking into {title}"))),
+            posts[posted + 1..]
+                .iter()
+                .any(|post| post["channel"] == channel
+                    && words(post).contains(&format!("Looking into {title}"))),
             "{event_type}: {posts:?}"
         );
     }
