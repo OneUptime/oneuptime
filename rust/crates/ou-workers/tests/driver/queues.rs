@@ -6,7 +6,7 @@ use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on,
     schedule, Probe, TestResult, WITHIN,
 };
-use ou_jobs::EnqueueJob;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{
     CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
@@ -18,7 +18,7 @@ use ou_workers::{
     DriverSettings, InMemoryQueueBackend, NamedJobRequest, PgQueueBackend, WorkerQueueBackend,
 };
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,6 +109,114 @@ async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
     assert_eq!(probe.runs(), 3);
     let report = driving.stop(Duration::from_secs(10)).await?;
     assert_eq!(report.jobs_taken, 3);
+    Ok(())
+}
+
+/// What a webhook's request failed for, its password in its words.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("connection refused (password=hunter2)")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A request that was not sent, caused by [`Refused`].
+#[derive(Debug)]
+struct Unsent(Refused);
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("error sending request")
+    }
+}
+
+impl std::error::Error for Unsent {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// A job that fails keeps what Node's queue kept of it: each attempt's
+/// error with the error that caused it, and the lines the worker wrote of
+/// each attempt, kept on the job while it is retried; then, in its dead
+/// letter, those with the options it ran with, the worker that ran it and
+/// when it was queued and last started - and the password its error said
+/// in none of them.
+#[tokio::test]
+async fn a_failed_job_keeps_its_causes_its_log_and_its_options() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let unsent: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:Unsent", |_| {
+        std::future::ready(Err(HandlerError::caused_by(&Unsent(Refused))))
+    });
+    runtime
+        .dictionary()
+        .register_handler("Test:Unsent", Some(30_000), unsent);
+    let id = queue_job(&pool, "Test:Unsent", 2).await?;
+
+    runtime
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the first attempt")?;
+    let (stack, logs): (Option<Value>, Option<Value>) =
+        sqlx::query_as(r#"SELECT "stack_trace", "logs" FROM "ou_jobs" WHERE "id" = $1"#)
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stack.as_ref().and_then(Value::as_array).map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        logs.as_ref().and_then(Value::as_array).map(Vec::len),
+        Some(2)
+    );
+    hurry(&pool, id).await?;
+    runtime
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the second attempt")?;
+
+    let letter = PgJobQueue::new(pool.clone())
+        .latest_dead_letters("Worker", 1)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("a dead letter")?;
+    assert_eq!(letter.original_job_id, id);
+    assert_eq!(
+        letter.last_error.as_deref(),
+        Some("job failed: error sending request")
+    );
+    assert_eq!(letter.stack_trace.len(), 2);
+    for (attempt, stack) in letter.stack_trace.iter().enumerate() {
+        assert!(
+            stack.starts_with(&format!(
+                "Attempt {}: job failed: error sending request\nCaused by: connection refused (password=",
+                attempt + 1
+            )),
+            "{stack}"
+        );
+        assert!(!stack.contains("hunter2"), "{stack}");
+    }
+    assert_eq!(letter.logs.len(), 4, "{:?}", letter.logs);
+    assert!(letter.logs[0].contains("] Started \"Test:Unsent\" (timeout: 30s"));
+    assert!(letter.logs[1].ends_with("] Failed with error: error sending request"));
+    assert!(letter.logs.iter().all(|line| !line.contains("hunter2")));
+    assert_eq!(letter.processed_by.as_deref(), Some("worker-a"));
+    assert!(letter.created_at.is_some() && letter.processed_at.is_some());
+    let options = letter.options.ok_or("options")?;
+    assert_eq!(options["attempts"], 2);
+    assert_eq!(options["timeout"], 30_000);
+    assert_eq!(
+        options["backoff"],
+        json!({ "type": "exponential", "delay": 5000 })
+    );
     Ok(())
 }
 
@@ -275,6 +383,14 @@ async fn a_stalled_job_goes_back_and_one_that_stalls_too_often_fails() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(why, STALLED_TOO_OFTEN);
+    // Its dead letter names the worker that died running it.
+    let who: Option<String> = sqlx::query_scalar(
+        r#"SELECT "processed_by" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
+    )
+    .bind(stalled_before)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(who.as_deref(), Some("worker-that-died"));
     // A payload that is no object counts no stalls, and goes back each time.
     assert_ne!(job_row(&pool, not_an_object).await?.0, "dead_letter");
     Ok(())

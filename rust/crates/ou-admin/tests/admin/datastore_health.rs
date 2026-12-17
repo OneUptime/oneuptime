@@ -1,0 +1,531 @@
+//! OneUptime Health's checks of the datastores' health, of the clocks, of the
+//! global Runners and of when OneUptime was not receiving, on a real
+//! PostgreSQL, ClickHouse and Valkey: what they find is in the answer in the
+//! catalogue's words, what could not be read is said, and the Receiving
+//! card's route answers the record.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::Request;
+use chrono::{DateTime, Duration, Utc};
+use ou_admin::clickhouse_health::{read_clickhouse_health, CLICKHOUSE_HEALTH_CHECK};
+use ou_admin::clock_skew::{read_clocks, CLOCKS_CHECK};
+use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
+use ou_admin::health_history::CheckCoverage;
+use ou_admin::own_work::{GLOBAL_RUNNERS_CHECK, OWN_CHECKS_CHECK};
+use ou_admin::postgres_health::{
+    read_postgres_health, PostgresHealthSettings, PostgresVolume, PostgresVolumeSource,
+    POSTGRES_HEALTH_CHECK,
+};
+use ou_admin::receiving_history::RECEIVING_CHECK;
+use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::valkey_health::{read_valkey_health, VALKEY_HEALTH_CHECK};
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::setup::InstallKind;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use serde_json::json;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection as _, PgPool};
+use uuid::Uuid;
+
+use crate::support::{cluster_key_gate, send, TestResult};
+
+async fn received(pool: &PgPool, from: DateTime<Utc>, to: DateTime<Utc>) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
+           VALUES ($1, $2, 1)"#,
+    )
+    .bind(from)
+    .bind(to)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn ids(report: &InstallationHealthReport) -> Vec<&str> {
+    report
+        .findings
+        .iter()
+        .map(|finding| finding.id.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn postgresql_the_clocks_and_the_receiving_record_are_checked() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    received(&pool, now - Duration::hours(6), now - Duration::hours(3)).await?;
+    received(&pool, now - Duration::minutes(160), now).await?;
+    sqlx::query(
+        r#"INSERT INTO "InstanceIngestLossPeriod"
+             ("startedAt", "lastLostAt", "lostBatches", "reasons", "version")
+           VALUES ($1, $2, 4, '{"storage-refused": 4}'::jsonb, 1)"#,
+    )
+    .bind(now - Duration::hours(2))
+    .bind(now - Duration::hours(1))
+    .execute(&pool)
+    .await?;
+
+    // A volume far smaller than this PostgreSQL's databases: it is full.
+    let evaluator = PgInstallationHealthFindings::new(pool.clone())
+        .with_install_kind(InstallKind::Kubernetes)
+        .with_postgres_health(PostgresHealthSettings {
+            volume: Some(PostgresVolume {
+                size_bytes: 1_000_000,
+                source: PostgresVolumeSource::Chart,
+            }),
+            is_behind_pgbouncer: false,
+        });
+    let report = evaluator.evaluate_detailed().await;
+    let found = |id: &str| {
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.id == id)
+            .ok_or_else(|| format!("{id} in {:?}", ids(&report)))
+    };
+    for check in [POSTGRES_HEALTH_CHECK, RECEIVING_CHECK, CLOCKS_CHECK] {
+        assert!(
+            report.checked.iter().any(|checked| checked == check),
+            "{check}: {:?}",
+            report.unchecked
+        );
+    }
+    let disk = found("postgres-disk")?;
+    assert_eq!(disk.level, InstallationHealthLevel::Fix);
+    assert!(disk
+        .fix_sentence
+        .as_deref()
+        .is_some_and(|fix| fix.starts_with("Raise postgresql.primary.persistence.size")));
+    let outage = found("not-receiving")?;
+    assert_eq!(outage.level, InstallationHealthLevel::Warn);
+    assert!(
+        outage.sentence.contains("for 20 minutes"),
+        "{}",
+        outage.sentence
+    );
+    let lost = found("telemetry-lost-storage-refused")?;
+    assert_eq!(lost.level, InstallationHealthLevel::Warn);
+    assert_eq!(lost.admin_path.as_deref(), Some("/admin/health/clickhouse"));
+    assert!(!ids(&report).contains(&"clock-skew"), "{:?}", ids(&report));
+
+    // Once a period is found no more, the checks that ran say it is gone.
+    let coverage = CheckCoverage::of(&[], &report.checked, &[]);
+    assert!(coverage.would_find("postgres-disk"));
+    assert!(coverage.would_find("telemetry-lost"));
+    assert!(coverage.would_find_key("unchecked-postgres-health"));
+    assert!(!coverage.would_find_key("unchecked-processes"));
+
+    // The Receiving card reads the same record.
+    let auth = Arc::new(InMemoryAuthResolver::new("receiving-jwt-secret"));
+    let jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("receiving-session".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+    let router = build_admin_router(
+        AdminState::new(
+            pool.clone(),
+            AdminSettings {
+                host: "oneuptime.example.com".to_string(),
+                encryption: ou_admin::certificates::EncryptionSecrets::new(
+                    "an encryption secret",
+                    None,
+                ),
+            },
+            AdminServices {
+                cluster_key: cluster_key_gate(),
+                rate_limit_store: None,
+                client_ip: ou_security::ClientIpResolver::default(),
+                installation_health: None,
+            },
+        )
+        .with_auth_resolver(auth as Arc<dyn AuthResolver>),
+    );
+    let ask = |days: &str| {
+        Request::get(format!("/api/admin/health/receiving{days}"))
+            .header("authorization", format!("Bearer {jwt}"))
+            .body(Body::empty())
+    };
+    let answer = send(&router, ask("?days=1")?).await?;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let history = answer.json()?;
+    assert_eq!(history["checked"], true);
+    assert_eq!(history["days"], 1);
+    assert_eq!(history["outages"].as_array().map(Vec::len), Some(1));
+    assert_eq!(history["outages"][0]["isOngoing"], false);
+    assert_eq!(history["outages"][0]["durationMs"], 20 * 60 * 1000);
+    assert_eq!(history["losses"][0]["lostBatches"], 4);
+    assert_eq!(
+        history["losses"][0]["reasons"],
+        json!({ "storage-refused": 4 })
+    );
+    assert!(history["recordStartsAt"].is_string());
+    assert_eq!(
+        send(&router, ask("")?).await?.json()?["days"],
+        7,
+        "the card's days"
+    );
+    Ok(())
+}
+
+/// A PostgreSQL that does not answer is said with why, and the fix for that
+/// on this install (#14399, Node's `DatastoreErrorReadings`): one that
+/// refuses the connection, and OneUptime's pool full while it answers - the
+/// check's own connection tells them apart from a ping that only waited.
+#[tokio::test]
+async fn why_postgresql_does_not_answer_is_said_with_its_fix() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let finding_of = |report: &InstallationHealthReport, id: &str| {
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.id == id)
+            .cloned()
+            .ok_or_else(|| format!("{id} in {:?}", ids(report)))
+    };
+
+    // Nothing listens where OneUptime's pool connects.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = closed.local_addr()?.port();
+    drop(closed);
+    let nowhere = PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect_lazy_with(
+            PgConnectOptions::new()
+                .host("127.0.0.1")
+                .port(closed_port)
+                .username("oneuptime")
+                .database("oneuptime"),
+        );
+    let report = PgInstallationHealthFindings::new(nowhere)
+        .with_install_kind(InstallKind::DockerCompose)
+        .evaluate_detailed()
+        .await;
+    let refused = finding_of(&report, "postgres")?;
+    assert_eq!(refused.level, InstallationHealthLevel::Fix);
+    assert!(
+        refused.sentence.starts_with(
+            "PostgreSQL refused the connection: nothing listens at the address OneUptime connects to ("
+        ),
+        "{}",
+        refused.sentence
+    );
+    assert_eq!(
+        refused.fix_sentence.as_deref(),
+        Some("Start PostgreSQL with npm start, which starts every OneUptime container that has stopped. If it runs elsewhere, set DATABASE_HOST, DATABASE_PORT in config.env to its address, then run npm start.")
+    );
+
+    // Every connection of the pool in use, while PostgreSQL answers.
+    let full = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let held = full.acquire().await?;
+    let report = PgInstallationHealthFindings::new(full.clone())
+        .with_install_kind(InstallKind::Kubernetes)
+        .evaluate_detailed()
+        .await;
+    drop(held);
+    let pool_full = finding_of(&report, "postgres")?;
+    assert_eq!(
+        pool_full.sentence,
+        "OneUptime's pool is full while PostgreSQL answers: all 1 connections this process may open are in use, so its queries wait for one and fail."
+    );
+    assert!(
+        pool_full
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.contains("deployment.databaseMaxOpenConnections")),
+        "{:?}",
+        pool_full.fix_sentence
+    );
+
+    // With a connection free again, PostgreSQL answers its ping.
+    let report = PgInstallationHealthFindings::new(full)
+        .evaluate_detailed()
+        .await;
+    assert!(!ids(&report).contains(&"postgres"), "{:?}", ids(&report));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sessions_that_hold_a_lock_or_vacuum_back_are_named() -> TestResult {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"CREATE TABLE "Waited" ("id" int PRIMARY KEY)"#)
+        .execute(&pool)
+        .await?;
+    // A session that locks a table in a transaction it leaves open, and runs
+    // a migration, as it holds one of its locks.
+    let mut holder = sqlx::PgConnection::connect(db.url()).await?;
+    sqlx::query("SET application_name = 'holds-the-lock'")
+        .execute(&mut holder)
+        .await?;
+    sqlx::query("BEGIN").execute(&mut holder).await?;
+    sqlx::query(r#"LOCK TABLE "Waited" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut holder)
+        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut holder)
+        .await?;
+    let settings = PostgresHealthSettings::default();
+    let named = |snapshot: &ou_admin::postgres_health::PostgresHealthSnapshot| {
+        snapshot
+            .vacuum_holders
+            .as_ref()
+            .and_then(|holders| holders.oldest_transaction.clone())
+    };
+    let snapshot = read_postgres_health(&pool, &settings).await;
+    assert!(snapshot.unread.is_empty(), "{:?}", snapshot.unread);
+    let session = named(&snapshot).ok_or("the open transaction")?;
+    assert_eq!(session.pid, pid);
+    assert_eq!(session.application.as_deref(), Some("holds-the-lock"));
+    assert!(!session.is_migration);
+    assert!(session
+        .transaction_seconds
+        .is_some_and(|open| (0.0..60.0).contains(&open)));
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(ou_db_pg::SCHEMA_MIGRATION_ADVISORY_LOCK_ID)
+        .execute(&mut holder)
+        .await?;
+    let migrating = named(&read_postgres_health(&pool, &settings).await).ok_or("still open")?;
+    assert!(migrating.is_migration);
+
+    // A query that has waited for that lock for a moment is not yet said.
+    let waiting_pool = pool.clone();
+    let waiting = tokio::spawn(async move {
+        sqlx::query(r#"SELECT COUNT(*) FROM "Waited""#)
+            .execute(&waiting_pool)
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let waits = read_postgres_health(&pool, &settings)
+        .await
+        .lock_waits
+        .ok_or("the lock waits")?;
+    assert_eq!((waits.waiting_long, waits.waiting_very_long), (0, 0));
+    sqlx::query("ROLLBACK").execute(&mut holder).await?;
+    waiting.await??;
+    assert!(snapshot.backends.is_some_and(|backends| backends >= 1.0));
+    assert!(snapshot
+        .usable_connections
+        .zip(snapshot.backends)
+        .is_some_and(|(usable, backends)| usable >= backends));
+    assert!(snapshot.transaction_id_age.is_some() && snapshot.multixact_id_age.is_some());
+    // The install does not say how large the volume is: nothing is measured.
+    assert_eq!(snapshot.databases_bytes, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_part_that_cannot_be_read_is_said_and_the_rest_is_judged() -> TestResult {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // A role that may not read the WAL: PostgreSQL refuses pg_ls_waldir().
+    let role = format!("reader_{}", Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"CREATE ROLE "{role}" LOGIN PASSWORD 'reads-health'"#
+    )))
+    .execute(&pool)
+    .await?;
+    let mut url = url::Url::parse(db.url())?;
+    url.set_username(&role).map_err(|()| "a user name")?;
+    url.set_password(Some("reads-health"))
+        .map_err(|()| "a password")?;
+    let read_as = async {
+        let reader = PgPool::connect(url.as_str()).await?;
+        let report = PgInstallationHealthFindings::new(reader.clone())
+            .with_postgres_health(PostgresHealthSettings {
+                volume: Some(PostgresVolume {
+                    size_bytes: 1_000_000,
+                    source: PostgresVolumeSource::External,
+                }),
+                is_behind_pgbouncer: false,
+            })
+            .evaluate_detailed()
+            .await;
+        reader.close().await;
+        Ok::<_, sqlx::Error>(report)
+    }
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"DROP ROLE "{role}""#)))
+        .execute(&pool)
+        .await?;
+    let report = read_as?;
+    let unchecked = report
+        .unchecked
+        .iter()
+        .find(|entry| entry.check == POSTGRES_HEALTH_CHECK)
+        .ok_or("PostgreSQL's health was not all read")?;
+    assert!(
+        unchecked.sentence.contains("the WAL: ") && unchecked.sentence.contains("pg_ls_waldir"),
+        "{}",
+        unchecked.sentence
+    );
+    // Said as a finding too, which the next check that reads it all closes.
+    let said = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "unchecked-postgres-health")
+        .ok_or_else(|| format!("{:?}", ids(&report)))?;
+    assert_eq!(said.level, InstallationHealthLevel::Warn);
+    assert_eq!(said.title, "PostgreSQL health");
+    assert_eq!(said.admin_path.as_deref(), Some("/admin/health/postgres"));
+    assert!(said.fix.is_some());
+    // What was read is judged.
+    assert!(ids(&report).contains(&"postgres-disk"));
+    // A role that may not read the tables: the record of receiving is said unread.
+    assert!(ids(&report).contains(&"receiving-unchecked"));
+    let answer = serde_json::to_string(&report.findings)?;
+    assert!(!answer.contains("reads-health"));
+    Ok(())
+}
+
+/// The test ClickHouse and Valkey; `None` to skip.
+async fn datastores() -> Result<
+    Option<(Arc<ClickHouseClient>, Arc<ValkeyCacheBackend>)>,
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    let (Some(clickhouse), Some(valkey)) = (
+        ou_testkit::service_url(ou_testkit::CLICKHOUSE_URL_VAR)?,
+        ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?,
+    ) else {
+        return Ok(None);
+    };
+    let url = url::Url::parse(&clickhouse)?;
+    let mut base = url.clone();
+    let _ = (base.set_username(""), base.set_password(None));
+    let mut config = ClickHouseConfig::new(base.as_str().trim_end_matches('/'));
+    config.database = "default".to_string();
+    config.username = url.username().to_string();
+    config.password = url.password().unwrap_or_default().to_string();
+    Ok(Some((
+        Arc::new(ClickHouseClient::new(config)?),
+        Arc::new(ValkeyCacheBackend::connect(&valkey).await?),
+    )))
+}
+
+/// ClickHouse's and Valkey's health read from the real ones: every query of
+/// them runs, the clocks of all three are compared, and what Valkey's
+/// counters grew by is kept in it for the next check.
+#[tokio::test]
+async fn clickhouse_and_valkey_are_read_whole_and_the_clocks_compared() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((clickhouse, valkey)) = datastores().await? else {
+        return Ok(());
+    };
+    let snapshot = read_clickhouse_health(&clickhouse, "oneuptime", None).await;
+    assert!(snapshot.unread.is_empty(), "{:?}", snapshot.unread);
+    assert!(snapshot.failed_mutations.is_some());
+    assert!(snapshot.replicas.is_some() && snapshot.distribution_queue.is_some());
+    // A cluster that is not there: read on the replica asked alone.
+    let alone = read_clickhouse_health(&clickhouse, "no-such-cluster", None).await;
+    assert!(alone.unread.is_empty(), "{:?}", alone.unread);
+
+    let clocks = read_clocks(
+        Some(&pool),
+        Some(&clickhouse),
+        Some(valkey.as_ref() as &dyn CacheBackend),
+    )
+    .await;
+    assert_eq!(clocks.len(), 3, "{clocks:?}");
+
+    let key = format!("ou-admin-test:{}:valkey-readings", Uuid::new_v4());
+    let (info, first) = read_valkey_health(&valkey, &key).await?;
+    assert!(info.uptime_seconds.is_some() && info.used_memory.is_some_and(|used| used > 0));
+    assert!(!info.run_id.is_empty() && !info.max_memory_policy.is_empty());
+    assert_eq!(first, None, "nothing to measure from yet");
+    let (_, window) = read_valkey_health(&valkey, &key).await?;
+    assert!(window.is_some_and(|window| window.seconds < 60));
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_clickhouse(clickhouse)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_valkey_readings_key(&key)
+        .evaluate_detailed()
+        .await;
+    for check in [
+        CLICKHOUSE_HEALTH_CHECK,
+        VALKEY_HEALTH_CHECK,
+        CLOCKS_CHECK,
+        OWN_CHECKS_CHECK,
+        GLOBAL_RUNNERS_CHECK,
+    ] {
+        assert!(
+            report.checked.iter().any(|checked| checked == check),
+            "{check}: {:?}",
+            report.unchecked
+        );
+    }
+    valkey.delete(&key).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_global_runner_is_found_unless_its_products_are_off() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let runner = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "name", "slug", "key", "connectionStatus", "isGlobalRunner", "lastAlive")
+           VALUES ($1, 1, 'eu-runner', $2, $3, 'connected', TRUE, $4)"#,
+    )
+    .bind(runner)
+    .bind(format!("eu-runner-{}", runner.simple()))
+    .bind(Uuid::new_v4().to_string())
+    .bind(now - Duration::minutes(30))
+    .execute(&pool)
+    .await?;
+    let silent = format!("global-runner-silent-{runner}");
+    let report = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    let found = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == silent)
+        .ok_or_else(|| format!("{:?}", ids(&report)))?;
+    assert_eq!(found.level, InstallationHealthLevel::Fix);
+    assert!(found
+        .sentence
+        .starts_with("eu-runner has not heartbeated since"));
+
+    // OneUptime was down itself for all but the last minute of that time.
+    received(&pool, now - Duration::hours(2), now - Duration::minutes(31)).await?;
+    received(&pool, now - Duration::minutes(1), now).await?;
+    let report = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(
+        !ids(&report).contains(&silent.as_str()),
+        "{:?}",
+        ids(&report)
+    );
+
+    // Only the monitors are kept on, not Runbooks or Code: no work waits for it.
+    sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
+        .execute(&pool)
+        .await?;
+    let off = PgInstallationHealthFindings::new(pool)
+        .with_server_products("monitors")
+        .evaluate_detailed()
+        .await;
+    assert!(!ids(&off).contains(&silent.as_str()), "{:?}", ids(&off));
+    Ok(())
+}

@@ -2,9 +2,9 @@
 //! exact PostgreSQL tables in `rust/crates/ou-db-pg/baseline/schema.sql`:
 //! `"AIConversation"`, `"AIConversationMessage"`, `"AIRun"`, `"AIRunEvent"`,
 //! `"AutoRemediationSuggestion"`, `"AutoRemediationDecision"`,
-//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"ExternalMcpServer"`,
-//! `"SecurityCase"`, `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`,
-//! `"LlmProvider"`, and `"AIAgent"`.
+//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"SecurityCase"`,
+//! `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`, `"LlmProvider"`, and
+//! `"AIAgent"`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,11 +17,11 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::external_mcp_tools::read_external_mcp_server_tools;
+use crate::code_fix::auto_retry::try_again_later;
 use crate::llm::LlmType;
 use crate::pipelines::{
-    CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GlobalLlmEntry,
-    InvestigationRecord, InvestigationTldr, SecurityCaseAiRecord,
+    CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord,
+    InvestigationTldr, SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
     truncate_chars, AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord,
@@ -29,10 +29,10 @@ use crate::store::pipelines::{
     ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
-    CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    CreateConversationMessageInput, PullRequestRecord, RepositoryRunnerDecision,
-    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    CodeFixRunEnd, CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord,
+    ConversationRecord, CreateConversationMessageInput, PullRequestRecord,
+    RepositoryRunnerDecision, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput,
 };
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
@@ -458,7 +458,7 @@ fn map_decision_row(
     })
 }
 
-const PR_COLUMNS: &str = r#""_id", "projectId", "aiAgentId", "codeRepositoryId", "aiRunId", "title", "description", "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState", "headRefName", "baseRefName", "repoOrganizationName", "repoName", "createdAt""#;
+const PR_COLUMNS: &str = r#""_id", "projectId", "aiAgentId", "codeRepositoryId", "aiRunId", "title", "description", "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState", "headRefName", "baseRefName", "repoOrganizationName", "repoName", "runnerVerificationStatus", "runnerVerificationSummary", "createdAt""#;
 
 /// The join every claim statement reads a run's repository through, as it is now - not as
 /// it was when the run was queued (Node's `CodeFixClaimQuery`).
@@ -633,6 +633,8 @@ fn map_pr_row(row: &sqlx::postgres::PgRow) -> Result<PullRequestRecord, sqlx::Er
         base_ref_name: row.try_get("baseRefName")?,
         repo_organization_name: row.try_get("repoOrganizationName")?,
         repo_name: row.try_get("repoName")?,
+        runner_verification_status: row.try_get("runnerVerificationStatus")?,
+        runner_verification_summary: row.try_get("runnerVerificationSummary")?,
         created_at: row.try_get("createdAt")?,
     })
 }
@@ -681,13 +683,14 @@ async fn insert_pull_request_row(
                "aiRunId", "title", "description", "pullRequestUrl",
                "pullRequestNumber", "pullRequestId", "pullRequestState",
                "headRefName", "baseRefName", "repoOrganizationName", "repoName",
-               "securityCaseId"
+               "runnerVerificationStatus", "runnerVerificationSummary", "securityCaseId"
            )
            VALUES (
                $1, 1, $2, $3, $4,
                $5, $6, $7, $8,
                $9, $10, $11,
                $12, $13, $14, $15,
+               $16, $17,
                (SELECT run."triggeredBySecurityCaseId"
                 FROM "AIRun" run
                 WHERE run."_id" = $5
@@ -712,6 +715,16 @@ async fn insert_pull_request_row(
         .bind(pr.base_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
         .bind(pr.repo_organization_name.as_deref())
         .bind(pr.repo_name.as_deref().map(|s| truncate_chars(s, 100)))
+        .bind(
+            pr.runner_verification_status
+                .as_deref()
+                .map(|s| truncate_chars(s, 100)),
+        )
+        .bind(
+            pr.runner_verification_summary
+                .as_deref()
+                .map(|s| truncate_chars(s, 500)),
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(failed("AIAgentTaskPullRequest"))?;
@@ -853,37 +866,6 @@ fn map_security_action_row(
         decided_at: row.try_get("decidedAt")?,
         decided_by_user_id: opt_uuid_str(row.try_get("decidedByUserId")?),
         done_at: row.try_get("doneAt")?,
-    })
-}
-
-fn map_external_mcp_row(
-    row: &sqlx::postgres::PgRow,
-) -> Result<ExternalMcpServerEntry, sqlx::Error> {
-    let tools_json: Option<Value> = row.try_get("tools")?;
-    let discovered_tools = match tools_json {
-        Some(ref value) => {
-            let parsed = read_external_mcp_server_tools(value);
-            if !parsed.is_empty() {
-                parsed.into_iter().map(|t| t.name).collect()
-            } else {
-                value
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToString::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }
-        }
-        None => Vec::new(),
-    };
-    Ok(ExternalMcpServerEntry {
-        id: row.try_get::<Uuid, _>("_id")?.to_string(),
-        name: row.try_get("name")?,
-        url: row.try_get("url")?,
-        discovered_tools,
     })
 }
 
@@ -2869,85 +2851,59 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .map_err(failed("AIRun"))
     }
 
-    async fn update_code_fix_task_status(
+    async fn finish_code_fix_run(
         &self,
-        task_id: &str,
-        status: &str,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        self.update_code_fix_task_outcome(task_id, status, None, &[])
-            .await
-    }
-
-    async fn update_code_fix_task_outcome(
-        &self,
-        task_id: &str,
-        status: &str,
-        status_message: Option<&str>,
-        pull_request_urls: &[String],
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        let id = parse_uuid("taskId", task_id)?;
-        let effective_status = if status.eq_ignore_ascii_case("InProgress") {
-            "Running"
-        } else {
-            status
-        };
-        let is_terminal = matches!(
-            effective_status,
-            "Completed" | "NoFixFound" | "Error" | "Failed" | "Cancelled"
-        );
-        let error_msg: Option<String> = if matches!(effective_status, "Error" | "Failed") {
-            status_message
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(|m| truncate_chars(m, 500))
-        } else {
-            None
-        };
-        let mut patch = serde_json::Map::new();
-        if let Some(msg) = status_message.map(str::trim).filter(|m| !m.is_empty()) {
-            patch.insert("statusMessage".to_string(), json!(msg));
-        }
-        if !pull_request_urls.is_empty() {
-            patch.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
-            if let Some(first) = pull_request_urls.first() {
-                patch.insert("pullRequestUrl".to_string(), json!(first));
-            }
-        }
-        let outcome_patch = if patch.is_empty() {
-            None
-        } else {
-            Some(Value::Object(patch))
-        };
-        let row = sqlx::query(
+        run_id: &str,
+        end: &CodeFixRunEnd,
+    ) -> Result<bool, DbError> {
+        let id = parse_uuid("taskId", run_id)?;
+        let outcome = end.outcome.as_ref();
+        let ended = sqlx::query(
             r#"UPDATE "AIRun"
-               SET "status" = $1,
+               SET "status" = $2,
+                   "completedAt" = CURRENT_TIMESTAMP,
                    "lastHeartbeatAt" = CURRENT_TIMESTAMP,
-                   "completedAt" = CASE WHEN $2 THEN COALESCE("completedAt", CURRENT_TIMESTAMP) ELSE "completedAt" END,
                    "errorMessage" = COALESCE($3, "errorMessage"),
+                   "taskContext" = COALESCE($4::jsonb, "taskContext"),
                    "taskOutcome" = CASE
-                       WHEN $4::jsonb IS NOT NULL THEN COALESCE("taskOutcome", '{}'::jsonb) || $4::jsonb
+                       WHEN $5::jsonb IS NOT NULL THEN COALESCE("taskOutcome", '{}'::jsonb) || $5::jsonb
                        ELSE "taskOutcome"
                    END,
+                   "codeChanges" = COALESCE($6::jsonb, "codeChanges"),
+                   "needsUserInput" = COALESCE($7, "needsUserInput"),
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $5
+               WHERE "_id" = $1
                  AND "runType" = 'CodeFix'
-                 AND "deletedAt" IS NULL
-               RETURNING "_id", "projectId", "codeFixTaskType", "status",
-                         "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
-                         "taskContext", "taskOutcome""#,
+                 AND "status" = 'Running'
+                 AND "deletedAt" IS NULL"#,
         )
-        .bind(truncate_chars(effective_status, 100))
-        .bind(is_terminal)
-        .bind(error_msg)
-        .bind(outcome_patch)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(&end.status)
+        .bind(
+            end.error_message
+                .as_deref()
+                .map(|message| truncate_chars(message, 500)),
+        )
+        .bind(end.task_context.as_ref())
+        .bind(outcome.map(|read| &read.outcome))
+        .bind(outcome.and_then(|read| read.changes.as_ref()))
+        // Only a turn that finished can wait for an answer.
+        .bind(outcome.map(|read| read.needs_input && end.status == "Completed"))
+        .execute(&self.pool)
         .await
         .map_err(failed("AIRun"))?;
-        row.as_ref()
-            .map(code_fix_task_from_row)
-            .transpose()
+        Ok(ended.rows_affected() > 0)
+    }
+
+    async fn retry_code_fix_run(
+        &self,
+        run_id: &str,
+        failure: &str,
+    ) -> Result<Option<String>, DbError> {
+        let id = parse_uuid("taskId", run_id)?;
+        try_again_later(&self.pool, id, failure, Utc::now())
+            .await
             .map_err(failed("AIRun"))
     }
 
@@ -2958,6 +2914,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                SET "lastHeartbeatAt" = $1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $2
+                 AND "status" = 'Running'
                  AND "deletedAt" IS NULL"#,
         )
         .bind(at)
@@ -4174,171 +4131,12 @@ impl AiPipelineStore for PgAiPipelinesStore {
         Ok(list)
     }
 
-    async fn upsert_external_mcp_server(
-        &self,
-        input: UpsertExternalMcpServerInput,
-    ) -> Result<ExternalMcpServerEntry, DbError> {
-        let pid_str = input.project_id.as_deref().ok_or_else(|| {
-            DbError::BadData("projectId is required to upsert an ExternalMcpServer".to_string())
-        })?;
-        let project_uuid = parse_uuid("projectId", pid_str)?;
-        let tools_json = Value::Array(
-            input
-                .discovered_tools
-                .iter()
-                .map(|name| {
-                    json!({
-                        "name": name,
-                        "readsOnly": true
-                    })
-                })
-                .collect(),
-        );
-        let safe_name = truncate_chars(&input.name, 100);
-
-        if let Some(id_str) = input.id.as_deref() {
-            let server_uuid = parse_uuid("serverId", id_str)?;
-            let updated = sqlx::query(
-                r#"UPDATE "ExternalMcpServer"
-                   SET "name" = $1,
-                       "url" = $2,
-                       "tools" = $3,
-                       "lastCheckedAt" = CURRENT_TIMESTAMP,
-                       "lastConnectedAt" = CURRENT_TIMESTAMP,
-                       "lastError" = NULL,
-                       "version" = "version" + 1,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $4
-                     AND "projectId" = $5
-                     AND "deletedAt" IS NULL
-                   RETURNING "_id", "name", "url", "tools""#,
-            )
-            .bind(&safe_name)
-            .bind(&input.url)
-            .bind(&tools_json)
-            .bind(server_uuid)
-            .bind(project_uuid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("ExternalMcpServer"))?;
-
-            if let Some(row) = updated {
-                return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
-            }
-
-            let existing =
-                sqlx::query(r#"SELECT "projectId" FROM "ExternalMcpServer" WHERE "_id" = $1"#)
-                    .bind(server_uuid)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(failed("ExternalMcpServer"))?;
-
-            if let Some(existing_row) = existing {
-                let owner_pid: Uuid = existing_row
-                    .try_get("projectId")
-                    .map_err(failed("ExternalMcpServer"))?;
-                if owner_pid != project_uuid {
-                    return Err(DbError::Forbidden(
-                        "You are not authorized to modify this ExternalMcpServer.".to_string(),
-                    ));
-                }
-                return Err(DbError::NotFound(format!(
-                    "ExternalMcpServer '{server_uuid}' not found."
-                )));
-            }
-
-            let row = sqlx::query(
-                r#"INSERT INTO "ExternalMcpServer" (
-                       "_id", "version", "projectId", "name", "url",
-                       "authType", "isEnabled", "tools",
-                       "lastCheckedAt", "lastConnectedAt"
-                   )
-                   VALUES ($1, 1, $2, $3, $4, 'None', true, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                   RETURNING "_id", "name", "url", "tools""#,
-            )
-            .bind(server_uuid)
-            .bind(project_uuid)
-            .bind(&safe_name)
-            .bind(&input.url)
-            .bind(&tools_json)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(failed("ExternalMcpServer"))?;
-            return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
-        }
-
-        let server_uuid = Uuid::new_v4();
-        let row = sqlx::query(
-            r#"INSERT INTO "ExternalMcpServer" (
-                   "_id", "version", "projectId", "name", "url",
-                   "authType", "isEnabled", "tools",
-                   "lastCheckedAt", "lastConnectedAt"
-               )
-               VALUES ($1, 1, $2, $3, $4, 'None', true, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-               RETURNING "_id", "name", "url", "tools""#,
-        )
-        .bind(server_uuid)
-        .bind(project_uuid)
-        .bind(&safe_name)
-        .bind(&input.url)
-        .bind(&tools_json)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed("ExternalMcpServer"))?;
-
-        map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"))
-    }
-
-    async fn get_external_mcp_server(
-        &self,
-        server_id: &str,
-    ) -> Result<Option<ExternalMcpServerEntry>, DbError> {
-        let Some(server_uuid) = parse_lookup_uuid(server_id) else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(server_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed("ExternalMcpServer"))?;
-        row.as_ref()
-            .map(map_external_mcp_row)
-            .transpose()
-            .map_err(failed("ExternalMcpServer"))
-    }
-
-    async fn list_external_mcp_servers(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExternalMcpServerEntry>, DbError> {
-        let Some(project_uuid) = parse_lookup_uuid(project_id) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
-        )
-        .bind(project_uuid)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed("ExternalMcpServer"))?;
-        let mut list = Vec::with_capacity(rows.len());
-        for row in &rows {
-            list.push(map_external_mcp_row(row).map_err(failed("ExternalMcpServer"))?);
-        }
-        Ok(list)
-    }
-
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
         Some(&self.pool)
+    }
+
+    fn pg_service(&self) -> Option<Arc<PgService>> {
+        self.service.clone()
     }
 
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {

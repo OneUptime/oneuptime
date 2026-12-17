@@ -273,7 +273,9 @@ pub async fn hydrate_network_device_monitors(
             snmp_v3_auth_key: reveal_opt("snmpV3AuthKey")?,
             snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
             snmp_v3_priv_key: reveal_opt("snmpV3PrivKey")?,
-            legacy_snmp_v3_auth: row.try_get("snmpV3Auth")?,
+            legacy_snmp_v3_auth: row
+                .try_get::<Option<Value>, _>("snmpV3Auth")?
+                .map(|stored| key_secrets.reveal_json("NetworkDevice", "snmpV3Auth", &stored)),
         };
 
         devices.insert(

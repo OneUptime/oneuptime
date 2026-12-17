@@ -8,9 +8,11 @@
 //! changed in the last day.
 //!
 //! - A note is created as the person who reacted, by the Microsoft Teams account they
-//!   connected: their permissions, the project's plan and the approval of public notes hold
-//!   as if they had written it on the record's page. It says which message it came from and
-//!   who wrote that.
+//!   connected in the record's project, as every chat action is ([`crate::chat_members`]):
+//!   a member of the project now, neither they nor the project blocked, through `PgService`
+//!   with their props, so their permissions, private records, the plan and the approval of
+//!   public notes hold as if they had written it on the record's page. Which message it came
+//!   from and who wrote that are written by OneUptime itself, never taken from a request.
 //! - A reaction is handled once, however often it is read, and a message is saved once,
 //!   whoever reacts to it.
 //! - Somebody who may not add the note is told so in the thread; somebody whose account is
@@ -24,11 +26,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::AtomicCacheBackend;
-use ou_db_pg::saved_chat_message::{saved_from, source_message_key, SavedChatMessage};
 use ou_db_pg::workspace_messaging::WorkspaceType;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::{find_table, CreateBy, DbError, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_wire::ExceptionCode;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -36,7 +36,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::blocked_projects::PROJECT_BLOCKED_MESSAGE;
+use crate::chat_members::{
+    assert_may_create, member_in_project, read_as_member, ChatMember, ChatRecordKind, ChatRefusal,
+    ChatWorkspace,
+};
 use crate::teams::MicrosoftTeamsClient;
 use crate::teams_message_markdown::{author, posted_at, read_time, to_markdown};
 use crate::workspace_bot_posts::WorkspaceBotPosts;
@@ -75,12 +78,6 @@ const MAX_RECORDS_PER_KIND: i64 = 50;
 /// The longest name of who wrote a message that is kept
 /// (`SAVED_CHAT_MESSAGE_AUTHOR_NAME_MAX_LENGTH`).
 const AUTHOR_NAME_MAX_LENGTH: usize = 100;
-
-/// `WorkspaceActionAuthorization.NOT_A_PROJECT_MEMBER_MESSAGE`.
-const NOT_A_PROJECT_MEMBER: &str = "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.";
-
-/// `ExceptionMessages.UserBlocked`.
-const USER_BLOCKED: &str = "Your account has been blocked. Please contact your administrator.";
 
 /// What a reaction saves a message as (`WorkspaceNoteType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +210,17 @@ impl RecordKind {
                 label: "Alert Episode",
                 path: "alerts/episodes",
             },
+        }
+    }
+
+    /// The record as a chat action names it.
+    const fn chat_kind(self) -> ChatRecordKind {
+        match self {
+            Self::Incident => ChatRecordKind::Incident,
+            Self::Alert => ChatRecordKind::Alert,
+            Self::ScheduledMaintenance => ChatRecordKind::ScheduledMaintenance,
+            Self::IncidentEpisode => ChatRecordKind::IncidentEpisode,
+            Self::AlertEpisode => ChatRecordKind::AlertEpisode,
         }
     }
 
@@ -680,26 +688,31 @@ impl MicrosoftTeamsReactionNotes {
             return Ok(Outcome::AlreadySaved);
         }
         let is_fresh = reaction.reacted_at >= now - ChronoDuration::minutes(NOTICE_MAX_AGE_MINUTES);
-        let user_id: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'
-                 AND "workspaceUserId" = $2 AND "userId" IS NOT NULL AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC LIMIT 1"#,
+        // Whoever reacted acts as the member their connected account is in the record's
+        // project, as in every chat action; the project's own connection names the
+        // organization.
+        let workspace = ChatWorkspace::MicrosoftTeams(&auth.workspace_project_id);
+        let saved = match member_in_project(
+            &self.pool,
+            None,
+            workspace,
+            channel.project_id,
+            &reaction.user_id,
         )
-        .bind(channel.project_id)
-        .bind(&reaction.user_id)
-        .fetch_optional(&self.pool)
         .await
-        .map_err(failed)?;
-        let Some(user_id) = user_id else {
-            if is_fresh {
-                self.ask_to_connect(auth, channel, reaction, kind).await;
+        {
+            Ok(member) => {
+                self.save(channel, reaction, kind, note_table, &member, now)
+                    .await?
             }
-            return Ok(Outcome::NotLinked);
+            Err(ChatRefusal::NotConnected) => {
+                if is_fresh {
+                    self.ask_to_connect(auth, channel, reaction, kind).await;
+                }
+                return Ok(Outcome::NotLinked);
+            }
+            Err(refusal) => refused(refusal)?,
         };
-        let saved = self
-            .save(channel, reaction, kind, note_table, user_id, now)
-            .await?;
         let outcome = match &saved {
             Saving::Saved { .. } => Outcome::Saved,
             Saving::Duplicate => Outcome::AlreadySaved,
@@ -778,63 +791,47 @@ impl MicrosoftTeamsReactionNotes {
             .map_err(failed)
     }
 
-    /// Saves the message as a note by `user_id`, after the same checks their own note has.
+    /// Saves the message as a note by `member`, after the same checks their own note has
+    /// (`WorkspaceActionAuthorization.authorize`): that they may add such a note, and may read
+    /// the record, in the words a chat action is refused with.
     async fn save(
         &self,
         channel: &WatchedChannel,
         reaction: &NoteReaction,
         kind: NoteKind,
         note_table: &'static str,
-        user_id: Uuid,
+        member: &ChatMember,
         now: DateTime<Utc>,
     ) -> Result<Saving, String> {
         let tables = channel.kind.tables();
-        let (Some(notes), Some(records)) = (find_table(note_table), find_table(tables.table))
-        else {
+        let Some(notes) = find_table(note_table) else {
             return Err(format!("the schema has no table {note_table}"));
         };
-        let props = match self.props_of(channel.project_id, user_id).await? {
-            Ok(props) => props,
-            Err(why) => return Ok(Saving::Refused(why)),
-        };
+        let action = format!("add a {} note to this {}", kind.as_str(), tables.noun);
         let mut data = Map::new();
-        data.insert("projectId".into(), json!(channel.project_id.to_string()));
         data.insert(
             tables.note_column.into(),
             json!(channel.record_id.to_string()),
         );
         data.insert("note".into(), json!("-"));
-        let not_allowed = |why: &str| {
-            let action = format!("add a {} note to this {}", kind.as_str(), tables.noun);
-            let why = why.trim();
-            Saving::Refused(if why.is_empty() {
-                format!("You do not have permission to {action}.")
-            } else {
-                format!("You do not have permission to {action}. {why}")
-            })
-        };
         // Whether they may, before what the message says is looked at.
-        match self
-            .service
-            .check_caller_may_create(notes, data.clone(), &props)
-            .await
+        if let Err(refusal) =
+            assert_may_create(&self.service, member, note_table, data.clone(), &action).await
         {
-            Ok(()) => {}
-            Err(err) if is_refusal(&err) => return Ok(not_allowed(&err.to_string())),
-            Err(err) => return Err(failed(err)),
+            return refused(refusal);
         }
-        let only_id = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-        let is_readable = match self
-            .service
-            .find_one_by_id(records, channel.record_id, Some(&only_id), &props)
-            .await
+        if let Err(refusal) = read_as_member(
+            &self.service,
+            &self.pool,
+            member,
+            channel.kind.chat_kind(),
+            channel.record_id,
+            &[],
+            &action,
+        )
+        .await
         {
-            Ok(record) => record.is_some(),
-            Err(err) if is_refusal(&err) => false,
-            Err(err) => return Err(failed(err)),
-        };
-        if !is_readable {
-            return Ok(not_allowed(""));
+            return refused(refusal);
         }
 
         let note = to_markdown(&reaction.message, kind == NoteKind::Public);
@@ -857,19 +854,22 @@ impl MicrosoftTeamsReactionNotes {
                 data.insert("postedAt".into(), json!(iso(at.min(now))));
             }
         }
-        let source = SavedChatMessage::new(
-            &channel.channel_id,
-            &reaction.message_id,
+        let source_key = source_message_key(&channel.channel_id, &reaction.message_id);
+        // Which message it came from and who wrote that are OneUptime's to write, after the
+        // member's own columns are checked: never something a create of theirs could name.
+        let mut server_set = Map::new();
+        server_set.insert("postedFromSlackMessageId".into(), json!(source_key));
+        server_set.insert(
+            "savedFromChatMessage".into(),
             self.written_by(channel.project_id, &reaction.message, posted)
                 .await,
         );
 
         // Two people reacting at once save it once.
         let key = format!(
-            "{SAVE_CLAIM_NAMESPACE}-{}:{}:{}",
+            "{SAVE_CLAIM_NAMESPACE}-{}:{}:{source_key}",
             channel.record_id,
             kind.as_str(),
-            source.source_message_key
         );
         let holder = Uuid::new_v4().to_string();
         if !self
@@ -884,9 +884,10 @@ impl MicrosoftTeamsReactionNotes {
             if self.has_note(channel, note_table, reaction).await? {
                 return Ok(Saving::Duplicate);
             }
-            let created =
-                saved_from(source, self.service.create(notes, data, &props, Vec::new())).await;
-            match created {
+            data.insert("projectId".into(), json!(channel.project_id.to_string()));
+            let mut create_by = CreateBy::new(data, member.props.clone());
+            create_by.server_set_columns = server_set;
+            match self.service.create_with(notes, create_by).await {
                 // A public note held for approval is not on the status page yet.
                 Ok(created) => Ok(Saving::Saved {
                     is_held: created.record.get("isPublished") == Some(&Value::Bool(false)),
@@ -902,42 +903,6 @@ impl MicrosoftTeamsReactionNotes {
             tracing::debug!(error = %err, "Could not release the claim of a note's save.");
         }
         saving
-    }
-
-    /// What somebody may do in the project (`getProjectMemberProps`), or why they may do
-    /// nothing there.
-    async fn props_of(
-        &self,
-        project_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<Result<InteractionProps, String>, String> {
-        let is_blocked: Option<bool> = sqlx::query_scalar(
-            r#"SELECT COALESCE("isBlocked", FALSE) FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(user_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        let Some(is_blocked) = is_blocked else {
-            return Ok(Err(NOT_A_PROJECT_MEMBER.to_string()));
-        };
-        let props =
-            props_of_person_in_project(&self.pool, &user_id.to_string(), &project_id.to_string())
-                .await
-                .map_err(failed)?;
-        if !props
-            .user_tenant_access_permission
-            .contains_key(&project_id.to_string())
-        {
-            return Ok(Err(NOT_A_PROJECT_MEMBER.to_string()));
-        }
-        if self.posts.is_project_blocked(project_id).await {
-            return Ok(Err(PROJECT_BLOCKED_MESSAGE.to_string()));
-        }
-        if is_blocked {
-            return Ok(Err(USER_BLOCKED.to_string()));
-        }
-        Ok(Ok(props))
     }
 
     /// Who wrote the message and when, as a note keeps it (`getSavedChatMessage`): by their
@@ -1220,6 +1185,23 @@ enum Saving {
     /// Why they may not, for them to read.
     Refused(String),
     NothingToSave(String),
+}
+
+/// What a refusal of a chat action makes of saving a note: an answer for whoever reacted, or,
+/// when something passing stopped it, an error, so the next look handles the reaction again.
+fn refused(refusal: ChatRefusal) -> Result<Saving, String> {
+    match refusal {
+        ChatRefusal::Unavailable(why) => Err(why),
+        refusal => Ok(Saving::Refused(
+            refusal.text(ChatWorkspace::MicrosoftTeams("")),
+        )),
+    }
+}
+
+/// What a message is known by on the note saved from it (`getSourceMessageKey`): its channel
+/// and its id.
+fn source_message_key(channel_id: &str, message_id: &str) -> String {
+    format!("{channel_id}:{message_id}")
 }
 
 fn iso(at: DateTime<Utc>) -> String {

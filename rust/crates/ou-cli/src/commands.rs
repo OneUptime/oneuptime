@@ -22,7 +22,7 @@ use crate::dsym::{
 };
 use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::help::{self, HelpCommand};
-use crate::js_value::{js, JsObject, JsValue, ToJs};
+use crate::js_value::{js, js_number_text, JsObject, JsValue, ToJs};
 use crate::log_follow::{
     next_follow_cursor, next_follow_interval_seconds, parse_retry_after_seconds, parse_row_time,
     parse_server_date, LogFollowDeduper, FOLLOW_MAX_IDLE_INTERVAL_SECONDS, FOLLOW_SEEN_LIMIT,
@@ -2834,9 +2834,10 @@ fn format_follow_log_row(
     service_names: &BTreeMap<String, String>,
     display: DisplayOptions,
 ) -> String {
+    // `emitRows`: `JSON.stringify(row)` for JSON, and for every other format the line
+    // `formatLogLine` writes, as at a terminal (#14782).
     match display.format {
         OutputFormat::Json => row.to_string(),
-        OutputFormat::Yaml => format_value(row, display),
         _ => format_log_line(&row.to_value(), service_names, display.use_color),
     }
 }
@@ -3298,36 +3299,6 @@ fn js_text_to_number(text: &str) -> f64 {
         }
         _ => f64::NAN,
     }
-}
-
-/// A number as JavaScript writes it in a template: whole numbers without a fraction, and
-/// `NaN`, `Infinity` and exponents with their sign as JavaScript spells them.
-fn js_number_text(number: f64) -> String {
-    if number.is_nan() {
-        return "NaN".to_string();
-    }
-    if number.is_infinite() {
-        return if number > 0.0 {
-            "Infinity"
-        } else {
-            "-Infinity"
-        }
-        .to_string();
-    }
-    if number == 0.0 {
-        return "0".to_string();
-    }
-    let magnitude = number.abs();
-    if !(1e-6..1e21).contains(&magnitude) {
-        let text = format!("{number:e}");
-        return match text.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-                format!("{mantissa}e+{exponent}")
-            }
-            _ => text,
-        };
-    }
-    format!("{number}")
 }
 
 async fn cmd_dsym(
@@ -5859,6 +5830,104 @@ mod tests {
         out.stdout
     }
 
+    /// Numbers as Node's CLI printed them, as JavaScript writes the double `JSON.parse` read:
+    /// in JSON, YAML, a table and a count. `-q` prints a record's ID only when it is text, and
+    /// an answer that is itself a number as that number, as `extractQuietId` did (#14781).
+    #[tokio::test]
+    async fn numbers_are_printed_as_javascript_writes_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Stand-in: OneUptime's Rust server sends no `1e21`, and no record ID as a number.
+        let (base_url, _fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![Reply::text(
+                    r#"{"data":[{"_id":"i1","cost":80.0,"big":1e21,"small":1.5e-7,"total":1.5E3},{"_id":7.0,"id":"i2","cost":2.50}],"count":2,"limit":10,"skip":0}"#,
+                )],
+            ),
+            (
+                Method::POST,
+                "/api/incident/count",
+                vec![
+                    Reply::text(r#"{"count":80.0}"#),
+                    Reply::text(r#"{"count":80.0}"#),
+                    Reply::text(r#"{"count":1e21}"#),
+                ],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        assert_eq!(
+            printed(&rt, &["incident", "list", "-o", "json"]).await,
+            [
+                "[",
+                "  {",
+                "    \"_id\": \"i1\",",
+                "    \"cost\": 80,",
+                "    \"big\": 1e+21,",
+                "    \"small\": 1.5e-7,",
+                "    \"total\": 1500",
+                "  },",
+                "  {",
+                "    \"_id\": 7,",
+                "    \"id\": \"i2\",",
+                "    \"cost\": 2.5",
+                "  }",
+                "]",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["incident", "list", "-o", "yaml"]).await,
+            [
+                "- _id: i1",
+                "  cost: 80",
+                "  big: 1e+21",
+                "  small: 1.5e-7",
+                "  total: 1500",
+                "- _id: 7",
+                "  id: i2",
+                "  cost: 2.5",
+            ]
+            .join("\n")
+        );
+        // Each row's cells under the header, the first record's columns in its order.
+        let table = printed(&rt, &["incident", "list", "-o", "table"]).await;
+        let rows: Vec<Vec<&str>> = table
+            .lines()
+            .filter(|line| line.starts_with("│ "))
+            .map(|line| {
+                line.split('│')
+                    .map(str::trim)
+                    .filter(|cell| !cell.is_empty())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec!["_id", "cost", "big", "small", "total"],
+                vec!["i1", "80", "1e+21", "1.5e-7", "1500"],
+                vec!["7", "2.5"],
+            ],
+            "{table}"
+        );
+        assert_eq!(printed(&rt, &["incident", "list", "-q"]).await, "i1\ni2");
+
+        assert_eq!(
+            printed(&rt, &["incident", "count", "-o", "json"]).await,
+            "80"
+        );
+        assert_eq!(printed(&rt, &["incident", "count", "-q"]).await, "80");
+        assert_eq!(
+            printed(&rt, &["incident", "count", "-o", "table"]).await,
+            "1e+21"
+        );
+        Ok(())
+    }
+
     /// What `incident list` and `incident get` print of an answer, as JSON, YAML, a table and a
     /// wide table: each object's keys, and a table's columns, in the order the server sent
     /// them, as `JSON.parse` kept them for Node's CLI (#14645). The JSON and the YAML are what
@@ -7078,6 +7147,30 @@ mod tests {
             .map(|body| body["query"].clone())
             .collect();
         assert_eq!(queries, vec![json!({ "incidentNumber": 5 }); 4]);
+        Ok(())
+    }
+
+    /// `emitRows` printed each new row as `JSON.stringify(row)` for JSON, and for every other
+    /// format, YAML included, as the line `formatLogLine` writes at a terminal (#14782).
+    #[test]
+    fn a_followed_row_is_its_log_line_in_every_format_but_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let row = JsValue::parse(
+            r#"{"time":"2026-12-12T12:04:55Z","severityText":"ERROR","primaryEntityId":"svc-1","body":"second"}"#,
+        )?;
+        let names = BTreeMap::from([("svc-1".to_string(), "checkout".to_string())]);
+        let line = format_log_line(&row.to_value(), &names, false);
+        assert!(line.contains("second") && !line.contains("body:"), "{line}");
+        for format in [OutputFormat::Yaml, OutputFormat::Table, OutputFormat::Wide] {
+            let display = DisplayOptions::resolve(Some(format), false, false, false, false);
+            assert_eq!(
+                format_follow_log_row(&row, &names, display),
+                line,
+                "{format:?}"
+            );
+        }
+        let json = DisplayOptions::resolve(Some(OutputFormat::Json), false, false, false, false);
+        assert_eq!(format_follow_log_row(&row, &names, json), row.to_string());
         Ok(())
     }
 

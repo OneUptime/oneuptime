@@ -1,23 +1,27 @@
 //! Production executors for schedule roster refresh, shift reminders, layer-change
-//! announcements, notification-rule severity backfill, and weekly on-call readiness digests
+//! announcements and weekly on-call readiness digests (the notification-rule severity
+//! backfill is in `severity_rule_backfill`)
 //! (`#14414` Finding 7, `#14417` Finding 1, `#14397` Finding 4).
 
 use crate::escalation::schedule_layer_inputs;
+use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::schedule_handoff::{
     single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
 };
+use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
 use crate::schedule_math::{
     is_turn_pausing, is_turn_resuming, roster_turn_key, ScheduleResolution, UserOverrideRecord,
 };
-use crate::state::DomainError;
-use chrono::{DateTime, Duration, Utc};
-use ou_cache::redis_semaphore::LockRequest;
+use crate::state::{DomainError, OnCallStore};
+use chrono::{DateTime, Utc};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -27,14 +31,11 @@ pub const REFRESH_HANDOFF_TIME: &str = "OnCallDutySchedule:RefreshHandoffTime";
 pub const SEND_SHIFT_REMINDERS: &str = "OnCallDutySchedule:SendShiftReminders";
 /// Job name for notifying responders after schedule layer edits settle.
 pub const TELL_LAYER_CHANGES: &str = "OnCallDutySchedule:TellLayerChanges";
-/// Job name for copying responder paging ladders onto newly created severities.
+/// Job name for giving responders their notification rules on newly created severities.
 pub const BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES: &str =
     "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities";
 /// Job name for sending project owners a weekly summary of unreachable responders.
 pub const WEEKLY_READINESS_DIGEST: &str = "OnCallDutyPolicy:WeeklyReadinessDigest";
-
-const SHIFT_REMINDER_BATCH_LIMIT: i64 = 200;
-const STALE_REMINDER_CLAIM_MINUTES: i64 = 10;
 
 /// What one roster refresh did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,183 +340,94 @@ pub async fn run_refresh_handoff_time(
     Ok(processed)
 }
 
-/// Runs `OnCallDutySchedule:SendShiftReminders`: finds upcoming shifts matching each user's
-/// `UserOnCallShiftReminder` lead time against `rosterNextStartAt` (NOT `rosterNextHandoffAt`),
-/// claims the reminder log with `sentAt = NULL`, delivers the reminder email, and stamps
-/// `sentAt = NOW()` ONLY after real delivery succeeds (`#14417` Finding 1).
-pub async fn run_send_shift_reminders(
-    pool: &PgPool,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
+/// What tells a change of a schedule's layers at once, where it is saved
+/// (`ScheduleLayersSave`): the database, how people are told through their notification
+/// settings, and the locks that keep two refreshes of one schedule apart. The server gives
+/// it to the API; without it a save is held for `TellLayerChanges`.
+pub struct ScheduleChangeTeller {
+    pool: PgPool,
+    notifications: UserNotificationService,
+    locks: Semaphore,
+    channels: PolicyChannels,
+}
+
+impl std::fmt::Debug for ScheduleChangeTeller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScheduleChangeTeller")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScheduleChangeTeller {
+    /// A teller writing to `pool`, telling people through `notifications` and the policies'
+    /// feeds and channels through `channels`, locking with `locks`.
+    pub fn new(
+        pool: PgPool,
+        notifications: UserNotificationService,
+        locks: Semaphore,
+        channels: PolicyChannels,
+    ) -> Self {
+        Self {
+            pool,
+            notifications,
+            locks,
+            channels,
+        }
+    }
+
+    /// Tells the change of `schedule_id`'s layers once (Node's `ScheduleLayersSave`, steps 6):
+    /// who is on call is worked out and its people told as a hand-off tells them
+    /// ([`refresh_one_schedule_roster`], best-effort), then the schedule's shift version moves
+    /// on and its reminders look again at its people and at `user_ids`, the people the change
+    /// names ([`propagate_shift_config_change`]).
+    pub async fn tell(
+        &self,
+        oncall_store: &dyn OnCallStore,
+        public_base_url: &str,
+        project_id: Uuid,
+        schedule_id: Uuid,
+        user_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) {
+        let handoff = HandoffDeps {
+            pool: &self.pool,
+            oncall_store,
+            notifications: &self.notifications,
+            public_base_url,
+            locks: &self.locks,
+            channels: &self.channels,
+        };
+        tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
+    }
+}
+
+/// One change of a schedule's layers, told: its roster worked out and its people told
+/// (best-effort: the feeds and reminders hear of the change even when that fails), then its
+/// shift version and reminders (`ScheduleLayerChanges.tell`, before its hold is let go).
+pub async fn tell_layer_change(
+    deps: &HandoffDeps<'_>,
+    project_id: Option<Uuid>,
+    schedule_id: Uuid,
+    user_ids: &[Uuid],
     now: DateTime<Utc>,
-    has_passed: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<u64, DomainError> {
-    if has_passed() {
-        return Ok(0);
+) {
+    if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
+        tracing::error!(
+            schedule_id = %schedule_id,
+            error = %err,
+            "Error refreshing the roster of an on-call schedule after a change to its layers (best-effort)"
+        );
     }
-    let Some(mail) = mail_service else {
-        // Never stamp fake sentAt rows when no delivery transport is configured.
-        return Ok(0);
+    let reminders = ShiftReminderDeps {
+        pool: deps.pool,
+        oncall_store: deps.oncall_store,
+        notifications: deps.notifications,
+        public_base_url: deps.public_base_url,
+        cache: None,
     };
-
-    let rows = sqlx::query(
-        r#"SELECT s."_id" AS "scheduleId",
-                  s."projectId",
-                  s."name" AS "scheduleName",
-                  s."nextUserIdOnRoster" AS "userId",
-                  COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") AS "shiftStartsAt",
-                  r."minutesBeforeShift"
-           FROM "OnCallDutyPolicySchedule" AS s
-           INNER JOIN "UserOnCallShiftReminder" AS r
-             ON r."projectId" = s."projectId"
-            AND r."userId" = s."nextUserIdOnRoster"
-            AND r."deletedAt" IS NULL
-           WHERE s."deletedAt" IS NULL
-             AND s."nextUserIdOnRoster" IS NOT NULL
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") IS NOT NULL
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") > $1
-             AND COALESCE(s."rosterNextStartAt", s."rosterHandoffAt")
-                 - make_interval(mins => GREATEST(r."minutesBeforeShift", 1)::int) <= $1
-           ORDER BY COALESCE(s."rosterNextStartAt", s."rosterHandoffAt") ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(SHIFT_REMINDER_BATCH_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let stale_claim_before = now - Duration::minutes(STALE_REMINDER_CLAIM_MINUTES);
-    let mut sent_count = 0u64;
-
-    for row in rows {
-        if has_passed() {
-            break;
-        }
-        let schedule_id: Uuid = row.try_get("scheduleId").map_err(db_err)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(db_err)?;
-        let schedule_name: String = row.try_get("scheduleName").unwrap_or_default();
-        let user_id: Uuid = row.try_get("userId").map_err(db_err)?;
-        let shift_starts_at: DateTime<Utc> = row.try_get("shiftStartsAt").map_err(db_err)?;
-        let minutes_before: i32 = row.try_get("minutesBeforeShift").map_err(db_err)?;
-
-        // Check whether already sent or actively claimed within lease window.
-        let existing: Option<(Uuid, Option<DateTime<Utc>>, DateTime<Utc>)> = sqlx::query_as(
-            r#"SELECT "_id", "sentAt", "claimedAt"
-               FROM "UserOnCallShiftReminderLog"
-               WHERE "deletedAt" IS NULL
-                 AND "onCallDutyPolicyScheduleId" = $1
-                 AND "userId" = $2
-                 AND "shiftStartsAt" = $3
-                 AND "minutesBeforeShift" = $4
-               LIMIT 1"#,
-        )
-        .bind(schedule_id)
-        .bind(user_id)
-        .bind(shift_starts_at)
-        .bind(minutes_before)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err)?;
-
-        let log_id = match existing {
-            Some((_, Some(_), _)) => continue, // Already sent
-            Some((_, None, claimed_at)) if claimed_at > stale_claim_before => continue, // In flight
-            Some((id, None, _)) => {
-                // Reclaim stale un-sent attempt.
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "UserOnCallShiftReminderLog"
-                       SET "claimedAt" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "sentAt" IS NULL AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .bind(now)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        reminder_log_id = %id,
-                        error = %err,
-                        "Failed reclaiming stale UserOnCallShiftReminderLog"
-                    );
-                }
-                id
-            }
-            None => {
-                let id = Uuid::new_v4();
-                sqlx::query(
-                    r#"INSERT INTO "UserOnCallShiftReminderLog"
-                       ("_id", "version", "projectId", "userId", "onCallDutyPolicyScheduleId",
-                        "shiftStartsAt", "minutesBeforeShift", "kind", "claimedAt", "sentAt",
-                        "createdByActorType", "createdAt", "updatedAt")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, 'reminder', $7, NULL, 'System', $7, $7)"#,
-                )
-                .bind(id)
-                .bind(project_id)
-                .bind(user_id)
-                .bind(schedule_id)
-                .bind(shift_starts_at)
-                .bind(minutes_before)
-                .bind(now)
-                .execute(pool)
-                .await
-                .map_err(db_err)?;
-                id
-            }
-        };
-
-        let Some(recipient_email) = lookup_user_notification_email(pool, project_id, user_id).await
-        else {
-            continue;
-        };
-        let schedule_url = format!(
-            "{}/dashboard/{}/on-call-duty/schedules/{}",
-            public_base_url.trim_end_matches('/'),
-            project_id,
-            schedule_id
-        );
-        let subject = format!(
-            "Upcoming on-call shift: {} starts in {} minutes",
-            schedule_name,
-            minutes_before.max(1)
-        );
-        let body = format!(
-            "<p>Your on-call shift on schedule <strong>{}</strong> begins at <strong>{}</strong>.</p><p><a href=\"{}\">View schedule</a></p>",
-            escape_html(&schedule_name),
-            shift_starts_at.to_rfc3339(),
-            escape_html(&schedule_url),
-        );
-        let delivered = send_simple_email(
-            mail,
-            &recipient_email,
-            &subject,
-            &body,
-            Some(&project_id.to_string()),
-            Some(&user_id.to_string()),
-        )
-        .await;
-
-        if delivered {
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "UserOnCallShiftReminderLog"
-                   SET "sentAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(log_id)
-            .execute(pool)
-            .await
-            {
-                tracing::error!(
-                    reminder_log_id = %log_id,
-                    error = %err,
-                    "Failed stamping sentAt on UserOnCallShiftReminderLog"
-                );
-            }
-            sent_count = sent_count.saturating_add(1);
-        }
-    }
-
-    Ok(sent_count)
+    let stats =
+        propagate_shift_config_change(&reminders, &[schedule_id], project_id, user_ids, now).await;
+    tracing::debug!(schedule_id = %schedule_id, ?stats, "Told the reminders of a change to an on-call schedule's layers");
 }
 
 /// At most how many waiting layer changes one run tells (Node's
@@ -524,8 +436,9 @@ const LAYER_CHANGES_PER_RUN: i64 = 100;
 
 /// Runs `OnCallDutySchedule:TellLayerChanges` (Node's `ScheduleLayerChanges.tellDueChanges`):
 /// each schedule whose layers were changed through the API and have been quiet since
-/// (`rosterRefreshDueAt`) has its roster worked out once, telling the people of the change
-/// as a hand-off does ([`refresh_one_schedule_roster`], best-effort), and its change is let
+/// (`rosterRefreshDueAt`), oldest first, has its change told once ([`tell_layer_change`]):
+/// its roster worked out and its people told as a hand-off tells them, its shift version
+/// moved on, and its reminders' catch-ups and reassigned notices sent. Its change is then let
 /// go - unless its layers were written again meanwhile, which waits for its own quiet period.
 pub async fn run_tell_layer_changes(
     deps: &HandoffDeps<'_>,
@@ -535,8 +448,8 @@ pub async fn run_tell_layer_changes(
     if has_passed() {
         return Ok(0);
     }
-    let due: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
-        r#"SELECT "_id", "rosterRefreshDueAt"
+    let due: Vec<(Uuid, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT "_id", "projectId", "rosterRefreshDueAt"
            FROM "OnCallDutyPolicySchedule"
            WHERE "deletedAt" IS NULL
              AND "rosterRefreshDueAt" <= $1
@@ -550,17 +463,11 @@ pub async fn run_tell_layer_changes(
     .map_err(db_err)?;
 
     let mut told = 0u64;
-    for (schedule_id, due_at) in due {
+    for (schedule_id, project_id, due_at) in due {
         if has_passed() {
             break;
         }
-        if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
-            tracing::error!(
-                schedule_id = %schedule_id,
-                error = %err,
-                "Error refreshing the roster of an on-call schedule after a change to its layers (best-effort)"
-            );
-        }
+        tell_layer_change(deps, project_id, schedule_id, &[], now).await;
         // Let go only of the change as read: a write since has moved it.
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NULL
@@ -574,250 +481,6 @@ pub async fn run_tell_layer_changes(
         told = told.saturating_add(1);
     }
     Ok(told)
-}
-
-/// Copies existing responder notification rule ladders onto any active `IncidentSeverity` or
-/// `AlertSeverity` in `project_id` that a responder has no rules (and no opt-out) for
-/// (`#14414` Finding 7).
-pub async fn backfill_notification_rules_for_project(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<u64, DomainError> {
-    let mut created = 0u64;
-
-    // 1. Incident & Incident Episode severities
-    let inc_sevs: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncidentSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-           ORDER BY "order" ASC, "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    if inc_sevs.len() >= 2 {
-        for rule_type in [
-            "When incident on-call policy is executed",
-            "When incident episode on-call policy is executed",
-        ] {
-            created = created.saturating_add(
-                backfill_severity_rules_for_type(pool, project_id, rule_type, true, &inc_sevs)
-                    .await?,
-            );
-        }
-    }
-
-    // 2. Alert & Alert Episode severities
-    let alert_sevs: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-           ORDER BY "order" ASC, "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    if alert_sevs.len() >= 2 {
-        for rule_type in [
-            "When alert on-call policy is executed",
-            "When alert episode on-call policy is executed",
-        ] {
-            created = created.saturating_add(
-                backfill_severity_rules_for_type(pool, project_id, rule_type, false, &alert_sevs)
-                    .await?,
-            );
-        }
-    }
-
-    Ok(created)
-}
-
-#[derive(Clone)]
-struct RuleTemplateRow {
-    notify_after_minutes: i32,
-    repeat_every_minutes: Option<i32>,
-    push_level: Option<String>,
-    user_email_id: Option<Uuid>,
-    user_sms_id: Option<Uuid>,
-    user_call_id: Option<Uuid>,
-    user_push_id: Option<Uuid>,
-    user_whatsapp_id: Option<Uuid>,
-    user_telegram_id: Option<Uuid>,
-    user_slack_id: Option<Uuid>,
-    user_teams_id: Option<Uuid>,
-    user_mattermost_id: Option<Uuid>,
-    user_webhook_id: Option<Uuid>,
-    custom_channel_id: Option<Uuid>,
-}
-
-async fn backfill_severity_rules_for_type(
-    pool: &PgPool,
-    project_id: Uuid,
-    rule_type: &str,
-    is_incident_sev: bool,
-    severities: &[Uuid],
-) -> Result<u64, DomainError> {
-    let sev_col = if is_incident_sev {
-        "incidentSeverityId"
-    } else {
-        "alertSeverityId"
-    };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "userId", "{sev_col}" AS "sevId",
-                  "notifyAfterMinutes", "repeatEveryMinutes", "pushNotificationLevel",
-                  COALESCE("isOptOut", FALSE) AS "isOptOut",
-                  "userEmailId", "userSmsId", "userCallId", "userPushId",
-                  "userWhatsAppId", "userTelegramId", "userSlackId",
-                  "userMicrosoftTeamsId", "userMattermostId",
-                  "userWebhookId", "customNotificationChannelId"
-           FROM "UserNotificationRule"
-           WHERE "projectId" = $1
-             AND "ruleType" = $2
-             AND "{sev_col}" IS NOT NULL
-             AND "deletedAt" IS NULL
-           ORDER BY "notifyAfterMinutes" ASC, "_id" ASC"#
-    )))
-    .bind(project_id)
-    .bind(rule_type)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let mut per_user_by_sev: HashMap<Uuid, HashMap<Uuid, Vec<RuleTemplateRow>>> = HashMap::new();
-    let mut per_user_covered_sevs: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-
-    for row in rows {
-        let user_id: Uuid = row.try_get("userId").map_err(db_err)?;
-        let Some(sev_id) = row.try_get::<Option<Uuid>, _>("sevId").ok().flatten() else {
-            continue;
-        };
-        per_user_covered_sevs
-            .entry(user_id)
-            .or_default()
-            .insert(sev_id);
-        let opt_out: bool = row.try_get("isOptOut").unwrap_or(false);
-        if opt_out {
-            continue;
-        }
-        let tpl = RuleTemplateRow {
-            notify_after_minutes: row.try_get("notifyAfterMinutes").unwrap_or(0),
-            repeat_every_minutes: row.try_get("repeatEveryMinutes").ok().flatten(),
-            push_level: row.try_get("pushNotificationLevel").ok().flatten(),
-            user_email_id: row.try_get("userEmailId").ok().flatten(),
-            user_sms_id: row.try_get("userSmsId").ok().flatten(),
-            user_call_id: row.try_get("userCallId").ok().flatten(),
-            user_push_id: row.try_get("userPushId").ok().flatten(),
-            user_whatsapp_id: row.try_get("userWhatsAppId").ok().flatten(),
-            user_telegram_id: row.try_get("userTelegramId").ok().flatten(),
-            user_slack_id: row.try_get("userSlackId").ok().flatten(),
-            user_teams_id: row.try_get("userMicrosoftTeamsId").ok().flatten(),
-            user_mattermost_id: row.try_get("userMattermostId").ok().flatten(),
-            user_webhook_id: row.try_get("userWebhookId").ok().flatten(),
-            custom_channel_id: row.try_get("customNotificationChannelId").ok().flatten(),
-        };
-        per_user_by_sev
-            .entry(user_id)
-            .or_default()
-            .entry(sev_id)
-            .or_default()
-            .push(tpl);
-    }
-
-    let mut inserted = 0u64;
-    for (user_id, sev_map) in per_user_by_sev {
-        // Choose the first ordered severity that has non-empty template rules.
-        let Some(template_rules) = severities
-            .iter()
-            .find_map(|sid| sev_map.get(sid).filter(|v| !v.is_empty()))
-        else {
-            continue;
-        };
-        let covered = per_user_covered_sevs.get(&user_id);
-        for &target_sev in severities {
-            if covered.is_some_and(|set| set.contains(&target_sev)) {
-                continue;
-            }
-            for tpl in template_rules {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    r#"INSERT INTO "UserNotificationRule" (
-                           "_id", "version", "projectId", "userId", "ruleType", "{sev_col}",
-                           "notifyAfterMinutes", "repeatEveryMinutes", "pushNotificationLevel",
-                           "isOptOut",
-                           "userEmailId", "userSmsId", "userCallId", "userPushId",
-                           "userWhatsAppId", "userTelegramId", "userSlackId",
-                           "userMicrosoftTeamsId", "userMattermostId",
-                           "userWebhookId", "customNotificationChannelId",
-                           "createdByActorType", "createdAt", "updatedAt"
-                       ) VALUES (
-                           $1, 1, $2, $3, $4, $5,
-                           $6, $7, COALESCE($8, 'Critical'),
-                           FALSE,
-                           $9, $10, $11, $12,
-                           $13, $14, $15,
-                           $16, $17,
-                           $18, $19,
-                           'System', NOW(), NOW()
-                       )"#
-                )))
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(user_id)
-                .bind(rule_type)
-                .bind(target_sev)
-                .bind(tpl.notify_after_minutes)
-                .bind(tpl.repeat_every_minutes)
-                .bind(tpl.push_level.as_deref())
-                .bind(tpl.user_email_id)
-                .bind(tpl.user_sms_id)
-                .bind(tpl.user_call_id)
-                .bind(tpl.user_push_id)
-                .bind(tpl.user_whatsapp_id)
-                .bind(tpl.user_telegram_id)
-                .bind(tpl.user_slack_id)
-                .bind(tpl.user_teams_id)
-                .bind(tpl.user_mattermost_id)
-                .bind(tpl.user_webhook_id)
-                .bind(tpl.custom_channel_id)
-                .execute(pool)
-                .await
-                .map_err(db_err)?;
-                inserted = inserted.saturating_add(1);
-            }
-        }
-    }
-
-    Ok(inserted)
-}
-
-/// Runs `OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities` across active projects.
-pub async fn run_backfill_notification_rules_for_new_severities(
-    pool: &PgPool,
-    has_passed: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<u64, DomainError> {
-    if has_passed() {
-        return Ok(0);
-    }
-    let project_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "projectId"
-           FROM "OnCallDutyPolicy"
-           WHERE "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-           ORDER BY "projectId" ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let mut total = 0u64;
-    for pid in project_ids {
-        if has_passed() {
-            break;
-        }
-        total = total.saturating_add(backfill_notification_rules_for_project(pool, pid).await?);
-    }
-    Ok(total)
 }
 
 /// Runs `OnCallDutyPolicy:WeeklyReadinessDigest`: finds responders on active on-call policies
@@ -989,37 +652,6 @@ pub async fn run_weekly_readiness_digest(
     }
 
     Ok(emails_sent)
-}
-
-async fn lookup_user_notification_email(
-    pool: &PgPool,
-    project_id: Uuid,
-    user_id: Uuid,
-) -> Option<String> {
-    let verified: Option<String> = sqlx::query_scalar(
-        r#"SELECT "email" FROM "UserEmail"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    if let Some(addr) = verified.filter(|s| !s.trim().is_empty()) {
-        return Some(addr);
-    }
-    sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten()
-    .filter(|s| !s.trim().is_empty())
 }
 
 async fn send_simple_email(

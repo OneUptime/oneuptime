@@ -8,7 +8,11 @@ pub mod code_agent_tools;
 pub mod code_fix_git;
 pub mod code_fix_log;
 pub mod code_fix_task;
+pub mod code_host_pull_request;
+pub mod code_task_outcome;
 pub mod engine;
+pub mod git_command_error;
+pub mod git_host_guard;
 pub mod governance;
 pub mod kubectl_step;
 mod kubernetes_action;
@@ -38,15 +42,16 @@ pub use code_agent::{
     CodeAgentRunOutcome, CodeAgentServer, CodeAgentWorkspaceGuard, CodeFixBackendClient,
     CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus, FixVerificationStatus,
     InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, PullRequestMetadata, ReproductionPhaseState, ReproductionStateMachine,
-    RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
-    SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec, TestWeakeningFinding,
-    TestWeakeningGuard, VerificationFailure, VerificationOutcome, WorkspaceTarget,
-    WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS, MAX_SANDBOX_CPUS,
-    MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB,
+    OpenPullRequestRequest, PullRequestMetadata, RecordPullRequestRequest, ReproductionPhaseState,
+    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
+    SandboxNetworkPolicy, SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec,
+    TestWeakeningFinding, TestWeakeningGuard, VerificationFailure, VerificationOutcome,
+    WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
+    MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB,
     MAX_VERIFICATION_REPAIR_ATTEMPTS, MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB,
     MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB, NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY,
-    NO_COMMANDS_VERIFICATION_SUMMARY, RUNNER_CODE_FIX_CAPABILITIES, RUNNER_SANDBOX_HOST_INFO_KEY,
+    NO_COMMANDS_VERIFICATION_SUMMARY, RUNNER_CODE_FIX_CAPABILITIES,
+    RUNNER_CODE_FIX_CAPABILITIES_FIELD, RUNNER_SANDBOX_HOST_INFO_KEY,
     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, VERIFICATION_COMMAND_TIMEOUT, WORKSPACE_TOOL_NAMES,
 };
 pub use code_agent_tools::{
@@ -57,15 +62,20 @@ pub use code_agent_tools::{
     CODE_AGENT_BEGIN,
 };
 pub use code_fix_git::{
-    checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,
-    parse_code_repositories, parse_repository_token, resolve_clean_remote_url, ClonedRepository,
-    CodeFixRepositorySpec, CodeFixRepositoryToken, GitCredentialHandle, AI_COMMIT_AUTHOR_EMAIL,
-    AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME, NO_HOOKS_OPTION, SUPPORTED_CODE_HOSTS,
+    add_paths, checkout_new_branch, clone_repository, commit_changes, git_changed_files,
+    parse_code_repositories, parse_repository_token, push_branch, resolve_clean_remote_url,
+    ClonedRepository, CodeFixRepositorySpec, CodeFixRepositoryToken, GitCredentialHandle,
+    RunnerCodeHost, AI_COMMIT_AUTHOR_EMAIL, AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME,
+    NO_HOOKS_OPTION, SUPPORTED_CODE_HOSTS,
 };
 pub use code_fix_log::{CodeFixTaskLog, CodeFixTaskLogger, TaskLogLine, TaskLogSeverity};
 pub use code_fix_task::{
     execute_code_fix_task, parse_review, task_details_section, CodeFixTaskFinish, CodeFixTaskRun,
     GitHubTask, NO_REPOSITORY_MESSAGE, NO_REQUEST_MESSAGE,
+};
+pub use code_task_outcome::{
+    last_commit_changes, CodeTaskChanges, CodeTaskFileChange, CodeTaskFileDiff, CodeTaskFileStatus,
+    CodeTaskOutcomeReport,
 };
 pub use engine::{
     can_step_type_require_approval, clamp_claim_timeout_ms, get_approval_after_last_step_id,

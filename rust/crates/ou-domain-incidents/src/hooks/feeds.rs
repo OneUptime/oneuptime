@@ -18,7 +18,7 @@
 use super::lifecycle;
 use super::records::add_owners;
 use super::{columns, find_rows, id_of, is_set, object, project_of, refuse, IncidentsHookDeps};
-use crate::grouping::EpisodeTemplateVariables;
+use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::sync_monitors_after_release;
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_runbook_rules, refresh_reminder_schedule,
@@ -28,7 +28,6 @@ use crate::state::EpisodeKind;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read as read_id;
-use ou_db_pg::saved_chat_message::write_handed_over;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
@@ -620,16 +619,6 @@ impl ModelHooks for InternalNoteHooks {
                 .insert("postedAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
         Ok(OnCreate::new(create_by))
-    }
-
-    /// A note saved from a chat message says which one, once its create is permitted.
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        write_handed_over(&mut on_create.create_by);
-        Ok(())
     }
 
     async fn on_create_success(
@@ -1256,11 +1245,15 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             }
         }
 
-        let defer = on_create
-            .create_by
-            .misc_data_props
-            .get("deferEpisodeMembersAddedPost")
-            == Some(&Value::Bool(true));
+        let misc = &on_create.create_by.misc_data_props;
+        // One of several records added at once (`EpisodeMembersBatch`): whoever added them
+        // writes the one entry that names them all.
+        if on_create.create_by.props.is_root
+            && misc.get(EPISODE_MEMBERS_ADDED_TOGETHER) == Some(&Value::Bool(true))
+        {
+            return Ok(created);
+        }
+        let defer = misc.get("deferEpisodeMembersAddedPost") == Some(&Value::Bool(true));
         if defer {
             enqueue_episode_members_added_post(
                 self.postgres.as_ref(),

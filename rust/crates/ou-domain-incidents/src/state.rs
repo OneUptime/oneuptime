@@ -4979,6 +4979,11 @@ pub struct IncidentsDomainState {
     record_service: RwLock<Option<Arc<PgService>>>,
     /// The work on incidents' calls' transcripts (`set_call_transcripts`).
     call_transcripts: RwLock<Option<CallTranscripts>>,
+    /// What tells a save of a schedule's layers at once, as the workers' jobs tell a change:
+    /// set by the server ([`Self::set_schedule_change_teller`]). Without it, a save is held
+    /// for `OnCallDutySchedule:TellLayerChanges`.
+    schedule_change_teller:
+        RwLock<Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>>,
 }
 
 impl fmt::Debug for IncidentsDomainState {
@@ -5118,6 +5123,7 @@ impl IncidentsDomainState {
             setup_health: crate::setup_health::SetupHealthHub::default(),
             record_service: RwLock::new(None),
             call_transcripts: RwLock::new(None),
+            schedule_change_teller: RwLock::new(None),
         })
     }
 
@@ -5293,6 +5299,22 @@ impl IncidentsDomainState {
     /// The work on calls' transcripts set with [`Self::set_call_transcripts`], if any.
     pub fn call_transcripts(&self) -> Option<CallTranscripts> {
         self.call_transcripts.read().clone()
+    }
+
+    /// Tells a save of a schedule's layers at once through `teller`: who is on call, its
+    /// people, its shift version and its reminders (`ScheduleLayersSave`, step 6).
+    pub fn set_schedule_change_teller(
+        &self,
+        teller: crate::policy_runs::schedule_roster::ScheduleChangeTeller,
+    ) {
+        *self.schedule_change_teller.write() = Some(Arc::new(teller));
+    }
+
+    /// What tells a save of a schedule's layers at once, when the server gave one.
+    pub fn schedule_change_teller(
+        &self,
+    ) -> Option<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>> {
+        self.schedule_change_teller.read().clone()
     }
 
     /// Wires the live server-wide [`ServerProducts`] reader (backed by

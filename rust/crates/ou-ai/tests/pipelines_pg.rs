@@ -10,13 +10,15 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
+use ou_ai::code_fix::run_outcome::read_code_task_outcome;
 use ou_ai::store::{
     AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunRecord, AiRunUpdate,
     AppendRunEventInput, ApprovalDecisionInput, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CodeFixClaimer, CodeWorkerKind, CompleteInvestigationInput, CreateConversationMessageInput,
-    PgAiPipelinesStore, PullRequestRecord, RepositoryRunnerDecision, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CodeFixClaimer, CodeFixRunEnd, CodeWorkerKind, CompleteInvestigationInput,
+    CreateConversationMessageInput, PgAiPipelinesStore, PullRequestRecord,
+    RepositoryRunnerDecision, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput,
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -919,12 +921,50 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         Some("https://github.com/acme/api/pull/99")
     );
 
-    // Update task status to Completed.
-    let done = store
-        .update_code_fix_task_status(&task1.id, "Completed")
-        .await?
-        .ok_or("missing task1")?;
-    assert_eq!(done.status, "Completed");
+    // The run ends once, and what it came to joins what is on it.
+    let end = CodeFixRunEnd {
+        status: "Completed".to_string(),
+        outcome: read_code_task_outcome(Some(&json!({
+            "summary": "Which of the two?",
+            "needsInput": true,
+            "filesChanged": [{ "path": "a.rs", "status": "Modified", "additions": 1, "deletions": 1 }],
+            "changes": { "files": [{ "path": "a.rs", "status": "Modified", "additions": 1, "deletions": 1, "patch": "@@ -1 +1 @@" }] },
+        }))),
+        ..CodeFixRunEnd::default()
+    };
+    assert!(store.finish_code_fix_run(&task1.id, &end).await?);
+    let late = CodeFixRunEnd {
+        status: "Error".to_string(),
+        error_message: Some("too late".to_string()),
+        ..CodeFixRunEnd::default()
+    };
+    assert!(!store.finish_code_fix_run(&task1.id, &late).await?);
+    let ended: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                  'status', "status",
+                  'errorMessage', "errorMessage",
+                  'completed', "completedAt" IS NOT NULL,
+                  'needsUserInput', "needsUserInput",
+                  'summary', "taskOutcome" -> 'summary',
+                  'pullRequestUrl', "taskOutcome" -> 'pullRequestUrl',
+                  'patch', "codeChanges" #> '{files,0,patch}')
+           FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&task1.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ended,
+        json!({
+            "status": "Completed",
+            "errorMessage": null,
+            "completed": true,
+            "needsUserInput": true,
+            "summary": "Which of the two?",
+            "pullRequestUrl": "https://github.com/acme/api/pull/99",
+            "patch": "@@ -1 +1 @@",
+        })
+    );
 
     // A pull request a code host opened is recorded once per run, repository and number:
     // asked to record it again, the row recorded is answered and nothing is written.
@@ -1265,7 +1305,7 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
 }
 
 #[tokio::test]
-async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> TestResult {
+async fn pg_insights_security_cases_and_global_llms() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
     let other_project_id = seed_project(&pool).await?;
@@ -1633,76 +1673,231 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         vec!["Project GPT", "Global Claude"]
     );
 
-    // ExternalMcpServer tool discovery create + update persistence.
-    let mcp = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: None,
-            project_id: Some(project_id.to_string()),
-            name: "Cluster MCP".to_string(),
-            url: "https://mcp.example.com/v1".to_string(),
-            discovered_tools: vec!["list_pods".to_string(), "describe_node".to_string()],
-        })
-        .await?;
-    assert_eq!(mcp.discovered_tools, vec!["list_pods", "describe_node"]);
+    Ok(())
+}
 
-    // Cross-tenant project CANNOT overwrite another project's ExternalMcpServer via serverId.
-    let other_project_id = seed_project(&pool).await?;
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: Some(other_project_id.to_string()),
-                name: "Hijacked MCP".to_string(),
-                url: "https://evil.example.com/mcp".to_string(),
-                discovered_tools: vec!["pwn".to_string()],
-            })
-            .await,
-        Err(DbError::Forbidden(_))
+/// A code fix of `project_id` a worker is working on, started by `task_context`.
+async fn seed_running_fix(
+    pool: &PgPool,
+    project_id: Uuid,
+    task_context: Option<Value>,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+                                "codeFixTaskType", "taskContext", "startedAt", "lastHeartbeatAt")
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'FixException', $3,
+                   now() - interval '10 minutes', now() - interval '10 minutes')"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(task_context)
+    .execute(pool)
+    .await?;
+    Ok(run_id)
+}
+
+/// The run `run_id` as it is, with its trail.
+async fn run_as_json(pool: &PgPool, run_id: Uuid) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                  'status', run."status",
+                  'errorMessage', run."errorMessage",
+                  'completed', run."completedAt" IS NOT NULL,
+                  'retries', run."autoRetryCount",
+                  'retryReason', run."retryReason",
+                  'waits', COALESCE(run."nextAttemptAt" > now(), false),
+                  'alive', run."lastHeartbeatAt" > now() - interval '1 minute',
+                  'taskContext', run."taskContext",
+                  'events', (SELECT COALESCE(jsonb_agg(
+                                 jsonb_build_array(event."eventType", event."resultSummary" ->> 'message')
+                                 ORDER BY event."sequence"), '[]'::jsonb)
+                             FROM "AIRunEvent" event WHERE event."aiRunId" = run."_id"))
+           FROM "AIRun" run WHERE run."_id" = $1"#,
+    )
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+}
+
+#[tokio::test]
+async fn pg_a_run_ends_once_and_a_passing_failure_is_tried_again_while_nothing_was_written(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let state = Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
+        Arc::new(StaticLlm {
+            reply: String::new(),
+        }),
+        Arc::new(PgAiPipelinesStore::new(pool.clone())),
     ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: None,
-                name: "Unscoped MCP".to_string(),
-                url: "https://evil.example.com/mcp".to_string(),
-                discovered_tools: vec!["pwn".to_string()],
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
+    let app = pipelines::build_pipelines_router(state);
+    let report = |run_id: Uuid, fields: Value| {
+        let mut body = fields;
+        body["taskId"] = json!(run_id.to_string());
+        let app = app.clone();
+        async move {
+            send_json(
+                &app,
+                Method::POST,
+                "/api/ai-agent-task/update-task-status",
+                Some(body),
+            )
+            .await
+        }
+    };
+    const OVERLOADED: &str = "The AI could not finish: the provider is overloaded (529)";
 
-    let mcp_updated = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: Some(mcp.id.clone()),
-            project_id: Some(project_id.to_string()),
-            name: "Cluster MCP v2".to_string(),
-            url: "https://mcp.example.com/v2".to_string(),
-            discovered_tools: vec!["list_pods".to_string(), "get_events".to_string()],
-        })
+    // A passing failure goes back to the queue, and its conversation says so.
+    let run_id = seed_running_fix(&pool, project_id, None).await?;
+    let (st, answer) = report(
+        run_id,
+        json!({ "status": "Error", "statusMessage": OVERLOADED }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    assert_eq!(answer["willRetry"], json!(true), "{answer}");
+    let run = run_as_json(&pool, run_id).await?;
+    assert_eq!(run["status"], json!("Queued"), "{run}");
+    assert_eq!(run["retries"], json!(1));
+    assert_eq!(run["retryReason"], json!(OVERLOADED));
+    assert_eq!(run["waits"], json!(true));
+    assert_eq!(run["completed"], json!(false));
+    assert_eq!(
+        run["events"],
+        json!([[
+            "ProgressLog",
+            format!("Attempt 1 of 3 failed: {OVERLOADED}. Trying again by itself in 1 minute.")
+        ]])
+    );
+
+    // One that may have pushed already, one out of attempts and one that will fail the same
+    // way again fail now, saying why.
+    let pushed = seed_running_fix(&pool, project_id, None).await?;
+    let (st, logged) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-task-log/create-log",
+        Some(json!({
+            "taskId": pushed.to_string(),
+            "severity": "Information",
+            "message": "[INFORMATION] [Fix Exception] Pushing branch oneuptime-fix-exception-0f8fad5b...",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{logged}");
+    let tired = seed_running_fix(&pool, project_id, None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "autoRetryCount" = 2 WHERE "_id" = $1"#)
+        .bind(tired)
+        .execute(&pool)
         .await?;
-    assert_eq!(mcp_updated.name, "Cluster MCP v2");
+    let refused = seed_running_fix(&pool, project_id, None).await?;
+    for (run_id, message) in [
+        (pushed, OVERLOADED),
+        (tired, OVERLOADED),
+        (refused, "Invalid API key (401)"),
+    ] {
+        let (st, answer) = report(
+            run_id,
+            json!({ "status": "Error", "statusMessage": message }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{answer}");
+        assert_eq!(answer["willRetry"], Value::Null, "{answer}");
+        let run = run_as_json(&pool, run_id).await?;
+        assert_eq!(run["status"], json!("Error"), "{run}");
+        assert_eq!(run["errorMessage"], json!(message));
+        assert_eq!(run["completed"], json!(true));
+        let events = run["events"].as_array().cloned().unwrap_or_default();
+        assert_eq!(events.last(), Some(&json!(["RunFailed", message])), "{run}");
+    }
+
+    // A run with no fix to propose keeps its reason, where its pages read it.
+    let no_fix = seed_running_fix(&pool, project_id, None).await?;
+    report(
+        no_fix,
+        json!({ "status": "NoFixFound", "statusMessage": "The cause is in another repository." }),
+    )
+    .await?;
+    let run = run_as_json(&pool, no_fix).await?;
+    assert_eq!(run["status"], json!("NoFixFound"), "{run}");
     assert_eq!(
-        mcp_updated.discovered_tools,
-        vec!["list_pods", "get_events"]
+        run["errorMessage"],
+        json!("The cause is in another repository.")
+    );
+    assert_eq!(
+        run["events"],
+        json!([["RunCompleted", "The cause is in another repository."]])
     );
 
-    let fetched_mcp = store
-        .get_external_mcp_server(&mcp.id)
-        .await?
-        .ok_or("missing mcp server")?;
-    assert_eq!(
-        fetched_mcp.discovered_tools,
-        vec!["list_pods", "get_events"]
-    );
-    assert_eq!(
-        store
-            .list_external_mcp_servers(&project_id.to_string())
-            .await?
-            .len(),
-        1
-    );
+    // A run someone cancelled stays cancelled, whatever its worker says after, and a worker
+    // that is still on its way does not make it look alive.
+    let cancelled = seed_running_fix(&pool, project_id, None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Cancelled' WHERE "_id" = $1"#)
+        .bind(cancelled)
+        .execute(&pool)
+        .await?;
+    for fields in [
+        json!({ "status": "InProgress" }),
+        json!({ "status": "Error", "statusMessage": OVERLOADED }),
+        json!({ "status": "Completed", "outcome": { "summary": "Done." } }),
+    ] {
+        let (st, answer) = report(cancelled, fields).await?;
+        assert_eq!(st, StatusCode::OK, "{answer}");
+    }
+    let run = run_as_json(&pool, cancelled).await?;
+    assert_eq!(run["status"], json!("Cancelled"), "{run}");
+    assert_eq!(run["alive"], json!(false));
+    assert_eq!(run["events"], json!([]));
 
+    // A run that is working is kept alive, and one started from GitHub keeps the pull
+    // requests it opened in its thread's repository, for the answer there.
+    let from_github = seed_running_fix(
+        &pool,
+        project_id,
+        Some(json!({
+            "traceId": "t-1",
+            "github": {
+                "codeRepositoryId": Uuid::new_v4().to_string(),
+                "installationId": "4242",
+                "commandType": "fix",
+                "issueNumber": 7,
+                "organizationName": "acme",
+                "repositoryName": "web",
+                "acknowledgementCommentId": 9,
+            },
+        })),
+    )
+    .await?;
+    report(from_github, json!({ "status": "InProgress" })).await?;
+    let run = run_as_json(&pool, from_github).await?;
+    assert_eq!(run["status"], json!("Running"), "{run}");
+    assert_eq!(run["alive"], json!(true));
+    report(
+        from_github,
+        json!({
+            "status": "Completed",
+            "pullRequestUrls": [
+                "https://github.com/acme/web/pull/41",
+                "https://github.com/evil/web/pull/1",
+            ],
+        }),
+    )
+    .await?;
+    let run = run_as_json(&pool, from_github).await?;
+    assert_eq!(run["status"], json!("Completed"), "{run}");
+    assert_eq!(run["taskContext"]["traceId"], json!("t-1"));
+    assert_eq!(
+        run["taskContext"]["github"]["openedPullRequestUrls"],
+        json!(["https://github.com/acme/web/pull/41"])
+    );
+    assert_eq!(
+        run["taskContext"]["github"]["acknowledgementCommentId"],
+        json!(9)
+    );
     Ok(())
 }
 
@@ -1710,7 +1905,6 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
 async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
-    let user_id = seed_user(&pool, "http-user").await?;
     let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
     let case_id = seed_security_case(&pool, project_id).await?;
     let agent_id = seed_ai_agent(&pool, project_id).await?;
@@ -1745,90 +1939,35 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
 
-    // 1. Ask AI Chat persisted to PostgreSQL.
-    let (st, chat_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "userId": user_id.to_string(),
-            "message": "Why are requests timing out?"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{chat_resp}");
-    let conv_id = chat_resp["conversationId"]
-        .as_str()
-        .ok_or("convId")?
-        .to_string();
-    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
-    let msg_id = chat_resp["messageId"]
-        .as_str()
-        .ok_or("messageId")?
-        .to_string();
+    // 2. The investigation card and its buttons are read and pressed by a signed-in person
+    // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
+    for (path, body) in [
+        (
+            "/ai-investigation/conversation",
+            json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/investigate-now",
+            json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/try-again",
+            json!({"subjectType": "alert", "subjectId": alert_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/incident",
+            json!({"incidentId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/alert",
+            json!({"alertId": alert_id.to_string()}),
+        ),
+    ] {
+        let (st, answer) = send_json(&app, Method::POST, path, Some(body)).await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+    }
 
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/rename-conversation",
-        Some(json!({"conversationId": conv_id, "title": "Timeout triage"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/message-feedback",
-        Some(json!({"messageId": msg_id, "rating": "up"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, appr) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/respond-to-approval",
-        Some(json!({
-            "approvalId": "ap-http-1",
-            "decision": "approve",
-            "runId": run_id,
-            "messageId": msg_id,
-            "toolName": "restart_service"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{appr}");
-    assert_eq!(appr["eventType"], json!("ActionExecuted"));
-    assert!(appr["eventId"].is_string());
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/cancel-run",
-        Some(json!({"runId": run_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, conv_get) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/conversation",
-        Some(json!({"conversationId": conv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(conv_get["conversation"]["title"], json!("Timeout triage"));
-    assert_eq!(
-        conv_get["conversation"]["messages"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
-
-    // 2. SRE Investigation + PG AutoRemediationDecision settle-once handoff + active PG lock.
+    // A WaitingForInvestigation decision settles once, in its own project only.
     let decision_id = Uuid::new_v4().to_string();
     pg_store
         .create_remediation_decision(AutoRemediationDecisionRecord {
@@ -1842,85 +1981,26 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             updated_at: Utc::now(),
         })
         .await?;
-
-    let (st, inv_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "incidentId": incident_id.to_string(),
-            "title": "Primary DB saturation"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{inv_resp}");
-    assert_eq!(inv_resp["remediationHandoffSettled"], json!(true));
-    let inv_id = inv_resp["investigation"]["id"]
-        .as_str()
-        .ok_or("inv_id")?
-        .to_string();
-
+    assert!(
+        !pg_store
+            .try_settle_remediation_decision(&decision_id, &Uuid::new_v4().to_string(), None)
+            .await?
+    );
+    assert!(
+        pg_store
+            .try_settle_remediation_decision(&decision_id, &project_id.to_string(), None)
+            .await?
+    );
+    assert!(
+        !pg_store
+            .try_settle_remediation_decision(&decision_id, &project_id.to_string(), None)
+            .await?
+    );
     let settled_dec = pg_store
         .get_remediation_decision(&decision_id)
         .await?
         .ok_or("missing decision")?;
     assert_eq!(settled_dec.stage, "Evaluated");
-
-    // Pre-seed an active Running investigation in PG for alert -> HTTP returns 409 Conflict.
-    let active_alert_run = pg_store
-        .try_begin_investigation(BeginInvestigationInput {
-            id: None,
-            project_id: project_id.to_string(),
-            subject_kind: "alert".to_string(),
-            subject_id: alert_id.to_string(),
-            title: Some("In-flight alert investigation".to_string()),
-        })
-        .await?
-        .ok_or("expected active alert run")?;
-    let (st_conflict, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "alertId": alert_id.to_string()
-        })),
-    )
-    .await?;
-    assert_eq!(st_conflict, StatusCode::CONFLICT);
-    pg_store
-        .fail_investigation(&active_alert_run.id, "cleanup")
-        .await?;
-
-    let (st, ev_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/evidence",
-        Some(json!({"investigationId": inv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ev_resp["evidence"].as_array().map(Vec::len), Some(1));
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/verdict",
-        Some(json!({"investigationId": inv_id, "verdict": "Confirmed"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, inc_lookup) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/incident",
-        Some(json!({"incidentId": incident_id.to_string()})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(inc_lookup["investigation"]["verdict"], json!("Confirmed"));
 
     // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion (#14463 #2:
     //    must require an existing suggestionId and never insert a stray row).
@@ -2249,21 +2329,141 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, _) = send_json(
+    // A pull (or merge) request the worker opened itself is recorded on the run, in a
+    // repository of the run's project, with what the worker said of its build and tests -
+    // once, however often the worker asks (Node's `CodeFixPullRequestRecord`).
+    let repository_id = seed_repository(&pool, project_id, None, "GitLab").await?;
+    let record = json!({
+        "taskId": task_id,
+        "codeRepositoryId": repository_id.to_string(),
+        "pullRequestUrl": "https://gitlab.example.com/acme/web/-/merge_requests/10",
+        "title": "Fix nil pointer",
+        "description": "Guards the nil.",
+        "pullRequestNumber": 10,
+        "pullRequestId": 7000000001_i64,
+        "headRefName": "oneuptime/fix-0f8fad5b",
+        "baseRefName": "main",
+        "runnerVerificationStatus": "Passed",
+        "runnerVerificationSummary": "Setup, build and test all passed."
+    });
+    let (st, first) = send_json(
         &app,
         Method::POST,
         "/api/ai-agent-data/record-pull-request",
+        Some(record.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{first}");
+    assert_eq!(first["success"], json!(true));
+    let (st, again) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(record.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["pullRequestId"], first["pullRequestId"]);
+    let row: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                  'pullRequestUrl', "pullRequestUrl",
+                  'pullRequestNumber', "pullRequestNumber",
+                  'pullRequestId', "pullRequestId",
+                  'pullRequestState', "pullRequestState",
+                  'repoOrganizationName', "repoOrganizationName",
+                  'repoName', "repoName",
+                  'headRefName', "headRefName",
+                  'baseRefName', "baseRefName",
+                  'runnerVerificationStatus', "runnerVerificationStatus",
+                  'runnerVerificationSummary', "runnerVerificationSummary",
+                  'title', "title")
+           FROM "AIAgentTaskPullRequest"
+           WHERE "projectId" = $1 AND "codeRepositoryId" = $2 AND "aiRunId" = $3"#,
+    )
+    .bind(project_id)
+    .bind(repository_id)
+    .bind(Uuid::parse_str(&task_id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        row,
+        json!({
+            "pullRequestUrl": "https://gitlab.example.com/acme/web/-/merge_requests/10",
+            "pullRequestNumber": 10,
+            "pullRequestId": 7000000001_i64,
+            "pullRequestState": "open",
+            "repoOrganizationName": "acme",
+            "repoName": "web",
+            "headRefName": "oneuptime/fix-0f8fad5b",
+            "baseRefName": "main",
+            "runnerVerificationStatus": "Passed",
+            "runnerVerificationSummary": "Setup, build and test all passed.",
+            "title": "Fix nil pointer",
+        })
+    );
+    // A repository of another project, and a run that is not there, record nothing.
+    let other_project = seed_project(&pool).await?;
+    let foreign_repository = seed_repository(&pool, other_project, None, "GitLab").await?;
+    let mut foreign = record.clone();
+    foreign["codeRepositoryId"] = json!(foreign_repository.to_string());
+    foreign["pullRequestNumber"] = json!(11);
+    let (st, refused) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(foreign),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["message"], json!("Code repository not found"));
+    let mut no_run = record.clone();
+    no_run["taskId"] = json!(Uuid::new_v4().to_string());
+    let (st, refused) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(no_run),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["message"], json!("Task not found"));
+    // One the worker could not record goes with its Completed status, and is recorded then;
+    // one without its number, which cannot be told from one recorded already, is not.
+    let mut unrecorded = record.clone();
+    unrecorded["pullRequestUrl"] = json!("https://gitlab.example.com/acme/web/-/merge_requests/12");
+    unrecorded["pullRequestNumber"] = json!(12);
+    let mut numberless = record.clone();
+    numberless["pullRequestUrl"] = json!("https://gitlab.example.com/acme/web/-/merge_requests/13");
+    numberless
+        .as_object_mut()
+        .ok_or("record is an object")?
+        .remove("pullRequestNumber");
+    let (st, reported) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-task/update-task-status",
         Some(json!({
             "taskId": task_id,
-            "pullRequestUrl": "https://github.com/org/svc/pull/10",
-            "repository": "org/svc",
-            "title": "Fix nil pointer",
-            "pullRequestNumber": 10,
-            "pullRequestId": 7000000001_i64
+            "status": "Completed",
+            "unrecordedPullRequests": [unrecorded, numberless, "not a pull request"]
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{reported}");
+    let recorded_urls: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "pullRequestUrl" FROM "AIAgentTaskPullRequest"
+           WHERE "projectId" = $1 ORDER BY "pullRequestNumber""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        recorded_urls,
+        vec![
+            "https://gitlab.example.com/acme/web/-/merge_requests/10".to_string(),
+            "https://gitlab.example.com/acme/web/-/merge_requests/12".to_string(),
+        ]
+    );
 
     // No pull request is made up: an ask that names no run's branch, repository and title
     // opens none on any host and records none.
@@ -2306,8 +2506,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        recorded, 1,
-        "only the pull request the worker reported is recorded"
+        recorded, 2,
+        "only the pull requests the worker reported are recorded"
     );
 
     // 6. Security Case AI routes persisted to SecurityCase / SecurityCaseAiAction / SecurityCaseEvidence.
@@ -2406,7 +2606,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Done")
     );
 
-    // 7. Global LLMs & External MCP Server discovery over HTTP backed by PG.
+    // 7. Global LLMs over HTTP backed by PG; Node has no route that discovers an MCP server.
     let (st, llms_resp) = send_json(
         &app,
         Method::POST,
@@ -2417,7 +2617,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(llms_resp["globalLlms"][0]["name"], json!("Global OpenAI"));
 
-    let (st, mcp_resp) = send_json(
+    let (st, _) = send_json(
         &app,
         Method::POST,
         "/external-mcp-server/discover",
@@ -2429,19 +2629,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{mcp_resp}");
-    let mcp_id = mcp_resp["server"]["id"]
-        .as_str()
-        .ok_or("mcp id")?
-        .to_string();
-    let stored_mcp = pg_store
-        .get_external_mcp_server(&mcp_id)
-        .await?
-        .ok_or("missing persisted mcp")?;
-    assert_eq!(
-        stored_mcp.discovered_tools,
-        vec!["status_check", "metrics_read"]
-    );
+    assert_eq!(st, StatusCode::NOT_FOUND);
 
     Ok(())
 }
@@ -2463,7 +2651,7 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
     let state = AiState::new(default_provider()).with_store(pg_store);
     assert!(format!("{state:?}").contains("PgAiPipelinesStore"));
 
-    // Error paths: invalid decisions, invalid subject kind, missing projectId on ExternalMcpServer.
+    // Error paths: invalid decisions, invalid subject kind.
     assert!(matches!(
         store
             .record_approval_decision(ApprovalDecisionInput {
@@ -2493,30 +2681,6 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
                 subject_kind: "monitor".to_string(),
                 subject_id: Uuid::new_v4().to_string(),
                 title: None,
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: None,
-                project_id: None,
-                name: "NoProj".to_string(),
-                url: "https://mcp.example.com".to_string(),
-                discovered_tools: vec!["t".to_string()],
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(Uuid::new_v4().to_string()),
-                project_id: None,
-                name: "Missing".to_string(),
-                url: "https://mcp.example.com".to_string(),
-                discovered_tools: vec!["t".to_string()],
             })
             .await,
         Err(DbError::BadData(_))
@@ -2640,35 +2804,6 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
         .execute(&pool)
         .await?;
     assert!(!store.heartbeat_ai_agent(&agent_id.to_string(), now).await?);
-
-    let mcp = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: Some(Uuid::new_v4().to_string()),
-            project_id: Some(project_id.to_string()),
-            name: "Explicit ID MCP".to_string(),
-            url: "https://mcp.example.com/explicit".to_string(),
-            discovered_tools: vec!["tool_a".to_string()],
-        })
-        .await?;
-    sqlx::query(
-        r#"UPDATE "ExternalMcpServer" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::parse_str(&mcp.id)?)
-    .execute(&pool)
-    .await?;
-    assert!(store.get_external_mcp_server(&mcp.id).await?.is_none());
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: Some(project_id.to_string()),
-                name: "Soft Deleted MCP".to_string(),
-                url: "https://mcp.example.com/deleted".to_string(),
-                discovered_tools: vec!["tool_a".to_string()],
-            })
-            .await,
-        Err(DbError::NotFound(_))
-    ));
 
     Ok(())
 }

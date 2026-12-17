@@ -25,7 +25,6 @@ use super::{
 };
 use async_trait::async_trait;
 use ou_db_pg::relation_id::read as read_id;
-use ou_db_pg::saved_chat_message::write_handed_over;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -338,7 +337,6 @@ impl ModelHooks for PublicNoteHooks {
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        write_handed_over(&mut on_create.create_by);
         let Some(carry) = on_create.carry_forward.take::<PublicNoteCreateCarry>() else {
             return Ok(());
         };

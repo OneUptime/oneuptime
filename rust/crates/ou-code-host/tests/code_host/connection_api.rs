@@ -23,7 +23,7 @@ fn row(value: Value) -> Map<String, Value> {
 }
 
 /// A connection of `project` to `host_url`, as the connect routes write one.
-async fn connection(
+pub async fn connection(
     db: &Db,
     project: Uuid,
     provider: &str,
@@ -51,7 +51,7 @@ async fn connection(
 }
 
 /// A repository of `project` on `hosted_at`, reached with `connection`.
-async fn repository(
+pub async fn repository(
     db: &Db,
     project: Uuid,
     hosted_at: &str,

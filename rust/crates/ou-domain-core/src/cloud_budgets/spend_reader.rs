@@ -1,45 +1,45 @@
-//! What a budget's scope cost, read from ClickHouse's `CloudCostV1` as Node's
-//! `CloudBudgetSpendReader` reads it: by day, by month, by day and service, and the services
-//! that cost the most - every account of the project, one account, or the costs a filter's
-//! rules match, in the budget's currency and on its basis.
+//! What a budget's scope cost, read as Node's `CloudBudgetSpendReader` reads it: by day, by
+//! month, by day and service, and the services that cost the most, in the budget's currency
+//! and on its basis.
+//!
+//! - Every account, one account, or a filter: the costs of ClickHouse's `CloudCostV1`, a
+//!   filter's rules compiled as a cost group's are, with the same statements.
+//! - A cost group: what the group is charged, as its page says it - its rules' costs, its line
+//!   items, its share of the shared groups - read through its view's allocation. Its unusual
+//!   days are judged on its rules' own costs, before shared costs and line items, which are
+//!   spread evenly and never spike on their own.
 //!
 //! A read that fails is an error, never zero: the budget it was for is not written.
 
 use super::budget::BudgetScope;
-use super::costs::{is_usd, CostBasis, DailyServiceTotals, DailyTotals};
-use super::rules::{
-    rules_predicate, Facts, PlatformResourceRow, Rule, FACTS_PER_READ, RESOURCE_HASH_SQL,
-};
+use super::costs::{CostBasis, DailyServiceTotals, DailyTotals};
+use super::rules::{Facts, Rule};
 use super::words::{locale_order, round_cents};
-use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
-use ou_analytics_api::cloud_cost::platforms::CLOUD_PLATFORM_ALL_BILLED_SERVICES;
-use ou_db_ch::{
-    format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
-    Statement,
+use chrono::NaiveDate;
+use ou_analytics_api::cloud_cost::allocation::query::{CostSql, CostSqlPart, TopDimension};
+use ou_analytics_api::cloud_cost::allocation::read::{
+    Allocation, AllocationReader, AllocationRequest, Extras, GroupAllocation,
 };
-use ou_model_hooks::js;
-use serde_json::Value;
+use ou_analytics_api::cloud_cost::allocation::split::Interval;
+use ou_analytics_api::cloud_cost::days::{day_start, CostWindow, CLOUD_COST_MAX_DAYS_BY_DAY};
+use ou_analytics_api::cloud_cost::reader::{json_number, json_text};
+use ou_analytics_api::AnalyticsApiError;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The most days a budget reads by the day (`CLOUD_COST_ALLOCATION_MAX_DAYS_BY_DAY`).
-pub const MAX_DAYS_BY_DAY: i64 = 93;
-
-/// The table the costs are kept in.
-const COST_TABLE: &str = "CloudCostV1";
-
-/// The most billed resources of the App Platforms services one read finds an app's in.
-const PLATFORM_ROWS_PER_READ: i64 = 50_000;
+/// What a budget whose cost group is gone is answered.
+pub const BUDGET_GROUP_NOT_FOUND: &str = "This budget's cost group was not found. It may have been deleted: choose another group for the budget, or delete it.";
 
 /// What a budget's reads count (`CloudBudgetScopeRead`), with the facts its filter reads.
+/// Whose costs they are and who reads them is the [`AllocationReader`]'s they are read with.
 #[derive(Debug, Clone)]
 pub struct ScopeRead {
-    /// The budget's project.
-    pub project_id: Uuid,
     /// What it counts.
     pub scope: BudgetScope,
     /// Its account, of an account budget.
     pub cloud_account_id: Option<Uuid>,
+    /// Its cost group, of a cost group's budget.
+    pub cloud_cost_group_id: Option<Uuid>,
     /// Its filter's rules, of a filter budget.
     pub rules: Vec<Rule>,
     /// What the rules read beyond a cost's own columns.
@@ -48,355 +48,201 @@ pub struct ScopeRead {
     pub currency: String,
     /// The basis its costs are on.
     pub basis: CostBasis,
-}
-
-/// A read of costs that failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CostReadError(pub String);
-
-impl std::fmt::Display for CostReadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for CostReadError {}
-
-/// One part of a read: the facts of the resources whose hash starts with some characters.
-#[derive(Debug, Clone)]
-struct Part {
-    facts: Facts,
-    partition: Option<Statement>,
+    /// Today: a cost group's share of a shared group is weighed by the month so far.
+    pub today: NaiveDate,
 }
 
 impl ScopeRead {
-    /// The rule groups of the read: the filter's one group, or none.
-    fn is_filter(&self) -> bool {
-        self.scope == BudgetScope::Filter
+    /// The read with what its filter's rules read beyond the costs (`CloudCostAllocationFacts`).
+    /// Node finds an app's billed resources in each read's own days; they are found here once,
+    /// in every day `days` covers - a resource billed outside one read's days adds nothing to
+    /// that read, so the sums are the same.
+    pub async fn with_facts(
+        mut self,
+        reader: &AllocationReader<'_>,
+        days: CostWindow,
+    ) -> Result<Self, AnalyticsApiError> {
+        if self.scope == BudgetScope::Filter && !self.rules.is_empty() {
+            let from = reader
+                .costs_from(days, &self.currency, &[], self.column())
+                .await?;
+            self.facts = reader.facts_of(&self.rules, &from).await?;
+        }
+        Ok(self)
     }
 
-    /// The group the read counts: 1 of a filter, 0 (every cost) otherwise.
-    fn group_number(&self) -> u32 {
-        u32::from(self.is_filter())
+    fn column(&self) -> &'static str {
+        self.basis.column(&self.currency)
     }
 
-    /// `CloudCostAllocation.partition`: the read in parts small enough to send each part's
-    /// facts with it.
-    fn parts(&self) -> Vec<Part> {
-        let count = self.facts.resource_hashes.len();
-        if count <= FACTS_PER_READ {
-            return vec![Part {
-                facts: self.facts.clone(),
-                partition: None,
-            }];
-        }
-        let mut parts = 2usize;
-        while parts < 16 && count / parts > FACTS_PER_READ {
-            parts *= 2;
-        }
-        let digits: Vec<char> = "0123456789ABCDEF".chars().collect();
-        (0..parts)
-            .map(|part| {
-                let own: Vec<String> = digits
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| index % parts == part)
-                    .map(|(_, digit)| digit.to_string())
-                    .collect();
-                let mut facts = self.facts.clone();
-                facts.resource_hashes.clear();
-                facts.resource_classes.clear();
-                for (hash, class) in self
-                    .facts
-                    .resource_hashes
-                    .iter()
-                    .zip(self.facts.resource_classes.iter())
-                {
-                    let first = hash
-                        .chars()
-                        .next()
-                        .map(|c| c.to_string())
-                        .unwrap_or_default();
-                    if own.contains(&first) {
-                        facts.resource_hashes.push(hash.clone());
-                        facts.resource_classes.push(*class);
-                    }
-                }
-                let mut partition = Statement::new();
-                partition.push_sql("has(");
-                partition.push_text_array_param(&own, ParamOptions::plain());
-                partition.push_sql(&format!(", left({RESOURCE_HASH_SQL}, 1))"));
-                Part {
-                    facts,
-                    partition: Some(partition),
-                }
-            })
-            .collect()
+    fn group_id(&self) -> Result<String, AnalyticsApiError> {
+        self.cloud_cost_group_id
+            .map(|id| id.to_string())
+            .ok_or_else(|| AnalyticsApiError::NotFound(BUDGET_GROUP_NOT_FOUND.to_string()))
     }
 
-    /// `groupNumberExpression`: which group a cost falls in - the filter's (1) when its rules
-    /// match it, none (0) otherwise; every cost is group 0 where there is no filter.
-    fn group_number_expression(&self, facts: &Facts) -> Statement {
-        let mut expression = Statement::new();
-        if !self.is_filter() || self.rules.is_empty() {
-            expression.push_sql("toUInt32(0)");
-            return expression;
-        }
-        expression
-            .push_sql("multiIf(")
-            .append(&rules_predicate(&self.rules, facts))
-            .push_sql(", toUInt32(1), toUInt32(0))");
-        expression
-    }
-
-    /// The costs of the budget's project, currency and account over the days read.
-    fn scoped_where(&self, start: NaiveDate, last_day: NaiveDate) -> Statement {
-        let mut statement = Statement::new();
-        statement.push_sql(" AND projectId = ");
-        statement.push_text_param(&self.project_id.to_string(), ParamOptions::plain());
-        if !is_usd(&self.currency) {
-            statement.push_sql(" AND currency = ");
-            statement.push_text_param(&self.currency, ParamOptions::plain());
-        }
-        statement.push_sql(" AND day >= ");
-        statement.push_param(ChParamType::DateTime, day_start(start));
-        statement.push_sql(" AND day <= ");
-        statement.push_param(ChParamType::DateTime, day_start(last_day));
-        if self.scope == BudgetScope::Account {
-            if let Some(account) = self.cloud_account_id {
-                statement.push_sql(" AND cloudAccountId = ");
-                statement.push_text_param(&account.to_string(), ParamOptions::plain());
+    /// The scope's costs over a window, in parts small enough to send each part's facts with
+    /// it, and the group they are: a filter's 1, a cost group's place in its view - so a cost
+    /// an earlier group takes is not this one's - and 0, every cost, otherwise.
+    async fn parts(
+        &self,
+        reader: &AllocationReader<'_>,
+        window: CostWindow,
+    ) -> Result<(Vec<CostSqlPart>, usize), AnalyticsApiError> {
+        let column = self.column();
+        let accounts: Vec<String> = match (self.scope, self.cloud_account_id) {
+            (BudgetScope::Account, Some(account)) => vec![account.to_string()],
+            (BudgetScope::Account, None) => {
+                return Err(AnalyticsApiError::NotFound(
+                    "This budget's account was not found. It may have been deleted.".to_string(),
+                ));
             }
-        }
-        statement
-    }
-
-    /// `sourceStatement`: each cost of the read, with what its rules read of it, split among
-    /// the teams that own its resource where a rule asks about owners.
-    fn source_statement(
-        &self,
-        facts: &Facts,
-        start: NaiveDate,
-        last_day: NaiveDate,
-        partition: Option<&Statement>,
-    ) -> Statement {
-        let mut statement = Statement::new();
-        statement.push_sql("SELECT day, ");
-        statement.push_identifier(self.basis.column_for(&self.currency));
-        statement.push_sql(
-            " AS spend, cloudAccountId, provider, accountId, service, region, resourceId, tags",
-        );
-        if !facts.resource_hashes.is_empty() || facts.splits_by_owner {
-            let hashes = if facts.resource_hashes.is_empty() {
-                vec![String::new()]
-            } else {
-                facts.resource_hashes.clone()
-            };
-            let classes: Vec<String> = if facts.resource_hashes.is_empty() {
-                vec!["0".to_string()]
-            } else {
-                facts.resource_classes.iter().map(u32::to_string).collect()
-            };
-            statement.push_sql(&format!(", toInt32OrZero(transform({RESOURCE_HASH_SQL}, "));
-            statement.push_text_array_param(&hashes, ParamOptions::hex());
-            statement.push_sql(", ");
-            statement.push_text_array_param(&classes, ParamOptions::hex());
-            statement.push_sql(", '0')) AS factClass");
-        } else {
-            statement.push_sql(", toInt32(0) AS factClass");
-        }
-        if facts.splits_by_owner && !facts.class_owners.is_empty() {
-            let mut owners = vec![String::new()];
-            owners.extend(facts.class_owners.iter().cloned());
-            statement.push_sql(", arrayFilter(x -> x != '', splitByChar(',', arrayElement(");
-            statement.push_text_array_param(&owners, ParamOptions::hex());
-            statement.push_sql(
-                ", factClass + 1))) AS owners, arrayJoin(if(empty(owners), [''], owners)) AS ownerTeam, if(empty(owners), 1.0, 1.0 / length(owners)) AS weight",
-            );
-        } else {
-            statement.push_sql(", '' AS ownerTeam, 1.0 AS weight");
-        }
-        statement.push_sql(" FROM ");
-        statement.push_identifier(COST_TABLE);
-        statement.push_sql(" WHERE TRUE");
-        statement.append(&self.scoped_where(start, last_day));
-        statement.push_sql(" AND ((");
-        statement.append(&window_filter(start, last_day));
-        statement.push_sql(")");
-        if let Some(partition) = partition {
-            statement.push_sql(" AND (").append(partition).push_sql(")");
-        }
-        statement.push_sql(")");
-        statement
-    }
-
-    async fn rows(
-        &self,
-        client: &ClickHouseClient,
-        statement: &Statement,
-    ) -> Result<Vec<Value>, CostReadError> {
-        let settings = QuerySettings {
-            max_threads: Some(4),
-            ..QuerySettings::background()
+            _ => Vec::new(),
         };
-        client
-            .query_statement_json_values(statement, &settings)
-            .await
-            .map_err(|err| {
-                CostReadError(format!(
-                    "The budget's costs could not be read from ClickHouse: {err}"
-                ))
-            })
+        let from = reader
+            .costs_from(window, &self.currency, &accounts, column)
+            .await?;
+        let (groups, facts, group_number) = match self.scope {
+            BudgetScope::Filter => (vec![self.rules.clone()], self.facts.clone(), 1),
+            BudgetScope::CostGroup => {
+                let group_id = self.group_id()?;
+                let view_id = reader.view_of_group(&group_id).await?;
+                let groups = reader.groups_of(&view_id).await?;
+                let place = groups
+                    .iter()
+                    .position(|group| group.id == group_id)
+                    .ok_or_else(|| {
+                        AnalyticsApiError::NotFound(BUDGET_GROUP_NOT_FOUND.to_string())
+                    })?;
+                let rules: Vec<Rule> = groups
+                    .iter()
+                    .flat_map(|group| group.rules.iter().cloned())
+                    .collect();
+                let facts = reader.facts_of(&rules, &from).await?;
+                let groups = groups.into_iter().map(|group| group.rules).collect();
+                (groups, facts, place + 1)
+            }
+            BudgetScope::AllAccounts | BudgetScope::Account => (Vec::new(), Facts::default(), 0),
+        };
+        let sql = CostSql {
+            from,
+            groups,
+            facts,
+            column,
+        };
+        Ok((sql.parts(), group_number))
     }
 
-    /// `directAmounts`: what the scope cost each day, or each month.
+    /// A cost group's read, through its view's allocation: what its page says.
+    async fn read_group(
+        &self,
+        reader: &AllocationReader<'_>,
+        window: CostWindow,
+        interval: Interval,
+        extras: Extras,
+    ) -> Result<(Allocation, GroupAllocation), AnalyticsApiError> {
+        let request = AllocationRequest {
+            interval: Some(interval),
+            currency: Some(self.currency.clone()),
+            basis: Some(self.basis),
+            compare_with_previous: false,
+            extras,
+            ..AllocationRequest::of(window, day_start(self.today))
+        };
+        reader.read_group(&self.group_id()?, &request).await
+    }
+
+    /// What the scope cost each bucket of a window, by the bucket's text; buckets with no cost
+    /// are left out.
     async fn amounts(
         &self,
-        client: &ClickHouseClient,
-        start: NaiveDate,
-        last_day: NaiveDate,
-        by_month: bool,
-    ) -> Result<BTreeMap<String, f64>, CostReadError> {
-        let bucket = if by_month {
-            "toString(toStartOfMonth(toDate(day, 'UTC')))"
-        } else {
-            "toString(toDate(day, 'UTC'))"
+        reader: &AllocationReader<'_>,
+        window: CostWindow,
+        interval: Interval,
+    ) -> Result<BTreeMap<String, f64>, AnalyticsApiError> {
+        // "2026-11-02" by the day, "2026-11" by the month.
+        let length = match interval {
+            Interval::Day => 10,
+            Interval::Month => 7,
         };
-        let group_number = self.group_number();
+        let key = |bucket: &str| bucket.get(..length).unwrap_or(bucket).to_string();
+        if self.scope == BudgetScope::CostGroup {
+            let (allocation, group) = self
+                .read_group(reader, window, interval, Extras::NONE)
+                .await?;
+            return Ok(allocation
+                .buckets
+                .iter()
+                .zip(group.series)
+                .filter(|(_, amount)| *amount != 0.0)
+                .map(|(bucket, amount)| (key(bucket), amount))
+                .collect());
+        }
+        let (parts, group_number) = self.parts(reader, window).await?;
         let mut amounts = BTreeMap::new();
-        for part in self.parts() {
-            let mut statement = Statement::new();
-            statement
-                .push_sql("SELECT groupNumber, bucket, sum(spend * weight) AS amount FROM (SELECT ")
-                .append(&self.group_number_expression(&part.facts))
-                .push_sql(&format!(
-                    " AS groupNumber, {bucket} AS bucket, spend, weight FROM ("
-                ))
-                .append(&self.source_statement(
-                    &part.facts,
-                    start,
-                    last_day,
-                    part.partition.as_ref(),
-                ))
-                .push_sql(")) GROUP BY groupNumber, bucket ORDER BY groupNumber, bucket");
-            for row in self.rows(client, &statement).await? {
-                let row_group = row.get("groupNumber").map_or(0.0, js::to_number);
-                if group_number != 0 && row_group != f64::from(group_number) {
+        for part in &parts {
+            for row in reader.cost_rows(&part.amounts(window, interval)).await? {
+                // A read with no groups counts every cost; a filter, its own group.
+                if group_number != 0 && json_number(row.get("groupNumber")) as usize != group_number
+                {
                     continue;
                 }
-                let bucket = row
-                    .get("bucket")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let key = if by_month {
-                    bucket.get(..7).unwrap_or(bucket).to_string()
-                } else {
-                    bucket.to_string()
-                };
-                *amounts.entry(key).or_insert(0.0) += amount_of(&row);
+                *amounts
+                    .entry(key(&json_text(row.get("bucket"))))
+                    .or_insert(0.0) += json_number(row.get("amount"));
             }
         }
         Ok(amounts)
     }
 
-    /// `platformRows` (`platformResourcesStatement`): the App Platforms services' billed
-    /// resources in the read's costs from `start` to `last_day`, by account, Region, service
-    /// and resource - what an app's resources are found in.
-    pub async fn read_platform_rows(
-        &self,
-        client: &ClickHouseClient,
-        start: NaiveDate,
-        last_day: NaiveDate,
-    ) -> Result<Vec<PlatformResourceRow>, CostReadError> {
-        let services: Vec<String> = CLOUD_PLATFORM_ALL_BILLED_SERVICES
-            .iter()
-            .map(|service| service.to_lowercase())
-            .collect();
-        let mut statement = Statement::new();
-        statement.push_sql("SELECT accountId, region, service, resourceId FROM ");
-        statement.push_identifier(COST_TABLE);
-        statement.push_sql(" WHERE TRUE");
-        statement.append(&self.scoped_where(start, last_day));
-        statement.push_sql(" AND resourceId != '' AND has(");
-        statement.push_text_array_param(&services, ParamOptions::hex());
-        statement.push_sql(
-            ", lowerUTF8(service)) GROUP BY accountId, region, service, resourceId LIMIT ",
-        );
-        statement.push_param(ChParamType::Int64, PLATFORM_ROWS_PER_READ.to_string());
-        let text = |row: &Value, column: &str| {
-            row.get(column)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        Ok(self
-            .rows(client, &statement)
-            .await?
-            .iter()
-            .map(|row| PlatformResourceRow {
-                account_id: text(row, "accountId"),
-                region: text(row, "region"),
-                service: text(row, "service"),
-                resource_id: text(row, "resourceId"),
-            })
-            .collect())
-    }
-
     /// `readDays`: what the scope cost each day from `start` to `last_day`.
     pub async fn read_days(
         &self,
-        client: &ClickHouseClient,
+        reader: &AllocationReader<'_>,
         start: NaiveDate,
         last_day: NaiveDate,
-    ) -> Result<DailyTotals, CostReadError> {
-        if (last_day - start).num_days() + 1 > MAX_DAYS_BY_DAY {
-            return Err(CostReadError(format!(
-                "A budget reads at most {MAX_DAYS_BY_DAY} days by the day."
+    ) -> Result<DailyTotals, AnalyticsApiError> {
+        let window = CostWindow { start, last_day };
+        if window.days() > CLOUD_COST_MAX_DAYS_BY_DAY {
+            return Err(AnalyticsApiError::Internal(format!(
+                "A budget reads at most {CLOUD_COST_MAX_DAYS_BY_DAY} days by the day."
             )));
         }
-        self.amounts(client, start, last_day, false).await
+        self.amounts(reader, window, Interval::Day).await
     }
 
     /// `readMonths`: what the scope cost each month from `start` to `last_day`.
     pub async fn read_months(
         &self,
-        client: &ClickHouseClient,
+        reader: &AllocationReader<'_>,
         start: NaiveDate,
         last_day: NaiveDate,
-    ) -> Result<BTreeMap<String, f64>, CostReadError> {
-        self.amounts(client, start, last_day, true).await
+    ) -> Result<BTreeMap<String, f64>, AnalyticsApiError> {
+        let window = CostWindow { start, last_day };
+        self.amounts(reader, window, Interval::Month).await
     }
 
-    /// `readDaysByService`: what each service of the scope cost each day.
+    /// `readDaysByService`: what each service of the scope cost each day - of a cost group, its
+    /// rules' own costs.
     pub async fn read_days_by_service(
         &self,
-        client: &ClickHouseClient,
+        reader: &AllocationReader<'_>,
         start: NaiveDate,
         last_day: NaiveDate,
-    ) -> Result<DailyServiceTotals, CostReadError> {
+    ) -> Result<DailyServiceTotals, AnalyticsApiError> {
+        let window = CostWindow { start, last_day };
+        let (parts, group_number) = self.parts(reader, window).await?;
         let mut totals = DailyServiceTotals::new();
-        for part in self.parts() {
-            let mut statement = Statement::new();
-            statement
-                .push_sql("SELECT bucket, key, sum(spend * weight) AS amount FROM (SELECT ")
-                .append(&self.group_number_expression(&part.facts))
-                .push_sql(" AS groupNumber, toString(toDate(day, 'UTC')) AS bucket, service AS key, spend, weight FROM (")
-                .append(&self.source_statement(&part.facts, start, last_day, part.partition.as_ref()))
-                .push_sql(")) WHERE groupNumber = ")
-                .push_param(ChParamType::Int64, self.group_number().to_string())
-                .push_sql(" GROUP BY bucket, key ORDER BY bucket, key");
-            for row in self.rows(client, &statement).await? {
-                let day = row
-                    .get("bucket")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let service = row
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                *totals.entry(day).or_default().entry(service).or_insert(0.0) += amount_of(&row);
+        for part in &parts {
+            for row in reader
+                .cost_rows(&part.days_by_service(window, group_number))
+                .await?
+            {
+                *totals
+                    .entry(json_text(row.get("bucket")))
+                    .or_default()
+                    .entry(json_text(row.get("key")))
+                    .or_insert(0.0) += json_number(row.get("amount"));
             }
         }
         Ok(totals)
@@ -406,37 +252,29 @@ impl ScopeRead {
     /// first, to the cent.
     pub async fn read_top_services(
         &self,
-        client: &ClickHouseClient,
+        reader: &AllocationReader<'_>,
         start: NaiveDate,
         last_day: NaiveDate,
         limit: usize,
-    ) -> Result<Vec<(String, f64)>, CostReadError> {
-        let parts = self.parts();
-        let per_part = if parts.len() > 1 { limit * 5 } else { limit };
+    ) -> Result<Vec<(String, f64)>, AnalyticsApiError> {
+        let window = CostWindow { start, last_day };
         let mut totals: BTreeMap<String, f64> = BTreeMap::new();
-        for part in &parts {
-            let mut statement = Statement::new();
-            statement
-                .push_sql("SELECT key, sum(spend * weight) AS amount FROM (SELECT ")
-                .append(&self.group_number_expression(&part.facts))
-                .push_sql(" AS groupNumber, service AS key, spend, weight FROM (")
-                .append(&self.source_statement(
-                    &part.facts,
-                    start,
-                    last_day,
-                    part.partition.as_ref(),
-                ))
-                .push_sql(")) WHERE groupNumber = ")
-                .push_param(ChParamType::Int64, self.group_number().to_string())
-                .push_sql(" GROUP BY key ORDER BY amount DESC, key ASC LIMIT ")
-                .push_param(ChParamType::Int64, per_part.to_string());
-            for row in self.rows(client, &statement).await? {
-                let key = row
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                *totals.entry(key).or_insert(0.0) += amount_of(&row);
+        if self.scope == BudgetScope::CostGroup {
+            let (_, group) = self
+                .read_group(reader, window, Interval::Month, Extras::GROUP_SERVICES)
+                .await?;
+            for share in group.top_services.unwrap_or_default() {
+                totals.insert(share.key, share.amount);
+            }
+        } else {
+            let (parts, group_number) = self.parts(reader, window).await?;
+            let per_part = if parts.len() > 1 { limit * 5 } else { limit };
+            for part in &parts {
+                let statement = part.top(window, group_number, TopDimension::Service, per_part);
+                for row in reader.cost_rows(&statement).await? {
+                    *totals.entry(json_text(row.get("key"))).or_insert(0.0) +=
+                        json_number(row.get("amount"));
+                }
             }
         }
         let mut top: Vec<(String, f64)> = totals
@@ -448,31 +286,6 @@ impl ScopeRead {
         top.truncate(limit);
         Ok(top)
     }
-}
-
-/// A row's amount: a finite number, or 0.
-fn amount_of(row: &Value) -> f64 {
-    let amount = row.get("amount").map_or(0.0, js::to_number);
-    if amount.is_finite() {
-        amount
-    } else {
-        0.0
-    }
-}
-
-/// The start of a day, as ClickHouse's `DateTime` reads it.
-fn day_start(day: NaiveDate) -> String {
-    format_clickhouse_datetime(Utc.from_utc_datetime(&day.and_time(NaiveTime::MIN)))
-}
-
-/// `windowFilter`: the costs of the days from `start` to `last_day`.
-fn window_filter(start: NaiveDate, last_day: NaiveDate) -> Statement {
-    let mut statement = Statement::new();
-    statement.push_sql("day >= ");
-    statement.push_param(ChParamType::DateTime, day_start(start));
-    statement.push_sql(" AND day <= ");
-    statement.push_param(ChParamType::DateTime, day_start(last_day));
-    statement
 }
 
 /// `getHistoryWindow`: the full months of the costs ClickHouse still keeps, up to last month;
@@ -504,29 +317,5 @@ mod tests {
         assert_eq!(start.to_string(), "2025-11-01");
         assert_eq!(last_day.to_string(), "2026-10-31");
         Ok(())
-    }
-
-    #[test]
-    fn a_large_filter_is_read_in_parts() {
-        let mut facts = Facts::default();
-        for index in 0..20_000u32 {
-            facts
-                .resource_hashes
-                .push(format!("{:016X}", u64::from(index) * 0x0123_4567_89AB));
-            facts.resource_classes.push(1);
-        }
-        let read = ScopeRead {
-            project_id: Uuid::nil(),
-            scope: BudgetScope::Filter,
-            cloud_account_id: None,
-            rules: Vec::new(),
-            facts,
-            currency: "USD".to_string(),
-            basis: CostBasis::Billed,
-        };
-        let parts = read.parts();
-        assert_eq!(parts.len(), 4);
-        let total: usize = parts.iter().map(|p| p.facts.resource_hashes.len()).sum();
-        assert_eq!(total, 20_000);
     }
 }

@@ -527,6 +527,63 @@ async fn whoever_may_not_add_the_note_is_told_and_nothing_is_saved() -> TestResu
     Ok(())
 }
 
+/// A connected account acts as the member it belongs to in the project now, as in every chat
+/// action: somebody whose invitation is not accepted, or who is blocked, saves nothing and is
+/// told why.
+#[tokio::test]
+async fn somebody_who_may_not_act_in_the_project_now_saves_nothing_and_is_told_why() -> TestResult {
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let now = Utc::now();
+    let eve = w.person("Eve", "ProjectMember").await?;
+    w.link(eve, "aad-eve").await?;
+    sqlx::query(r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = FALSE WHERE "userId" = $1"#)
+        .bind(eve)
+        .execute(&w.pool)
+        .await?;
+    let frank = w.person("Frank", "ProjectMember").await?;
+    w.link(frank, "aad-frank").await?;
+    sqlx::query(r#"UPDATE "User" SET "isBlocked" = TRUE WHERE "_id" = $1"#)
+        .bind(frank)
+        .execute(&w.pool)
+        .await?;
+    w.post(
+        INCIDENT_CHANNEL,
+        message(
+            "100",
+            "<p>Rolling back</p>",
+            now - Duration::minutes(5),
+            &[
+                reaction("📌", "aad-eve", "Eve", now - Duration::minutes(2)),
+                reaction("📌", "aad-frank", "Frank", now - Duration::minutes(1)),
+            ],
+        ),
+    );
+
+    assert_eq!(w.run().await?, 0);
+
+    assert!(w.notes("IncidentInternalNote").await?.is_empty());
+    let said = w.said();
+    assert_eq!(said.len(), 2, "{said:?}");
+    let told = |name: &str| {
+        said.iter()
+            .map(|(_, text)| text.as_str())
+            .find(|text| text.starts_with(&format!("<at>{name}</at>")))
+            .unwrap_or_default()
+    };
+    assert!(
+        told("Eve").contains("Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again."),
+        "{said:?}"
+    );
+    assert!(
+        told("Frank").contains("Your account has been blocked. Please contact your administrator."),
+        "{said:?}"
+    );
+    // Told once: the next look leaves them be.
+    assert_eq!(w.run().await?, 0);
+    assert_eq!(w.said().len(), 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_megaphone_on_a_private_incident_saves_a_private_note_and_says_so() -> TestResult {
     let (_db, w) = ou_testkit::or_skip!(world().await?);
@@ -594,23 +651,46 @@ async fn a_note_written_by_hand_cannot_claim_a_chat_message() -> TestResult {
         &w.project.to_string(),
     )
     .await?;
-    let mut note = Map::new();
-    note.insert("projectId".into(), json!(w.project.to_string()));
-    note.insert("incidentId".into(), json!(w.incident.to_string()));
-    note.insert("note".into(), json!("By hand"));
-    let mut create = ou_db_pg::CreateBy::new(note, props);
-    create.misc_data_props.insert(
-        "savedFromChatMessage".into(),
-        json!({ "workspaceType": "MicrosoftTeams", "authorName": "The CEO" }),
-    );
+    let table = find_table("IncidentInternalNote").ok_or("the table")?;
+    let by_hand = |extra: &[(&str, Value)]| {
+        let mut note = Map::new();
+        note.insert("projectId".into(), json!(w.project.to_string()));
+        note.insert("incidentId".into(), json!(w.incident.to_string()));
+        note.insert("note".into(), json!("By hand"));
+        for (column, value) in extra {
+            note.insert((*column).into(), value.clone());
+        }
+        ou_db_pg::CreateBy::new(note, props.clone())
+    };
+    let claimed = json!({ "workspaceType": "MicrosoftTeams", "authorName": "The CEO" });
+
+    // What a create carries beside the note is not taken for it.
+    let mut create = by_hand(&[]);
+    create
+        .misc_data_props
+        .insert("savedFromChatMessage".into(), claimed.clone());
+    w.service.create_with(table, create).await?;
+    // Nor is the message a note was saved from, named by the note itself.
     w.service
         .create_with(
-            find_table("IncidentInternalNote").ok_or("the table")?,
-            create,
+            table,
+            by_hand(&[(
+                "postedFromSlackMessageId",
+                json!(format!("{INCIDENT_CHANNEL}:100")),
+            )]),
         )
         .await?;
+    // And who wrote that message is refused outright: only OneUptime writes it.
+    assert!(w
+        .service
+        .create_with(table, by_hand(&[("savedFromChatMessage", claimed)]))
+        .await
+        .is_err());
+
     let notes = w.notes("IncidentInternalNote").await?;
-    assert_eq!(notes.len(), 1);
-    assert_eq!((&notes[0].2, &notes[0].3), (&Value::Null, &Value::Null));
+    assert_eq!(notes.len(), 2);
+    for note in &notes {
+        assert_eq!((&note.2, &note.3), (&Value::Null, &Value::Null));
+    }
     Ok(())
 }
