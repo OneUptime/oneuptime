@@ -126,8 +126,9 @@ pub use service::{
     PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
     PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
     RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingRealtimeEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    RecordingRealtimeEmitter, RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug,
+    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,

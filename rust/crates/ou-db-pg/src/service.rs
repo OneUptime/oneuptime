@@ -1064,11 +1064,30 @@ pub struct AuditEvent {
     pub workflow_name: Option<String>,
 }
 
+/// One person's saved sign-in settings cleared, as the audit log records it
+/// (`SignInSettingsClearedAuditEvent`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignInSettingsClearedAudit {
+    /// Whose settings were cleared.
+    pub user_id: Uuid,
+    /// Who cleared them: a master admin, or an owner of every project of theirs.
+    pub cleared_by_user_id: Uuid,
+    /// What was removed, as an entry's `changes`: each with its `field`, `oldValue` and
+    /// `newValue`, never a secret.
+    pub changes: Vec<Value>,
+}
+
 /// Async audit log emitter trait.
 #[async_trait]
 pub trait AuditEmitter: Send + Sync {
     /// Records an audit event.
     async fn emit_audit(&self, event: AuditEvent);
+
+    /// Records each of these people's sign-in settings cleared in every project they are a
+    /// member of, as an Update of them by whoever cleared it
+    /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
+    /// log says where.
+    async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
 }
 
 /// In-memory audit emitter useful for unit/integration tests.
