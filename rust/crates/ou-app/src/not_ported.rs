@@ -532,13 +532,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14510,
     },
     NotPortedRoute {
-        answer: "Testing a workspace summary is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-notification-summary/test/:workspaceNotificationSummaryId",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",

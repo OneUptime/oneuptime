@@ -26,6 +26,7 @@ use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
+use ou_workers::executors::workspace_summaries::workspace_bot_posts_with;
 use ou_workers::executors::workspace_user_groups::workspace_user_groups_with;
 use ou_workers::{BrandingSource, OneUptimeBranding};
 
@@ -95,7 +96,12 @@ where
     )
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
-    .with_workspace_user_groups(Arc::new(workspace_user_groups(context)));
+    .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
+    .with_workspace_bot_posts(workspace_bot_posts_with(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        env,
+    ));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {

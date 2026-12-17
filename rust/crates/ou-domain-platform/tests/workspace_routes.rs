@@ -1,15 +1,21 @@
 //! The Dashboard's workspace routes this server serves, on PostgreSQL: the
 //! links behind a record's "Open in ..." buttons, the project's number
 //! prefixes for the rule form, who is in a record's channels when it has
-//! none, and how far asking the members to connect their accounts got.
+//! none, how far asking the members to connect their accounts got, and "Send
+//! Test Now" of a workspace summary.
 
 mod common;
 
+use axum::body::Bytes;
+use axum::extract::Path;
 use axum::http::{Method, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
 use common::{
     api_key_headers, member_headers, outsider_headers, send, send_json, user_headers, HttpResponse,
     TestResult,
 };
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::ensure_project;
@@ -17,10 +23,13 @@ use ou_domain_platform::workspace_routes::{
     CHANNEL_MEMBERS_ADD_NOT_SERVED, CHANNEL_MEMBERS_NOT_SERVED, RECORD_NOT_FOUND,
     RULE_NUMBER_PREFIXES_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
 };
-use serde_json::{json, Value};
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 /// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`.
@@ -724,6 +733,149 @@ async fn asking_members_to_connect_starts_a_run_or_says_why_not() -> TestResult 
         state.workspace_cache.get(&lock).await?.as_deref(),
         Some("a-server")
     );
+    Ok(())
+}
+
+/// `POST /workspace-notification-summary/test/:id` ("Send Test Now"): the
+/// summary is posted at once, and the answer is empty; a test a channel did
+/// not get is a 400 whose `channels` the Dashboard lists; a summary of
+/// another project is nobody's to test.
+#[tokio::test]
+async fn a_test_of_a_summary_is_posted_or_says_what_became_of_it_in_each_channel() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let slack = format!("http://{}/api", listener.local_addr()?);
+    let posted = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+    let calls = Arc::clone(&posted);
+    let fake = Router::new().route(
+        "/api/{method}",
+        post(move |Path(method): Path<String>, body: Bytes| async move {
+            Json(match method.as_str() {
+                "conversations.list" => json!({
+                    "ok": true, "channels": [{ "id": "C1", "name": "ops" }]
+                }),
+                "conversations.members" => json!({ "ok": true, "members": ["U_BOT"] }),
+                "chat.postMessage" => {
+                    let message: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    calls.lock().push(message);
+                    json!({ "ok": true, "ts": "1.1", "channel": "C1" })
+                }
+                _ => json!({ "ok": false, "error": "unknown_method" }),
+            })
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, fake).await;
+    });
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            PlatformConfig::default(),
+            Arc::new(PgPlatformStore::new(
+                pool.clone(),
+                &PlatformConfig::default(),
+            )),
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+        )
+        .with_hooked_service(Arc::clone(&service))
+        .with_workspace_bot_posts(
+            WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service))
+                .with_slack_client(SlackClient::new(slack, false)),
+        ),
+    );
+    let router = common::router(state);
+    let (project, other) = (Uuid::new_v4(), Uuid::new_v4());
+    ensure_project(&pool, project).await?;
+    ensure_project(&pool, other).await?;
+    let mut connection = Map::new();
+    connection.insert("projectId".into(), json!(project.to_string()));
+    connection.insert("workspaceType".into(), json!("Slack"));
+    connection.insert("workspaceProjectId".into(), json!("T1"));
+    connection.insert("authToken".into(), json!("xoxb-1"));
+    connection.insert("miscData".into(), json!({ "botUserId": "U_BOT" }));
+    service
+        .create(
+            find_table("WorkspaceProjectAuthToken").ok_or("the schema has the table")?,
+            connection,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let insert = |project: Uuid, channels: Value| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "WorkspaceNotificationSummary" ("_id", "projectId", "name", "workspaceType",
+                       "summaryType", "recurringInterval", "numberOfDaysOfData", "channelNames", "summaryItems",
+                       "isEnabled", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'Weekly', 'Slack', 'Alert', '{}', 7, $3, '["Total Count"]', TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(channels)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+    let owner = user_headers(leak(Uuid::new_v4().to_string()), leak(project.to_string()));
+    let test = |id: Uuid| {
+        let (router, owner) = (router.clone(), owner.clone());
+        async move {
+            let response = send(
+                &router,
+                Method::POST,
+                &format!("/api/workspace-notification-summary/test/{id}"),
+                &owner,
+                None,
+            )
+            .await?;
+            answer(&response)
+        }
+    };
+
+    let sent = insert(project, json!(["#ops"])).await?;
+    assert_eq!(test(sent).await?, (StatusCode::OK, json!({})));
+    assert_eq!(posted.lock().len(), 1);
+    assert!(posted.lock()[0]
+        .to_string()
+        .contains("*Total:* 0 alerts  ·  *Open:* 0  ·  *Resolved:* 0"));
+
+    let half = insert(project, json!(["ops", "missing"])).await?;
+    let missing = "The Slack channel #missing was not found. If it is a private channel, invite OneUptime's bot to it in Slack.";
+    assert_eq!(
+        test(half).await?,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({
+                "message": format!("The test summary was not posted in 1 of its 2 channels. missing: {missing}"),
+                "channels": [
+                    { "channelName": "ops", "isPosted": true },
+                    { "channelName": "missing", "isPosted": false, "reason": missing }
+                ]
+            })
+        )
+    );
+    assert_eq!(
+        test(insert(project, json!([])).await?).await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "The summary has no channel to post in."
+        )
+    );
+    for not_theirs in [insert(other, json!(["ops"])).await?, Uuid::new_v4()] {
+        assert_eq!(
+            test(not_theirs).await?,
+            thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_AUTHORIZED_FOR_PROJECT)
+        );
+    }
+    assert_eq!(posted.lock().len(), 2, "nothing more was posted");
     Ok(())
 }
 

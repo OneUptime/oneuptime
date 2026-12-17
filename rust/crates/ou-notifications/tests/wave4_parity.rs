@@ -28,10 +28,7 @@ use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::model_hooks::register_model_hooks;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::workspace_messaging::{
-    send_workspace_notification_summary, LiveWorkspaceMessaging,
-};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -365,7 +362,7 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     let slack_client = SlackClient::new(format!("http://{addr}/api"), false);
     let messaging =
         LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), "https://oneuptime.test")
-            .with_slack_client(slack_client.clone());
+            .with_slack_client(slack_client);
 
     let record = WorkspaceRecord::new(
         project_id.to_string(),
@@ -403,41 +400,8 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     // On-call user groups are kept in step by `workspace_user_groups`, whose own
     // tests (`tests/workspace_user_groups.rs`) pin what Slack and Teams are asked.
 
-    // Seed WorkspaceNotificationSummary and verify send_workspace_notification_summary advances lastSentAt after send.
-    let summary_id = Uuid::new_v4();
-    sqlx::query(
-        r#"
-        INSERT INTO "WorkspaceNotificationSummary" (
-            "_id", "projectId", "name", "workspaceType", "summaryType",
-            "channelNames", "isEnabled", "numberOfDaysOfData", "recurringInterval",
-            "summaryItems", "createdAt", "updatedAt", "version"
-        ) VALUES ($1, $2, 'Daily Digest', 'Slack', 'Incident', $3, true, 7, $4, $5, $6, $6, 1)
-        "#,
-    )
-    .bind(summary_id)
-    .bind(project_id)
-    .bind(json!(["C_GENERAL"]))
-    .bind(json!({ "intervalType": "Day", "intervalCount": 1 }))
-    .bind(json!([]))
-    .bind(now)
-    .execute(&pool)
-    .await?;
-    let delivered = send_workspace_notification_summary(
-        &pool,
-        &service,
-        &slack_client,
-        &MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false),
-        &summary_id.to_string(),
-    )
-    .await?;
-    assert_eq!(delivered, 1);
-    let last_sent: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "lastSentAt" FROM "WorkspaceNotificationSummary" WHERE "_id" = $1"#,
-    )
-    .bind(summary_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(last_sent.is_some());
+    // Workspace summaries are built and sent by ou-workers, whose own tests
+    // (`tests/executors/workspace_summaries.rs`) pin what each channel gets.
 
     let methods: Vec<String> = slack_calls.lock().iter().map(|(m, _)| m.clone()).collect();
     assert!(methods.contains(&"conversations.create".to_owned()));
