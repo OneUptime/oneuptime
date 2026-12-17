@@ -711,7 +711,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ToolImport:RunToolImport",
         14473,
-        "Reads PagerDuty and Opsgenie only; Node also read incident.io, Splunk On-Call, Grafana OnCall, UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
+        "Reads PagerDuty, Opsgenie, incident.io, Splunk On-Call and Grafana OnCall only; Node also read UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
     ),
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",

@@ -3133,10 +3133,25 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         "runbook:",
         context.datastores.cache_backend(),
     );
-    let wiring = vec![(
-        "answers_raised_log_levels",
-        pg_runbook.server_state().has_raised_log_levels(),
-    )];
+    // A Database Agent's databases, handed out and their collections recorded (#11148).
+    pg_runbook.server_state().set_data_observability(Arc::new(
+        crate::data_observability_desk::DataObservabilityDesk::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            context.datastores.clickhouse.clone(),
+            context.datastores.cache.clone(),
+        ),
+    ));
+    let wiring = vec![
+        (
+            "answers_raised_log_levels",
+            pg_runbook.server_state().has_raised_log_levels(),
+        ),
+        (
+            "serves_data_observability",
+            pg_runbook.server_state().serves_data_observability(),
+        ),
+    ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);
 }

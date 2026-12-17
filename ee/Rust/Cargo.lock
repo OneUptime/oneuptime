@@ -3191,6 +3191,7 @@ dependencies = [
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-database-agent",
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
