@@ -15,10 +15,12 @@ use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm, INTERACTIVE_AI_GENERATION_T
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, RecordingNotificationDispatcher,
     ReferenceTranscriptProvider,
@@ -54,6 +56,8 @@ const INC_1: &str = "55555555-5555-4555-8555-555555555551";
 const INC_2: &str = "55555555-5555-4555-8555-555555555552";
 /// An incident with nothing recorded but its title.
 const INC_3: &str = "55555555-5555-4555-8555-555555555553";
+const INC_4: &str = "55555555-5555-4555-8555-555555555554";
+const INC_5: &str = "55555555-5555-4555-8555-555555555555";
 const ALERT_1: &str = "66666666-6666-4666-8666-666666666661";
 const EP_1: &str = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const SM_1: &str = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
@@ -776,6 +780,210 @@ async fn a_maintenance_note_is_served_from_the_event_and_its_notes() -> TestResu
             .contains("Scheduled Maintenance is switched off on this server"),
         "{body}"
     );
+    assert!(w.llm.taken().is_empty());
+    Ok(())
+}
+
+impl World {
+    /// The database with the hooks a server's writes run, and the drafter of its worker.
+    fn drafter(&self) -> Result<(Arc<PgService>, PostmortemDrafter), Box<dyn std::error::Error>> {
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::new(false)
+                .with_postgres(self.pool.clone())
+                .with_encryption_secret("test-secret"),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let drafter = PostmortemDrafter::new(
+            self.pool.clone(),
+            Arc::clone(&service),
+            Arc::clone(&self.llm) as Arc<dyn ProjectLlm>,
+            "test-secret",
+        );
+        Ok((service, drafter))
+    }
+
+    async fn run(&self, sql: &str) -> TestResult {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The incident's postmortem, whether its draft is still waited for, and what its feed
+    /// says of the draft.
+    async fn postmortem_of(
+        &self,
+        incident: &str,
+    ) -> Result<(String, bool, Vec<String>), Box<dyn std::error::Error>> {
+        let (note, waits): (String, bool) = sqlx::query_as(
+            r#"SELECT COALESCE("postmortemNote", ''), "postmortemDraftWaitingSince" IS NOT NULL
+                 FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(incident)?)
+        .fetch_one(&self.pool)
+        .await?;
+        let feed = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+                WHERE "incidentId" = $1 AND "feedInfoInMarkdown" LIKE '%Draft Postmortem%'"#,
+        )
+        .bind(Uuid::parse_str(incident)?)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((note, waits, feed))
+    }
+}
+
+#[tokio::test]
+async fn a_resolved_incident_gets_its_postmortem_by_itself() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let (service, drafter) = w.drafter()?;
+    // An incident is resolved as a person resolves it: a new entry of its state timeline. A
+    // resolved incident does not move back to an earlier state, so each step has its own.
+    let resolve = |incident: &'static str| {
+        let service = Arc::clone(&service);
+        async move {
+            let table = ou_db_pg::find_table("IncidentStateTimeline").ok_or("no table")?;
+            let data = json!({
+                "projectId": PROJ, "incidentId": incident, "incidentStateId": INC_RESOLVED,
+                "startsAt": Utc::now().to_rfc3339(),
+            });
+            service
+                .create(
+                    table,
+                    data.as_object().cloned().unwrap_or_default(),
+                    &InteractionProps::root(),
+                    Vec::new(),
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        }
+    };
+
+    // The project does not draft them: nothing is waited for.
+    resolve(INC_3).await?;
+    assert_eq!(drafter.write_wanted().await?, 0);
+    assert!(!w.postmortem_of(INC_3).await?.1);
+
+    // Two more open incidents, the second with a postmortem a person wrote.
+    w.run(&format!(
+        r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = '{PROJ}';
+           INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "postmortemNote", "isPrivate", "version", "createdAt", "updatedAt")
+           VALUES ('{INC_4}', '{PROJ}', 'Queue backlog', 'queue-backlog-4', '{INC_STATE}', '{INC_SEV}', 4, 'INC-4', NULL, false, 1, now(), now()),
+                  ('{INC_5}', '{PROJ}', 'Disk full', 'disk-full-5', '{INC_STATE}', '{INC_SEV}', 5, 'INC-5', 'Written by the on-call engineer', false, 1, now(), now());"#
+    ))
+    .await?;
+    resolve(INC_4).await?;
+    assert!(w.postmortem_of(INC_4).await?.1);
+    assert_eq!(drafter.write_wanted().await?, 1);
+    let (note, waits, feed) = w.postmortem_of(INC_4).await?;
+    assert_eq!((note.as_str(), waits), (REPLY, false));
+    assert_eq!(
+        feed,
+        vec!["## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident #4 from the incident timeline, its notes and the project's AI context. It has been saved on the incident for you to review and edit."]
+    );
+    let asked = w.llm.taken();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].feature, "Incident Postmortem");
+    assert_eq!(asked[0].incident_id, Some(Uuid::parse_str(INC_4)?));
+    assert!(asked[0].user_id.is_none());
+
+    // One that has a postmortem already keeps it.
+    resolve(INC_5).await?;
+    assert_eq!(drafter.write_wanted().await?, 0);
+    assert!(w.llm.taken().is_empty());
+    assert_eq!(
+        w.postmortem_of(INC_5).await?.0,
+        "Written by the on-call engineer"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn postmortem_rules_and_calls_decide_what_is_drafted_and_when() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let (_, drafter) = w.drafter()?;
+    let provider = Uuid::new_v4();
+    let want = |incident: &'static str, hours: i64| {
+        let w = &w;
+        async move {
+            w.run(&format!(
+                r#"UPDATE "Incident" SET "currentIncidentStateId" = '{INC_RESOLVED}', "postmortemNote" = NULL,
+                          "postmortemDraftWaitingSince" = now() - interval '{hours} hours' WHERE "_id" = '{incident}'"#
+            ))
+            .await
+        }
+    };
+    w.run(&format!(
+        r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = '{PROJ}';
+           INSERT INTO "LlmProvider" ("_id", version, "projectId", name, slug, "llmType", "isGlobalLlm")
+           VALUES ('{provider}', 1, '{PROJ}', 'Writer', 'writer-1', 'OpenAI', FALSE);
+           INSERT INTO "IncidentPostmortemTemplate" ("_id", version, "projectId", "templateName", "templateDescription", "postmortemNote")
+           VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', 1, '{PROJ}', 'Outage', 'An outage', '## Customer impact'),
+                  ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2', 1, '{PROJ}', 'Security', 'A breach', '## Exposure');
+           INSERT INTO "AIPostmortemRule" ("_id", version, "projectId", name, "order", "titlePattern", "llmProviderId")
+           VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3', 1, '{PROJ}', 'API incidents', 1, '^API', '{provider}');
+           INSERT INTO "AIPostmortemRuleIncidentPostmortemTemplate" ("aiPostmortemRuleId", "incidentPostmortemTemplateId")
+           VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1'),
+                  ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2');
+           UPDATE "IncidentVideoCall" SET "transcriptFetchStatus" = 'Waiting'
+            WHERE "incidentId" = '{INC_1}' AND "transcriptAddedAt" IS NULL;"#
+    ))
+    .await?;
+
+    // No rule matches this one: no draft, and it is not waited for any more.
+    want(INC_3, 0).await?;
+    assert_eq!(drafter.write_wanted().await?, 0);
+    assert!(!w.postmortem_of(INC_3).await?.1);
+
+    // A call's transcript may still come: an hour at most.
+    want(INC_1, 0).await?;
+    assert_eq!(drafter.write_wanted().await?, 0);
+    assert!(w.postmortem_of(INC_1).await?.1);
+    assert!(w.llm.taken().is_empty());
+    want(INC_1, 2).await?;
+    assert_eq!(drafter.write_wanted().await?, 1);
+
+    // The model is asked which template fits; it names none, so the first is filled in, with
+    // the rule's LLM provider.
+    let asked = w.llm.taken();
+    assert_eq!(asked.len(), 2);
+    assert!(asked
+        .iter()
+        .all(|request| request.llm_provider_id == Some(provider)));
+    let prompt = |request: &AiLogRequest| -> String {
+        request
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(prompt(&asked[0]).contains("## 2. Security\nWhat it is for: A breach"));
+    assert!(prompt(&asked[1]).contains("## Customer impact"));
+    let (note, _, feed) = w.postmortem_of(INC_1).await?;
+    assert_eq!(note, REPLY);
+    assert!(
+        feed[0].contains("what was said on its calls and the project's AI context, following the postmortem template **Outage**. It was written with the LLM provider of postmortem rule **API incidents**."),
+        "{}",
+        feed[0]
+    );
+
+    // Open again before the draft was due: no postmortem.
+    want(INC_1, 2).await?;
+    w.run(&format!(
+        r#"UPDATE "Incident" SET "currentIncidentStateId" = '{INC_STATE}' WHERE "_id" = '{INC_1}'"#
+    ))
+    .await?;
+    assert_eq!(drafter.write_wanted().await?, 0);
+    assert_eq!(w.postmortem_of(INC_1).await?.0, "");
     assert!(w.llm.taken().is_empty());
     Ok(())
 }
