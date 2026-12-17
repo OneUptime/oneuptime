@@ -535,6 +535,39 @@ async fn a_batch_not_taken_says_why_and_files_nothing() -> TestResult {
             (StatusCode::from_u16(*status)?, (*reason).to_string())
         );
     }
+    for body in ["{", "[]", "\u{1f}\u{8b}"] {
+        let (status, _, said) = shop.post(EVENTS, &[home], body.into()).await?;
+        assert_eq!(
+            (status, &said["reason"]),
+            (StatusCode::BAD_REQUEST, &json!("not-an-object"))
+        );
+    }
+    // Headers that do not say which application, or which mobile app.
+    let native = ("x-oneuptime-replay-recorder-kind", "rn-view-tree");
+    for (headers, reason) in [
+        (vec![("x-oneuptime-token", KEY)], "missing-app-identifier"),
+        (
+            vec![
+                ("x-oneuptime-token", KEY),
+                ("x-oneuptime-app-identifier", APP),
+                native,
+                ("x-oneuptime-mobile-app-identifier", "nodot"),
+            ],
+            "invalid-mobile-app-identifier",
+        ),
+    ] {
+        let mut request = Request::builder().method(Method::POST).uri(EVENTS);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let body = Body::from(consented.to_string());
+        let response = shop.app.clone().oneshot(request.body(body)?).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let said = response.into_body().collect().await?.to_bytes();
+        let said: Value = serde_json::from_slice(&said)?;
+        assert_eq!(said["reason"], reason);
+        assert!(said["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
 
     // A project past its minute's allowance waits for the next.
     let minute = Utc::now().timestamp().div_euclid(60);

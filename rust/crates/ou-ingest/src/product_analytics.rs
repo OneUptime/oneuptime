@@ -821,3 +821,99 @@ async fn store_batch(
     }
     metrics
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Node's `ProductAnalyticsEvents.ts` made of these: pages, property
+    /// values, metric names and batches, each with its answer.
+    const NODE: &str = include_str!("../tests/fixtures/node_product_analytics.json");
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The batch as Node's parser answers it, without its counts of what it
+    /// left out.
+    fn as_node(batch: &Batch) -> Value {
+        let events: Vec<Value> = batch
+            .events
+            .iter()
+            .map(|event| {
+                json!({
+                    "kind": event.kind.as_str(),
+                    "name": event.name,
+                    "time": event.time.timestamp_millis(),
+                    "page": event.page,
+                    "properties": event.properties,
+                })
+            })
+            .collect();
+        let metrics: Vec<Value> = batch
+            .metrics
+            .iter()
+            .map(|metric| {
+                json!({
+                    "name": metric.name,
+                    "value": metric.value,
+                    "time": metric.time.timestamp_millis(),
+                    "attributes": metric.attributes,
+                })
+            })
+            .collect();
+        json!({
+            "batchId": batch.batch_id,
+            "sessionId": batch.session_id,
+            "visitorId": batch.visitor_id,
+            "userRef": batch.user_ref,
+            "userProperties": batch.user_properties,
+            "context": {
+                "deviceType": batch.context.device_type,
+                "browserName": batch.context.browser_name,
+                "osName": batch.context.os_name,
+                "appVersion": batch.context.app_version,
+            },
+            "events": events,
+            "metrics": metrics,
+        })
+    }
+
+    #[test]
+    fn everything_is_read_as_node_read_it() -> TestResult {
+        let node: Value = serde_json::from_str(NODE)?;
+        for case in items(node.get("pages")) {
+            let read = page(case.get(0));
+            assert_eq!(Some(read.as_str()), case[1].as_str(), "page {}", case[0]);
+            // Read again, as every reader of a page does, it is the same.
+            assert_eq!(page(Some(&json!(read))), read);
+        }
+        for case in items(node.get("values")) {
+            let read = property_value(case[0].as_str().unwrap_or_default());
+            assert_eq!(Some(read.as_str()), case[1].as_str(), "value {}", case[0]);
+            assert_eq!(property_value(&read), read);
+        }
+        for case in items(node.get("metricNames")) {
+            let is_name = metric_name(case.get(0)).is_some();
+            assert_eq!(Some(is_name), case[1].as_bool(), "metric {}", case[0]);
+        }
+
+        let received_at = node["now"]
+            .as_i64()
+            .and_then(DateTime::from_timestamp_millis)
+            .ok_or("when they were received")?;
+        let allowed: Vec<String> = serde_json::from_value(node["allowed"].clone())?;
+        let batches = items(node.get("batches"));
+        assert_eq!(batches.len(), 18);
+        for case in batches {
+            let mut expected = case[1].clone();
+            let read = match read_batch(&case[0], received_at, &allowed) {
+                Ok(batch) => json!({ "isValid": true, "batch": as_node(&batch) }),
+                Err(reason) => json!({ "isValid": false, "error": reason }),
+            };
+            if let Some(batch) = expected.get_mut("batch").and_then(Value::as_object_mut) {
+                batch.retain(|name, _| !name.starts_with("dropped"));
+            }
+            assert_eq!(read, expected, "batch {}", case[0]);
+        }
+        Ok(())
+    }
+}
