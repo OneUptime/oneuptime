@@ -35,7 +35,10 @@ async fn send(
         .await?;
     let status = response.status();
     let bytes = response.into_body().collect().await?.to_bytes();
-    Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
 }
 
 fn text(body: &Value, field: &str) -> Result<String, String> {
@@ -72,7 +75,10 @@ async fn a_deleted_agent_is_refused(
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{registered}");
-    let (id, key) = (text(&registered, "agentId")?, text(&registered, "agentKey")?);
+    let (id, key) = (
+        text(&registered, "agentId")?,
+        text(&registered, "agentKey")?,
+    );
     let credentials = [("x-agent-id", id.as_str()), ("x-agent-key", key.as_str())];
     let heartbeat = format!("/{kind}/heartbeat");
     for router in [&here, &there] {
@@ -95,8 +101,8 @@ async fn a_deleted_agent_is_refused(
 }
 
 #[tokio::test]
-async fn an_ai_agent_deleted_through_the_api_stops_signing_in_at_once_on_every_process() -> TestResult
-{
+async fn an_ai_agent_deleted_through_the_api_stops_signing_in_at_once_on_every_process(
+) -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };

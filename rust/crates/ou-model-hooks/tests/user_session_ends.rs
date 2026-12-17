@@ -69,7 +69,13 @@ async fn session_of(pool: &PgPool, user: &str) -> TestResult<(String, String)> {
     Ok((session, token))
 }
 
-async fn ask(app: &Router, method: Method, uri: &str, token: &str, body: Value) -> TestResult<StatusCode> {
+async fn ask(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: &str,
+    body: Value,
+) -> TestResult<StatusCode> {
     let request = Request::builder()
         .method(method)
         .uri(uri)
@@ -135,7 +141,14 @@ async fn a_session_ended_through_the_api_ends_at_once_everywhere() -> TestResult
     let (there, there_token) = session_of(&pool, &user).await?;
     let read = json!({"query": {}, "select": {"_id": true}, "skip": 0, "limit": 10});
     assert_eq!(
-        ask(&app, Method::POST, "/api/user-session/get-list", &there_token, read.clone()).await?,
+        ask(
+            &app,
+            Method::POST,
+            "/api/user-session/get-list",
+            &there_token,
+            read.clone()
+        )
+        .await?,
         StatusCode::OK
     );
     let ended = ask(
@@ -156,11 +169,25 @@ async fn a_session_ended_through_the_api_ends_at_once_everywhere() -> TestResult
         heard.0.lock()
     );
     assert_ne!(
-        ask(&app, Method::POST, "/api/user-session/get-list", &there_token, read.clone()).await?,
+        ask(
+            &app,
+            Method::POST,
+            "/api/user-session/get-list",
+            &there_token,
+            read.clone()
+        )
+        .await?,
         StatusCode::OK
     );
     assert_eq!(
-        ask(&app, Method::POST, "/api/user-session/get-list", &here_token, read).await?,
+        ask(
+            &app,
+            Method::POST,
+            "/api/user-session/get-list",
+            &here_token,
+            read
+        )
+        .await?,
         StatusCode::OK
     );
     Ok(())
