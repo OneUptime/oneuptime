@@ -7,10 +7,10 @@ mod support;
 
 use axum::http::StatusCode;
 use axum::Router;
-use ou_db_pg::testing::TestPgDatabase;
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::router::NotificationRouterState;
 use ou_schema_ir::find_pg_table;
+use ou_testkit::TestPgDatabase;
 use router_support::{post_json_with_headers, router, TestAuthFixture, TestResult};
 use serde_json::{json, Value};
 use sqlx::PgPool;
