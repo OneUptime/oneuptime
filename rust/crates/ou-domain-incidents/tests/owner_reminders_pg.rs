@@ -1,14 +1,19 @@
 //! The unresolved reminders as the server runs them: `ou_domain_incidents`' executor over
 //! `ou-workers`' catalog, on a database seeded the way the product writes it. Each test looks
 //! at what the reminder did - the email the owner got, the delivery rows, the feed item, the
-//! post to the record's channels, the reminder moved on - and not at what the job reported.
+//! post to the record's channels, the reminder moved on, the workflows that watch it - and not
+//! at what the job reported.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::service::RecordingWorkflowEmitter;
 use ou_db_pg::testing::RecordedChannels;
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceUpdateKind};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceButton, WorkspaceEventType, WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceType,
+    WorkspaceUpdateKind,
+};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -25,7 +30,7 @@ use ou_workers::user_notifications::{
     EVENT_ALERT_REMINDER, EVENT_INCIDENT_REMINDER, EVENT_SCHEDULED_MAINTENANCE_REMINDER,
 };
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,10 +84,18 @@ impl MailTransports for ToMailbox {
     }
 }
 
-fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>, channels: &Arc<RecordedChannels>) -> ExecutorDeps {
+fn deps(
+    pool: &PgPool,
+    mailbox: &Arc<Mailbox>,
+    channels: &Arc<RecordedChannels>,
+    workflows: &Arc<RecordingWorkflowEmitter>,
+) -> ExecutorDeps {
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            workflow_emitter: Some(workflows.clone()),
+            ..PgServiceConfig::default()
+        },
     ));
     let mail = Arc::new(MailService::new(
         Arc::new(PgEmailStore::new(Arc::clone(&service))),
@@ -417,6 +430,21 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
         .bind(monitor)
         .execute(&pool)
         .await?;
+    // A service it affects too: the card names every kind of resource, not the monitors alone.
+    let payments = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Payments API', 'payments-api', NOW(), NOW(), 1)"#,
+    )
+    .bind(payments)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentService" ("incidentId", "serviceId") VALUES ($1, $2)"#)
+        .bind(incident)
+        .bind(payments)
+        .execute(&pool)
+        .await?;
     sqlx::query(
         r#"INSERT INTO "IncidentPublicNote" ("_id", "projectId", "incidentId", "note", "postedAt", "createdAt", "updatedAt", "version")
            VALUES ($1, $2, $3, 'Rolled back the deploy.', NOW() - INTERVAL '30 minutes', NOW(), NOW(), 1)"#,
@@ -450,7 +478,8 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
 
     let mailbox = Arc::new(Mailbox::default());
     let channels = Arc::new(RecordedChannels::default());
-    let deps = deps(&pool, &mailbox, &channels);
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let deps = deps(&pool, &mailbox, &channels, &workflows);
     let link = format!("https://app.example.com/dashboard/{project_id}/incidents/{incident}");
 
     // 1. Its owner is told, by the reminder email, and the reminder moves on.
@@ -478,6 +507,36 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
         deliveries(&pool, incident).await?,
         [(1, "Sent".to_string(), Some("Written".to_string()))]
     );
+    // The move starts the incident's On Update workflows that watch the reminder, and only
+    // those.
+    let started = workflows.events();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(
+        (
+            started[0].table_name.as_str(),
+            started[0].trigger.as_str(),
+            started[0].record_id.clone(),
+            started[0].tenant_id.clone(),
+            started[0].heard_only_where_watched,
+        ),
+        (
+            "Incident",
+            "on-update",
+            incident.to_string(),
+            Some(project_id.to_string()),
+            true
+        )
+    );
+    let mut watched: Vec<&str> = started[0].data.keys().map(String::as_str).collect();
+    watched.sort_unstable();
+    assert_eq!(
+        watched,
+        [
+            "nextReminderNotificationAt",
+            "reminderNotificationSentCount"
+        ]
+    );
+    assert_eq!(started[0].data["reminderNotificationSentCount"], json!(1));
 
     // 2. Its card says whom it told, in Node's words, and is posted to its channels.
     let items = feed(&pool, "IncidentFeed", "incidentId", incident).await?;
@@ -489,7 +548,7 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
     assert!(card.starts_with(&opening), "{card}");
     assert!(
         card.ends_with(
-            "**.\n\n🌎 **Affected Resources**: Checkout API\n\n📝 **Latest Update** (Public note, 30 minutes ago):\nRolled back the deploy.\n\n📞 **Incident Bridge** (Zoom meeting): **[Join the call](https://zoom.us/j/123)**\n\nPost an update in the channel."
+            "**.\n\n🌎 **Affected Resources**: Checkout API, Payments API\n\n📝 **Latest Update** (Public note, 30 minutes ago):\nRolled back the deploy.\n\n📞 **Incident Bridge** (Zoom meeting): **[Join the call](https://zoom.us/j/123)**\n\nPost an update in the channel."
         ),
         "{card}"
     );
@@ -512,6 +571,38 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
         Some(vec![WorkspaceUpdateKind::Reminders])
     );
     assert_eq!(&posted[0].markdown, card);
+    // With Join call, Add Note and View Incident under it: Add Note in Slack only, whose press
+    // opens the note dialog.
+    let both = vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams];
+    assert_eq!(
+        posted[0].blocks,
+        [WorkspaceMessageBlocks::Buttons(vec![
+            WorkspaceButton {
+                title: "📞 Join call".to_string(),
+                url: Some("https://zoom.us/j/123".to_string()),
+                action_id: "JoinVideoCall".to_string(),
+                value: String::new(),
+                is_primary: true,
+                workspaces: both.clone(),
+            },
+            WorkspaceButton {
+                title: "📄 Add Note".to_string(),
+                url: None,
+                action_id: "AddIncidentNote".to_string(),
+                value: incident.to_string(),
+                is_primary: false,
+                workspaces: vec![WorkspaceType::Slack],
+            },
+            WorkspaceButton {
+                title: "🔗 View Incident".to_string(),
+                url: Some(link.clone()),
+                action_id: "ViewIncident".to_string(),
+                value: incident.to_string(),
+                is_primary: false,
+                workspaces: both,
+            },
+        ])]
+    );
 
     // 3. Not due again yet: nothing more is sent.
     assert_eq!(run(&deps, INCIDENT_JOB).await?, 0);
@@ -642,6 +733,16 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
     assert_eq!(run(&deps, INCIDENT_JOB).await?, 0);
     assert!(mailbox.take().is_empty());
     assert_eq!(reminder_columns(&pool, "Incident", incident).await?.0, None);
+    // Stopping them starts the workflows that watch the next reminder, with none.
+    let started = workflows.events();
+    let stopped = started
+        .last()
+        .ok_or("the stop started the watching workflows")?;
+    assert_eq!(
+        Value::Object(stopped.data.clone()),
+        json!({ "nextReminderNotificationAt": null })
+    );
+    assert!(stopped.heard_only_where_watched);
     assert_eq!(
         deliveries(&pool, incident).await?.last(),
         Some(&(5, "Failed".to_string(), Some("NotWritten".to_string())))
@@ -672,7 +773,8 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
     .await?;
     let mailbox = Arc::new(Mailbox::default());
     let channels = Arc::new(RecordedChannels::default());
-    let deps = deps(&pool, &mailbox, &channels);
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let deps = deps(&pool, &mailbox, &channels, &workflows);
 
     // An alert, owned by Ana.
     let created = insert_state(
@@ -760,6 +862,15 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
         Some(vec![WorkspaceUpdateKind::Reminders])
     );
     assert_eq!(reminder_columns(&pool, "Alert", alert).await?.1, Some(1));
+    let started = workflows.events();
+    assert_eq!(
+        started
+            .iter()
+            .map(|event| (event.table_name.as_str(), event.record_id.clone()))
+            .collect::<Vec<_>>(),
+        [("Alert", alert.to_string())]
+    );
+    assert!(started[0].heard_only_where_watched);
 
     // A maintenance event, owned by Ana, whose rule waits for it to start.
     let scheduled = insert_state(
@@ -828,6 +939,19 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
     assert_eq!(sent, None);
     let next_at = next_at.ok_or("put off, not stopped")?;
     assert!(next_at > Utc::now() + ChronoDuration::minutes(2 * 60 + 10));
+    // Put off, its next reminder moved: the workflows watching it start, sent nothing new.
+    let started = workflows.events();
+    let put_off = started
+        .last()
+        .ok_or("the move started the watching workflows")?;
+    assert_eq!(
+        (put_off.table_name.as_str(), put_off.record_id.clone()),
+        ("ScheduledMaintenance", event.to_string())
+    );
+    assert_eq!(
+        put_off.data.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["nextReminderNotificationAt"]
+    );
 
     // Started: Ana is told.
     sqlx::query(

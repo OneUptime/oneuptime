@@ -16,11 +16,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
-    WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceButton,
+    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
+    WorkspaceInviteReason, WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks,
+    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
@@ -1973,6 +1973,37 @@ fn message_destinations(
     destinations
 }
 
+/// A message's buttons as Slack draws them (`SlackUtil.getButtonsBlock`): those drawn in Slack,
+/// a page's as a link.
+fn slack_buttons_of(buttons: &[WorkspaceButton]) -> impl Iterator<Item = SlackButton> + '_ {
+    buttons
+        .iter()
+        .filter(|button| button.workspaces.contains(&WorkspaceType::Slack))
+        .map(|button| SlackButton {
+            title: button.title.clone(),
+            action_id: button.action_id.clone(),
+            value: (!button.value.is_empty()).then(|| button.value.clone()),
+            url: button.url.clone(),
+            style: button.is_primary.then(|| "primary".to_owned()),
+        })
+}
+
+/// A message's buttons as Microsoft Teams draws them on its card: a page's opens it
+/// (`Action.OpenUrl`), any other is sent back with what it asks (`Action.Submit`).
+fn teams_buttons_of(buttons: &[WorkspaceButton]) -> impl Iterator<Item = TeamsCardButton> + '_ {
+    buttons
+        .iter()
+        .filter(|button| button.workspaces.contains(&WorkspaceType::MicrosoftTeams))
+        .map(|button| TeamsCardButton {
+            title: button.title.clone(),
+            url: button.url.clone(),
+            data: button
+                .url
+                .is_none()
+                .then(|| json!({ "actionId": button.action_id, "actionValue": button.value })),
+        })
+}
+
 /// The places a message goes, as one of several messages about one change, each said for the
 /// channels that want it said that way (Node's `getMessageDestinationsWanting`): where a rule
 /// wants one of its `update_kinds`; when given, only where a rule also wants one of its
@@ -2519,11 +2550,17 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         let wants_created_card = message
             .blocks
             .contains(&WorkspaceMessageBlocks::CreatedCard);
-        let (slack_buttons, teams_buttons) = if wants_created_card {
+        let (mut slack_buttons, mut teams_buttons) = if wants_created_card {
             self.build_record_buttons(&message.record)
         } else {
             (Vec::new(), Vec::new())
         };
+        for block in &message.blocks {
+            if let WorkspaceMessageBlocks::Buttons(buttons) = block {
+                slack_buttons.extend(slack_buttons_of(buttons));
+                teams_buttons.extend(teams_buttons_of(buttons));
+            }
+        }
         let header_title = snap
             .as_ref()
             .map(|s| {

@@ -154,11 +154,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
     ),
     partial(
-        "AlertOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
         "AuditLogExport:ExportAuditLogs",
         14512,
         "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
@@ -410,8 +405,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        14950,
+        "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
     ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -572,11 +567,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ScheduledMaintenance:RefreshExternalCalendars",
         14514,
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
