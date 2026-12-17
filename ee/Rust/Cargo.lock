@@ -2155,6 +2155,7 @@ dependencies = [
  "ou-db-pg",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -2510,6 +2511,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
@@ -2865,6 +2867,15 @@ dependencies = [
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "ou-kubernetes"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
  "serde_json",
 ]
 
@@ -3328,6 +3339,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-kubernetes",
  "ou-tz",
  "ou-workers",
  "parking_lot",

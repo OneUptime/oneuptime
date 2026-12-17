@@ -263,8 +263,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
-    ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
-    ("POST", "/api/kubernetes-resource/part/{}", "#14503"),
     // #14672: Setup Health, which refuses an answer a check it does not work
     // out yet would change (ou_app::not_ported).
     ("ANY", "/api/setup-health", "#14672"),

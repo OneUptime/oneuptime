@@ -20,6 +20,7 @@ use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEn
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::dashboards_integrations::{
     INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ, MATTERMOST_NOT_SERVED,
+    MATTERMOST_UNVERIFIED_PRESS,
 };
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
@@ -318,17 +319,19 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             mattermost_refused("You do not have permission to send test notifications in this project."),
             mattermost_refused(NOT_AUTHORIZED_FOR_PROJECT),
         ),
+        // No press or form is one this server signed: each is answered as unverified, and
+        // nothing is done, whoever sends it.
         Route::post("/api/mattermost/interactive").answers(
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })),
         ),
         Route::post("/api/mattermost/dialog").answers(
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
-            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_NOT_SERVED })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
+            Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
         ),
         Route::post("/api/video-call-connection/test").answers(
             not_served("Testing a video call connection is not served by this OneUptime server yet."),
@@ -576,7 +579,7 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
         .await?,
         Answer::Json(
             StatusCode::OK,
-            json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })
+            json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })
         )
     );
     // A master admin reads any project (served with empty topology for a fresh project).

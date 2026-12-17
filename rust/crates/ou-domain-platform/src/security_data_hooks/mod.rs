@@ -13,7 +13,12 @@
 //! - `DetectionRuleException` (`DetectionRuleExceptionService`): [`detection_rule_exception`].
 //! - `SecurityLogSource` (`SecurityLogSourceService`): [`security_log_source`].
 //! - `SecurityTelemetrySource` (`SecurityTelemetrySourceService`): [`security_telemetry_source`].
-//! - `SecurityCaseNote` (`SecurityCaseNoteService`): [`security_case_note`].
+//! - `SecurityCaseNote`, `SecurityCaseTask`, `SecurityCaseEvidence`: [`security_case_note`],
+//!   [`security_case_task`], [`security_case_evidence`], their changes on the case's timeline
+//!   ([`security_case_lines`]).
+//! - `SecurityEntityCriticality`, `SecurityProtectedEntity`: [`security_entity_criticality`],
+//!   [`security_protected_entity`].
+//! - `SecurityBlockEnforcement` (its read): [`security_block_enforcement`].
 //! - `DataSource`, `DataObservabilitySetting`, `DataSecuritySetting`, `DataBiConnection`,
 //!   `DataSecurityCheckSetting`, `DataSecurityResidencyRule`: [`data_source`],
 //!   [`data_observability_setting`], [`data_security_setting`], [`data_bi_connection`],
@@ -56,16 +61,22 @@ pub mod network_address_block;
 pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
+pub mod security_block_enforcement;
 pub mod security_block_indicator;
 pub mod security_block_rules;
 pub mod security_block_targets;
 pub mod security_block_timeline;
 pub mod security_blocklist_jobs;
 pub mod security_case;
+pub mod security_case_evidence;
 pub mod security_case_feed;
+pub mod security_case_lines;
 pub mod security_case_note;
 pub mod security_case_step_checks;
+pub mod security_case_task;
+pub mod security_entity_criticality;
 pub mod security_log_source;
+pub mod security_protected_entity;
 pub mod security_record_hooks;
 pub mod security_telemetry_source;
 pub mod slo_hooks;
@@ -89,10 +100,15 @@ use detection_rule_exception::DetectionRuleExceptionHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
+use security_block_enforcement::SecurityBlockEnforcementHooks;
 use security_block_targets::PgBlockTargets;
 use security_case::SecurityCaseHooks;
+use security_case_evidence::SecurityCaseEvidenceHooks;
 use security_case_note::SecurityCaseNoteHooks;
+use security_case_task::SecurityCaseTaskHooks;
+use security_entity_criticality::SecurityEntityCriticalityHooks;
 use security_log_source::SecurityLogSourceHooks;
+use security_protected_entity::SecurityProtectedEntityHooks;
 use security_record_hooks::{
     DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
     SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
@@ -122,6 +138,26 @@ pub fn register_model_hooks(
         Arc::new(SecurityTelemetrySourceHooks),
     )?;
     registry.register("SecurityCaseNote", Arc::new(SecurityCaseNoteHooks))?;
+    registry.register(
+        "SecurityCaseTask",
+        Arc::new(SecurityCaseTaskHooks::new(deps.clone())),
+    )?;
+    registry.register(
+        "SecurityCaseEvidence",
+        Arc::new(SecurityCaseEvidenceHooks::new(deps.clone())),
+    )?;
+    registry.register(
+        "SecurityEntityCriticality",
+        Arc::new(SecurityEntityCriticalityHooks::new(deps.clone())),
+    )?;
+    registry.register(
+        "SecurityProtectedEntity",
+        Arc::new(SecurityProtectedEntityHooks),
+    )?;
+    registry.register(
+        "SecurityBlockEnforcement",
+        Arc::new(SecurityBlockEnforcementHooks::new(deps.clone())),
+    )?;
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
