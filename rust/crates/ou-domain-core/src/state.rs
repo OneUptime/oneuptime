@@ -1283,6 +1283,13 @@ pub struct GlobalConfigState {
     /// Call setup problem string when known not set up.
     #[serde(default)]
     pub call_set_up_problem: Option<String>,
+    /// Whether the server's WhatsApp has its access token and phone number ID
+    /// (`ServerChannelSetup.getExtendedSetUpProblem`).
+    #[serde(default)]
+    pub whatsapp_set_up: bool,
+    /// Whether the server's Telegram has its bot token.
+    #[serde(default)]
+    pub telegram_set_up: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -1331,6 +1338,8 @@ impl Default for GlobalConfigState {
             email_set_up_problem: None,
             sms_set_up_problem: None,
             call_set_up_problem: None,
+            whatsapp_set_up: false,
+            telegram_set_up: false,
         }
     }
 }

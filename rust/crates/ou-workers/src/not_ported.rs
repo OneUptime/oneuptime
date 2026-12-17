@@ -621,7 +621,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerSending:CheckServerCredentials",
         14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
+        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
     ),
     partial(
         "Slo:EvaluateSlos",

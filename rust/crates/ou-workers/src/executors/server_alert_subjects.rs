@@ -38,6 +38,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
+use ou_notifications::twilio_errors::twilio_error_code_meaning;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -983,58 +984,6 @@ fn channel_text(
     )
 }
 
-/// What Twilio's error codes mean (`TWILIO_ERROR_CODE_MEANINGS`).
-const TWILIO_ERROR_CODE_MEANINGS: [(&str, &str); 18] = [
-    ("20003", "Twilio did not accept the account's credentials."),
-    ("21211", "The number is not a valid phone number."),
-    (
-        "21408",
-        "The Twilio account is not allowed to send SMS to this country.",
-    ),
-    (
-        "21606",
-        "The sending number cannot send SMS for this Twilio account.",
-    ),
-    (
-        "21608",
-        "A trial Twilio account can send only to numbers verified in it.",
-    ),
-    (
-        "21610",
-        "The recipient replied STOP, so Twilio no longer sends them SMS from this number.",
-    ),
-    ("21612", "The sending number cannot reach this number."),
-    (
-        "21614",
-        "The number is not a mobile number, for example a landline.",
-    ),
-    (
-        "30001",
-        "Too many SMS were sent at once, and Twilio's queue overflowed.",
-    ),
-    (
-        "30002",
-        "The Twilio account was suspended before the SMS went out.",
-    ),
-    ("30003", "The phone is off or out of reach."),
-    ("30004", "The number is blocked from receiving the SMS."),
-    ("30005", "The number is unknown and may no longer exist."),
-    (
-        "30006",
-        "The number cannot receive SMS, for example a landline.",
-    ),
-    ("30007", "Twilio or the carrier filtered the SMS as spam."),
-    (
-        "30008",
-        "The carrier could not deliver the SMS and did not say why.",
-    ),
-    ("30032", "The toll-free sending number is not verified yet."),
-    (
-        "30034",
-        "The sending number is not registered for A2P 10DLC, which US carriers require.",
-    ),
-];
-
 /// Twilio's error code in a failure, with what it means
 /// (`ServerChannelAlerts.getTwilioCodeWords`): `Twilio error (\d{4,6})\b`,
 /// a code of five or six digits.
@@ -1054,15 +1003,10 @@ pub fn twilio_code_words(last_failure: Option<&str>) -> Option<String> {
     if !(5..=6).contains(&code.len()) || code.starts_with('0') {
         return None;
     }
-    Some(
-        match TWILIO_ERROR_CODE_MEANINGS
-            .iter()
-            .find(|(known, _)| *known == code)
-        {
-            Some((_, meaning)) => format!("Twilio error {code}: {meaning}"),
-            None => format!("Twilio error {code}."),
-        },
-    )
+    Some(match twilio_error_code_meaning(&code) {
+        Some(meaning) => format!("Twilio error {code}: {meaning}"),
+        None => format!("Twilio error {code}."),
+    })
 }
 
 fn background_work_text(
