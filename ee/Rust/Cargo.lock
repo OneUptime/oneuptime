@@ -2625,6 +2625,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2811,6 +2812,14 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ou-ical"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-tz",
 ]
 
 [[package]]
@@ -3051,6 +3060,7 @@ dependencies = [
  "ou-i18n",
  "ou-markdown",
  "ou-security",
+ "ou-setup",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -3478,6 +3488,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-ical",
  "ou-jobs",
  "ou-kubernetes",
  "ou-log-redaction",

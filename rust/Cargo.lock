@@ -2853,6 +2853,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "rcgen",
+ "regex-automata",
  "rustls",
  "serde",
  "serde_json",
@@ -3029,6 +3030,14 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ou-ical"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-tz",
 ]
 
 [[package]]
@@ -3322,6 +3331,7 @@ dependencies = [
  "ou-markdown",
  "ou-schema-ir",
  "ou-security",
+ "ou-setup",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -3797,6 +3807,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-ical",
  "ou-jobs",
  "ou-kubernetes",
  "ou-log-redaction",
