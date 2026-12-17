@@ -281,14 +281,12 @@ async fn the_teams_picked_on_a_rules_form_own_it() -> TestResult {
         .await?;
     assert_eq!(renamed.status, StatusCode::OK, "{renamed:?}");
     assert_eq!(rules.teams_of(rule).await?.len(), 3);
-    let handed_on = world
-        .ask(
-            &member,
-            Method::PUT,
-            &path,
-            form("Handed on", json!([first])),
-        )
-        .await?;
+    // An edit sends what it changes, and the teams picked, never the project.
+    let edit = json!({
+        "data": { "name": "Handed on" },
+        "miscDataProps": { "owningTeams": [first] },
+    });
+    let handed_on = world.ask(&member, Method::PUT, &path, edit).await?;
     assert_eq!(handed_on.status, StatusCode::OK, "{handed_on:?}");
     assert_eq!(rules.teams_of(rule).await?, BTreeSet::from([first]));
     assert_eq!(rules.name_of(rule).await?.as_deref(), Some("Handed on"));
