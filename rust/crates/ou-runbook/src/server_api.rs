@@ -908,7 +908,10 @@ impl RunbookServerState {
             .map(|(project_id, _)| project_id)
     }
 
-    /// Reads a runbook from PostgreSQL (if configured) and hydrates the engine, falling back to memory.
+    /// Reads a runbook from PostgreSQL (if configured) and hydrates the engine, falling back to
+    /// memory only where no database is configured. A runbook PostgreSQL no longer holds was
+    /// deleted: what this process kept of it starts nothing, its webhook included, as Node read
+    /// the row each time.
     async fn load_runbook(&self, id: Uuid) -> Result<Option<Runbook>, PgRunbookStoreError> {
         if let Some(ref store) = self.pg_store {
             match store.get_runbook(id).await {
@@ -916,7 +919,10 @@ impl RunbookServerState {
                     self.engine.upsert_runbook(rb.clone());
                     return Ok(Some(rb));
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    self.engine.forget_runbook(id);
+                    return Ok(None);
+                }
                 Err(err) => {
                     tracing::error!(
                         runbook_id = %id,
