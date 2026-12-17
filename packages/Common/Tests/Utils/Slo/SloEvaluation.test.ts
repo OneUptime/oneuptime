@@ -218,16 +218,29 @@ describe("SLO evaluation cadence constants", () => {
     const WORKER_SOURCE: string = fs.readFileSync(
       path.join(
         __dirname,
-        "../../../../../rust/crates/ou-workers/src/executors/monitors.rs",
+        "../../../../../rust/crates/ou-domain-platform/src/slo_evaluator.rs",
       ),
       "utf8",
     );
 
-    test("the Rust SLO evaluation worker schedules the next tick at SLO_EVALUATION_CADENCE_MINUTES", () => {
-      expect(WORKER_SOURCE).toContain("async fn evaluate_slos(");
-      expect(WORKER_SOURCE).toContain(
-        `ChronoDuration::minutes(${SLO_EVALUATION_CADENCE_MINUTES})`,
-      );
+    /*
+     * The worker is Rust, so it holds a copy of each number: its constants
+     * are these, and it measures and schedules with them alone.
+     */
+    test("the Rust SLO evaluation worker's cadence and burn rate window are these", () => {
+      for (const [name, minutes] of [
+        ["SLO_EVALUATION_CADENCE_MINUTES", SLO_EVALUATION_CADENCE_MINUTES],
+        [
+          "SLO_CURRENT_BURN_RATE_WINDOW_MINUTES",
+          SLO_CURRENT_BURN_RATE_WINDOW_MINUTES,
+        ],
+      ] as Array<[string, number]>) {
+        expect(WORKER_SOURCE).toContain(`pub const ${name}: i64 = ${minutes};`);
+        expect(WORKER_SOURCE).toContain(`Duration::minutes(${name})`);
+      }
+
+      // No number of its own beside "now": each lookback and next run is named.
+      expect(WORKER_SOURCE).not.toMatch(/\bnow [+-] Duration::minutes\(\d/);
     });
 
     /*

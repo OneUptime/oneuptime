@@ -5,6 +5,7 @@
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
+//! - `reads`: The same rows read for someone the server acts for, under their permissions.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
 //! - `promql_check`: Whether PromQL is a query this server runs as written, and why
@@ -15,18 +16,23 @@
 pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
+pub mod change_event_retention;
 pub mod cloud_cost;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
+pub mod metric_baseline;
+pub(crate) mod network_traffic;
 pub mod network_traffic_api;
 pub mod pprof;
 pub mod product_analytics_api;
+pub mod profile_frames;
 pub mod profiles_api;
 pub mod promql_check;
 pub mod promql_loki;
 pub mod query_rewrites;
 pub mod read_scope;
+pub mod reads;
 pub mod scope;
 pub mod session_replay;
 pub mod source_maps;
@@ -45,7 +51,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
-use scope::{ScopeError, SnappedWindowCache};
+use scope::{ScopeError, SnappedWindowCache, TelemetryReadScope};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -169,6 +175,23 @@ impl AnalyticsApiState {
     pub fn with_source_map_max_bytes(mut self, max_bytes: usize) -> Self {
         self.source_map_max_bytes = max_bytes.max(1);
         self
+    }
+
+    /// The project a request with `headers` reads, and whose rows of `table` it may read there,
+    /// refused as a route of that telemetry refuses it: for a read made in process that no route
+    /// makes, which holds itself to it.
+    pub async fn read_scope_of(
+        &self,
+        headers: HeaderMap,
+        table: &str,
+    ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+        telemetry_api::authorize_guarded_read(
+            &caller::RequestCaller::of_headers(headers, self),
+            None,
+            table,
+            "The credential names no project to read.",
+        )
+        .await
     }
 
     /// Returns the PostgreSQL pool attached to this state or its caller resolver.

@@ -11,6 +11,7 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod account_writes;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
@@ -20,41 +21,78 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod card_facts;
 pub mod cloud_cost_report;
+pub mod column_value;
+pub mod created_entries;
 pub mod custom_role_sync;
 pub mod dashboard;
+pub mod dashboard_playlist;
 pub mod data_alert;
+pub mod data_pipeline_owner_rules;
 pub mod deps;
+pub mod edit_entries;
 pub mod email_rollup;
+pub mod entry_words;
+pub mod episode_members;
 pub mod feed;
+pub mod feed_posts;
 pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
+pub mod incoming_calls;
 pub mod js;
 pub mod label_and_owner_rules;
+pub mod label_deletes;
 pub mod line_items;
+pub mod linear_pattern;
+pub mod llm_costs;
 pub mod metric_type;
+pub mod monitor_owner_feeds;
 pub mod monitor_probe;
+pub mod monitor_rules;
 pub mod monitor_steps_identity;
+pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod project_default_row;
 pub mod recommendation;
+pub mod record_entries;
+pub mod record_follow_up;
 pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_defaults;
+pub mod rule_criteria;
+pub mod rule_matching;
+pub mod rule_patterns;
+pub mod rum_pages;
+pub mod rum_saved_views;
+pub mod rum_session_pin;
 pub mod runbook;
 pub mod runbook_execution;
+pub mod runbook_rule;
+pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
+pub mod saved_views;
+pub mod security_playbook;
+pub mod security_playbook_steps;
+pub mod service_ai_note;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
+pub mod slo_owners;
+pub mod state_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod status_page_lists;
+pub mod subscriber_templates;
+pub mod team_compliance;
+pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
@@ -107,6 +145,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
         ),
         (
+            account_writes::USER_TABLE,
+            Arc::new(account_writes::AccountWriteHooks::new(
+                deps.cache.clone(),
+                deps.access_changes.clone(),
+            )),
+        ),
+        (
             "ApiKeyPermission",
             Arc::new(api_key_permission::ApiKeyPermissionHooks::new(
                 deps.cache.clone(),
@@ -152,6 +197,77 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(dashboard::DashboardHooks::new(deps.billing_enabled)),
         ),
         (
+            "DashboardPlaylist",
+            Arc::new(dashboard_playlist::DashboardPlaylistHooks),
+        ),
+        (
+            "ExceptionSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "LogSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_page()),
+        ),
+        (
+            "MetricSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "TraceSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "RumProductAnalyticsSavedView",
+            Arc::new(rum_saved_views::RumProductAnalyticsSavedViewHooks),
+        ),
+        (
+            "RumSessionPin",
+            Arc::new(rum_session_pin::RumSessionPinHooks),
+        ),
+        (
+            "TeamComplianceSetting",
+            Arc::new(team_compliance::TeamComplianceSettingHooks),
+        ),
+        (
+            "IncomingCallLogItem",
+            Arc::new(incoming_calls::IncomingCallLogItemHooks),
+        ),
+        (
+            "IncomingCallPolicyPhoneNumber",
+            Arc::new(incoming_calls::IncomingCallPolicyPhoneNumberHooks),
+        ),
+        ("LlmCostBudget", Arc::new(llm_costs::LlmCostBudgetHooks)),
+        ("LlmModelPrice", Arc::new(llm_costs::LlmModelPriceHooks)),
+        ("RunbookRule", Arc::new(runbook_rule::RunbookRuleHooks)),
+        (
+            "RunbookVariable",
+            Arc::new(runbook_variable::RunbookVariableHooks),
+        ),
+        (
+            "ServiceAINote",
+            Arc::new(service_ai_note::ServiceAiNoteHooks),
+        ),
+        (
+            "ServiceLevelObjectiveLabelRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "ServiceLevelObjectiveOwnerRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "StatusPageHeaderLink",
+            Arc::new(status_page_lists::HEADER_LINKS),
+        ),
+        (
+            "StatusPageHistoryChartBarColorRule",
+            Arc::new(status_page_lists::HISTORY_CHART_BAR_COLOR_RULES),
+        ),
+        (
+            "UserNotificationEmailRollupSetting",
+            Arc::new(email_rollup::EmailRollupSettingHooks),
+        ),
+        (
             "Form",
             Arc::new(form::FormHooks::new(deps.postgres.clone())),
         ),
@@ -180,8 +296,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "TelemetrySourceMap",
-            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
+            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::with_limits(
                 deps.postgres.clone(),
+                deps.source_map_limits.max_file_size_bytes,
+                u64::try_from(deps.source_map_limits.max_maps_per_release).unwrap_or(u64::MAX),
             )),
         ),
         (
@@ -225,9 +343,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPage",
-            Arc::new(resource_defaults::StatusPageHooks::new(
-                deps.billing_enabled,
-            )),
+            Arc::new(
+                resource_defaults::StatusPageHooks::new(deps.billing_enabled)
+                    .with_free_plan_limit(deps.free_plan.status_pages),
+            ),
         ),
         (
             "StatusPageGroup",
@@ -305,10 +424,39 @@ pub fn register_model_hooks(
     for (table, hooks) in model_hooks(deps) {
         registry.register(table, hooks)?;
     }
+    registry.register(
+        "SecurityPlaybook",
+        Arc::new(security_playbook::SecurityPlaybookHooks),
+    )?;
+    registry.register(
+        subscriber_templates::TEMPLATE_TABLE,
+        Arc::new(subscriber_templates::SubscriberTemplateHooks),
+    )?;
+    registry.register(
+        subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
+        Arc::new(subscriber_templates::SubscriberTemplateStatusPageHooks),
+    )?;
+    for kind in slo_owners::SLO_OWNER_TABLES {
+        registry.register(
+            kind.table(),
+            Arc::new(slo_owners::SloOwnerHooks::new(
+                kind,
+                deps.dashboard_url.clone(),
+            )),
+        )?;
+    }
     for (table, refusal) in email_rollup::EMAIL_ROLLUP_TABLES {
         registry.register(
             table,
             Arc::new(email_rollup::ServerWritesOnlyHooks::new(refusal)),
+        )?;
+    }
+    for table in account_writes::CONFIRMED_BY_MASTER_ADMIN_TABLES {
+        registry.register_additional(
+            table,
+            Arc::new(account_writes::ConfirmedByMasterAdminHooks::new(
+                deps.cache.clone(),
+            )),
         )?;
     }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
@@ -316,9 +464,16 @@ pub fn register_model_hooks(
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
+    registry.register_additional(
+        "Label",
+        Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
+    )?;
+    monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
+    team_owned_rules::register_team_owned_rule_hooks(registry)?;
     Ok(())
 }
 
@@ -351,7 +506,11 @@ mod tests {
             "MonitorProbe",
             "UserTotpAuth",
             "UserWebAuthn",
+            "User",
+            "GlobalSSO",
+            "GlobalOIDC",
             "Dashboard",
+            "DashboardPlaylist",
             "Form",
             "Runbook",
             "BackupSetting",
@@ -394,10 +553,42 @@ mod tests {
             "SecurityCaseStatus",
             "SecurityCasePriority",
             "Label",
+            // Saved views
+            "ExceptionSavedView",
+            "LogSavedView",
+            "MetricSavedView",
+            "RumProductAnalyticsSavedView",
+            "TraceSavedView",
+            // Rules that fill status pages and SLOs, and what they match
+            "MonitorGroup",
+            "ServiceLevelObjectiveMonitorRule",
+            "StatusPageMonitorGroupRule",
+            "StatusPageMonitorRule",
+            // Checks on what is written
+            "IncomingCallLogItem",
+            "IncomingCallPolicyPhoneNumber",
+            "TeamComplianceSetting",
+            "LlmCostBudget",
+            "LlmModelPrice",
+            "RumSessionPin",
+            "RunbookRule",
+            "RunbookVariable",
+            "ServiceAINote",
+            "ServiceLevelObjectiveLabelRule",
+            "ServiceLevelObjectiveOwnerRule",
+            "StatusPageHeaderLink",
+            "StatusPageHistoryChartBarColorRule",
+            "UserNotificationEmailRollupSetting",
             // Notification log hooks
             "WorkspaceNotificationLog",
         ];
         tables.extend(email_rollup::EMAIL_ROLLUP_TABLES.map(|(table, _)| table));
+        tables.extend([
+            "SecurityPlaybook",
+            subscriber_templates::TEMPLATE_TABLE,
+            subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
+        ]);
+        tables.extend(slo_owners::SLO_OWNER_TABLES.map(|kind| kind.table()));
         tables.extend(notification_logs::NOTIFICATION_LOG_TABLES);
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
         tables.extend(
@@ -408,6 +599,10 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
+        for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
+            tables.extend([kind.table, kind.owning_team_table]);
+        }
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

@@ -3,10 +3,12 @@
 //! ([`ExecutorDeps`]). The server puts them on its executors with [`register_executors`].
 
 use crate::live_notifications::{parse_calendar_read_error, LiveNotificationDispatcher};
+use crate::paging_feed::PagingFeed;
 use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
 use crate::policy_runs::ai_holds::{
     review_ai_first_responder_holds, ReviewAiHoldsDeps, REVIEW_AI_FIRST_RESPONDER_HOLDS,
 };
+use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, EXECUTE_PENDING_EXECUTIONS,
 };
@@ -16,14 +18,15 @@ use crate::policy_runs::page_again::{
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
-    run_backfill_notification_rules_for_new_severities, run_refresh_handoff_time,
-    run_send_shift_reminders, run_tell_layer_changes, run_weekly_readiness_digest,
+    run_refresh_handoff_time, run_tell_layer_changes, run_weekly_readiness_digest,
     BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
     TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
 };
+use crate::policy_runs::severity_rule_backfill::run_backfill_notification_rules_for_new_severities;
+use crate::policy_runs::shift_reminders::{run_shift_reminder_sweep, ShiftReminderDeps};
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
 use crate::policy_runs::user_on_call_pending::{
-    execute_pending_user_on_call_logs, settle_stuck_user_on_call_timelines, UserOnCallPendingDeps,
+    execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore};
@@ -32,6 +35,7 @@ use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -133,7 +137,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
-    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let secret = deps.env.encryption_secret_or_default();
     let previous = deps.env.previous_encryption_secret();
     let twilio_vars: Vec<(String, String)> = [
         "GLOBAL_TWILIO_ACCOUNT_SID",
@@ -165,7 +169,8 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     )
     .with_billing_enabled(deps.billing_enabled)
     .with_public_base_url(deps.public_base_url())
-    .with_env((*deps.env).clone());
+    .with_env((*deps.env).clone())
+    .with_paging_feed(paging_feed_of(deps));
     // Signing key is resolved by LiveNotificationDispatcher from PostgreSQL
     // `InstanceTokenSigningKey` or `ENCRYPTION_SECRET` (never a separate env var).
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
@@ -178,6 +183,27 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     dispatcher
 }
 
+/// The run message's settings on the worker: the installation's secrets, for the workspace
+/// tokens the message is edited with.
+fn run_message_config_of(deps: &ExecutorDeps) -> RunMessageConfig {
+    RunMessageConfig {
+        encryption_secret: deps.env.encryption_secret_or_default(),
+        previous_encryption_secret: deps.env.previous_encryption_secret(),
+        ..RunMessageConfig::default()
+    }
+}
+
+/// What the worker's paging statements tell of the steps and notifications they write
+/// ([`crate::paging_feed`]): through the worker's records' service, with its hooks.
+pub(crate) fn paging_feed_of(deps: &ExecutorDeps) -> PagingFeed {
+    PagingFeed::new(
+        deps.pool.clone(),
+        Arc::clone(&deps.service),
+        DashboardUrl::from_env(&deps.env),
+    )
+    .with_run_messages(run_message_config_of(deps))
+}
+
 fn build_worker_paging_runtime(
     deps: &ExecutorDeps,
 ) -> (
@@ -185,20 +211,18 @@ fn build_worker_paging_runtime(
     Arc<dyn NotificationDispatcher>,
     RunMessageConfig,
 ) {
-    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let secret = deps.env.encryption_secret_or_default();
     let previous = deps.env.previous_encryption_secret();
     let dispatcher = build_live_dispatcher(deps);
-    let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(
-        deps.pool.clone(),
-        secret.clone(),
-        previous.clone(),
-    ));
-    let run_message_config = RunMessageConfig {
-        encryption_secret: secret,
-        previous_encryption_secret: previous,
-        ..RunMessageConfig::default()
-    };
-    (oncall_store, Arc::new(dispatcher), run_message_config)
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(
+        PgOnCallStore::new(deps.pool.clone(), secret, previous)
+            .with_paging_feed(paging_feed_of(deps)),
+    );
+    (
+        oncall_store,
+        Arc::new(dispatcher),
+        run_message_config_of(deps),
+    )
 }
 
 /// Runs `OnCallDutyPolicyExecutionLog:TimeoutStuckExecutions` ([`settle_stuck_runs`]) until the
@@ -370,12 +394,17 @@ impl DomainJobExecutor for UserOnCallSettleStuckTimelines {
                 summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: deadline passed"),
             });
         }
-        let settled = settle_stuck_user_on_call_timelines(&self.deps.pool, Utc::now())
+        let run = run_stuck_notification_check(&self.deps.service, &self.deps.pool, Utc::now())
             .await
             .map_err(failed)?;
+        let within = run.within_the_look_back;
+        let before = run.before_the_look_back;
         Ok(JobExecutionResult {
-            records_processed: settled,
-            summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: settled {settled} timelines"),
+            records_processed: run.settled(),
+            summary: format!(
+                "{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: {} settled of {} still Sending in the last day ({} moved on, {} failed); {} settled of {} older",
+                within.settled, within.found, within.moved_on, within.failed, before.settled, before.found
+            ),
         })
     }
 }
@@ -450,7 +479,7 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
         let now = Utc::now();
         let lease_until = now + ChronoDuration::minutes(HOLIDAY_CALENDAR_LEASE_MINUTES);
         let dispatcher = build_live_dispatcher(&self.deps);
-        let secret = self.deps.env.encryption_secret().unwrap_or_default();
+        let secret = self.deps.env.encryption_secret_or_default();
         let previous = self.deps.env.previous_encryption_secret();
 
         let claimed = sqlx::query(
@@ -694,6 +723,7 @@ impl DomainJobExecutor for RefreshHandoffTime {
             notifications: &notifications,
             public_base_url: &public_base_url,
             locks: &locks,
+            channels: &PolicyChannels::from_executor_deps(&self.deps),
         };
         let count = run_refresh_handoff_time(&handoff, Utc::now(), &has_passed)
             .await
@@ -717,21 +747,31 @@ impl DomainJobExecutor for SendShiftReminders {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let mail = self.deps.effective_mail_service();
+        let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
+        let notifications = UserNotificationService::from_executor_deps(&self.deps);
+        let public_base_url = self.deps.public_base_url();
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let count = run_send_shift_reminders(
-            &self.deps.pool,
-            Some(&mail),
-            &self.deps.public_base_url(),
-            Utc::now(),
-            &has_passed,
-        )
-        .await
-        .map_err(failed)?;
+        let reminders = ShiftReminderDeps {
+            pool: &self.deps.pool,
+            oncall_store: oncall_store.as_ref(),
+            notifications: &notifications,
+            public_base_url: &public_base_url,
+            cache: self
+                .deps
+                .valkey
+                .as_deref()
+                .map(|valkey| valkey as &dyn ou_cache::CacheBackend),
+        };
+        let stats = run_shift_reminder_sweep(&reminders, Utc::now(), &has_passed)
+            .await
+            .map_err(failed)?;
         Ok(JobExecutionResult {
-            records_processed: count,
-            summary: format!("{SEND_SHIFT_REMINDERS}: sent {count} shift reminder(s)"),
+            records_processed: stats.sent,
+            summary: format!(
+                "{SEND_SHIFT_REMINDERS}: sent {} shift reminder(s), {} skipped as late, {} send failure(s), {} error(s)",
+                stats.sent, stats.skipped_late, stats.send_failures, stats.errors
+            ),
         })
     }
 }
@@ -760,6 +800,7 @@ impl DomainJobExecutor for TellLayerChanges {
             notifications: &notifications,
             public_base_url: &public_base_url,
             locks: &locks,
+            channels: &PolicyChannels::from_executor_deps(&self.deps),
         };
         let count = run_tell_layer_changes(&handoff, Utc::now(), &has_passed)
             .await
@@ -785,10 +826,14 @@ impl DomainJobExecutor for BackfillNotificationRulesForNewSeverities {
     ) -> Result<JobExecutionResult, HandlerError> {
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let count =
-            run_backfill_notification_rules_for_new_severities(&self.deps.pool, &has_passed)
-                .await
-                .map_err(failed)?;
+        let locks = Semaphore::from_backend(self.deps.valkey.as_deref());
+        let count = run_backfill_notification_rules_for_new_severities(
+            &self.deps.pool,
+            &locks,
+            &has_passed,
+        )
+        .await
+        .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!(

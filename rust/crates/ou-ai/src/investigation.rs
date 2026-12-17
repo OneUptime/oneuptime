@@ -1,33 +1,49 @@
-//! Real SRE `AIInvestigationEngine` (wired to `AgenticStepRunner`, `PgClickHouseToolExecutor`,
-//! and project `LlmProvider` resolution), create-path investigation trigger with rules/cooldown/wait,
-//! queued run execution for `ou-workers`, and AI First Responder hold eligibility & release
-//! (`#14463` Findings 1 & 6).
+//! AI investigations of incidents and alerts: a queued run investigated to its end on
+//! [`crate::investigation_engine`], and the AI First Responder's hold on a page and its
+//! release (#14463, #14462). Which new records are investigated, and when, is
+//! [`crate::investigation_start`]'s; what becomes of a failed attempt,
+//! [`crate::run_attempts`]'.
 
 use crate::agentic::{
-    AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
+    AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner, CancellationProbe,
+    LlmCompletionBackend, ObservabilityToolExecutor,
+};
+use crate::ai_context::AiContextActivity;
+use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
+use crate::ask_ai::history::strip_fabricated_citation_markers;
+use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::external_mcp::toolkit::{
+    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use crate::governance::{
     AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
-    AI_SECURITY_CASE_TRIAGE_FEATURE,
+    AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::insight_triage::{insight_summary, keep_triage};
+use crate::investigation_engine::{
+    has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
+    EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
+    INVESTIGATION_QUESTION,
+};
+use crate::investigation_impact::take_impact_numbers;
+use crate::investigation_report::{build_branded_report, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
-use crate::pipelines::{ConfidenceSignal, InvestigationTldr};
+use crate::pipelines::InvestigationTldr;
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
-use crate::remediation::{
-    enqueue_ou_job, evaluate_rules_for_alert, evaluate_rules_for_incident, post_remediation_feed,
-};
+use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
+use crate::remediation::post_remediation_feed;
+use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
+use crate::run_queue::hand_off_settled_investigation;
 use crate::service::ProjectLlm;
-use crate::toolbox::{
-    build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
-    ToolCallerContext,
-};
+use crate::toolbox::{ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
-use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -170,10 +186,8 @@ pub struct ExecutedInvestigationResult {
     pub run_id: Uuid,
     /// Markdown investigation report / root cause analysis.
     pub analysis: String,
-    /// Concise TL;DR summary.
-    pub tldr: Option<InvestigationTldr>,
-    /// Confidence signal derived from real cited evidence & analysis.
-    pub confidence: ConfidenceSignal,
+    /// The report in a sentence or two, as the card shows it.
+    pub tldr: Option<String>,
     /// Real evidence items collected from tool calls executed during the investigation.
     pub evidence: Vec<Value>,
     /// Ruled-out causes extracted from the investigation (up to 5).
@@ -194,6 +208,8 @@ pub fn investigation_feature(subject_kind: &str) -> &'static str {
         AI_ALERT_INVESTIGATION_FEATURE
     } else if subject_kind.eq_ignore_ascii_case("security_case") {
         AI_SECURITY_CASE_TRIAGE_FEATURE
+    } else if subject_kind.eq_ignore_ascii_case("insight") {
+        AI_INSIGHT_TRIAGE_FEATURE
     } else {
         AI_INCIDENT_INVESTIGATION_FEATURE
     }
@@ -226,295 +242,660 @@ pub fn investigation_llm_backend(
     Arc::new(ProjectLlmBackend::new(project_llm, context))
 }
 
-/// Runs a full tool-backed AI investigation via [`AgenticStepRunner`] and
-/// [`PgClickHouseToolExecutor`], maintaining 60s heartbeats, recording real
-/// `AIRunEvent` rows, posting the summary to the subject feed, and never marking
-/// an empty or failed run as `Completed` (`#14463` Finding 1). The run keeps to its project's
-/// limits per run from `run_limits`, an incident's or alert's own time limit first (#14466).
-#[allow(clippy::too_many_arguments)]
-pub async fn run_agentic_investigation(
-    pool: &PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    llm_backend: Arc<dyn LlmCompletionBackend>,
-    run_limits: Arc<dyn AiRunLimitsSource>,
-    provider_config: LLMProviderConfig,
+/// What an investigation works with.
+#[derive(Debug, Clone)]
+pub struct InvestigationServices {
+    /// The project's records.
+    pub pool: PgPool,
+    /// The project's telemetry, when the server reads ClickHouse.
+    pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The model the run asks.
+    pub llm: Arc<dyn LlmCompletionBackend>,
+    /// The provider the model's requests name; the project's AI service picks its own.
+    pub provider_config: LLMProviderConfig,
+    /// The project's AI service, which reads the finished report for its TL;DR and for how
+    /// sure it is; without it the TL;DR is the report's own first lines.
+    pub project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The project's limits per run.
+    pub run_limits: Arc<dyn AiRunLimitsSource>,
+    /// What the project's own MCP servers are reached with; without it the run uses none.
+    pub external_mcp: Option<ExternalMcpAccess>,
+}
+
+/// A claimed run, and what it investigates.
+#[derive(Debug, Clone, Copy)]
+pub struct InvestigationToRun {
+    /// `AIRun._id`, whose status is `Running`.
+    pub run_id: Uuid,
+    /// The project.
+    pub project_id: Uuid,
+    /// `"incident"`, `"alert"`, `"security_case"` or `"insight"`.
+    pub subject_kind: &'static str,
+    /// The incident, alert or security case.
+    pub subject_id: Uuid,
+    /// Who started it, when a person did.
+    pub user_id: Option<Uuid>,
+    /// The LLM provider its rule picked.
+    pub llm_provider_id: Option<Uuid>,
+}
+
+/// What an attempt stops with once its run is another's (`AI_RUN_ATTEMPT_SUPERSEDED_MESSAGE`):
+/// the stale sweep, a shutdown's hand-back or a cancel moved the run on.
+const ATTEMPT_SUPERSEDED: &str =
+    "This attempt stopped: the run was handed to another attempt or ended while it was working.";
+
+/// Each attempt of a run numbers its activity in a block of its own, above every row before it
+/// (`AI_RUN_ATTEMPT_SEQUENCE_STRIDE`), so two attempts are never drawn in among each other.
+const ATTEMPT_SEQUENCE_STRIDE: i32 = 1_000_000;
+
+/// One attempt of a run, as its claim numbered it. Only the attempt that still holds the run
+/// says it is alive, completes it or fails it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Attempt {
     run_id: Uuid,
-    project_id: Uuid,
-    subject_kind: &str,
-    subject_id: Uuid,
-    user_id: Option<Uuid>,
-) -> Result<ExecutedInvestigationResult, String> {
-    let now = Utc::now();
-    // Record RunStarted event.
-    let _ = insert_ai_run_event(pool, project_id, run_id, 0, "RunStarted", None, None).await;
+    /// Which claim of the run it is.
+    number: i32,
+    /// How many of the claims a server shutting down gave back.
+    handed_back: i32,
+    /// Where its activity starts.
+    first_event: i32,
+}
 
-    // Gather real subject context from PostgreSQL.
-    let subject_context = load_subject_context(pool, project_id, subject_kind, subject_id).await?;
-
-    // Spawn periodic 60s heartbeat updater while the investigation runs.
-    let hb_pool = pool.clone();
-    let hb_handle = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(60));
-        ticker.tick().await;
-        loop {
-            ticker.tick().await;
-            let _ = sqlx::query(
-                r#"UPDATE "AIRun" SET "lastHeartbeatAt" = NOW(), "updatedAt" = NOW() WHERE "_id" = $1 AND "status" = 'Running'"#,
+impl Attempt {
+    async fn load(pool: &PgPool, run_id: Uuid) -> Self {
+        let read = async {
+            let row = sqlx::query(
+                r#"SELECT COALESCE("attemptCount", 0) AS "number",
+                          COALESCE("handedBackCount", 0) AS "handedBack",
+                          (SELECT MAX("sequence") FROM "AIRunEvent"
+                            WHERE "aiRunId" = $1 AND "deletedAt" IS NULL) AS "lastEvent"
+                     FROM "AIRun" WHERE "_id" = $1"#,
             )
             .bind(run_id)
-            .execute(&hb_pool)
+            .fetch_one(pool)
+            .await?;
+            let last_event: Option<i32> = row.try_get("lastEvent")?;
+            Ok::<_, sqlx::Error>(Self {
+                run_id,
+                number: row.try_get("number")?,
+                handed_back: row.try_get("handedBack")?,
+                first_event: last_event.map_or(0, |last| {
+                    (last / ATTEMPT_SEQUENCE_STRIDE)
+                        .checked_add(1)
+                        .and_then(|block| block.checked_mul(ATTEMPT_SEQUENCE_STRIDE))
+                        .unwrap_or_else(|| last.saturating_add(1))
+                }),
+            })
+        };
+        read.await.unwrap_or_else(|error| {
+            tracing::error!(%run_id, "AI: could not read which attempt of a run this is: {error}");
+            Self {
+                run_id,
+                ..Self::default()
+            }
+        })
+    }
+
+    /// Ends the attempt as failed (`failOrRequeue`): the run is queued again for later when a
+    /// repeat could fix it, else it is over, and the rules that fix what it investigated go on.
+    /// What a repeat cannot fix - the record is gone - `may_not_be_repeated`.
+    async fn fail(
+        self,
+        pool: &PgPool,
+        activity: &RunActivity,
+        error: &str,
+        may_not_be_repeated: bool,
+    ) {
+        let run_id = self.run_id;
+        let failed = match fail_or_requeue(
+            pool,
+            run_id,
+            self.number,
+            self.handed_back,
+            error,
+            may_not_be_repeated,
+        )
+        .await
+        {
+            Ok(failed) => failed,
+            Err(error) => {
+                tracing::error!(%run_id, "AI: could not end a failed attempt; the stale sweep settles its run: {error}");
+                return;
+            }
+        };
+        let Some(event_type) = failed.outcome.event_type() else {
+            return;
+        };
+        activity
+            .emit(ActivityEvent {
+                event_type,
+                result_summary: Some(json!({
+                    "attemptEnd": failed.attempt_end,
+                    "errorMessage": error.chars().take(400).collect::<String>(),
+                })),
+                ..ActivityEvent::default()
+            })
             .await;
+        if failed.outcome == FailedAttemptOutcome::Finalized {
+            hand_off_settled_investigation(pool, run_id).await;
         }
-    });
+    }
 
-    // Build real read-only toolbox (66 read tools + read-only run tools: run_kubectl, run_infrastructure_command, list_command_targets, list_mcp_tools, call_mcp_tool).
-    let tool_executor: Arc<dyn ObservabilityToolExecutor> =
-        Arc::new(PgClickHouseToolExecutor::new(
-            pool.clone(),
-            clickhouse,
-            ToolCallerContext {
-                project_id,
-                user_id,
-                ai_run_id: Some(run_id),
-                allow_mutations: false,
-                allowed_label_ids: Vec::new(),
-            },
-        ));
-    let mut all_read_tools = build_full_toolbox_definitions(false, true);
-    // Keep definitions concise for model context: keep all read tools including kubectl/infra/mcp.
-    all_read_tools.retain(|t| !t.name.is_empty());
+    /// Says the run is alive every minute, between its steps too: one slow model call can
+    /// outlast the stale sweep.
+    fn keep_alive(self, pool: PgPool) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let _ = sqlx::query(
+                    r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now(), "updatedAt" = now()
+                        WHERE "_id" = $1 AND "status" = 'Running' AND COALESCE("attemptCount", 0) = $2"#,
+                )
+                .bind(self.run_id)
+                .bind(self.number)
+                .execute(&pool)
+                .await;
+            }
+        })
+    }
+}
 
-    let system_prompt = "You are OneUptime AI SRE Investigator. \
-Investigate the incident, alert, or security case using the available observability, incident, change, cluster, and infrastructure tools. \
-Cite concrete evidence returned by the tools (metric spikes, error logs, failing spans, recent deploys, monitor statuses). \
-List up to 5 ruled-out causes when evidence eliminates alternatives, state your root cause clearly, and suggest actionable next steps. \
-Never fabricate telemetry values that were not returned by a tool.";
+/// Whether the run is no longer this attempt's: the loop asks before each call.
+#[derive(Debug)]
+struct RunTaken {
+    pool: PgPool,
+    attempt: Attempt,
+}
 
-    let user_prompt = format!(
-        "Investigate this {subject_kind} (ID: {subject_id}) in project {project_id}.\n\nContext:\n{subject_context}\n\n\
-Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, exceptions, and recent changes before concluding."
+#[async_trait]
+impl CancellationProbe for RunTaken {
+    async fn is_cancelled(&self) -> Result<bool, String> {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "status" = 'Running' AND COALESCE("attemptCount", 0) = $2
+                 FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(self.attempt.run_id)
+        .bind(self.attempt.number)
+        .fetch_optional(&self.pool)
+        .await
+        .map(|is_ours| is_ours != Some(true))
+        .map_err(|error| error.to_string())
+    }
+}
+
+/// What a run is told before it starts: its system prompt's own part and its question.
+struct Briefing {
+    system: String,
+    question: String,
+    offered_tools: Vec<String>,
+}
+
+/// The briefing of an incident's or alert's investigation, or of a security case's response,
+/// with what the starting context left out written to the run's activity. `Ok(None)` when the
+/// record is gone.
+async fn brief(
+    services: &InvestigationServices,
+    run: &InvestigationToRun,
+    activity: &RunActivity,
+    mcp: Option<&McpRunToolkit>,
+) -> Result<Option<Briefing>, String> {
+    let is_triage = run.subject_kind == "insight";
+    let mut offered_tools = offered_tools(
+        services.clickhouse.is_some(),
+        // Nobody asked for an insight's triage: it runs no command on a cluster or a host.
+        !is_triage && has_command_targets(&services.pool, run.project_id).await,
     );
-
-    let feature = investigation_feature(subject_kind);
-    let mut step_req = AgenticStepRunRequest::new(
-        project_id.to_string(),
-        feature,
-        vec![
-            LLMMessage::system(system_prompt.to_string()),
-            LLMMessage::user(user_prompt),
-        ],
-        provider_config,
-    );
-    step_req.temperature = Some(0.2);
-    step_req.max_tokens = 4_096;
-    step_req.max_steps = Some(8);
-    step_req.max_tool_calls = Some(20);
-    step_req.enable_observability_toolbox = true;
-    step_req.allowed_toolbox_tool_names =
-        Some(all_read_tools.iter().map(|t| t.name.clone()).collect());
-    step_req.redact_tool_outputs = true;
-    step_req.redact_output_secrets = true;
-    step_req.protect_request_parameters = true;
-    // The lane's time limit comes first (Node's `lane: subjectType === "Alert" ? "Alert" :
-    // "Incident"`); a security case has no lane of its own and keeps to the project's.
-    step_req.run_lane = AIRunLane::of_subject(subject_kind);
-
-    let runner =
-        AgenticStepRunner::new(llm_backend, tool_executor).with_run_limits_source(run_limits);
-    let step_result = runner.run(&step_req).await;
-    hb_handle.abort();
-
-    let result = match step_result {
-        Ok(res) if res.success && !res.content.trim().is_empty() => res,
-        Ok(res) => {
-            let err_msg = res
-                .error_message
-                .unwrap_or_else(|| "Investigation produced no analysis text.".to_string());
-            mark_run_failed(pool, project_id, run_id, &err_msg).await;
-            return Err(err_msg);
+    let can_run_commands = offered_tools.iter().any(|tool| tool == "run_kubectl");
+    if mcp.is_some() {
+        offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
+    }
+    let (persona, context) = if run.subject_kind == "security_case" {
+        let context = load_security_case(&services.pool, run.project_id, run.subject_id)
+            .await
+            .map_err(|error| format!("Failed to build security case context: {error}"))?;
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        (SECURITY_CASE_PERSONA, context)
+    } else if is_triage {
+        let context = insight_summary(&services.pool, run.project_id, run.subject_id)
+            .await
+            .map_err(|error| format!("Failed to build insight context: {error}"))?;
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        (INVESTIGATION_PERSONA, context)
+    } else {
+        let summary = record_summary(
+            &services.pool,
+            run.project_id,
+            run.subject_kind,
+            run.subject_id,
+        )
+        .await
+        .map_err(|error| format!("Failed to build {} context: {error}", run.subject_kind))?;
+        let Some((context, omissions)) = summary else {
+            return Ok(None);
+        };
+        if omissions.has_omissions() {
+            activity
+                .emit(ActivityEvent {
+                    event_type: "ProgressLog",
+                    result_summary: Some(json!({
+                        "message": omissions.describe(),
+                        "severity": "Info",
+                        "promptOmissions": omissions,
+                    })),
+                    ..ActivityEvent::default()
+                })
+                .await;
         }
-        Err(err) => {
-            let err_msg = format!("Investigation failed: {err}");
-            mark_run_failed(pool, project_id, run_id, &err_msg).await;
-            return Err(err_msg);
+        (INVESTIGATION_PERSONA, context)
+    };
+    let mut system = format!(
+        "{}\n\n{persona}",
+        build_run_system_prompt(Utc::now(), &offered_tools)
+    );
+    if can_run_commands {
+        system.push_str("\n\n");
+        system.push_str(COMMAND_ACCESS_ADDENDUM);
+    }
+    // The external MCP servers last: what the run may do with them.
+    if let Some(mcp) = mcp {
+        system.push_str("\n\n");
+        system.push_str(&mcp.addendum());
+    }
+    Ok(Some(Briefing {
+        system,
+        question: format!("{INVESTIGATION_QUESTION}\n\n{context}"),
+        offered_tools,
+    }))
+}
+
+/// The project's MCP servers the run may use (`McpInvestigationTools`): those the rules that
+/// investigate the incident or alert allow; every one for a security case. A failure leaves
+/// the run with every other tool.
+async fn mcp_servers(
+    services: &InvestigationServices,
+    run: &InvestigationToRun,
+) -> Option<McpRunToolkit> {
+    let access = services.external_mcp.clone()?;
+    let allowance = match RuleEntity::of_kind(run.subject_kind) {
+        Some(entity) => {
+            mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await
+        }
+        // An insight's triage uses none: which it may is its AI rules' to say (#14466).
+        None if run.subject_kind == "insight" => return None,
+        None => McpServerAllowance::Every,
+    };
+    McpRunToolkit::for_run(access, run.project_id, &allowance, McpPurpose::Investigation)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(run_id = %run.run_id, "AI: could not offer the project's external MCP servers; investigating without them: {error}");
+            None
+        })
+}
+
+/// What a security case's response is told it is. Its own triage and response are not ported
+/// here (#14511).
+const SECURITY_CASE_PERSONA: &str = "You are OneUptime AI. A security case needs a first look: investigate it with your read tools and write a short note for the people who will work on it - what happened, the evidence for it, each factual claim carrying its [C#] citation, up to 5 causes you ruled out and why, and the next steps. If the evidence is inconclusive, say so plainly. You are read-only: never claim to have changed anything.";
+
+/// Investigates a claimed run to its end (`AIInvestigationEngine.executeRun`): what the team
+/// wrote for OneUptime AI first, then the incident or alert, with the tools that read this
+/// project, each step written to the run as it happens. The report is posted to the record's
+/// timeline and as an internal note; the run keeps its TL;DR and the impact's numbers, and
+/// the record is handed to the rules that fix it. A run that failed, or that is no longer this
+/// attempt's, posts nothing. The run keeps to its project's limits per run, an incident's or
+/// alert's own time limit first (#14466).
+pub async fn run_agentic_investigation(
+    services: &InvestigationServices,
+    run: InvestigationToRun,
+) -> Result<ExecutedInvestigationResult, String> {
+    let pool = &services.pool;
+    let InvestigationToRun {
+        run_id,
+        project_id,
+        subject_kind,
+        subject_id,
+        ..
+    } = run;
+    let attempt = Attempt::load(pool, run_id).await;
+    let activity = Arc::new(RunActivity::new(
+        pool.clone(),
+        project_id,
+        run_id,
+        attempt.first_event,
+    ));
+    activity
+        .emit(ActivityEvent {
+            event_type: "RunStarted",
+            ..ActivityEvent::default()
+        })
+        .await;
+
+    // What the project's team wrote for OneUptime AI, and the notes of the AI rules that
+    // investigate this incident or alert and match it: first in the prompt, and recorded in the
+    // run's activity word for word.
+    let rules = match RuleEntity::of_kind(subject_kind) {
+        Some(entity) => ai_context_rules(pool, project_id, entity, subject_id).await,
+        None => Vec::new(),
+    };
+    let ai_context = AiContextActivity::read(pool, project_id, &rules).await;
+    if let Some(ai_context) = &ai_context {
+        activity
+            .emit(ActivityEvent {
+                event_type: "ProgressLog",
+                result_summary: Some(ai_context.event_summary()),
+                ..ActivityEvent::default()
+            })
+            .await;
+    }
+    let mcp = mcp_servers(services, &run).await;
+    let briefing = match brief(services, &run, &activity, mcp.as_ref()).await {
+        Ok(Some(briefing)) => briefing,
+        Ok(None) => {
+            let gone = format!("The {} no longer exists.", subject_kind.replace('_', " "));
+            attempt.fail(pool, &activity, &gone, true).await;
+            return Err(gone);
+        }
+        Err(error) => {
+            attempt.fail(pool, &activity, &error, false).await;
+            return Err(error);
         }
     };
 
-    // Build real evidence rows from actual tool executions (never fake hardcoded objects!).
-    let mut evidence: Vec<Value> = Vec::new();
-    let mut seq = 1i32;
-    for exec in &result.tool_executions {
-        let ev = json!({
-            "kind": "tool_execution",
-            "toolName": exec.name,
-            "success": exec.success,
-            "rowCount": exec.row_count,
-            "durationMs": exec.duration_ms,
-            "errorMessage": exec.error_message,
-        });
-        let _ = insert_ai_run_event(
-            pool,
-            project_id,
-            run_id,
-            seq,
-            "ToolCallCompleted",
-            Some(&exec.name),
-            Some(&ev),
-        )
-        .await;
-        seq += 1;
-        if exec.success {
-            evidence.push(ev);
+    // The report is read by everyone who may see the incident or alert, so the project's other
+    // private records are left out of what the run reads.
+    let tools = Arc::new(EngineTools::new(
+        Arc::clone(&activity),
+        Arc::new(PgClickHouseToolExecutor::new(
+            pool.clone(),
+            services.clickhouse.clone(),
+            ToolCallerContext {
+                project_id,
+                user_id: run.user_id,
+                ai_run_id: Some(run_id),
+                allow_mutations: false,
+                allowed_label_ids: Vec::new(),
+                shared_report_of: Some(subject_id),
+            },
+        )),
+        mcp,
+    ));
+    let system = match &ai_context {
+        Some(ai_context) => ai_context.with_prompt(&briefing.system),
+        None => briefing.system,
+    };
+    let mut step = AgenticStepRunRequest::new(
+        project_id.to_string(),
+        investigation_feature(subject_kind),
+        vec![
+            LLMMessage::system(system),
+            LLMMessage::user(briefing.question),
+        ],
+        services.provider_config.clone(),
+    );
+    step.temperature = Some(0.2);
+    step.max_tokens = 4_096;
+    step.enable_observability_toolbox = true;
+    step.allowed_toolbox_tool_names = Some(briefing.offered_tools);
+    step.inject_observability_instructions = false;
+    step.redact_tool_outputs = true;
+    step.redact_output_secrets = true;
+    step.protect_request_parameters = true;
+    // The lane's time limit comes first (Node's `lane: subjectType === "Alert" ? "Alert" :
+    // "Incident"`); a security case has no lane of its own and keeps to the project's.
+    step.run_lane = AIRunLane::of_subject(subject_kind);
+    step.is_cancelled = Some(Arc::new(RunTaken {
+        pool: pool.clone(),
+        attempt,
+    }));
+
+    let heartbeat = attempt.keep_alive(pool.clone());
+    let answered = AgenticStepRunner::new(
+        Arc::new(EngineLlm {
+            activity: Arc::clone(&activity),
+            inner: Arc::clone(&services.llm),
+        }),
+        Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>,
+    )
+    .with_run_limits_source(Arc::clone(&services.run_limits))
+    .run(&step)
+    .await;
+    heartbeat.abort();
+
+    let result = match answered {
+        Ok(result) if result.cancelled => return Err(ATTEMPT_SUPERSEDED.to_string()),
+        Ok(result) if result.success && !result.content.trim().is_empty() => result,
+        Ok(result) => {
+            let error = result
+                .error_message
+                .unwrap_or_else(|| "Investigation produced no analysis text.".to_string());
+            attempt.fail(pool, &activity, &error, false).await;
+            return Err(error);
         }
+        Err(error) => {
+            let error = format!("Investigation failed: {error}");
+            attempt.fail(pool, &activity, &error, false).await;
+            return Err(error);
+        }
+    };
+
+    // The impact's numbers are for the card, and a citation the run never minted is no source:
+    // both are off the report before anything reads it.
+    let citations = tools.citations();
+    let minted: HashSet<String> = citations
+        .iter()
+        .map(|citation| citation.id.clone())
+        .collect();
+    let (report, impact) = take_impact_numbers(result.content.trim());
+    let report = strip_fabricated_citation_markers(&report, &minted);
+
+    // Only the attempt that still holds the run completes it, and only that one posts.
+    let completed_at = Utc::now();
+    let completed = sqlx::query(
+        r#"UPDATE "AIRun"
+           SET "status" = 'Completed',
+               "llmCallCount" = $2,
+               "toolCallCount" = $3,
+               "totalTokens" = $4,
+               "modelName" = NULLIF($5, ''),
+               "completedAt" = $6,
+               "lastHeartbeatAt" = $6,
+               "updatedAt" = $6,
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "status" = 'Running' AND COALESCE("attemptCount", 0) = $7
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(i32::try_from(result.llm_call_count).unwrap_or(i32::MAX))
+    .bind(i32::try_from(result.tool_call_count).unwrap_or(i32::MAX))
+    .bind(i32::try_from(result.total_tokens).unwrap_or(i32::MAX))
+    .bind(
+        result
+            .model_name
+            .trim()
+            .chars()
+            .take(100)
+            .collect::<String>(),
+    )
+    .bind(completed_at)
+    .bind(attempt.number)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("could not complete the run: {error}"))?;
+    if completed.rows_affected() == 0 {
+        return Err(ATTEMPT_SUPERSEDED.to_string());
     }
 
     // A run a limit stopped says so in its activity, as a warning: which limit, and where to
     // change it, whatever it went on to write (Node's `ProgressLog` of `stopNoteText`).
     if let Some(stop_note_text) = result.stop_note_text.as_deref() {
-        let _ = insert_ai_run_event(
-            pool,
-            project_id,
-            run_id,
-            seq,
-            "ProgressLog",
-            None,
-            Some(&json!({ "message": stop_note_text, "severity": "Warning" })),
-        )
-        .await;
-        seq += 1;
+        activity
+            .emit(ActivityEvent {
+                event_type: "ProgressLog",
+                result_summary: Some(json!({ "message": stop_note_text, "severity": "Warning" })),
+                ..ActivityEvent::default()
+            })
+            .await;
     }
 
-    let ruled_out_causes = extract_ruled_out_causes(&result.content, 5);
-    let confidence = ConfidenceSignal::classify(&result.content, evidence.len(), false);
-    let tldr = InvestigationTldr::summarize(&result.content);
-    let completed_at = Utc::now();
-
-    let tldr_summary: String = tldr
-        .as_ref()
-        .map(|t| t.summary.clone())
-        .unwrap_or_else(|| result.content.chars().take(240).collect());
-
-    let _ = sqlx::query(
-        r#"UPDATE "AIRun"
-           SET "status" = 'Completed',
-               "analysisTldr" = $2,
-               "llmCallCount" = $3,
-               "toolCallCount" = $4,
-               "totalTokens" = $5,
-               "completedAt" = $6,
-               "lastHeartbeatAt" = $6,
-               "updatedAt" = $6,
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(run_id)
-    .bind(tldr_summary.chars().take(500).collect::<String>())
-    .bind(i32::try_from(result.llm_call_count).unwrap_or(i32::MAX))
-    .bind(i32::try_from(result.tool_call_count).unwrap_or(i32::MAX))
-    .bind(i64::try_from(result.total_tokens).unwrap_or(i64::MAX))
-    .bind(completed_at)
-    .execute(pool)
-    .await;
-
-    let _ = insert_ai_run_event(
-        pool,
+    let reader = services.project_llm.clone().map(|llm| ReportReader {
+        llm,
         project_id,
         run_id,
-        seq,
-        "RunCompleted",
-        None,
-        Some(&json!({
-            "tldr": tldr_summary,
-            "confidence": format!("{:?}", confidence.level),
-            "evidenceCount": evidence.len(),
-            "ruledOutCauses": ruled_out_causes,
-            "analysis": result.content,
-        })),
-    )
-    .await;
-
-    // Post investigation summary onto the Incident/Alert feed and populate rootCause if empty.
-    // A run a limit stopped says so under its analysis, with the link to the setting.
-    let mut feed_md = format!(
-        "**OneUptime AI Investigation Summary**\n\n{}\n\n{}",
-        tldr_summary, result.content
-    );
-    if let Some(stop_note) = result.stop_note.as_deref() {
-        feed_md.push_str("\n\n");
-        feed_md.push_str(stop_note);
-    }
-    let remediation_handoff_settled = match subject_kind {
-        "incident" => {
-            let _ = sqlx::query(
-                r#"UPDATE "Incident"
-                   SET "rootCause" = COALESCE(NULLIF("rootCause", ''), $2),
-                       "updatedAt" = $3
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(subject_id)
-            .bind(&result.content)
-            .bind(completed_at)
-            .execute(pool)
-            .await;
-            post_remediation_feed(
-                pool,
-                project_id,
-                Some(subject_id),
-                None,
-                Some(run_id),
-                &feed_md,
-                completed_at,
-            )
-            .await;
-            // Hand off to AutoRemediationRuleEngine (best-effort).
-            evaluate_rules_for_incident(pool, project_id, subject_id)
-                .await
-                .map(|o| o.settled_waiting_decision)
-                .unwrap_or(false)
+        incident_id: (subject_kind == "incident").then_some(subject_id),
+        alert_id: (subject_kind == "alert").then_some(subject_id),
+        llm_provider_id: run.llm_provider_id,
+    });
+    let (tldr, confidence) = match &reader {
+        Some(reader) => {
+            let (tldr, confidence) =
+                tokio::join!(reader.tldr(&report), reader.confidence(&report, &citations));
+            (tldr, Some(confidence))
         }
-        "alert" => {
-            let _ = sqlx::query(
-                r#"UPDATE "Alert"
-                   SET "rootCause" = COALESCE(NULLIF("rootCause", ''), $2),
-                       "updatedAt" = $3
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(subject_id)
-            .bind(&result.content)
-            .bind(completed_at)
-            .execute(pool)
-            .await;
-            post_remediation_feed(
-                pool,
-                project_id,
-                None,
-                Some(subject_id),
-                Some(run_id),
-                &feed_md,
-                completed_at,
-            )
-            .await;
-            evaluate_rules_for_alert(pool, project_id, subject_id)
-                .await
-                .map(|o| o.settled_waiting_decision)
-                .unwrap_or(false)
-        }
-        _ => false,
+        None => (None, None),
     };
+    // What the card shows above the report, stored before the report is posted.
+    let summary = tldr.or_else(|| InvestigationTldr::summarize(&report).map(|tldr| tldr.summary));
+    if let Some(summary) = &summary {
+        let stored = sqlx::query(
+            r#"UPDATE "AIRun" SET "analysisTldr" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
+        )
+        .bind(run_id)
+        .bind(summary.chars().take(500).collect::<String>())
+        .execute(pool)
+        .await;
+        if let Err(error) = stored {
+            tracing::error!(%run_id, "AI: failed to store the TL;DR: {error}");
+        }
+    }
+    if let Some(impact) = &impact {
+        activity
+            .emit(ActivityEvent {
+                event_type: "InvestigationImpact",
+                result_summary: Some(json!({
+                    "message": impact.describe(),
+                    "impactNumbers": impact.to_json(),
+                })),
+                ..ActivityEvent::default()
+            })
+            .await;
+    }
 
-    let _ = now;
-    Ok(ExecutedInvestigationResult {
+    // The report as it is posted, kept and shown: the heading, the analysis, the note of a
+    // limit that stopped the run, the evidence it checked (Node's `buildBrandedMarkdown`).
+    let posted = build_branded_report(
+        &report,
+        result.stop_note.as_deref(),
+        &citations,
+        result.tool_call_count,
+        Some(result.model_name.as_str()),
+    );
+    let subject = match subject_kind {
+        "incident" => Some(InvestigationSubject::Incident(subject_id)),
+        "alert" => Some(InvestigationSubject::Alert(subject_id)),
+        _ => None,
+    };
+    if subject_kind == "insight" {
+        if let Err(error) = keep_triage(pool, subject_id, &report).await {
+            tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
+        }
+    }
+    if let Some(subject) = subject {
+        post_root_cause_feed(pool, project_id, subject, run_id, &posted, completed_at).await;
+        post_internal_note(pool, project_id, subject, &posted).await;
+    }
+    let ruled_out_causes = extract_ruled_out_causes(&report, 5);
+    activity
+        .emit(ActivityEvent {
+            event_type: "RunCompleted",
+            result_summary: Some(json!({
+                "tldr": summary,
+                "isConfident": confidence.map(Confidence::is_confident),
+                "evidenceCount": citations.len(),
+                "ruledOutCauses": ruled_out_causes,
+                "analysis": report,
+            })),
+            ..ActivityEvent::default()
+        })
+        .await;
+
+    // The record waited for its investigation: the rules that fix it are asked now.
+    let settled = hand_off_settled_investigation(pool, run_id)
+        .await
+        .is_some_and(|outcome| outcome.settled_waiting_decision);
+    Ok(executed(
         run_id,
-        analysis: result.content,
+        report,
+        summary,
+        citations,
+        ruled_out_causes,
+        &result,
+        settled,
+    ))
+}
+
+/// What the run came to, for its caller.
+fn executed(
+    run_id: Uuid,
+    analysis: String,
+    tldr: Option<String>,
+    citations: Vec<ReportCitation>,
+    ruled_out_causes: Vec<String>,
+    result: &AgenticStepRunResult,
+    remediation_handoff_settled: bool,
+) -> ExecutedInvestigationResult {
+    ExecutedInvestigationResult {
+        run_id,
+        analysis,
         tldr,
-        confidence,
-        evidence,
+        evidence: citations
+            .into_iter()
+            .map(|citation| {
+                json!({
+                    "kind": "tool_execution",
+                    "citationId": citation.id,
+                    "toolName": citation.tool_name,
+                    "rowCount": citation.row_count,
+                })
+            })
+            .collect(),
         ruled_out_causes,
         llm_calls: u32::try_from(result.llm_call_count).unwrap_or(u32::MAX),
         tool_calls: u32::try_from(result.tool_call_count).unwrap_or(u32::MAX),
         total_tokens: result.total_tokens,
         remediation_handoff_settled,
-    })
+    }
+}
+
+/// Why a run that was to work out a fix ends at once.
+const FIXES_NOT_WORKED_OUT: &str =
+    "OneUptime AI does not work out fixes by itself on this server yet, so nothing was changed.";
+
+/// Ends a claimed run that cannot be run, for good, with why.
+async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
+    let attempt = Attempt::load(pool, run_id).await;
+    let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
+    attempt.fail(pool, &activity, why, true).await;
+    why.to_string()
+}
+
+/// What the queue's worker runs an investigation with.
+#[derive(Debug, Clone)]
+pub struct QueuedRunServices {
+    /// The projects' records.
+    pub pool: PgPool,
+    /// Their telemetry, when the server reads ClickHouse.
+    pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The projects' AI service, every model call's way to the provider.
+    pub project_llm: Arc<dyn ProjectLlm>,
+    /// The projects' limits per run.
+    pub run_limits: Arc<dyn AiRunLimitsSource>,
+    /// What the projects' own MCP servers are reached with.
+    pub external_mcp: Option<ExternalMcpAccess>,
 }
 
 /// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
@@ -525,21 +906,19 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
 /// whose project has no provider, has AI off or is out of credits ends as `Error` with the
 /// reason.
 pub async fn execute_queued_ai_run(
-    pool: &PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    project_llm: Arc<dyn ProjectLlm>,
-    run_limits: Arc<dyn AiRunLimitsSource>,
+    services: &QueuedRunServices,
     run_id: Option<Uuid>,
     security_case_id: Option<Uuid>,
     project_id_hint: Option<Uuid>,
 ) -> Result<ExecutedInvestigationResult, String> {
+    let pool = &services.pool;
     let (resolved_run_id, project_id, subject_kind, subject_id, preferred_provider) = if let Some(
         rid,
     ) = run_id
     {
         let row = sqlx::query(
-            r#"SELECT "projectId", "llmProviderId",
-                          "triggeredByIncidentId", "triggeredByAlertId", "triggeredBySecurityCaseId"
+            r#"SELECT "projectId", "llmProviderId", "runType", "triggeredByIncidentId",
+                          "triggeredByAlertId", "triggeredBySecurityCaseId", "triggeredByAiInsightId"
                    FROM "AIRun"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -553,16 +932,24 @@ pub async fn execute_queued_ai_run(
         let inc: Option<Uuid> = row.try_get("triggeredByIncidentId").ok().flatten();
         let al: Option<Uuid> = row.try_get("triggeredByAlertId").ok().flatten();
         let sc: Option<Uuid> = row.try_get("triggeredBySecurityCaseId").ok().flatten();
-        let (kind, sid) = if let Some(id) = inc {
+        let insight: Option<Uuid> = row.try_get("triggeredByAiInsightId").ok().flatten();
+        let run_type: Option<String> = row.try_get("runType").ok().flatten();
+        // A run that was to work out a fix is no investigation: it ends saying so, and posts
+        // nothing (#14876).
+        let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
+        let (kind, sid) = if is_fix {
+            return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);
+        } else if let Some(id) = inc {
             ("incident", id)
         } else if let Some(id) = al {
             ("alert", id)
         } else if let Some(id) = sc {
             ("security_case", id)
+        } else if let Some(id) = insight {
+            ("insight", id)
         } else {
-            let msg = "Queued AIRun has no incident, alert, or security case subject.";
-            mark_run_failed(pool, pid, rid, msg).await;
-            return Err(msg.to_string());
+            let gone = "The run names nothing to investigate: what it was about may be deleted.";
+            return Err(refuse_run(pool, pid, rid, gone).await);
         };
         (rid, pid, kind, sid, pref)
     } else if let Some(sc_id) = security_case_id {
@@ -600,7 +987,7 @@ pub async fn execute_queued_ai_run(
     };
 
     let llm_backend = investigation_llm_backend(
-        project_llm,
+        Arc::clone(&services.project_llm),
         project_id,
         subject_kind,
         subject_id,
@@ -610,178 +997,145 @@ pub async fn execute_queued_ai_run(
     );
 
     run_agentic_investigation(
-        pool,
-        clickhouse,
-        llm_backend,
-        run_limits,
-        ProjectLlmBackend::request_provider_config(),
-        resolved_run_id,
-        project_id,
-        subject_kind,
-        subject_id,
-        None,
+        &InvestigationServices {
+            pool: pool.clone(),
+            clickhouse: services.clickhouse.clone(),
+            llm: llm_backend,
+            provider_config: ProjectLlmBackend::request_provider_config(),
+            project_llm: Some(Arc::clone(&services.project_llm)),
+            run_limits: Arc::clone(&services.run_limits),
+            external_mcp: services.external_mcp.clone(),
+        },
+        InvestigationToRun {
+            run_id: resolved_run_id,
+            project_id,
+            subject_kind,
+            subject_id,
+            user_id: None,
+            llm_provider_id: preferred_provider,
+        },
     )
     .await
 }
 
-async fn load_subject_context(
+/// A security case, as its first look starts from it.
+async fn load_security_case(
     pool: &PgPool,
     project_id: Uuid,
-    subject_kind: &str,
-    subject_id: Uuid,
-) -> Result<String, String> {
-    match subject_kind {
-        "incident" => {
-            let row = sqlx::query(
-                r#"SELECT i."title", i."description", i."createdAt",
-                          s."name" AS "stateName", sev."name" AS "severityName"
-                   FROM "Incident" i
-                   LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-                   LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
-                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-            )
-            .bind(subject_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| format!("failed to load incident context: {e}"))?;
-            let Some(r) = row else {
-                return Ok(format!("Incident {subject_id}"));
-            };
-            let monitors: Vec<String> = sqlx::query_scalar(
-                r#"SELECT m."name" FROM "IncidentMonitor" im
-                   INNER JOIN "Monitor" m ON m."_id" = im."monitorId"
-                   WHERE im."incidentId" = $1 LIMIT 20"#,
-            )
-            .bind(subject_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            Ok(json!({
-                "type": "Incident",
-                "id": subject_id.to_string(),
-                "title": r.try_get::<Option<String>, _>("title").ok().flatten(),
-                "description": r.try_get::<Option<String>, _>("description").ok().flatten(),
-                "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
-                "severity": r.try_get::<Option<String>, _>("severityName").ok().flatten(),
-                "monitors": monitors,
-            })
-            .to_string())
+    case_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT "title", "description", "status", "severity"
+             FROM "SecurityCase"
+            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(case_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let mut lines = vec![
+        "# Security case".to_string(),
+        format!("securityCaseId: {case_id}"),
+    ];
+    for (name, label) in [
+        ("title", "Title"),
+        ("severity", "Severity"),
+        ("status", "Status"),
+        ("description", "Description"),
+    ] {
+        let text: Option<String> = row.try_get(name)?;
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+            lines.push(format!(
+                "{label}: {}",
+                field(Some(&text), MAX_PROMPT_FIELD_LENGTH, None)
+            ));
         }
-        "alert" => {
-            let row = sqlx::query(
-                r#"SELECT a."title", a."description", a."createdAt",
-                          s."name" AS "stateName", sev."name" AS "severityName", m."name" AS "monitorName"
-                   FROM "Alert" a
-                   LEFT JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-                   LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId"
-                   LEFT JOIN "Monitor" m ON m."_id" = a."monitorId"
-                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-            )
-            .bind(subject_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| format!("failed to load alert context: {e}"))?;
-            let Some(r) = row else {
-                return Ok(format!("Alert {subject_id}"));
-            };
-            Ok(json!({
-                "type": "Alert",
-                "id": subject_id.to_string(),
-                "title": r.try_get::<Option<String>, _>("title").ok().flatten(),
-                "description": r.try_get::<Option<String>, _>("description").ok().flatten(),
-                "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
-                "severity": r.try_get::<Option<String>, _>("severityName").ok().flatten(),
-                "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
-            })
-            .to_string())
-        }
-        "security_case" => {
-            let row = sqlx::query(
-                r#"SELECT "title", "description", "status", "severity"
-                   FROM "SecurityCase"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(subject_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| format!("failed to load security case context: {e}"))?;
-            let Some(r) = row else {
-                return Ok(format!("SecurityCase {subject_id}"));
-            };
-            Ok(json!({
-                "type": "SecurityCase",
-                "id": subject_id.to_string(),
-                "title": r.try_get::<Option<String>, _>("title").ok().flatten(),
-                "description": r.try_get::<Option<String>, _>("description").ok().flatten(),
-                "status": r.try_get::<Option<String>, _>("status").ok().flatten(),
-                "severity": r.try_get::<Option<String>, _>("severity").ok().flatten(),
-            })
-            .to_string())
-        }
-        _ => Ok(format!("{subject_kind} {subject_id}")),
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+/// Files the report as an internal note too, where responders work together: without the
+/// notice a person's note gives, since the report's feed item is the one that tells them
+/// (`isOwnerNotified`).
+async fn post_internal_note(
+    pool: &PgPool,
+    project_id: Uuid,
+    subject: InvestigationSubject,
+    markdown: &str,
+) {
+    let (sql, subject_id) = match subject {
+        InvestigationSubject::Incident(id) => (
+            r#"INSERT INTO "IncidentInternalNote" ("_id", "version", "projectId", "incidentId", "note", "isOwnerNotified")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+            id,
+        ),
+        InvestigationSubject::Alert(id) => (
+            r#"INSERT INTO "AlertInternalNote" ("_id", "version", "projectId", "alertId", "note", "isOwnerNotified")
+               VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+            id,
+        ),
+    };
+    let posted = sqlx::query(sql)
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(subject_id)
+        .bind(markdown)
+        .execute(pool)
+        .await;
+    if let Err(error) = posted {
+        tracing::error!(%subject_id, "AI: failed to file the investigation's report as an internal note: {error}");
     }
 }
 
-async fn mark_run_failed(pool: &PgPool, project_id: Uuid, run_id: Uuid, reason: &str) {
-    let now = Utc::now();
-    let clipped: String = reason.chars().take(500).collect();
-    let _ = sqlx::query(
-        r#"UPDATE "AIRun"
-           SET "status" = 'Error',
-               "errorMessage" = $2,
-               "completedAt" = $3,
-               "lastHeartbeatAt" = $3,
-               "updatedAt" = $3,
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(run_id)
-    .bind(&clipped)
-    .bind(now)
-    .execute(pool)
-    .await;
-    let _ = insert_ai_run_event(
-        pool,
-        project_id,
-        run_id,
-        999_999,
-        "RunFailed",
-        None,
-        Some(&json!({ "error": clipped })),
-    )
-    .await;
+/// The incident or alert an investigation's report is posted to.
+#[derive(Debug, Clone, Copy)]
+enum InvestigationSubject {
+    Incident(Uuid),
+    Alert(Uuid),
 }
 
-async fn insert_ai_run_event(
+/// Posts a run's report to its incident's or alert's feed as the root cause analysis
+/// (`createIncidentFeedItem` / `createAlertFeedItem` with `RootCause`, Blue500 and the run).
+async fn post_root_cause_feed(
     pool: &PgPool,
     project_id: Uuid,
+    subject: InvestigationSubject,
     run_id: Uuid,
-    sequence: i32,
-    event_type: &str,
-    tool_name: Option<&str>,
-    data: Option<&Value>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"INSERT INTO "AIRunEvent" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "aiRunId",
-               "sequence", "eventType", "toolName", "resultSummary", "contentPayload"
+    markdown: &str,
+    now: DateTime<Utc>,
+) {
+    let (table, subject_column, type_column, subject_id) = match subject {
+        InvestigationSubject::Incident(id) => {
+            ("IncidentFeed", "incidentId", "incidentFeedEventType", id)
+        }
+        InvestigationSubject::Alert(id) => ("AlertFeed", "alertId", "alertFeedEventType", id),
+    };
+    let sql = format!(
+        r#"INSERT INTO "{table}" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "{subject_column}",
+               "feedInfoInMarkdown", "{type_column}", "displayColor", "postedAt", "aiRunId"
            )
-           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $7)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(run_id)
-    .bind(sequence)
-    .bind(event_type)
-    .bind(tool_name)
-    .bind(data)
-    .execute(pool)
-    .await?;
-    Ok(())
+           VALUES ($1, $2, $2, 1, $3, $4, $5, 'RootCause', '{ROOT_CAUSE_FEED_COLOR}', $2, $6)"#
+    );
+    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(Uuid::new_v4())
+        .bind(now)
+        .bind(project_id)
+        .bind(subject_id)
+        .bind(markdown)
+        .bind(run_id)
+        .execute(pool)
+        .await
+    {
+        tracing::error!("AI: failed to post the investigation report of run {run_id}: {err}");
+    }
 }
+
+/// The color of a root cause analysis on a feed (Node's `Blue500`).
+const ROOT_CAUSE_FEED_COLOR: &str = "#3b82f6";
 
 /// Extracts up to `max_items` ruled-out causes from a markdown investigation report.
 pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String> {
@@ -790,7 +1144,8 @@ pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String>
     for line in markdown.lines() {
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
-        if trimmed.starts_with('#') {
+        // A heading, or a section's title in bold as the persona asks for it.
+        if trimmed.starts_with('#') || trimmed.starts_with("**") {
             in_section = lower.contains("ruled out") || lower.contains("ruled-out");
             continue;
         }
@@ -810,411 +1165,6 @@ pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String>
         }
     }
     out
-}
-
-// ============================================================================
-// Create-Path Automatic Investigation Trigger (`IncidentInvestigationRunner` / `AlertInvestigationRunner`)
-// ============================================================================
-
-/// Outcome of evaluating automatic investigation eligibility on incident/alert creation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum InvestigationTriggerOutcome {
-    /// Queued a new `AIRun` (`status = 'Queued'`) and dispatched onto `AIInvestigation`.
-    Queued { run_id: Uuid },
-    /// Deferred until `wait_until` per matching rule's `onlyIfOpenAfterMinutes`.
-    Waiting { wait_until: DateTime<Utc> },
-    /// Skipped with a structured decision code persisted on `aiInvestigationDecision`.
-    Skipped { code: String, reason: String },
-}
-
-/// Evaluates project switches, `"AutoRemediationRule"` rows where `investigates = TRUE`,
-/// severity floor, monitor cooldown, and `onlyIfOpenAfterMinutes` wait rules when a new
-/// Incident or Alert is created (ready for parent to wire in incident/alert create hooks,
-/// `#14463` Finding 1). Before anything is queued, `admission` (the project's AI service,
-/// where the server has handed it over) answers the cost gates of Node's
-/// `InvestigationQueue.enqueue`. If the lane's daily budget is used up, or the project has
-/// reached its own daily AI limit, nothing is queued and the record says why.
-pub async fn trigger_investigation_on_create(
-    pool: &PgPool,
-    admission: Option<&dyn ProjectLlm>,
-    project_id: Uuid,
-    subject_kind: &str,
-    subject_id: Uuid,
-) -> Result<InvestigationTriggerOutcome, String> {
-    let is_incident = subject_kind.eq_ignore_ascii_case("incident");
-    let entity_type = if is_incident { "Incident" } else { "Alert" };
-    let now = Utc::now();
-
-    let proj = sqlx::query(
-        r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi",
-                  COALESCE("enableAutomaticIncidentInvestigation", FALSE) AS "autoInc",
-                  COALESCE("enableAutomaticAlertInvestigation", FALSE) AS "autoAlert",
-                  "incidentInvestigationMinimumSeverityId",
-                  "alertInvestigationMinimumSeverityId",
-                  "incidentInvestigationDedupeWindowMinutes",
-                  "alertInvestigationDedupeWindowMinutes"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load project investigation settings: {e}"))?
-    .ok_or_else(|| "Project not found.".to_string())?;
-
-    if !proj.try_get::<bool, _>("enableAi").unwrap_or(true) {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "ai_disabled",
-            "OneUptime AI is disabled for this project.",
-            now,
-        )
-        .await;
-    }
-
-    let auto_on = if is_incident {
-        proj.try_get::<bool, _>("autoInc").unwrap_or(false)
-    } else {
-        proj.try_get::<bool, _>("autoAlert").unwrap_or(false)
-    };
-    if !auto_on {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "automatic_investigation_disabled",
-            "Automatic investigation is turned off for this project.",
-            now,
-        )
-        .await;
-    }
-
-    // Load subject metadata (title, description, severity order, resolved flag, monitorId).
-    let (title, description, is_resolved, sev_order, monitor_id) = if is_incident {
-        let r = sqlx::query(
-            r#"SELECT i."title", i."description",
-                      COALESCE(s."isResolvedState", FALSE) AS "isResolved",
-                      sev."order" AS "sevOrder"
-               FROM "Incident" i
-               LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
-               WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-        )
-        .bind(subject_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Incident not found.".to_string())?;
-        let mon: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1 LIMIT 1"#,
-        )
-        .bind(subject_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        (
-            r.try_get::<Option<String>, _>("title")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            r.try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            r.try_get::<bool, _>("isResolved").unwrap_or(false),
-            r.try_get::<Option<i32>, _>("sevOrder").ok().flatten(),
-            mon,
-        )
-    } else {
-        let r = sqlx::query(
-            r#"SELECT a."title", a."description", a."monitorId",
-                      COALESCE(s."isResolvedState", FALSE) AS "isResolved",
-                      sev."order" AS "sevOrder"
-               FROM "Alert" a
-               LEFT JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-               LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId"
-               WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-        )
-        .bind(subject_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Alert not found.".to_string())?;
-        (
-            r.try_get::<Option<String>, _>("title")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            r.try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            r.try_get::<bool, _>("isResolved").unwrap_or(false),
-            r.try_get::<Option<i32>, _>("sevOrder").ok().flatten(),
-            r.try_get::<Option<Uuid>, _>("monitorId").ok().flatten(),
-        )
-    };
-
-    if is_resolved {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "resolved_before_investigation",
-            "Record was already resolved before investigation started.",
-            now,
-        )
-        .await;
-    }
-
-    // Check severity floor (lower order = higher severity in OneUptime).
-    let min_sev_id: Option<Uuid> = if is_incident {
-        proj.try_get("incidentInvestigationMinimumSeverityId")
-            .ok()
-            .flatten()
-    } else {
-        proj.try_get("alertInvestigationMinimumSeverityId")
-            .ok()
-            .flatten()
-    };
-    if let (Some(floor_id), Some(actual_order)) = (min_sev_id, sev_order) {
-        let sev_table = if is_incident {
-            "IncidentSeverity"
-        } else {
-            "AlertSeverity"
-        };
-        let sql = format!(
-            r#"SELECT "order" FROM "{sev_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        );
-        if let Ok(Some(floor_order)) =
-            sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(floor_id)
-                .fetch_optional(pool)
-                .await
-        {
-            if actual_order > floor_order {
-                return skip_with_decision(
-                    pool,
-                    is_incident,
-                    subject_id,
-                    "severity_below_threshold",
-                    "Severity is below the project's automatic investigation minimum severity.",
-                    now,
-                )
-                .await;
-            }
-        }
-    }
-
-    // Check AutoRemediationRule rows with investigates = TRUE (merged AIInvestigationRule).
-    let inv_rules = sqlx::query(
-        r#"SELECT "_id", "titlePattern", "descriptionPattern", "onlyIfOpenAfterMinutes", "llmProviderId"
-           FROM "AutoRemediationRule"
-           WHERE "projectId" = $1
-             AND "triggerEntityType" = $2
-             AND COALESCE("isEnabled", TRUE) = TRUE
-             AND COALESCE("investigates", FALSE) = TRUE
-             AND "deletedAt" IS NULL
-           ORDER BY "name" ASC"#,
-    )
-    .bind(project_id)
-    .bind(entity_type)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut chosen_provider_id: Option<Uuid> = None;
-    let mut shortest_wait_mins: Option<i32> = None;
-    if !inv_rules.is_empty() {
-        let mut any_matched = false;
-        for r in &inv_rules {
-            let t_pat: Option<String> = r.try_get("titlePattern").ok().flatten();
-            let d_pat: Option<String> = r.try_get("descriptionPattern").ok().flatten();
-            if let Some(p) = t_pat.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if !Regex::new(p).is_ok_and(|re| re.is_match(&title)) {
-                    continue;
-                }
-            }
-            if let Some(p) = d_pat.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if !Regex::new(p).is_ok_and(|re| re.is_match(&description)) {
-                    continue;
-                }
-            }
-            any_matched = true;
-            if chosen_provider_id.is_none() {
-                chosen_provider_id = r.try_get("llmProviderId").ok().flatten();
-            }
-            let wait_m = r
-                .try_get::<Option<i32>, _>("onlyIfOpenAfterMinutes")
-                .ok()
-                .flatten()
-                .unwrap_or(0);
-            shortest_wait_mins = Some(match shortest_wait_mins {
-                Some(prev) => prev.min(wait_m),
-                None => wait_m,
-            });
-        }
-        if !any_matched {
-            return skip_with_decision(
-                pool,
-                is_incident,
-                subject_id,
-                "not_matched_by_investigation_rule",
-                "Did not match any enabled AI investigation rule.",
-                now,
-            )
-            .await;
-        }
-    }
-
-    // Check per-monitor cooldown.
-    let dedupe_mins: i64 = if is_incident {
-        proj.try_get::<Option<i32>, _>("incidentInvestigationDedupeWindowMinutes")
-            .ok()
-            .flatten()
-            .map(i64::from)
-            .unwrap_or(0)
-    } else {
-        proj.try_get::<Option<i32>, _>("alertInvestigationDedupeWindowMinutes")
-            .ok()
-            .flatten()
-            .map(i64::from)
-            .unwrap_or(0)
-    };
-    if dedupe_mins > 0 {
-        if let Some(mon_id) = monitor_id {
-            let recent: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "AIRun"
-                   WHERE "projectId" = $1
-                     AND "monitorId" = $2
-                     AND "runType" = 'Investigation'
-                     AND "createdAt" >= $3
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(mon_id)
-            .bind(now - ChronoDuration::minutes(dedupe_mins))
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if recent > 0 {
-                return skip_with_decision(
-                    pool,
-                    is_incident,
-                    subject_id,
-                    "monitor_cooldown",
-                    "Another AI investigation ran recently for this monitor within the cooldown window.",
-                    now,
-                )
-                .await;
-            }
-        }
-    }
-
-    // Handle rule wait (`onlyIfOpenAfterMinutes > 0`).
-    if let Some(wait_m) = shortest_wait_mins.filter(|&m| m > 0) {
-        let wait_until = now + ChronoDuration::minutes(i64::from(wait_m));
-        let table = if is_incident { "Incident" } else { "Alert" };
-        let sql = format!(
-            r#"UPDATE "{table}" SET "aiInvestigationWaitUntil" = $1, "updatedAt" = $2 WHERE "_id" = $3 AND "aiInvestigationWaitUntil" IS NULL AND "deletedAt" IS NULL"#
-        );
-        let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(wait_until)
-            .bind(now)
-            .bind(subject_id)
-            .execute(pool)
-            .await;
-        return Ok(InvestigationTriggerOutcome::Waiting { wait_until });
-    }
-
-    // The cost gates of Node's `InvestigationQueue.enqueue`: what would only wait for a budget
-    // used up today is not queued, and the record says why.
-    if let Some(admission) = admission {
-        let (incident_id, alert_id) = if is_incident {
-            (Some(subject_id), None)
-        } else {
-            (None, Some(subject_id))
-        };
-        if let Some(skip) = admission
-            .queueing_must_skip(project_id, incident_id, alert_id)
-            .await
-        {
-            return skip_with_decision(pool, is_incident, subject_id, skip.code, &skip.reason, now)
-                .await;
-        }
-    }
-
-    // Queue AIRun & dispatch on AIInvestigation queue.
-    let run_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AIRun" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "runType", "status", "attemptCount", "handedBackCount",
-               "triggeredByIncidentId", "triggeredByAlertId", "monitorId", "llmProviderId"
-           )
-           VALUES ($1, $2, $2, 1, $3, 'Investigation', 'Queued', 0, 0, $4, $5, $6, $7)"#,
-    )
-    .bind(run_id)
-    .bind(now)
-    .bind(project_id)
-    .bind(is_incident.then_some(subject_id))
-    .bind((!is_incident).then_some(subject_id))
-    .bind(monitor_id)
-    .bind(chosen_provider_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to insert queued Investigation AIRun: {e}"))?;
-
-    enqueue_ou_job(
-        pool,
-        "AIInvestigation",
-        &format!("ai-investigation:{run_id}"),
-        json!({
-            "jobName": "RunAIInvestigation",
-            "runId": run_id.to_string(),
-            "aiRunId": run_id.to_string(),
-            "projectId": project_id.to_string(),
-            "runType": "Investigation",
-        }),
-    )
-    .await?;
-
-    Ok(InvestigationTriggerOutcome::Queued { run_id })
-}
-
-async fn skip_with_decision(
-    pool: &PgPool,
-    is_incident: bool,
-    subject_id: Uuid,
-    code: &str,
-    reason: &str,
-    now: DateTime<Utc>,
-) -> Result<InvestigationTriggerOutcome, String> {
-    let table = if is_incident { "Incident" } else { "Alert" };
-    let decision = json!({
-        "code": code,
-        "reason": reason,
-        "at": now.to_rfc3339(),
-    });
-    let sql = format!(
-        r#"UPDATE "{table}" SET "aiInvestigationDecision" = $1, "updatedAt" = $2 WHERE "_id" = $3 AND "deletedAt" IS NULL"#
-    );
-    let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(&decision)
-        .bind(now)
-        .bind(subject_id)
-        .execute(pool)
-        .await;
-    Ok(InvestigationTriggerOutcome::Skipped {
-        code: code.to_string(),
-        reason: reason.to_string(),
-    })
 }
 
 // ============================================================================

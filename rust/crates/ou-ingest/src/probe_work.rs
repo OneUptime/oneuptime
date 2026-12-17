@@ -35,10 +35,26 @@ const MAX_SNMP_V3_CREDENTIAL_HOLDER_DEVICES: usize = 256;
 /// Maximum site IDs attached to one SNMPv3 credential's `signedBy`.
 const MAX_SNMP_V3_CREDENTIAL_HOLDER_SITES: usize = 64;
 
-/// Maximum network devices handed out per `/probe/network-device/list` call.
-pub const MAX_NETWORK_DEVICE_POLL_CLAIM: i64 = 250;
-/// Default network devices handed out when `limit` is omitted.
-pub const DEFAULT_NETWORK_DEVICE_POLL_CLAIM: i64 = 100;
+/// The most network devices one `/probe/network-device/list` call hands out,
+/// and what a probe that asks for no number is handed, when
+/// `NETWORK_DEVICE_POLL_FETCH_LIMIT` does not say (Node's `DEVICE_POLL_FETCH_LIMIT`).
+pub const DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT: i64 = 250;
+
+/// `NETWORK_DEVICE_POLL_FETCH_LIMIT`: a whole number of 1 or more, else
+/// [`DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT`]; a value that is no such
+/// number is a warning.
+pub fn network_device_poll_fetch_limit(
+    env: &ou_config::EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> i64 {
+    env.parse_int(
+        "NETWORK_DEVICE_POLL_FETCH_LIMIT",
+        DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
+        Some(1),
+        None,
+        warnings,
+    )
+}
 /// Maximum diagnostics handed out per `/probe/network-device-diagnostic/list` call.
 pub const MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM: i64 = 5;
 /// Maximum diagnostic pending age window (15 minutes).
@@ -109,6 +125,10 @@ impl PgProbeWorkStore {
         raw.and_then(|s| self.secrets.reveal(&s))
     }
 
+    fn reveal_json_opt(&self, table: &str, column: &str, stored: Option<Value>) -> Option<Value> {
+        stored.map(|stored| self.secrets.reveal_json(table, column, &stored))
+    }
+
     // ------------------------------------------------------------------------
     // 1. Network Device Polling (`POST /probe/network-device/list`)
     // ------------------------------------------------------------------------
@@ -126,7 +146,8 @@ impl PgProbeWorkStore {
         let Some(probe_uuid) = parse_uuid(probe_id) else {
             return Ok((Vec::new(), false));
         };
-        let clamped_limit = limit.clamp(1, MAX_NETWORK_DEVICE_POLL_CLAIM);
+        // The caller holds it to NETWORK_DEVICE_POLL_FETCH_LIMIT.
+        let clamped_limit = limit.max(1);
 
         let claimed_ids: Vec<Uuid> = sqlx::query_scalar(
             r#"WITH "due" AS (
@@ -237,7 +258,11 @@ impl PgProbeWorkStore {
                 snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
                 snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
                 snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
-                legacy_snmp_v3_auth: row.try_get("snmpV3Auth")?,
+                legacy_snmp_v3_auth: self.reveal_json_opt(
+                    "NetworkDevice",
+                    "snmpV3Auth",
+                    row.try_get("snmpV3Auth")?,
+                ),
             };
             let snmp_oids = row
                 .try_get::<Option<Value>, _>("snmpOids")?
@@ -570,8 +595,11 @@ impl PgProbeWorkStore {
         for row in rows {
             let id: Uuid = row.try_get("_id")?;
             let project_id: Uuid = row.try_get("projectId")?;
-            let raw_configs: Option<Value> = row.try_get("snmpConfigs")?;
-            let decrypted_configs = raw_configs.map(|v| self.reveal_snmp_configs_json(v));
+            let snmp_configs = self.reveal_json_opt(
+                "NetworkDeviceDiscoveryScan",
+                "snmpConfigs",
+                row.try_get("snmpConfigs")?,
+            );
 
             scans.push(json!({
                 "_id": id.to_string(),
@@ -582,7 +610,7 @@ impl PgProbeWorkStore {
                 "isSnmpEnabled": row.try_get::<Option<bool>, _>("isSnmpEnabled")?.unwrap_or(false),
                 "isNetbiosLookupEnabled": row.try_get::<Option<bool>, _>("isNetbiosLookupEnabled")?.unwrap_or(false),
                 "useShortDeviceNames": row.try_get::<Option<bool>, _>("useShortDeviceNames")?.unwrap_or(false),
-                "snmpConfigs": decrypted_configs,
+                "snmpConfigs": snmp_configs,
                 "snmpVersion": row.try_get::<Option<String>, _>("snmpVersion")?,
                 "snmpCommunityString": self.reveal_opt(row.try_get("snmpCommunityString")?),
                 "snmpPort": row.try_get::<Option<i32>, _>("snmpPort")?,
@@ -597,40 +625,6 @@ impl PgProbeWorkStore {
         }
 
         Ok(scans)
-    }
-
-    fn reveal_snmp_configs_json(&self, val: Value) -> Value {
-        let Some(arr) = val.as_array() else {
-            return val;
-        };
-        Value::Array(
-            arr.iter()
-                .map(|entry| {
-                    let mut cloned = entry.clone();
-                    if let Some(obj) = cloned.as_object_mut() {
-                        for key in [
-                            "snmpCommunityString",
-                            "communityString",
-                            "snmpV3AuthKey",
-                            "authKey",
-                            "snmpV3PrivKey",
-                            "privKey",
-                        ] {
-                            if let Some(raw) = obj
-                                .get(key)
-                                .and_then(Value::as_str)
-                                .map(ToString::to_string)
-                            {
-                                if let Some(revealed) = self.secrets.reveal(&raw) {
-                                    obj.insert(key.to_string(), Value::String(revealed));
-                                }
-                            }
-                        }
-                    }
-                    cloned
-                })
-                .collect(),
-        )
     }
 
     // ------------------------------------------------------------------------
@@ -2202,7 +2196,11 @@ impl PgProbeWorkStore {
                 snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
                 snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
                 snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
-                legacy_snmp_v3_auth: row.try_get("snmpV3Auth")?,
+                legacy_snmp_v3_auth: self.reveal_json_opt(
+                    "NetworkDevice",
+                    "snmpV3Auth",
+                    row.try_get("snmpV3Auth")?,
+                ),
             };
             let ctx: Option<String> = row.try_get("snmpV3ContextName")?;
             entries.push((id, project_id, hostname, site_id, profile_id, carrier, ctx));

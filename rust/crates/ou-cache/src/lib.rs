@@ -25,6 +25,7 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+pub mod generations;
 pub mod redis_semaphore;
 pub mod renewable_lock;
 
@@ -441,6 +442,21 @@ pub trait AtomicCacheBackend: Send + Sync {
     async fn increment_with_expiry(&self, key: &str, ttl: Duration) -> Result<u64, CacheError> {
         self.increment_by_with_expiry(key, 1, ttl).await
     }
+    /// Atomically increments the integer counter at `key` by 1 while it is below
+    /// `limit` (Node's `GlobalCache.incrementIfBelow`): the count it holds now, or
+    /// `None` when it was at `limit` already, which adds nothing. Its expiry is
+    /// set to `ttl` on the first increment only, so the window never moves.
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let _ = (key, limit, ttl);
+        Err(CacheError::Backend(
+            "atomic increment_if_below is not supported by this backend".to_string(),
+        ))
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -651,6 +667,58 @@ impl AtomicCacheBackend for LocalCacheBackend {
         })?;
         Ok(u64::try_from(parsed).unwrap_or(0))
     }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let not_an_integer =
+            || CacheError::Backend("ERR value is not an integer or out of range".to_string());
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| async move {
+                let live = held.filter(|held| now < held.value().expires_at);
+                let current = match &live {
+                    Some(held) => held
+                        .value()
+                        .value
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| not_an_integer())?,
+                    None => 0,
+                };
+                if current >= limit {
+                    return Ok::<_, CacheError>(Op::Nop);
+                }
+                let count = current.checked_add(1).ok_or_else(not_an_integer)?;
+                // The window starts with the first increment and never moves after it.
+                let expires_at = match &live {
+                    Some(held) if count != 1 => held.value().expires_at,
+                    _ => now + ttl,
+                };
+                Ok(Op::Put(TimedEntry {
+                    value: count.to_string(),
+                    expires_at,
+                }))
+            })
+            .await?;
+        match updated {
+            CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
+                let count = entry
+                    .into_value()
+                    .value
+                    .parse::<i64>()
+                    .map_err(|_| not_an_integer())?;
+                Ok(Some(u64::try_from(count).unwrap_or(0)))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 #[async_trait]
@@ -776,6 +844,11 @@ const TAKE_LUA: &str =
 pub const INCREMENT_WITH_EXPIRY_LUA: &str =
     "local count = redis.call('INCRBY', KEYS[1], ARGV[1]); if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[2]); end; return count";
 
+/// Node's `GlobalCache.incrementIfBelow` script, byte for byte: `-1` when
+/// `KEYS[1]` holds `ARGV[1]` or more already, otherwise the count after an
+/// `INCR`, the key's expiry set to `ARGV[2]` seconds on the first one.
+pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') if current >= tonumber(ARGV[1]) then return -1 end local count = redis.call('INCR', KEYS[1]) if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
+
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
 pub struct ValkeyCacheBackend {
@@ -878,9 +951,61 @@ impl ValkeyCacheBackend {
         Ok(u64::try_from(removed).unwrap_or(0))
     }
 
+    /// Pushes `value` to the front of the list at `key`, keeps its first
+    /// `keep` items, and the list to expire `ttl` after (`LPUSH`, `LTRIM`
+    /// and `EXPIRE`, at once).
+    pub async fn list_push_front_kept(
+        &self,
+        key: &str,
+        value: &str,
+        keep: usize,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                LPUSH_TRIM_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![
+                    value.to_string(),
+                    keep.saturating_sub(1).to_string(),
+                    ttl.as_secs().max(1).to_string(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The items of the list at `key` from `start` to `stop`, both kept, as
+    /// `LRANGE` counts them; none when no list is there.
+    pub async fn list_range(
+        &self,
+        key: &str,
+        start: i64,
+        stop: i64,
+    ) -> Result<Vec<String>, CacheError> {
+        Ok(self
+            .client
+            .eval(
+                LRANGE_LUA,
+                vec![key.to_string()],
+                vec![start.to_string(), stop.to_string()],
+            )
+            .await?)
+    }
+
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
+        self.info_of(vec!["server".to_string()]).await
+    }
+
+    /// The server's `INFO`, its default sections, as it answers it.
+    pub async fn info(&self) -> Result<String, CacheError> {
+        self.info_of(Vec::new()).await
+    }
+
+    async fn info_of(&self, sections: Vec<String>) -> Result<String, CacheError> {
         Ok(self
             .client
             .custom(
@@ -889,9 +1014,25 @@ impl ValkeyCacheBackend {
                     fred::types::ClusterHash::Random,
                     false,
                 ),
-                vec!["server"],
+                sections,
             )
             .await?)
+    }
+
+    /// The server's clock, in milliseconds since the epoch (`TIME`).
+    pub async fn server_time_ms(&self) -> Result<i64, CacheError> {
+        let (seconds, microseconds): (i64, i64) = self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "TIME",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                Vec::<String>::new(),
+            )
+            .await?;
+        Ok(seconds * 1000 + microseconds / 1000)
     }
 }
 
@@ -902,6 +1043,15 @@ const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
 const HSET_EXPIRE_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1";
+
+/// `LPUSH KEYS[1] ARGV[1]`, `LTRIM KEYS[1] 0 ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
+const LPUSH_TRIM_EXPIRE_LUA: &str = "redis.call('LPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], 0, ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1";
+
+/// `LRANGE KEYS[1] ARGV[1] ARGV[2]`.
+const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])";
 
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
@@ -1182,6 +1332,22 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
             .await?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
+        let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
+        let count: i64 = self
+            .client
+            .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
+            .await?;
+        Ok(u64::try_from(count).ok())
     }
 }
 

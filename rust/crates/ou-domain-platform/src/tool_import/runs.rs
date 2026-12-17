@@ -6,7 +6,8 @@
 //! old previews; a stopped run is given up with cancel, or continued by
 //! reading again, which picks up what was already made.
 
-use super::adapters::{self, is_supported, not_supported_message};
+use super::adapters::{self, uptime_kuma};
+use super::address_transport::AddressTransport;
 use super::applier::{self, ApplyInput, ApplyProgress, ApplyStop};
 use super::catalog::{
     decode_credentials, definition, encode_credentials, is_api_key_id, read_api_url,
@@ -15,13 +16,13 @@ use super::catalog::{
 };
 use super::http::{clean_message, Pacer, ReadError, ToolImportTransport};
 use super::planner::build_plan;
-use super::state::{read_access, read_state};
+use super::state::{read_access, read_imported_subscriber_ids, read_state};
 use super::support::{ReadContext, ReadProgress, ReadSettings};
 use super::types::{
     assert_subscribers_consent, count_outcomes, read_report, read_selection, ToolImportPlan,
     ToolImportProgress, ToolImportResourceKind, ToolImportRunStatus, ToolImportSnapshot,
     ToolImportSource, TOOL_IMPORT_MAX_API_KEY_LENGTH, TOOL_IMPORT_MAX_REQUESTS,
-    TOOL_IMPORT_READ_TIMEOUT_MS, TOOL_IMPORT_REVIEW_EXPIRES_AFTER_MS,
+    TOOL_IMPORT_MAX_UPLOAD_BYTES, TOOL_IMPORT_READ_TIMEOUT_MS, TOOL_IMPORT_REVIEW_EXPIRES_AFTER_MS,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -81,12 +82,17 @@ pub struct RunSettings {
     /// How many checked monitors a project on the Free plan may have
     /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`).
     pub free_plan_active_monitor_limit: u64,
+    /// Whether an address the person gives may not be on a private network
+    /// (`DataSourceEgressGuard.shouldBlockPrivateAddresses`). Where it may, a
+    /// given address may be plain http too (`allowsPlainHttpAddress`).
+    pub blocks_private_addresses: bool,
 }
 
 impl std::fmt::Debug for RunSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunSettings")
             .field("billing_enabled", &self.billing_enabled)
+            .field("blocks_private_addresses", &self.blocks_private_addresses)
             .finish_non_exhaustive()
     }
 }
@@ -199,29 +205,23 @@ async fn find_run_by_id(pool: &PgPool, run_id: &str) -> Result<Option<RunRow>, D
 
 /// Refuses what `POST /tool-import/read` was given before anything is kept,
 /// as [`start_read`] would.
-pub fn check_read_request(body: &Value) -> Result<(), DbError> {
-    read_request(body).map(|_| ())
+pub fn check_read_request(body: &Value, settings: &RunSettings) -> Result<(), DbError> {
+    read_request(body, settings).map(|_| ())
 }
 
-/// What `POST /tool-import/read` was given, checked (`readCredentials`).
+/// What `POST /tool-import/read` was given, checked (`validateReadRequest`).
 fn read_request(
     body: &Value,
+    settings: &RunSettings,
 ) -> Result<(ToolImportSource, Option<String>, ToolImportCredentials), DbError> {
     let bad = |message: String| DbError::BadData(message);
-    let source = body
-        .get("source")
-        .and_then(Value::as_str)
-        .and_then(ToolImportSource::parse)
-        .ok_or_else(|| bad("Choose a tool to import from.".into()))?;
+    let source = requested_source(body)?;
     let definition = definition(source);
     let title = definition.title;
     if definition.is_file_upload {
         return Err(bad(format!(
             "{title} is read from a file. Choose the file to read."
         )));
-    }
-    if !is_supported(source) {
-        return Err(bad(not_supported_message(source)));
     }
     let region = if definition.regions.is_empty() {
         None
@@ -249,12 +249,15 @@ fn read_request(
                 "That does not look like your {title} API URL. Copy it from {title}'s settings."
             )));
         };
-        if !address.is_https {
+        // `validateApiUrl`: plain http only where the install may reach a
+        // private network at all (`allowsPlainHttpAddress`); OneUptime Cloud
+        // sends a key over https only. The address is kept as it was read.
+        if !address.is_https && settings.blocks_private_addresses {
             return Err(bad(format!(
                 "The {title} API URL must start with https://."
             )));
         }
-        credentials.api_url = Some(text);
+        credentials.api_url = Some(address.url);
     }
     if definition
         .credential_fields
@@ -296,24 +299,80 @@ fn read_request(
     Ok((source, region, credentials))
 }
 
-/// `POST /tool-import/upload`: no tool read from a file is ported yet, so an
-/// upload is refused before anything is kept.
-pub fn refuse_upload(body: &Value) -> DbError {
-    let Some(source) = body
-        .get("source")
-        .and_then(Value::as_str)
-        .and_then(ToolImportSource::parse)
-    else {
-        return DbError::BadData("Choose a tool to import from.".into());
-    };
-    let definition = definition(source);
-    if !definition.is_file_upload {
-        return DbError::BadData(format!(
-            "{} is read over its API, not from a file.",
-            definition.title
-        ));
+/// What `POST /tool-import/upload` was given, checked and read (the first half
+/// of `startUpload`): a tool read from a file the person uploads (Uptime Kuma,
+/// which has no API to read), and what its file holds, or Node's refusal -
+/// before anything is kept. The file itself is never stored, queued or logged:
+/// it can hold passwords and tokens, and only what the preview needs goes on
+/// to [`keep_upload`].
+pub fn read_upload(
+    body: &Value,
+    now: DateTime<Utc>,
+) -> Result<(ToolImportSource, ToolImportSnapshot), DbError> {
+    let bad = |message: &str| DbError::BadData(message.to_string());
+    let source = requested_source(body)?;
+    if !definition(source).is_file_upload {
+        return Err(bad("This tool is read with its API key, not from a file."));
     }
-    DbError::BadData(not_supported_message(source))
+    let content = body
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|content| !ou_config::js::trim(content).is_empty())
+        .ok_or_else(|| bad("Choose the file to read."))?;
+    if content.len() > TOOL_IMPORT_MAX_UPLOAD_BYTES {
+        return Err(bad(uptime_kuma::FILE_TOO_LARGE_MESSAGE));
+    }
+    let file_name = uptime_kuma::clean_upload_file_name(
+        body.get("fileName")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let snapshot = uptime_kuma::read_file(content, &file_name, now).map_err(DbError::BadData)?;
+    Ok((source, snapshot))
+}
+
+/// Keeps what [`read_upload`] read as a run waiting for review, ready to tick,
+/// once no other import of the project is active (the second half of
+/// `startUpload`); answers its id.
+pub async fn keep_upload(
+    pool: &PgPool,
+    project_id: &str,
+    user_id: &str,
+    source: ToolImportSource,
+    snapshot: &ToolImportSnapshot,
+    now: DateTime<Utc>,
+) -> Result<String, DbError> {
+    let run_id = Uuid::new_v4();
+    let mut transaction = pool.begin().await.map_err(|error| database_error(&error))?;
+    lock_project(&mut transaction, project_id).await?;
+    assert_no_active_run(&mut transaction, project_id, now).await?;
+    discard_previews_of(&mut transaction, project_id, user_id, now).await?;
+    sqlx::query(
+        r#"INSERT INTO "ToolImportRun"
+               ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                "snapshot", "accountName", "createdByUserId", "createdByActorType", "createdByActorId")
+           VALUES ($1, $2, $2, 1, $3, $4, 'ReadyToReview', $5, $6, $7, 'User', $7)"#,
+    )
+    .bind(run_id)
+    .bind(now)
+    .bind(uuid_of(project_id)?)
+    .bind(source.as_str())
+    .bind(serde_json::to_value(snapshot).unwrap_or(Value::Null))
+    .bind(
+        snapshot
+            .account_name
+            .as_deref()
+            .map(|name| name.chars().take(100).collect::<String>()),
+    )
+    .bind(uuid_of(user_id)?)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| database_error(&error))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| database_error(&error))?;
+    Ok(run_id.to_string())
 }
 
 /// The tool a read or an upload names, or Node's refusal (`isToolImportSource`).
@@ -391,6 +450,28 @@ async fn assert_no_active_run(
     Ok(())
 }
 
+/// `discardPreviewsOf`: one preview per person. Reading a tool or a file again
+/// discards the previews they never started, and what was read for them.
+async fn discard_previews_of(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: &str,
+    user_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), DbError> {
+    sqlx::query(
+        r#"UPDATE "ToolImportRun" SET "status" = 'Cancelled', "snapshot" = NULL, "apiKey" = NULL,
+               "completedAt" = $3, "updatedAt" = $3, "version" = "version" + 1
+          WHERE "projectId" = $1 AND "createdByUserId" = $2 AND "status" = 'ReadyToReview' AND "deletedAt" IS NULL"#,
+    )
+    .bind(uuid_of(project_id)?)
+    .bind(uuid_of(user_id)?)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| database_error(&error))?;
+    Ok(())
+}
+
 async fn enqueue(pool: &PgPool, run_id: &str, phase: &str) -> Result<(), String> {
     let queue = PgJobQueue::new(pool.clone());
     queue
@@ -433,7 +514,7 @@ pub async fn start_read(
     body: &Value,
     now: DateTime<Utc>,
 ) -> Result<String, DbError> {
-    let (source, region, credentials) = read_request(body)?;
+    let (source, region, credentials) = read_request(body, settings)?;
     let stored_key = ou_crypto::encrypt(
         &encode_credentials(source, &credentials),
         &settings.encryption_secret,
@@ -442,19 +523,7 @@ pub async fn start_read(
     let mut transaction = pool.begin().await.map_err(|error| database_error(&error))?;
     lock_project(&mut transaction, project_id).await?;
     assert_no_active_run(&mut transaction, project_id, now).await?;
-    // A person reads again rather than importing a preview they left: their
-    // previews waiting to be started are discarded.
-    sqlx::query(
-        r#"UPDATE "ToolImportRun" SET "status" = 'Cancelled', "snapshot" = NULL, "apiKey" = NULL,
-               "completedAt" = $3, "updatedAt" = $3, "version" = "version" + 1
-          WHERE "projectId" = $1 AND "createdByUserId" = $2 AND "status" = 'ReadyToReview' AND "deletedAt" IS NULL"#,
-    )
-    .bind(uuid_of(project_id)?)
-    .bind(uuid_of(user_id)?)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| database_error(&error))?;
+    discard_previews_of(&mut transaction, project_id, user_id, now).await?;
     sqlx::query(
         r#"INSERT INTO "ToolImportRun"
                ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "region", "status",
@@ -791,6 +860,11 @@ pub struct ExecuteDeps {
     pub settings: RunSettings,
     /// How requests reach the tools.
     pub transport: Arc<dyn ToolImportTransport>,
+    /// Whether a tool whose address the person gives is read through the
+    /// egress guard, at that address only (`transportFactory` with
+    /// `isAddressGiven`), rather than through `transport`. A test's
+    /// `transport` stands in for every tool, so it says no.
+    pub guards_given_addresses: bool,
     /// The clock and the waits.
     pub pacer: Arc<dyn Pacer>,
 }
@@ -932,13 +1006,55 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
         .await;
     };
     let secrets = secrets_of(Some(&credentials));
+    // A tool whose address the person gives is read at that host only, through
+    // the egress guard (`createToolImportAddressTransport`).
+    let definition = definition(source);
+    let transport: Arc<dyn ToolImportTransport> = if definition.is_address_given() {
+        let Some(address) = read_api_url(credentials.api_url.as_deref()) else {
+            let message = format!(
+                "The {} API URL is no longer here. Read the tool again.",
+                definition.title
+            );
+            return fail(deps, run, ToolImportRunStatus::Reading, &message, None).await;
+        };
+        if deps.guards_given_addresses {
+            let blocks_private = deps.settings.blocks_private_addresses;
+            Arc::new(AddressTransport::new(
+                vec![address.hostname],
+                definition.title,
+                !blocks_private,
+                blocks_private,
+            ))
+        } else {
+            Arc::clone(&deps.transport)
+        }
+    } else {
+        Arc::clone(&deps.transport)
+    };
     let read_settings = ReadSettings {
         source,
         credentials,
         region: run.region.clone().unwrap_or_default(),
     };
+    // The subscribers earlier imports brought over are read past, so a page
+    // with more of them than one read collects comes over one import after
+    // another.
+    let imported_subscriber_ids = if definition
+        .kinds
+        .contains(&ToolImportResourceKind::StatusPageSubscriber)
+    {
+        match read_imported_subscriber_ids(&deps.pool, &run.project_id, source).await {
+            Ok(ids) => Some(Arc::new(ids)),
+            Err(error) => {
+                let message = describe_failure(&ReadError::Read(error.to_string()), &secrets);
+                return fail(deps, run, ToolImportRunStatus::Reading, &message, None).await;
+            }
+        }
+    } else {
+        None
+    };
     let context = ReadContext {
-        transport: Arc::clone(&deps.transport),
+        transport,
         pacer: Arc::clone(&deps.pacer),
         max_requests: TOOL_IMPORT_MAX_REQUESTS,
         deadline_at_ms: deps.pacer.now_ms() + TOOL_IMPORT_READ_TIMEOUT_MS,
@@ -947,6 +1063,7 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
             pool: deps.pool.clone(),
             run_id: uuid_of(&run.id)?,
         })),
+        imported_subscriber_ids,
     };
     match adapters::read(&read_settings, &context).await {
         Ok(snapshot) => {
@@ -1216,4 +1333,154 @@ pub fn run_id_of(payload: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .filter(|id| Uuid::parse_str(id).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a read is given, checked as `ToolImportRunExecutor.test.ts` checks
+    //! `validateReadRequest`. The runs themselves are tested against PostgreSQL
+    //! in `ou-app`.
+
+    use super::*;
+    use crate::state::blocks_private_addresses_from_env;
+    use ou_config::EnvSource;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The settings of a server that keeps off private networks, as OneUptime
+    /// Cloud does, or of one that may reach its own.
+    fn settings(blocks_private_addresses: bool) -> RunSettings {
+        RunSettings {
+            blocks_private_addresses,
+            ..RunSettings::default()
+        }
+    }
+
+    /// The words `body` is refused with.
+    fn refusal(body: &Value, settings: &RunSettings) -> Result<String, Box<dyn std::error::Error>> {
+        match read_request(body, settings) {
+            Err(DbError::BadData(message)) => Ok(message),
+            Err(other) => Err(format!("{body}: refused as {other}, not as bad data").into()),
+            Ok(_) => Err(format!("{body}: not refused").into()),
+        }
+    }
+
+    #[test]
+    fn pagerduty_takes_a_key_and_one_of_its_two_regions() -> TestResult {
+        let (source, region, credentials) = read_request(
+            &json!({ "source": "PagerDuty", "region": "EU", "apiKey": " pd-key " }),
+            &settings(true),
+        )?;
+        assert_eq!(source, ToolImportSource::PagerDuty);
+        assert_eq!(region.as_deref(), Some("EU"));
+        assert_eq!(credentials.api_key, "pd-key");
+        assert_eq!(
+            refusal(
+                &json!({ "source": "PagerDuty", "region": "APAC", "apiKey": "pd-key" }),
+                &settings(true)
+            )?,
+            "Choose one of PagerDuty's regions."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn splunk_on_call_takes_its_api_id_with_the_key_each_on_its_own() -> TestResult {
+        let (_, region, credentials) = read_request(
+            &json!({ "source": "SplunkOnCall", "region": "", "apiKeyId": " 4ef1a9c2 ", "apiKey": "vo-key" }),
+            &settings(true),
+        )?;
+        assert_eq!(region, None);
+        assert_eq!(credentials.api_key_id.as_deref(), Some("4ef1a9c2"));
+        assert_eq!(credentials.api_key, "vo-key");
+        let no_id = "Paste your Splunk On-Call API ID.";
+        for (id, message) in [
+            (Value::Null, no_id),
+            (json!("   "), no_id),
+            (
+                json!("two words"),
+                "That does not look like your Splunk On-Call API ID. Paste the ID on its own.",
+            ),
+        ] {
+            let body = json!({ "source": "SplunkOnCall", "apiKeyId": id, "apiKey": "vo-key" });
+            assert_eq!(refusal(&body, &settings(true))?, message, "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grafana_oncall_takes_the_address_of_its_api_cleaned_and_over_https_on_oneuptime_cloud(
+    ) -> TestResult {
+        let address = "https://oncall-prod-us-central-0.grafana.net/oncall";
+        let (_, region, credentials) = read_request(
+            &json!({ "source": "GrafanaOnCall", "apiUrl": format!("{address}/api/v1/"), "apiKey": "token" }),
+            &settings(true),
+        )?;
+        assert_eq!(region, None);
+        assert_eq!(credentials.api_url.as_deref(), Some(address));
+        assert_eq!(credentials.api_key, "token");
+        let no_address = "Paste your Grafana OnCall API URL.";
+        let not_an_address = "That does not look like your Grafana OnCall API URL. Copy it from Grafana OnCall's settings.";
+        for (api_url, message) in [
+            (Value::Null, no_address),
+            (json!(""), no_address),
+            (json!("oncall.example.com"), not_an_address),
+            (
+                json!("https://user:pass@oncall.example.com"),
+                not_an_address,
+            ),
+            (
+                json!("http://oncall.example.com"),
+                "The Grafana OnCall API URL must start with https://.",
+            ),
+        ] {
+            let body = json!({ "source": "GrafanaOnCall", "apiUrl": api_url, "apiKey": "token" });
+            assert_eq!(refusal(&body, &settings(true))?, message, "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_self_hosted_oneuptime_reads_its_own_network_over_plain_http_unless_its_operator_said_not_to(
+    ) -> TestResult {
+        let body = json!({ "source": "GrafanaOnCall", "apiUrl": "http://oncall-engine:8080", "apiKey": "token" });
+        let nothing_said = EnvSource::new();
+        let kept_off = EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")]);
+
+        assert!(!blocks_private_addresses_from_env(&nothing_said, false));
+        let (_, _, credentials) = read_request(&body, &settings(false))?;
+        assert_eq!(
+            credentials.api_url.as_deref(),
+            Some("http://oncall-engine:8080")
+        );
+
+        // The operator's switch, and OneUptime Cloud whatever the switch says.
+        assert!(blocks_private_addresses_from_env(&kept_off, false));
+        assert!(blocks_private_addresses_from_env(&nothing_said, true));
+        assert_eq!(
+            refusal(&body, &settings(true))?,
+            "The Grafana OnCall API URL must start with https://."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_that_needs_no_id_or_address_ignores_one_sent_anyway() -> TestResult {
+        let (_, region, credentials) = read_request(
+            &json!({
+                "source": "OpsGenie", "region": "US", "apiKey": "og-key",
+                "apiKeyId": "ignored", "apiUrl": "https://elsewhere.example"
+            }),
+            &settings(true),
+        )?;
+        assert_eq!(region.as_deref(), Some("US"));
+        assert_eq!(
+            credentials,
+            ToolImportCredentials {
+                api_key: "og-key".to_string(),
+                ..ToolImportCredentials::default()
+            }
+        );
+        Ok(())
+    }
 }

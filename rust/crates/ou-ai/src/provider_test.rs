@@ -9,9 +9,14 @@ use crate::llm::{
     response_too_large_message, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
     LLMProviderConfig, LLMToolDefinition, LlmError, LlmType, StopReason,
 };
+use crate::provider_exchanges::{self, LlmProviderExchange};
 use crate::store::{is_unowned_global_provider, LlmProviderRecord, LlmProviderStore};
 use crate::AiError;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use ou_db_pg::{InteractionProps, UserType};
+use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -45,8 +50,8 @@ pub const LLM_PROVIDER_TEST_UNKNOWN_FAILURE: &str =
 pub const CONNECTION_TEST_TOOL_NAME: &str = "connection_test_ping";
 
 /// `CommonAPI.assertAuthenticatedProjectPrincipal`'s refusals.
-const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
-const NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE: &str =
+pub(crate) const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
+pub(crate) const NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE: &str =
     "You are not authorized to access this project's data.";
 
 /// The product's name in the failure texts (`ProductBrandingText.getProductName`).
@@ -115,7 +120,11 @@ fn llm_provider_update_permissions() -> &'static [&'static str] {
 
 /// Whether `props` holds one of `permissions` in `project_id`, a team's block counted
 /// (`CallerPermission.holdsAnyOf`).
-fn holds_any_of(props: &InteractionProps, project_id: &str, permissions: &[&str]) -> bool {
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    permissions: &[&str],
+) -> bool {
     let Some(access) = props
         .tenant_access(project_id)
         .filter(|access| !access.is_sso_sign_in_awaited)
@@ -198,7 +207,7 @@ pub async fn provider_to_test(
 
 /// What a credential issued for reading only is told when it asks for a change (the update
 /// rule's refusal, `ou_db_pg::rbac`).
-const READ_ONLY_CREDENTIAL_MESSAGE: &str =
+pub(crate) const READ_ONLY_CREDENTIAL_MESSAGE: &str =
     "This credential has read-only access and cannot perform write operations.";
 
 /// One prompt of a test (`TestPrompt`): with the tool or without it, to the Model Name or to the
@@ -287,38 +296,105 @@ pub fn provider_test_config(provider: &LlmProviderRecord) -> Result<LLMProviderC
     })
 }
 
+/// A test that did not pass, as the route answers it.
+#[derive(Debug)]
+pub enum LlmProviderTestFailure {
+    /// Refused before anything was asked of the provider: who asks, or its settings.
+    Refused(AiError),
+    /// A test prompt failed (`BadDataExceptionWithDetails`): why, in
+    /// `LlmProviderTestFailure`'s words, with what the test sent the provider and what came back.
+    Failed {
+        /// The verdict the dialog shows.
+        message: String,
+        /// Every request the test sent, and its answer, secrets masked.
+        exchanges: Vec<LlmProviderExchange>,
+    },
+}
+
+impl From<AiError> for LlmProviderTestFailure {
+    fn from(error: AiError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl IntoResponse for LlmProviderTestFailure {
+    fn into_response(self) -> Response {
+        let (message, exchanges) = match self {
+            Self::Refused(error) => return error.into_response(),
+            Self::Failed { message, exchanges } => (message, exchanges),
+        };
+        // The exchanges go beside the message, at the same status (400).
+        let mut details = Map::new();
+        details.insert(
+            "exchanges".to_string(),
+            serde_json::to_value(exchanges).unwrap_or_else(|_| Value::Array(Vec::new())),
+        );
+        let envelope = build_error_response(
+            ExceptionCode::BadDataException,
+            &message,
+            ErrorField::Message,
+            Some(&details),
+            None,
+            None,
+        );
+        let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::BAD_REQUEST);
+        (status, Json(Value::Object(envelope.body))).into_response()
+    }
+}
+
+/// Sends one test prompt, keeping what it sent the provider and what came back with the test's
+/// other exchanges (`runTestCompletion`).
+async fn run_test_completion(
+    llm: &dyn LlmCompletionBackend,
+    request: &LLMCompletionRequest,
+    exchanges: &mut Vec<LlmProviderExchange>,
+) -> Result<LLMCompletionResponse, LlmError> {
+    let (recorded, answer) = provider_exchanges::record(llm.complete(request)).await;
+    exchanges.extend(recorded);
+    answer
+}
+
 pub async fn test_llm_provider(
     llm: &dyn LlmCompletionBackend,
     provider: &LlmProviderRecord,
-) -> Result<Value, AiError> {
+) -> Result<Value, LlmProviderTestFailure> {
     let config = provider_test_config(provider)?;
     let llm_type = config.llm_type;
+    // Every request the test sends the provider, and what came back, secrets masked: the dialog
+    // shows them under its verdict.
+    let mut exchanges: Vec<LlmProviderExchange> = Vec::new();
 
     let mut tools_offer_failed = false;
-    let answer: LLMCompletionResponse = match llm
-        .complete(&test_request(
+    let answer: LLMCompletionResponse = match run_test_completion(
+        llm,
+        &test_request(
             provider,
             &config,
             &TestPrompt {
                 with_tools: true,
                 fast_model_name: None,
             },
-        ))
-        .await
+        ),
+        &mut exchanges,
+    )
+    .await
     {
         Ok(answer) => answer,
         Err(error) => {
             tracing::error!(%error, "LLM provider test: the prompt that offered a tool failed");
-            match llm
-                .complete(&test_request(
+            match run_test_completion(
+                llm,
+                &test_request(
                     provider,
                     &config,
                     &TestPrompt {
                         with_tools: false,
                         fast_model_name: None,
                     },
-                ))
-                .await
+                ),
+                &mut exchanges,
+            )
+            .await
             {
                 Ok(answer) => {
                     tools_offer_failed = true;
@@ -326,10 +402,10 @@ pub async fn test_llm_provider(
                 }
                 Err(retry_error) => {
                     tracing::error!(%retry_error, "LLM provider test: the plain prompt failed");
-                    return Err(AiError::BadData(describe_test_failure(
-                        &retry_error,
-                        llm_type,
-                    )));
+                    return Err(LlmProviderTestFailure::Failed {
+                        message: describe_test_failure(&retry_error, llm_type),
+                        exchanges,
+                    });
                 }
             }
         }
@@ -382,23 +458,25 @@ pub async fn test_llm_provider(
         .map(str::trim)
         .unwrap_or_default();
     if !fast_model_name.is_empty() {
-        if let Err(error) = llm
-            .complete(&test_request(
+        if let Err(error) = run_test_completion(
+            llm,
+            &test_request(
                 provider,
                 &config,
                 &TestPrompt {
                     with_tools: false,
                     fast_model_name: Some(fast_model_name),
                 },
-            ))
-            .await
+            ),
+            &mut exchanges,
+        )
+        .await
         {
             tracing::error!(%error, "LLM provider test: the Fast Model Name failed");
-            return Err(AiError::BadData(describe_fast_model_test_failure(
-                &error,
-                llm_type,
-                fast_model_name,
-            )));
+            return Err(LlmProviderTestFailure::Failed {
+                message: describe_fast_model_test_failure(&error, llm_type, fast_model_name),
+                exchanges,
+            });
         }
         message = format!(
             "{message} The Fast Model Name, {fast_model_name}, answered a test prompt too."
@@ -409,8 +487,7 @@ pub async fn test_llm_provider(
         "success": true,
         "supportsToolCalling": called_the_test_tool,
         "message": message,
-        // What was sent and received is not recorded yet (`LLMProviderExchangeRecorder`).
-        "exchanges": [],
+        "exchanges": exchanges,
     }))
 }
 

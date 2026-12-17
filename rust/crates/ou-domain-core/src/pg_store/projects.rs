@@ -1138,7 +1138,10 @@ impl ProjectStore for PgCoreStore {
         let Some(pid) = id_of(project_id) else {
             return Ok((0, false));
         };
-        let cutoff = Utc::now() - chrono::Duration::days(retention_in_days.max(0));
+        let cutoff = ou_tz::earlier(
+            Utc::now(),
+            chrono::Duration::try_days(retention_in_days.max(0)),
+        );
         let limit: i64 = 10_001;
         let rows_count: i64 = if kind == "Alert" {
             sqlx::query_scalar(

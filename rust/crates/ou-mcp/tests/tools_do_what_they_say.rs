@@ -125,7 +125,8 @@ const NODE_HAND_WRITTEN_TOOLS: &[&str] = &[
 
 /// The hand-written tools this server runs. Every other tool it lists is a generated CRUD tool of
 /// a Postgres model, run through `PgService`, or a telemetry tool of a ClickHouse model, run
-/// through the model's analytics route.
+/// through the model's analytics route. `record_deployment` records a change event through the
+/// change events' route.
 const RUN_HERE: &[&str] = &[
     "oneuptime_help",
     "oneuptime_list_resources",
@@ -144,8 +145,40 @@ const RUN_HERE: &[&str] = &[
     "get_public_status_page_incidents",
     "get_public_status_page_scheduled_maintenance",
     "get_public_status_page_announcements",
+    "record_deployment",
     "search_docs",
     "read_docs",
+    "lookup_context",
+    "get_trace",
+    "query_traces",
+    "search_logs",
+    "log_histogram",
+    "query_metrics",
+    "baseline_anomaly",
+    "top_exceptions",
+    "get_profile_hotspots",
+    "compare_profiles",
+    "get_profile_function",
+    "recent_changes",
+    "query_incidents",
+    "search_incidents",
+    "get_incident_timeline",
+    "query_alerts",
+    "search_alerts",
+    "get_alert_timeline",
+    "query_monitors",
+    "query_slos",
+    "query_on_call_policies",
+    "get_on_call_status",
+    "query_on_call_pages",
+    "query_runbooks",
+    "query_rum_applications",
+    "query_rum_web_vitals",
+    "query_telemetry_resources",
+    "query_resource_telemetry",
+    "query_containers",
+    "search_security_events",
+    "security_event_summary",
 ];
 
 fn every_listing(catalog: &McpCatalog, policy: WritePolicy) -> Vec<(String, Vec<String>)> {
@@ -264,6 +297,76 @@ const NODE_TELEMETRY_TOOLS: &[&str] = &[
     "count_threat_intel_indicators",
 ];
 
+/// OneUptime AI's read-only tools are offered as Node offered them: to a read-only connection, in
+/// the toolsets of what they read, and the ones an agent starts with in the core toolset.
+#[test]
+fn the_investigating_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    let core = [
+        "get_trace",
+        "log_histogram",
+        "top_exceptions",
+        "baseline_anomaly",
+        "get_profile_hotspots",
+        "recent_changes",
+    ];
+    for (name, toolsets) in [
+        ("lookup_context", &["telemetry"][..]),
+        ("get_trace", &["telemetry"]),
+        ("query_traces", &["telemetry"]),
+        ("search_logs", &["telemetry"]),
+        ("log_histogram", &["telemetry"]),
+        ("query_metrics", &["telemetry"]),
+        ("baseline_anomaly", &["telemetry"]),
+        ("top_exceptions", &["telemetry"]),
+        ("get_profile_hotspots", &["telemetry"]),
+        ("compare_profiles", &["telemetry"]),
+        ("get_profile_function", &["telemetry"]),
+        ("recent_changes", &["telemetry"]),
+        ("query_incidents", &["incidents"]),
+        ("search_incidents", &["incidents"]),
+        ("get_incident_timeline", &["incidents"]),
+        ("query_alerts", &["alerts"]),
+        ("search_alerts", &["alerts"]),
+        ("get_alert_timeline", &["alerts"]),
+        ("query_monitors", &["monitors"]),
+        ("query_slos", &["slos"]),
+        ("query_on_call_policies", &["on-call"]),
+        ("get_on_call_status", &["on-call"]),
+        ("query_on_call_pages", &["on-call"]),
+        ("query_runbooks", &["workflows"]),
+        ("query_rum_applications", &["telemetry"]),
+        ("query_rum_web_vitals", &["telemetry"]),
+        ("query_telemetry_resources", &["infrastructure"]),
+        ("query_resource_telemetry", &["telemetry", "infrastructure"]),
+        ("query_containers", &["infrastructure"]),
+        ("search_security_events", &["security"]),
+        ("security_event_summary", &["security"]),
+    ] {
+        let tool = catalog.find_tool(name).ok_or(name)?;
+        assert!(!tool.is_mutating(), "{name}");
+        assert!(tool.annotations.read_only_hint, "{name}");
+        let mut listed_in: Vec<&str> = Vec::new();
+        for toolset in AVAILABLE_TOOLSETS {
+            let listed = catalog.list_tools(Some(&[*toolset]), read_only);
+            if listed.iter().any(|tool| tool.name == name) {
+                listed_in.push(toolset);
+            }
+        }
+        let mut wanted = vec!["all", "sre"];
+        wanted.extend(toolsets);
+        wanted.extend(core.contains(&name).then_some("core"));
+        wanted.sort_unstable();
+        listed_in.sort_unstable();
+        assert_eq!(listed_in, wanted, "{name}");
+    }
+    Ok(())
+}
+
 #[test]
 fn the_telemetry_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResult {
     let catalog = McpCatalog::build_from_schema_ir();
@@ -280,7 +383,8 @@ fn the_telemetry_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResu
             "{name}"
         );
     }
-    // Nothing else is made of a ClickHouse model: telemetry is never written by an agent.
+    // Nothing else is made of a ClickHouse model: no generated tool writes telemetry (an agent
+    // records a deployment with `record_deployment`, which is no model's tool).
     let listed = catalog.list_tools(Some(&["all"]), WritePolicy::default());
     let telemetry: BTreeSet<&str> = listed
         .iter()
@@ -368,6 +472,62 @@ fn the_telemetry_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResu
     ] {
         assert!(in_toolset(toolset).is_empty(), "{toolset}");
     }
+    Ok(())
+}
+
+#[test]
+fn record_deployment_is_offered_as_a_write_of_the_closed_loop_and_telemetry_toolsets() -> TestResult
+{
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool("record_deployment")
+        .ok_or("record_deployment")?;
+    // `writeToolAnnotations({ openWorld: false })`: a write, which the agent is asked about.
+    assert_eq!(tool.access, McpToolAccess::Write);
+    assert!(tool.is_mutating());
+    assert_eq!(tool.annotations.title, "Record Deployment");
+    assert!(!tool.annotations.read_only_hint);
+    assert!(tool.annotations.destructive_hint);
+    assert!(!tool.annotations.idempotent_hint);
+    assert!(!tool.annotations.open_world_hint);
+    assert_eq!(
+        catalog.domain_toolsets_of(tool),
+        vec!["closed-loop", "telemetry"]
+    );
+
+    let listed = |toolsets: Option<&[&str]>, policy: WritePolicy| {
+        catalog
+            .list_tools(toolsets, policy)
+            .iter()
+            .any(|t| t.name == "record_deployment")
+    };
+    for toolset in ["closed-loop", "telemetry", "all"] {
+        assert!(
+            listed(Some(&[toolset]), WritePolicy::default()),
+            "{toolset}"
+        );
+    }
+    // Not in the core listing, and callable by name all the same.
+    assert!(!listed(None, WritePolicy::default()));
+    assert!(catalog
+        .resolve_callable_tool("record_deployment", None, WritePolicy::default())
+        .is_ok());
+    // MCP_READ_ONLY takes it off the server; MCP_ALLOW_DESTRUCTIVE=false keeps it, as it deletes
+    // nothing.
+    let read_only = WritePolicy {
+        read_only: true,
+        allow_destructive: true,
+    };
+    assert!(!listed(Some(&["all"]), read_only));
+    assert!(matches!(
+        catalog.resolve_callable_tool("record_deployment", None, read_only),
+        Err(ToolCallRefusal::TurnedOff(_))
+    ));
+    let no_deletes = WritePolicy {
+        read_only: false,
+        allow_destructive: false,
+    };
+    assert!(listed(Some(&["closed-loop"]), no_deletes));
     Ok(())
 }
 
@@ -685,6 +845,11 @@ async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestRes
             "Tool 'no_such_tool' is not available in the active toolsets (or does not exist).",
             "Use 'oneuptime_list_resources' to see available resources and their read-only tools, or connect with ?toolsets=all.",
         ),
+        (
+            json!({ "tool": "record_deployment", "arguments": { "title": "Deploy v2" } }),
+            "Tool 'record_deployment' modifies data and cannot be invoked through 'oneuptime_call_read_tool', which is strictly read-only.",
+            "Do not retry write tools through 'oneuptime_call_read_tool'. Reconnect with ?toolsets=core,closed-loop or ?toolsets=all to call 'record_deployment' directly.",
+        ),
     ] {
         let (_, body) = rpc(&app, call(2, "oneuptime_call_read_tool", arguments), Some(RW_KEY)).await?;
         assert_eq!(refused(&body), (true, error.to_owned(), suggestion.to_owned()), "{body}");
@@ -707,6 +872,38 @@ async fn call_read_tool_runs_reads_and_refuses_the_rest_as_node_did() -> TestRes
             && error.contains("'who_is_told' tool is not available on this OneUptime server yet")
     );
     assert_eq!(suggestion, NOT_OFFERED_YET_SUGGESTION);
+
+    // A write outside the toolsets the client named is refused as a write all the same
+    // (`isMutatingWorkflowTool`).
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp?toolsets=core")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(HEADER_X_API_KEY, RW_KEY)
+                .body(Body::from(
+                    call(
+                        4,
+                        "oneuptime_call_read_tool",
+                        json!({ "tool": "record_deployment" }),
+                    )
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    let body: Value = serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+    assert_eq!(
+        refused(&body),
+        (
+            true,
+            "Tool 'record_deployment' modifies data and cannot be invoked through 'oneuptime_call_read_tool', which is strictly read-only.".to_owned(),
+            "Do not retry write tools through 'oneuptime_call_read_tool'. Connect with ?toolsets=all (when write tools are enabled on this server) to call 'record_deployment' directly.".to_owned(),
+        ),
+        "{body}"
+    );
     Ok(())
 }
 

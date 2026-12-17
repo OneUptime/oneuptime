@@ -1,5 +1,6 @@
 //! Databases for tests, this crate's and those of the crates above it
-//! (enable the `testing` feature in `[dev-dependencies]`).
+//! (enable the `testing` feature in `[dev-dependencies]`), and a project's
+//! workspaces that only keep what they are asked to post ([`RecordedChannels`]).
 //!
 //! `fresh_database` hands each test a database of its own holding the
 //! baseline, as `oneuptime migrate` leaves a new installation's. Applying the
@@ -8,11 +9,19 @@
 //! each test gets a copy of that. Without `OU_TEST_PG_URL` the helpers return
 //! `None` and the test skips, unless `OU_TEST_REQUIRE_SERVICES=1`.
 
+use crate::workspace_messaging::{
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType,
+};
 use crate::{run_schema_migrations_with, Baseline, MigrationOptions, PgError};
+use async_trait::async_trait;
 use ou_testkit::{
     execute_admin, quote_pg_ident, service_url, unique_name, TestPgDatabase, TestkitError,
     PG_URL_VAR,
 };
+use parking_lot::Mutex;
 use sqlx::{Connection, PgConnection, PgPool};
 
 /// Why a fixture could not be set up.
@@ -30,6 +39,118 @@ pub enum TestingError {
     /// `OU_TEST_PG_URL` is not a URL.
     #[error("OU_TEST_PG_URL: {0}")]
     Url(#[from] url::ParseError),
+}
+
+/// A project's workspaces that post nowhere: what a test's records asked to have posted, and
+/// the accounts its people connected.
+#[derive(Debug, Default)]
+pub struct RecordedChannels {
+    /// The workspaces the project is connected to.
+    connected: Vec<WorkspaceType>,
+    /// Each account somebody connected: their user id, the workspace, the account.
+    accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
+    posted: Mutex<Vec<WorkspaceMessage>>,
+}
+
+impl RecordedChannels {
+    /// A project connected to `connected`, whose people connected `accounts`.
+    pub fn connected_to(
+        connected: Vec<WorkspaceType>,
+        accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
+    ) -> Self {
+        Self {
+            connected,
+            accounts,
+            posted: Mutex::default(),
+        }
+    }
+
+    /// What was posted so far, in order.
+    pub fn posted(&self) -> Vec<WorkspaceMessage> {
+        self.posted.lock().clone()
+    }
+
+    /// What was posted since the last look, in order.
+    pub fn take(&self) -> Vec<WorkspaceMessage> {
+        std::mem::take(&mut *self.posted.lock())
+    }
+}
+
+#[async_trait]
+impl WorkspaceMessaging for RecordedChannels {
+    async fn connected_workspaces(&self, _project_id: &str) -> Vec<WorkspaceType> {
+        self.connected.clone()
+    }
+
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.accounts
+            .iter()
+            .find(|(user, workspace, _)| user == user_id && *workspace == workspace_type)
+            .map(|(_, _, account)| account.clone())
+    }
+
+    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        self.posted.lock().push(message.clone());
+        Vec::new()
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
+        self.posted
+            .lock()
+            .extend(messages.messages.iter().map(|one| one.message.clone()));
+    }
+
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+    }
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
+
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
+
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
+
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
+
+    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
+        0
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
 }
 
 /// A database of the test's own, holding the embedded baseline; `None` to skip.

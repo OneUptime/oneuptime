@@ -11,6 +11,7 @@ use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
     UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use crate::paging_feed::PagingFeed;
 use crate::schedule_math::{
     DailyRestriction, DayOfWeek, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
     RotationInterval, RotationUnit, ScheduleLayersSaveUtil, ScheduleLayersState,
@@ -257,6 +258,7 @@ pub struct PgOnCallStore {
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     setup_reminders: SetupReminderMap,
+    paging_feed: Option<PagingFeed>,
 }
 
 /// The secrets are not printed.
@@ -280,7 +282,18 @@ impl PgOnCallStore {
             encryption_secret: encryption_secret.into(),
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             setup_reminders: Arc::new(RwLock::new(HashMap::new())),
+            paging_feed: None,
         }
+    }
+
+    /// The same store, telling `feed` of each step of a run and each notification of a page
+    /// it writes, as the tables' hooks tell of a write through the records' service: the
+    /// record's feed, the step's channel list and the run's chat message
+    /// ([`crate::paging_feed`]).
+    #[must_use]
+    pub fn with_paging_feed(mut self, feed: PagingFeed) -> Self {
+        self.paging_feed = Some(feed);
+        self
     }
 
     async fn begin(&self) -> Result<Transaction<'static, Postgres>, DomainError> {
@@ -479,6 +492,7 @@ impl PgOnCallStore {
         schedule_id: Uuid,
         timezone: Option<&str>,
         layers: &[StoredScheduleLayer],
+        hold: bool,
     ) -> Result<(), DomainError> {
         let layer_ids: Vec<Uuid> = layers
             .iter()
@@ -568,7 +582,11 @@ impl PgOnCallStore {
             }
         }
         // `ScheduleLayerChanges.hold`: Node's workers tell who is on call once the change
-        // is quiet (`OnCallDutySchedule:TellLayerChanges`).
+        // is quiet (`OnCallDutySchedule:TellLayerChanges`). A save of the Layers page holds
+        // nothing: it is told at once (`ScheduleLayersSave`).
+        if !hold {
+            return Ok(());
+        }
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule" SET "shiftConfigVersion" = "shiftConfigVersion" + 1,
                    "rosterRefreshDueAt" = now() + make_interval(secs => $2), "updatedAt" = now(),
@@ -1591,6 +1609,7 @@ impl OnCallStore for PgOnCallStore {
             id,
             schedule.timezone.as_deref(),
             &schedule.layers,
+            true,
         )
         .await?;
         tx.commit().await.map_err(failed)
@@ -1628,7 +1647,15 @@ impl OnCallStore for PgOnCallStore {
                 SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
             ));
         }
-        Self::write_layers(&mut tx, project_id, id, timezone.as_deref(), &new_layers).await?;
+        Self::write_layers(
+            &mut tx,
+            project_id,
+            id,
+            timezone.as_deref(),
+            &new_layers,
+            false,
+        )
+        .await?;
         tx.commit().await.map_err(failed)?;
         let saved = self
             .get_schedule(schedule_id)
@@ -3000,6 +3027,9 @@ impl OnCallStore for PgOnCallStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        if let (Some(feed), Some(id)) = (&self.paging_feed, uuid_of(&row.id)) {
+            feed.step_created(id).await;
+        }
         Ok(())
     }
 
@@ -3009,17 +3039,25 @@ impl OnCallStore for PgOnCallStore {
         status: &str,
         status_message: &str,
     ) -> Result<(), DomainError> {
-        sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" SET "status" = $2, "statusMessage" = $3,
-                   "version" = "version" + 1, "updatedAt" = now()
-               WHERE "_id" = $1"#,
+        let step_id = id_to_write(id)?;
+        let before: Option<Option<String>> = sqlx::query_scalar(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t SET "status" = $2,
+                   "statusMessage" = $3, "version" = t."version" + 1, "updatedAt" = now()
+               FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
+                     WHERE "_id" = $1 FOR UPDATE) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING before."status""#,
         )
-        .bind(id_to_write(id)?)
+        .bind(step_id)
         .bind(fit(status, 100))
         .bind(fit(status_message, 500))
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
+        if let (Some(feed), Some(before)) = (&self.paging_feed, before) {
+            feed.step_status_written(step_id, Some(before.as_deref().unwrap_or_default()))
+                .await;
+        }
         Ok(())
     }
 
@@ -3155,8 +3193,10 @@ impl OnCallStore for PgOnCallStore {
         &self,
         row: UserOnCallLogTimelineRecord,
     ) -> Result<(), DomainError> {
-        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
+        let notification_id = id_to_write(&row.id)?;
+        let written: Option<(bool, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"WITH "before" AS (SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1)
+               INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
                    "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
                    "onCallDutyPolicyExecutionLogTimelineId", "onCallDutyPolicyEscalationRuleId",
                    "userNotificationEventType", "triggeredByIncidentId", "triggeredByAlertId",
@@ -3173,9 +3213,10 @@ impl OnCallStore for PgOnCallStore {
                    "statusMessage" = EXCLUDED."statusMessage",
                    "isAcknowledged" = EXCLUDED."isAcknowledged",
                    "acknowledgedAt" = EXCLUDED."acknowledgedAt",
-                   "version" = "UserOnCallLogTimeline"."version" + 1, "updatedAt" = now()"#
+                   "version" = "UserOnCallLogTimeline"."version" + 1, "updatedAt" = now()
+               RETURNING (xmax = 0), (SELECT "status" FROM "before")"#
         )))
-        .bind(id_to_write(&row.id)?)
+        .bind(notification_id)
         .bind(id_to_write(&row.project_id)?)
         .bind(id_to_write(&row.user_id)?)
         .bind(id_to_write(&row.user_on_call_log_id)?)
@@ -3184,13 +3225,25 @@ impl OnCallStore for PgOnCallStore {
         .bind(row.acknowledged_at)
         .bind(row.created_at)
         .bind(id_to_write(&row.execution_log_id)?)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
-        if done.rows_affected() == 0 {
+        let Some((is_new, status_before)) = written else {
             return Err(DomainError::BadData(
                 "A notification is written after the page it is part of.".to_string(),
             ));
+        };
+        if let Some(feed) = &self.paging_feed {
+            if is_new {
+                feed.notifications_created(&[notification_id]).await;
+            } else {
+                feed.notification_status_written(
+                    notification_id,
+                    &fit(&row.status, 100),
+                    status_before.as_deref(),
+                )
+                .await;
+            }
         }
         Ok(())
     }
@@ -3225,7 +3278,12 @@ impl OnCallStore for PgOnCallStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+        let claimed = done.rows_affected() > 0;
+        if let (true, Some(feed)) = (claimed, &self.paging_feed) {
+            feed.notification_status_written(row_id, "Acknowledged", None)
+                .await;
+        }
+        Ok(claimed)
     }
 
     async fn transition_user_on_call_log_timelines_status(
@@ -3239,24 +3297,33 @@ impl OnCallStore for PgOnCallStore {
             return Ok(0);
         };
         let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
-        let done = sqlx::query(
-            r#"UPDATE "UserOnCallLogTimeline"
+        let written: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"UPDATE "UserOnCallLogTimeline" AS t
                SET "status" = $3,
                    "statusMessage" = $4,
-                   "version" = "version" + 1,
+                   "version" = t."version" + 1,
                    "updatedAt" = now()
-               WHERE "userNotificationLogId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "status" = ANY($2)"#,
+               FROM (SELECT "_id", "status" FROM "UserOnCallLogTimeline"
+                     WHERE "userNotificationLogId" = $1 AND "deletedAt" IS NULL
+                       AND "status" = ANY($2)
+                     FOR UPDATE) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING t."_id", before."status""#,
         )
         .bind(log_id)
         .bind(&allowed)
         .bind(to_status)
         .bind(status_message)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected())
+        if let Some(feed) = &self.paging_feed {
+            for (id, before) in &written {
+                feed.notification_status_written(*id, to_status, before.as_deref())
+                    .await;
+            }
+        }
+        Ok(written.len() as u64)
     }
 
     async fn resolve_user_display_names(

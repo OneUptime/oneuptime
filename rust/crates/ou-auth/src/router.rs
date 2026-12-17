@@ -99,6 +99,7 @@ use crate::saml::{
     SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
     SAML_STATUS_SUCCESS,
 };
+use crate::second_step;
 use crate::server_sending::{
     NoSeatLimit, SeatLimitChecker, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
     SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE,
@@ -130,7 +131,10 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
-use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
+use ou_security::disposable_email::{
+    self, DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+};
+use ou_security::{CaptchaVerifier, IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -189,6 +193,11 @@ pub struct IdentityAppState {
     /// Enterprise seat-limit check run before creating a new user (`#13938`):
     /// a no-op until set with [`IdentityAppState::with_seat_limit_checker`].
     pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
+    /// The hCaptcha check of the routes Node asks one of (`CaptchaUtil`):
+    /// signing up, the first step of signing in with a password, and asking
+    /// for a sign-in link or for SSO sign-in links. Off until set with
+    /// [`IdentityAppState::with_captcha`] (`CAPTCHA_ENABLED`).
+    pub captcha: CaptchaVerifier,
 }
 
 impl IdentityAppState {
@@ -215,7 +224,15 @@ impl IdentityAppState {
             permissions: PermissionRefreshRelay::new(),
             trusted_geo_headers: TrustedGeoHeaderNames::from_env(&env),
             seat_limit_checker: Arc::new(NoSeatLimit),
+            captcha: CaptchaVerifier::new(false, None),
         })
+    }
+
+    /// The same state, checking the captcha of the routes Node asks one of
+    /// with `captcha`.
+    pub fn with_captcha(mut self, captcha: CaptchaVerifier) -> Self {
+        self.captcha = captcha;
+        self
     }
 
     /// The same state, enforcing Enterprise license seat limits with `checker`.
@@ -840,6 +857,30 @@ fn field_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
     val.get(key).and_then(Value::as_str)
 }
 
+/// Node's `CaptchaUtil.verifyCaptcha` on a route that asks for one: the
+/// token in `miscDataProps.captchaToken`, or else in `captchaToken`, checked
+/// against hCaptcha with the caller's address while the server turns captcha
+/// on (`CAPTCHA_ENABLED`). Node throws its refusal, so it is in `error`.
+///
+/// Without it a script signs up, and asks for sign-in links, as fast as it
+/// likes: in December 2026 one person signed up to OneUptime Cloud again and
+/// again with disposable inboxes, from a script, and used the trial project
+/// each account made for abuse.
+async fn verify_captcha(
+    state: &IdentityAppState,
+    body: &Value,
+    client_ip: Option<&str>,
+) -> Result<(), Response> {
+    let token = field_str(&body["miscDataProps"], "captchaToken")
+        .filter(|token| !token.is_empty())
+        .or_else(|| field_str(body, "captchaToken"));
+    state
+        .captcha
+        .verify(token, client_ip)
+        .await
+        .map_err(|refusal| AuthError::BadData(refusal.to_string()).into_thrown_response())
+}
+
 fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
     headers
         .get(http::header::COOKIE)
@@ -1288,6 +1329,19 @@ async fn requires_two_factor(
     })
 }
 
+/// Refuses setting up a first second step at sign-in to anyone but the holder
+/// of an account that must have one and has none
+/// ([`second_step::assert_may_enrol`]). Every enrolment asks it first, at
+/// each of its requests: a password, or a sign-in link, must never be enough
+/// to put a second step of its holder's choosing on an account.
+async fn assert_may_enrol_second_step(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    let is_required = requires_two_factor(state, user).await?;
+    second_step::assert_may_enrol(state.store.as_ref(), user, is_required).await
+}
+
 /// The account's unverified authenticator app, or a new one it is asked to
 /// enrol (`getOrCreatePendingTotpEnrolment`).
 async fn pending_totp_enrolment(
@@ -1396,6 +1450,9 @@ async fn second_step_answer(
     let keys = state.store.list_webauthn_credentials(&user.id).await?;
     let authenticators = state.store.list_totp_authenticators(&user.id).await?;
     if keys.is_empty() && !authenticators.iter().any(|a| a.is_verified) {
+        // Not while single sign-on manages the person's sign-in: they are told
+        // to sign in with it, before anything is made for them.
+        second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
         let pending = pending_totp_enrolment(state, user, authenticators).await?;
         let mut misc = json!({
             "twoFactorEnrolmentRequired": true,
@@ -1522,6 +1579,11 @@ async fn handle_login(
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    // The first step of a sign-in with a password asks for the captcha; the
+    // second steps, which carry the password again, do not (Node's `login`).
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let user = verify_password_credentials(&state, payload_data(&body), &client).await?;
     let device = extract_device_info(&headers, Some(&body));
     finish_login_response(
@@ -1594,6 +1656,9 @@ async fn handle_signup(
         let refusal = AuthError::BadData(SSO_REQUIRED_SIGN_UP_MESSAGE.to_string());
         return Ok(refusal.into_thrown_response());
     }
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
     let registration_token = field_str(&body["miscDataProps"], "registrationToken")
         .map(str::trim)
@@ -1640,6 +1705,15 @@ async fn handle_signup(
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
+    // OneUptime Cloud makes no account at a disposable email service
+    // (`DisposableEmailDomain`), an invitation's included: refused alike for
+    // every address at the domain, before the account the address has is
+    // looked up or an invitation's token is spent. Node throws the refusal,
+    // so it is in `error`.
+    if disposable_email::is_refused_for_account(email, state.config.is_billing_enabled) {
+        let refusal = AuthError::BadData(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string());
+        return Ok(refusal.into_thrown_response());
+    }
     let attribution = SignUpAttribution::from_signup_data(data);
     let profile = extract_sign_up_profile(data);
     let account = NewAccount {
@@ -1668,17 +1742,7 @@ async fn handle_signup(
                     "This user is blocked. Please contact support.".to_string(),
                 ));
             }
-            if invitation_sso_sign_in::is_managed_by_projects_for_user(
-                state.store.as_ref(),
-                &unclaimed,
-            )
-            .await?
-            {
-                return Err(AuthError::BadData(
-                    "Your organization manages sign-in with single sign-on (SSO), so this account cannot use a password. Sign in with SSO instead."
-                        .to_string(),
-                ));
-            }
+            second_step::assert_may_change_local_sign_in(state.store.as_ref(), &unclaimed).await?;
             let salt = PasswordHash::generate_salt();
             unclaimed.password_hash =
                 PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
@@ -2334,11 +2398,7 @@ async fn handle_forgot_password(
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
         return Ok(empty_success());
     };
-    if state
-        .store
-        .is_user_managed_by_sso(&user.id, user.is_master_admin)
-        .await?
-    {
+    if state.store.is_user_managed_by_sso(&user).await? {
         return Ok(empty_success());
     }
     let (lifetime, page, kind, subject) = if user.password_hash.is_empty() {
@@ -2423,9 +2483,13 @@ async fn handle_reset_password(
 /// answer.
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
     let settings = state.store.get_global_settings().await?;
@@ -3079,6 +3143,7 @@ async fn handle_verify_totp_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data, &client).await?;
+    assert_may_enrol_second_step(&state, &user).await?;
     let named = CredentialGuard::assert_present(
         field_str(data, "twoFactorAuthId"),
         "Two factor auth id",
@@ -3234,8 +3299,14 @@ async fn handle_security_key_enrolment_options(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let user = verify_primary_credentials(&state, data, &client).await?;
-    let existing = state.store.list_webauthn_credentials(&user.id).await?;
+    assert_may_enrol_second_step(&state, &user).await?;
     let is_passkey = data.get("mobileHandOff").and_then(Value::as_bool) == Some(true);
+    if is_passkey && !state.config.protocol.is_https() {
+        return Err(AuthError::BadData(
+            second_step::PASSKEY_NEEDS_HTTPS_MESSAGE.to_string(),
+        ));
+    }
+    let existing = state.store.list_webauthn_credentials(&user.id).await?;
     let (options, _chal) = generate_registration_options(
         state.challenges.as_ref(),
         &state.rp,
@@ -3304,6 +3375,7 @@ async fn handle_verify_security_key_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data, &client).await?;
+    assert_may_enrol_second_step(&state, &user).await?;
     let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
     let (cred_id, cose_bytes, counter, is_passkey) =
@@ -3321,11 +3393,21 @@ async fn handle_verify_security_key_enrolment(
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose_bytes),
             counter,
             is_passkey,
-            name: field_str(data, "name")
-                .unwrap_or("Security Key")
-                .to_string(),
+            // Nobody types a name while signing in: the profile lists it by
+            // Node's, which its person can change there.
+            name: if is_passkey {
+                second_step::SIGN_IN_PASSKEY_NAME.to_string()
+            } else {
+                second_step::SIGN_IN_SECURITY_KEY_NAME.to_string()
+            },
             transports: payload.transports,
         })
+        .await?;
+    // An app the first step offered and nobody finished is dead weight now,
+    // holding a secret nobody uses.
+    state
+        .store
+        .delete_unverified_totp_authenticators(&user.id)
         .await?;
 
     let display = backup_codes_if_none(&state, &user.id).await?;
@@ -3666,12 +3748,61 @@ async fn collect_project_sso_providers(
     project_id: &str,
     rule: Option<&ProjectSignInRule>,
 ) -> Result<Vec<SignInProvider>, AuthError> {
-    let own_saml = state.store.list_scoped_saml_providers(project_id).await?;
-    let own_oidc = state.store.list_scoped_oidc_providers(project_id).await?;
-    let global_saml = state.store.list_global_saml_providers().await?;
-    let global_oidc = state.store.list_global_oidc_providers().await?;
-    let kept = state
-        .store
+    project_sso_providers_in(state.store.as_ref(), project_id, rule).await
+}
+
+/// The names of the providers that sign people in to `project_id`, as its sign-in page
+/// lists them (`SsoSignInMethods.getProjectSignInMethods(..).ssoProviders`): its own that
+/// are on, then the server's that reach it, only the one it requires when it requires one.
+/// None for a project that is not there.
+///
+/// # Errors
+///
+/// When `store` cannot read them.
+pub async fn project_sso_provider_names(
+    store: &dyn IdentityStore,
+    project_id: &str,
+) -> Result<Vec<String>, AuthError> {
+    let Some(rule) = store.find_project_sign_in_rule(project_id).await? else {
+        return Ok(Vec::new());
+    };
+    let providers = project_sso_providers_in(store, project_id, Some(&rule)).await?;
+    Ok(providers
+        .into_iter()
+        .map(|provider| provider.name)
+        .collect())
+}
+
+/// The names of the server's own providers that are on, as the sign-in page lists them
+/// while the server requires single sign-on (`SsoSignInMethods.getInstanceWideProviders`).
+///
+/// # Errors
+///
+/// When `store` cannot read them.
+pub async fn instance_wide_sso_provider_names(
+    store: &dyn IdentityStore,
+) -> Result<Vec<String>, AuthError> {
+    let saml = store.list_global_saml_providers().await?;
+    let oidc = store.list_global_oidc_providers().await?;
+    let mut providers = sign_in_providers("GlobalSSO", saml.iter().map(saml_row));
+    providers.extend(sign_in_providers("GlobalOIDC", oidc.iter().map(oidc_row)));
+    providers.sort_by(by_name);
+    Ok(providers
+        .into_iter()
+        .map(|provider| provider.name)
+        .collect())
+}
+
+async fn project_sso_providers_in(
+    store: &dyn IdentityStore,
+    project_id: &str,
+    rule: Option<&ProjectSignInRule>,
+) -> Result<Vec<SignInProvider>, AuthError> {
+    let own_saml = store.list_scoped_saml_providers(project_id).await?;
+    let own_oidc = store.list_scoped_oidc_providers(project_id).await?;
+    let global_saml = store.list_global_saml_providers().await?;
+    let global_oidc = store.list_global_oidc_providers().await?;
+    let kept = store
         .list_global_providers_kept_to_attached_projects()
         .await?;
     // `doesProviderGovernProject`: a provider with no attachment rows
@@ -3731,6 +3862,9 @@ async fn handle_send_sso_sign_in_links(
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let email = request_fields::email(payload_data(&body), "email")?;
     if state
         .store
@@ -4548,6 +4682,18 @@ async fn finish_social_provider_sign_in(
     // Past the gate, an address with an account signs in as it
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
     let is_new_account = existing.is_none();
+    // OneUptime Cloud makes no account at a disposable email service
+    // (`DisposableEmailDomain`): a Google or Microsoft account can be made
+    // for any address, a disposable one too.
+    if is_new_account
+        && disposable_email::is_refused_for_account(email, state.config.is_billing_enabled)
+    {
+        return Ok(provider_message(
+            DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+            DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+            is_mobile,
+        ));
+    }
     let user = match existing {
         Some(existing) => existing,
         None => create_sso_or_provider_user(state, email, name, attribution).await?,
@@ -8513,16 +8659,7 @@ async fn assert_session_reauthenticated(
     user: &UserRecord,
     session: &UserSessionRecord,
 ) -> Result<(), AuthError> {
-    let settings = state.store.get_global_settings().await?;
-    let sso_managed = (settings.is_sso_required && !user.is_master_admin)
-        || invitation_sso_sign_in::is_managed_by_projects_for_user(state.store.as_ref(), user)
-            .await?;
-    if sso_managed {
-        return Err(AuthError::BadData(
-            "Your organization manages sign-in with single sign-on (SSO), so you cannot add a security key or passkey."
-                .to_string(),
-        ));
-    }
+    second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
     let now = Utc::now();
     if let Some(reauth_at) = session.reauthenticated_at {
         if now - reauth_at <= ChronoDuration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES) {

@@ -549,9 +549,6 @@ pub fn event_counts(application: &Application, batch: &Batch) -> Vec<Counted> {
         .collect()
 }
 
-/// How long a batch's id is remembered, so a batch whose answer its recorder
-/// lost is filed once (`DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`).
-const BATCH_CLAIM_TTL_SECONDS: u64 = 10 * 60;
 const BATCH_CLAIM_KEY_PREFIX: &str = "product-analytics:batch:";
 const BATCH_WRITTEN_KEY_PREFIX: &str = "product-analytics:written:";
 const ITEM_RATE_KEY_PREFIX: &str = "product-analytics:rate:";
@@ -686,7 +683,11 @@ async fn file_batch(
         policy.project_id, batch.batch_id
     );
     match valkey
-        .set_if_absent(&claim, "1", BATCH_CLAIM_TTL_SECONDS)
+        .set_if_absent(
+            &claim,
+            "1",
+            state.settings.product_analytics_batch_claim_ttl_seconds,
+        )
         .await
     {
         Ok(true) => {}
@@ -813,7 +814,11 @@ async fn store_batch(
         .await;
     if metrics.is_err() && has_both {
         if let Err(error) = valkey
-            .set_if_absent(&written, "1", BATCH_CLAIM_TTL_SECONDS)
+            .set_if_absent(
+                &written,
+                "1",
+                state.settings.product_analytics_batch_claim_ttl_seconds,
+            )
             .await
         {
             tracing::warn!(%error, "could not remember that a product analytics batch's events are written");

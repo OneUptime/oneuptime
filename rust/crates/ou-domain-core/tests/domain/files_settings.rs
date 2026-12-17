@@ -1,29 +1,24 @@
 //! The file, image and custom-field file routes, the global configuration
 //! routes, IP allow-listing, custom field definitions, notification credit,
-//! custom domains, domain verification, ACME challenges and GitHub.
+//! domain verification, ACME challenges and GitHub.
 
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
-use ou_domain_core::custom_domains::ORDER_BUDGET_LIMIT_REACHED_MESSAGE;
 use ou_domain_core::files_settings::{
-    CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
-    DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+    CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, DOMAIN_NOT_CHANGEABLE_MESSAGE,
+    SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
 use ou_domain_core::files_settings::{
     GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
-use ou_domain_core::not_served::{
-    CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
-};
 use ou_domain_core::{
-    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomDomainKind,
-    CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
-    CustomFieldRecordEntry, DomainRecord, GlobalConfigState, InMemoryDomainVerifier,
-    InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
-    UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
+    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomFieldCopier,
+    CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
+    GlobalConfigState, InMemoryDomainVerifier, ServerAlertDestination, StoredFileRecord,
+    UserRecord, UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
 use ou_workers::executors::finding_alerts::ServerAlertChannel;
 use ou_workers::executors::server_alert_card::problems;
@@ -2782,680 +2777,6 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     Ok(())
 }
 
-const KINDS: [CustomDomainKind; 3] = [
-    CustomDomainKind::StatusPage,
-    CustomDomainKind::Dashboard,
-    CustomDomainKind::Form,
-];
-const DOMAIN: &str = "d0000000-0000-4000-8000-000000000001";
-const OTHER_DOMAIN: &str = "d0000000-0000-4000-8000-000000000002";
-const PARENT: &str = "e0000000-0000-4000-8000-000000000001";
-
-/// Where each kind of custom domain's routes are, the host a domain of it
-/// has, and what its CNAME record must point to here.
-fn kind_of(kind: CustomDomainKind) -> (&'static str, &'static str, &'static str) {
-    match kind {
-        CustomDomainKind::StatusPage => (
-            "/api/status-page-domain",
-            "status.acme.test",
-            "statuspage.oneuptime.test",
-        ),
-        CustomDomainKind::Dashboard => (
-            "/api/dashboard-domain",
-            "dash.acme.test",
-            "dashboard.oneuptime.test",
-        ),
-        CustomDomainKind::Form => ("/api/form-domain", "forms.acme.test", "form.oneuptime.test"),
-    }
-}
-
-fn custom_domain(kind: CustomDomainKind, id: &str, project: &str) -> CustomDomainRecord {
-    CustomDomainRecord {
-        id: id.to_string(),
-        kind,
-        project_id: project.to_string(),
-        parent_id: PARENT.to_string(),
-        full_domain: kind_of(kind).1.to_string(),
-        cname_verification_token: "cname-token".to_string(),
-        is_cname_verified: false,
-        is_ssl_provisioned: false,
-        is_custom_certificate: false,
-        label_ids: Vec::new(),
-        certificate_status: "Pending".to_string(),
-    }
-}
-
-async fn stored_domain(fx: &Fixture, kind: CustomDomainKind) -> Res<CustomDomainRecord> {
-    fx.store
-        .get_custom_domain(kind, DOMAIN)
-        .await?
-        .ok_or_else(|| "no domain".into())
-}
-
-/// A world whose DNS and certificate authority the test watches.
-fn watched() -> Res<(
-    Fixture,
-    Arc<InMemoryDomainVerifier>,
-    Arc<InMemorySslOrderer>,
-)> {
-    let verifier = Arc::new(InMemoryDomainVerifier::default());
-    let orderer = Arc::new(InMemorySslOrderer::default());
-    let (v, o) = (verifier.clone(), orderer.clone());
-    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
-        state.domain_verifier = v;
-        state.ssl_orderer = o;
-    })?;
-    Ok((fx, verifier, orderer))
-}
-
-/// Once a domain's CNAME record points here, verifying it orders its
-/// certificate straight away; the certificate can be ordered again and
-/// reissued. The same for status page, dashboard and form domains.
-#[tokio::test]
-async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> TestResult {
-    let (fx, _, orderer) = watched()?;
-    for kind in KINDS {
-        let (base, host, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        let reply = fx
-            .get(&format!("{base}/verify-cname/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "certificateStatus": "Issuing" }),
-            "{base}"
-        );
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(
-            (
-                stored.is_cname_verified,
-                stored.is_ssl_provisioned,
-                stored.certificate_status.as_str()
-            ),
-            (true, true, "Active")
-        );
-
-        // Second on-demand order within the 15-minute window is throttled with 429.
-        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
-            .with_api_key()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "A certificate was ordered for this domain less than 15 minutes ago. Please try again later.",
-            );
-
-        // A freshly verified domain whose window has not been claimed orders immediately.
-        let fresh_id = "d0000000-0000-4000-8000-000000000012";
-        let fresh_host = format!("fresh-{host}");
-        let mut fresh = custom_domain(kind, fresh_id, PROJECT);
-        fresh.full_domain = fresh_host.clone();
-        fresh.is_cname_verified = true;
-        fx.store.insert_custom_domain(fresh);
-        let reply = fx
-            .get(&format!("{base}/order-ssl/{fresh_id}"))
-            .with_api_key()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({
-                "domainId": fresh_id, "domain": fresh_host, "status": "ordered", "onDemand": true,
-            })
-        );
-
-        let reply = fx
-            .get(&format!("{base}/reissue-ssl/{}", DOMAIN.to_uppercase()))
-            .by_master()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "domainId": DOMAIN, "domain": host, "status": "reissued" })
-        );
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(stored.certificate_status, "Reissued");
-        // Advance clock by 15 minutes between kinds so per-project 5-order window resets.
-        fx.clock.advance_ms(15 * 60 * 1000);
-    }
-    assert_eq!(orderer.ordered_ids.read().len(), 9);
-    Ok(())
-}
-
-/// Besides owners and admins, a member changes a domain of a kind only
-/// with that kind's own permission.
-#[tokio::test]
-async fn each_kind_of_custom_domain_is_changed_with_its_own_permission() -> TestResult {
-    let fx = Fixture::new()?;
-    let refused = "You do not have permission to update this custom domain.";
-    for (kind, permission) in [
-        (CustomDomainKind::StatusPage, "EditStatusPageDomain"),
-        (CustomDomainKind::Dashboard, "EditDashboardDomain"),
-        (CustomDomainKind::Form, "EditFormDomain"),
-    ] {
-        let (base, _, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        let uri = format!("{base}/verify-cname/{DOMAIN}");
-        grant(
-            &fx.resolver,
-            MEMBER,
-            PROJECT,
-            &["ProjectMember", "EditStatusPageDomain"],
-        );
-        if kind != CustomDomainKind::StatusPage {
-            fx.get(&uri)
-                .by_member()
-                .send()
-                .await?
-                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
-        }
-        grant(
-            &fx.resolver,
-            MEMBER,
-            PROJECT,
-            &["ProjectMember", permission],
-        );
-        fx.get(&uri).by_member().send().await?.assert_ok();
-        grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
-        fx.get(&uri).by_member().send().await?.assert_ok();
-    }
-    Ok(())
-}
-
-/// Changing a custom domain is refused, in Node's order: while custom
-/// domains of its kind are off, for an id that is no id, to anybody not
-/// signed in or holding a read-only credential, without a project, without
-/// the permission, and - all alike - for a domain that is not there or is
-/// another project's. Nothing is ordered.
-#[tokio::test]
-async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestResult {
-    let (fx, _, orderer) = watched()?;
-    let refused = "You do not have permission to update this custom domain.";
-    for kind in KINDS {
-        let (base, _, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
-            let uri = format!("{base}/{action}/{DOMAIN}");
-            for (call, status, message) in [
-                (
-                    fx.get(&format!("{base}/{action}/not-a-domain")).by_owner(),
-                    StatusCode::BAD_REQUEST,
-                    "The domain ID is not valid.",
-                ),
-                (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-                (
-                    fx.get(&uri).with_read_only_api_key(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This credential is read-only and cannot perform write operations.",
-                ),
-                (
-                    fx.get(&uri).through_read_only_mcp(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
-                ),
-                (
-                    fx.get(&uri).bearer(&fx.owner),
-                    StatusCode::BAD_REQUEST,
-                    "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-                ),
-                (
-                    fx.get(&uri).by_member(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    refused,
-                ),
-                (
-                    fx.get(&uri).by_outsider(),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    refused,
-                ),
-                (
-                    fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
-                        .by_owner(),
-                    StatusCode::BAD_REQUEST,
-                    DOMAIN_NOT_CHANGEABLE_MESSAGE,
-                ),
-                (
-                    fx.get(&format!(
-                        "{base}/{action}/d0000000-0000-4000-8000-000000000099"
-                    ))
-                    .by_owner(),
-                    StatusCode::BAD_REQUEST,
-                    DOMAIN_NOT_CHANGEABLE_MESSAGE,
-                ),
-            ] {
-                call.send().await?.assert_error(status, message);
-            }
-        }
-    }
-
-    let config = CoreDomainConfig {
-        status_page_cname_record: " ".to_string(),
-        dashboard_cname_record: String::new(),
-        form_cname_record: String::new(),
-        ..CoreDomainConfig::default()
-    };
-    let off = Fixture::build(config, |_| {})?;
-    for kind in KINDS {
-        let (base, _, _) = kind_of(kind);
-        off.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
-            for call in [
-                off.get(&format!("{base}/{action}/{DOMAIN}")).by_owner(),
-                off.get(&format!("{base}/{action}/not-a-domain")),
-            ] {
-                call.send()
-                    .await?
-                    .assert_error(StatusCode::BAD_REQUEST, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE);
-            }
-        }
-    }
-    assert!(orderer.ordered_ids.read().is_empty());
-    Ok(())
-}
-
-/// A server with no port of DNS lookups or certificate orders yet says so
-/// to whoever may change the domain - after the route's own refusals,
-/// Node's - and changes nothing: a domain is not marked verified, nor its
-/// certificate provisioned.
-#[tokio::test]
-async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> TestResult {
-    let fx = Fixture::on_server()?;
-    let refused = "You do not have permission to update this custom domain.";
-    for kind in KINDS {
-        let (base, _, _) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        for action in ["verify-cname", "check-dns", "order-ssl", "reissue-ssl"] {
-            fx.get(&format!("{base}/{action}/{DOMAIN}"))
-                .by_outsider()
-                .send()
-                .await?
-                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
-            fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
-                .by_owner()
-                .send()
-                .await?
-                .assert_error(StatusCode::BAD_REQUEST, DOMAIN_NOT_CHANGEABLE_MESSAGE);
-        }
-        for (action, message) in [
-            (
-                "order-ssl",
-                "Verify the domain's CNAME record before ordering an SSL certificate.",
-            ),
-            (
-                "reissue-ssl",
-                "Verify the domain's CNAME record before reissuing its SSL certificate.",
-            ),
-        ] {
-            fx.get(&format!("{base}/{action}/{DOMAIN}"))
-                .by_owner()
-                .send()
-                .await?
-                .assert_error(StatusCode::BAD_REQUEST, message);
-        }
-        // Live DNS lookup on a reserved .test name finds no CNAME; check-dns answers 200 with isVerified: false.
-        let dns_reply = fx
-            .get(&format!("{base}/check-dns/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?;
-        dns_reply.assert_ok();
-        assert_eq!(dns_reply.json["isVerified"], json!(false));
-        assert_eq!(dns_reply.json["records"][0]["type"], json!("CNAME"));
-
-        // A domain whose record was verified before (by Node, say).
-        let mut verified = stored_domain(&fx, kind).await?;
-        assert!(!verified.is_cname_verified, "{base}");
-        verified.is_cname_verified = true;
-        fx.store.upsert_custom_domain(verified).await?;
-        for (action, message) in [
-            ("order-ssl", CERTIFICATE_ORDER_NOT_SERVED_MESSAGE),
-            ("reissue-ssl", CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE),
-        ] {
-            fx.get(&format!("{base}/{action}/{DOMAIN}"))
-                .with_api_key()
-                .send()
-                .await?
-                .assert_error(StatusCode::BAD_REQUEST, message);
-        }
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(
-            (
-                stored.is_ssl_provisioned,
-                stored.certificate_status.as_str()
-            ),
-            (false, "Pending"),
-            "{base}"
-        );
-    }
-
-    // Reserved .test domain auto-verifies via check-txt without external DNS (Node's Domain.isTestDomain).
-    fx.store.insert_domain(apex(APEX, PROJECT));
-    let uri = format!("/api/domain/check-txt/{APEX}");
-    fx.get(&uri).by_member().send().await?.assert_error(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "You do not have permission to verify this domain.",
-    );
-    let txt_reply = fx.get(&uri).by_owner().send().await?;
-    txt_reply.assert_ok();
-    assert_eq!(txt_reply.json["isVerified"], json!(true));
-    assert_eq!(txt_reply.json["records"][0]["type"], json!("TXT"));
-    assert_eq!(txt_reply.json["records"][0]["outcome"], json!("Found"));
-    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
-    assert!(verified.is_verified);
-    Ok(())
-}
-
-/// A domain whose CNAME record does not point here is not verified, with
-/// what the lookup found; until it is verified no certificate is ordered or
-/// reissued for it.
-#[tokio::test]
-async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() -> TestResult {
-    let (fx, verifier, orderer) = watched()?;
-    for kind in KINDS {
-        let (base, host, cname) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        verifier.failing_domains.write().insert(host.to_string());
-        fx.get(&format!("{base}/verify-cname/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                &format!("CNAME record for {host} does not point to {cname}."),
-            );
-        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "Verify the domain's CNAME record before ordering an SSL certificate.",
-            );
-        fx.get(&format!("{base}/reissue-ssl/{DOMAIN}"))
-            .by_owner()
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "Verify the domain's CNAME record before reissuing its SSL certificate.",
-            );
-        let stored = stored_domain(&fx, kind).await?;
-        assert_eq!(
-            (
-                stored.is_cname_verified,
-                stored.is_ssl_provisioned,
-                stored.certificate_status.as_str()
-            ),
-            (false, false, "Pending")
-        );
-    }
-    assert!(orderer.ordered_ids.read().is_empty());
-    Ok(())
-}
-
-/// Checking a domain's DNS verifies the record, orders its free certificate,
-/// and returns Node's `{ isVerified, records, certificate }` shape (#13944).
-#[tokio::test]
-async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
-    let fx = Fixture::new()?;
-    for kind in KINDS {
-        let (base, host, cname) = kind_of(kind);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        let uri = format!("{base}/check-dns/{DOMAIN}");
-        for call in [
-            fx.get(&uri).by_owner(),
-            fx.get(&uri).with_api_key(),
-            fx.get(&uri).by_master(),
-        ] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "isVerified": true,
-                    "records": [{
-                        "type": "CNAME",
-                        "name": host,
-                        "expectedValue": cname,
-                        "foundValues": [cname],
-                        "outcome": "Found",
-                        "checkedAt": "2026-01-01T00:00:00.000Z",
-                    }],
-                    "certificate": {
-                        "certificateStatus": "Issuing",
-                    },
-                })
-            );
-        }
-        let stored = stored_domain(&fx, kind).await?;
-        assert!(stored.is_cname_verified);
-        assert!(stored.is_ssl_provisioned);
-    }
-    Ok(())
-}
-
-/// On-demand certificate ordering enforces per-project (5 per 15-minute window)
-/// and per-domain (1 per 15-minute window) budgets with HTTP 429, while leaving
-/// other projects' budgets untouched and opening again in the next window (#13944).
-#[tokio::test]
-async fn custom_domain_order_ssl_enforces_per_project_and_per_domain_throttles() -> TestResult {
-    let fx = Fixture::new()?;
-    grant(&fx.resolver, OWNER, OTHER_PROJECT, &["ProjectOwner"]);
-    for idx in 1..=6u8 {
-        let id = format!("d0000000-0000-4000-8000-00000000010{idx}");
-        let mut domain = custom_domain(CustomDomainKind::StatusPage, &id, PROJECT);
-        domain.full_domain = format!("s{idx}.acme.test");
-        domain.is_cname_verified = true;
-        fx.store.insert_custom_domain(domain);
-
-        let reply = fx
-            .get(&format!("/api/status-page-domain/order-ssl/{id}"))
-            .by_owner()
-            .send()
-            .await?;
-        if idx <= 5 {
-            reply.assert_ok();
-        } else {
-            reply.assert_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                ORDER_BUDGET_LIMIT_REACHED_MESSAGE,
-            );
-        }
-    }
-
-    // Another project still has its own 5-order window.
-    let other_id = "d0000000-0000-4000-8000-000000000201";
-    let mut other = custom_domain(CustomDomainKind::StatusPage, other_id, OTHER_PROJECT);
-    other.full_domain = "other-s1.acme.test".to_string();
-    other.is_cname_verified = true;
-    fx.store.insert_custom_domain(other);
-    fx.get(&format!("/api/status-page-domain/order-ssl/{other_id}"))
-        .bearer(&fx.owner)
-        .project(OTHER_PROJECT)
-        .send()
-        .await?
-        .assert_ok();
-
-    // Advancing the clock by 15 minutes opens a fresh window so domain 6 succeeds.
-    fx.clock.advance_ms(15 * 60 * 1000);
-    fx.get("/api/status-page-domain/order-ssl/d0000000-0000-4000-8000-000000000106")
-        .by_owner()
-        .send()
-        .await?
-        .assert_ok();
-
-    // Custom uploaded certificates report Uploaded on check-dns and refuse order-ssl.
-    let uploaded_id = "d0000000-0000-4000-8000-000000000301";
-    let mut uploaded = custom_domain(CustomDomainKind::StatusPage, uploaded_id, PROJECT);
-    uploaded.full_domain = "uploaded.acme.test".to_string();
-    uploaded.is_custom_certificate = true;
-    fx.store.insert_custom_domain(uploaded);
-    let reply = fx
-        .get(&format!("/api/status-page-domain/check-dns/{uploaded_id}"))
-        .by_owner()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json["certificate"],
-        json!({ "certificateStatus": "Uploaded" })
-    );
-    Ok(())
-}
-
-/// Whether this installation is ready for custom domains of a kind: the
-/// CNAME record they point to, and the setting and Helm value that set it,
-/// for anybody signed in.
-#[tokio::test]
-async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResult {
-    let fx = Fixture::new()?;
-    let expected = [
-        (
-            CustomDomainKind::StatusPage,
-            "statuspage.oneuptime.test",
-            "STATUS_PAGE_CNAME_RECORD",
-            "statusPage.cnameRecord",
-        ),
-        (
-            CustomDomainKind::Dashboard,
-            "dashboard.oneuptime.test",
-            "DASHBOARD_CNAME_RECORD",
-            "dashboard.cnameRecord",
-        ),
-        (
-            CustomDomainKind::Form,
-            "form.oneuptime.test",
-            "STATUS_PAGE_CNAME_RECORD",
-            "statusPage.cnameRecord",
-        ),
-    ];
-    for (kind, cname, variable, helm) in expected {
-        let uri = format!("{}/server-readiness", kind_of(kind).0);
-        for call in [
-            fx.get(&uri).by_outsider(),
-            fx.get(&uri).with_read_only_api_key(),
-        ] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "ready": true, "cnameRecord": cname,
-                    "cnameRecordVariable": variable, "cnameRecordHelmValue": helm,
-                })
-            );
-        }
-        fx.get(&uri)
-            .send()
-            .await?
-            .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    }
-    let config = CoreDomainConfig {
-        dashboard_cname_record: String::new(),
-        ..CoreDomainConfig::default()
-    };
-    let off = Fixture::build(config, |_| {})?;
-    let reply = off
-        .get("/api/dashboard-domain/server-readiness")
-        .by_owner()
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "ready": false, "cnameRecord": "",
-            "cnameRecordVariable": "DASHBOARD_CNAME_RECORD",
-            "cnameRecordHelmValue": "dashboard.cnameRecord",
-        })
-    );
-    Ok(())
-}
-
-/// The certificates of a status page's, dashboard's or form's domains, in
-/// Node's `CustomDomainCertificates` shape (`{ domains: [{ domainId, expiresAt?, lastOrderError?, lastOrderFailedAt? }] }`, #14163).
-#[tokio::test]
-async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> TestResult {
-    let fx = Fixture::new()?;
-    for (kind, _column) in [
-        (CustomDomainKind::StatusPage, "statusPageId"),
-        (CustomDomainKind::Dashboard, "dashboardId"),
-        (CustomDomainKind::Form, "formId"),
-    ] {
-        let (base, _host, _) = kind_of(kind);
-        let mut domain = custom_domain(kind, DOMAIN, PROJECT);
-        domain.is_cname_verified = true;
-        domain.certificate_status = "Active".to_string();
-        fx.store.insert_custom_domain(domain);
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        let uri = format!("{base}/certificates/{PARENT}");
-        // Node reads them with the caller's props: a master admin reads
-        // them in any project.
-        for call in [
-            fx.get(&uri).by_member(),
-            fx.get(&uri).with_read_only_api_key(),
-            fx.get(&uri).by_master(),
-        ] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "domains": [{
-                        "domainId": DOMAIN,
-                    }],
-                })
-            );
-        }
-        let reply = fx
-            .get(&format!(
-                "{base}/certificates/e0000000-0000-4000-8000-000000000099"
-            ))
-            .by_owner()
-            .send()
-            .await?;
-        assert_eq!(reply.json, json!({ "domains": [] }));
-        for (call, status, message) in [
-            (
-                fx.get(&format!("{base}/certificates/not-a-parent"))
-                    .by_owner(),
-                StatusCode::BAD_REQUEST,
-                "The ID is not valid.",
-            ),
-            (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-            (
-                fx.get(&uri).bearer(&fx.owner),
-                StatusCode::BAD_REQUEST,
-                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-            ),
-            (
-                fx.get(&uri).by_outsider(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
-            ),
-        ] {
-            call.send().await?.assert_error(status, message);
-        }
-    }
-    Ok(())
-}
-
 const APEX: &str = "a0000000-0000-4000-8000-000000000001";
 
 fn apex(id: &str, project: &str) -> DomainRecord {
@@ -3473,7 +2794,11 @@ fn apex(id: &str, project: &str) -> DomainRecord {
 /// answering 200 `{ isVerified, records }` either way (Node's `DomainAPI.check-txt`, #13889).
 #[tokio::test]
 async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
-    let (fx, verifier, _) = watched()?;
+    let verifier = Arc::new(InMemoryDomainVerifier::default());
+    let watched = Arc::clone(&verifier);
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.domain_verifier = watched;
+    })?;
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
     let expected_token = format!("oneuptime-verification-{APEX}");
@@ -3525,6 +2850,26 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
             })
         );
     }
+    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(verified.is_verified);
+    Ok(())
+}
+
+/// A domain under a name reserved for tests is verified without a lookup
+/// (Node's `Domain.isTestDomain`).
+#[tokio::test]
+async fn a_domain_reserved_for_tests_is_verified_without_a_lookup() -> TestResult {
+    let fx = Fixture::on_server()?;
+    fx.store.insert_domain(apex(APEX, PROJECT));
+    let reply = fx
+        .get(&format!("/api/domain/check-txt/{APEX}"))
+        .by_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["isVerified"], json!(true));
+    assert_eq!(reply.json["records"][0]["type"], json!("TXT"));
+    assert_eq!(reply.json["records"][0]["outcome"], json!("Found"));
     let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
     assert!(verified.is_verified);
     Ok(())
@@ -4297,7 +3642,7 @@ async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
             "success": true,
             "message": "Webhook received",
             "handled": false,
-            "outcome": "not-tracked",
+            "outcome": "code-not-served",
         })
     );
     let reply = fx

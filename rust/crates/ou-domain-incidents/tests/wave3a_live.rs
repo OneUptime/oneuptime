@@ -22,6 +22,8 @@ use ou_ai::{
     INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::LocalCacheBackend;
+use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -37,6 +39,7 @@ use ou_domain_incidents::live_ai::{
 };
 use ou_domain_incidents::live_notifications::{LiveNotificationDispatcher, SETUP_REMINDER_SUBJECT};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::policy_runs::user_on_call_pending::USER_ON_CALL_EXECUTE_PENDING;
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, CallSummaryStatus,
@@ -59,6 +62,10 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_testkit::TestPgDatabase;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1331,6 +1338,7 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         record_title: "API Outage".to_string(),
         template: template.map(str::to_string),
         reader: InteractionProps::root(),
+        llm_provider_id: None,
     };
     let pm = provider
         .generate_draft(&draft_of(
@@ -2266,12 +2274,15 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     .execute(&pool)
     .await?;
 
-    let settled = ou_domain_incidents::policy_runs::user_on_call_pending::settle_stuck_user_on_call_timelines(
-        &pool,
-        Utc::now(),
-    )
-    .await?;
-    assert_eq!(settled, 1);
+    let settled =
+        ou_domain_incidents::policy_runs::user_on_call_pending::run_stuck_notification_check(
+            &svc,
+            &pool,
+            Utc::now(),
+        )
+        .await?;
+    assert_eq!(settled.within_the_look_back.settled, 1);
+    assert_eq!(settled.before_the_look_back.settled, 0);
     let (st, msg, ver): (String, String, i32) = sqlx::query_as(
         r#"SELECT "status", "statusMessage", "version" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
     )
@@ -2285,5 +2296,132 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     );
     assert_eq!(ver, 2);
 
+    Ok(())
+}
+
+// ============================================================================
+// #14933: on a server that set no ENCRYPTION_SECRET, Node read and wrote every secret it keeps
+// encrypted with its own key, as the API here does. The worker's page reads a person's webhook
+// and a custom channel saved so, and sends them to the private address the server allows.
+// ============================================================================
+
+#[tokio::test]
+async fn the_worker_s_page_reaches_a_webhook_and_a_channel_the_api_saved_with_no_secret_set(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
+    seed_base_project(&pool).await?;
+
+    // The receivers, on this machine: the path of each post they are sent.
+    let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let receiver = {
+        let posted = Arc::clone(&posted);
+        let app = Router::new().fallback(move |request: Request<Body>| {
+            let posted = Arc::clone(&posted);
+            async move {
+                posted.lock().push(request.uri().path().to_string());
+                StatusCode::OK
+            }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        address
+    };
+
+    // Saved through the service, as the API saves them on a server with no ENCRYPTION_SECRET.
+    let api = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: DEFAULT_ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    for (table, row) in [
+        (
+            "UserWebhook",
+            json!({
+                "projectId": PROJ,
+                "userId": ADA,
+                "name": "Phone bridge",
+                "webhookUrl": format!("{receiver}/person/secret-path"),
+                "secret": "signing-secret",
+            }),
+        ),
+        (
+            "CustomNotificationChannel",
+            json!({
+                "name": "Pager bridge",
+                "transport": "http",
+                "webhookUrl": format!("{receiver}/channel/secret-path"),
+                "secret": "channel-secret",
+                "isEnabled": true,
+            }),
+        ),
+    ] {
+        let table = ou_db_pg::find_table(table).ok_or("table")?;
+        let row = row.as_object().cloned().ok_or("row")?;
+        api.create(table, row, &root, Vec::new()).await?;
+    }
+    let (webhook, webhook_address): (Uuid, String) =
+        sqlx::query_as(r#"SELECT "_id", "webhookUrl" FROM "UserWebhook""#)
+            .fetch_one(&pool)
+            .await?;
+    let (channel, channel_address): (Uuid, String) =
+        sqlx::query_as(r#"SELECT "_id", "webhookUrl" FROM "CustomNotificationChannel""#)
+            .fetch_one(&pool)
+            .await?;
+    for address in [&webhook_address, &channel_address] {
+        assert!(
+            address.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX),
+            "{address}"
+        );
+    }
+
+    // Ada pages her webhook and the channel the moment a policy reaches her.
+    let (exec_id, exec_tl_id, uocl_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "userWebhookId", "notifyAfterMinutes", "isOptOut", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', 'When incident on-call policy is executed', '{INC_SEV}', '{webhook}', 0, false, 1, now(), now());
+           INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "customNotificationChannelId", "notifyAfterMinutes", "isOptOut", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', 'When incident on-call policy is executed', '{INC_SEV}', '{channel}', 0, false, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+           VALUES ('{exec_id}', '{PROJ}', '{INC_1}', 'Executing', 'Started', 'Incident Created', 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status", "statusMessage", "version", "createdAt", "updatedAt")
+           VALUES ('{exec_tl_id}', '{PROJ}', '{exec_id}', 'Incident Created', 'Executing', 'Paging', 1, now(), now());
+           INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+           VALUES ('{uocl_id}', '{PROJ}', '{ADA}', '{INC_1}', '{exec_id}', '{exec_tl_id}', 'Executing', 'Waiting', 'Incident Created', 1, now(), now());"#,
+    )))
+    .execute(&pool)
+    .await?;
+
+    // The worker's job, on a server that set no ENCRYPTION_SECRET and allows this machine's
+    // address to its webhooks.
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        pg_service(&pool),
+        Arc::new(LocalCacheBackend::new(64)),
+    )
+    .with_env(EnvSource::from_pairs([(
+        "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+        "127.0.0.1",
+    )]));
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_domain_incidents::policy_runs::register_executors(&mut registry, &deps);
+    let spec =
+        find_job_spec(USER_ON_CALL_EXECUTE_PENDING, false).ok_or("the catalog has the job")?;
+    let ctx = WorkerJobContext::new(
+        USER_ON_CALL_EXECUTE_PENDING,
+        spec.queue,
+        json!({}),
+        JobDeadline::none(),
+    );
+    registry.resolve(spec).execute(spec, &ctx).await?;
+
+    let mut paths = posted.lock().clone();
+    paths.sort();
+    assert_eq!(paths, ["/channel/secret-path", "/person/secret-path"]);
     Ok(())
 }

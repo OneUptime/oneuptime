@@ -17,11 +17,9 @@
 //! the write of the next are held together by a lock on the task (`CodeTaskRuns.turn`, as Node
 //! takes it), so two replies sent at the same moment make one turn.
 //!
-//! A fix OneUptime started (from an exception, a trace, an investigation...) is not asked again
-//! here yet: Node asks it again under checks this server does not run (whether it may have
-//! written, whether another fix of the same problem is on its way, the daily fix limits), so
-//! it is refused, saying so ([`CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE`]). A reply to such a
-//! task is a request, and is served.
+//! A fix OneUptime started (from an exception, a trace, an investigation...) is asked again
+//! with the context it started with ([`super::fix_retry`]). A reply to such a task is a
+//! request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,17 +39,19 @@ use sqlx::types::Json as SqlJson;
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::access::{connection_summaries, Repository};
+use super::access::Repository;
 use super::context::{carried_records, read_list, ContextBuilder};
+use super::fix_retry;
 use super::present::{
     is_js_space, is_valid_branch_name, js_trim, read_request, state_of, utf16_len, utf16_prefix,
 };
 use super::reads::{Turn, CODE_FIX};
-use super::routes::{param, read_ids, readable_task};
+use super::routes::{assert_branch_exists, param, read_ids, readable_task};
 use super::{
     answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
     wire, CodeTaskApiState,
 };
+use crate::code_fix::task_number::next_task_number;
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -81,16 +81,9 @@ pub const CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE: &str = "You have asked OneUptime
 pub const CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE: &str =
     "That is not a branch name git takes. Pick a branch from the list.";
 
-/// What Try again on a fix OneUptime started answers: this server does not ask one again yet.
-pub const CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot ask a fix OneUptime started again yet: it does not run the checks that keep the same fix from being asked twice. Reply with what you want AI to do instead.";
-
-/// What a request that picks a branch other than the main one is told where Node reads the
-/// branch from the Git server first: this server does not read Git servers yet.
-pub const CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE: &str = "This OneUptime server does not read a repository's branches from its Git server yet, so it cannot check that the branch you picked is there. Leave the branch out, and the task starts from the repository's main branch.";
-
 /// `CODE_TASK_LIMITS.maxMessageLength` and `maxTitleLength`.
-const MAX_MESSAGE_LENGTH: usize = 10_000;
-const MAX_TITLE_LENGTH: usize = 120;
+pub(crate) const MAX_MESSAGE_LENGTH: usize = 10_000;
+pub(crate) const MAX_TITLE_LENGTH: usize = 120;
 
 /// The lock a task's next turn is made under (`REPLY_LOCK_NAMESPACE`), and how long it lasts.
 const TURN_LOCK_NAMESPACE: &str = "CodeTaskRuns.turn";
@@ -331,30 +324,6 @@ impl TaskRuns<'_> {
         })
     }
 
-    /// The project's next task number (`ProjectService.incrementAndGetAIRunCounter`), in one
-    /// statement. Best-effort, as Node's: a task that cannot be numbered is created
-    /// unnumbered, and stays fully usable.
-    async fn next_task_number(&self) -> Option<i32> {
-        let counted: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
-            "UPDATE \"Project\" SET \"aiRunCounter\" = COALESCE(\"aiRunCounter\", 0) + 1 \
-             WHERE \"_id\" = $1 RETURNING \"aiRunCounter\"",
-        )
-        .bind(self.project_id)
-        .fetch_optional(&self.state.pool)
-        .await;
-        match counted {
-            Ok(number) => number,
-            Err(error) => {
-                tracing::error!(
-                    project_id = %self.project_id,
-                    error = %error,
-                    "could not allocate a task number for a code-fix run; creating it unnumbered"
-                );
-                None
-            }
-        }
-    }
-
     /// Adds what a reply carries to its task (`addCarriedRecords`): appended in one statement,
     /// only those the task does not carry yet.
     async fn carry_on_task(
@@ -441,7 +410,7 @@ impl TaskRuns<'_> {
                 self.carry_on_task(task_id, &incidents, &alerts).await?;
                 None
             }
-            None => self.next_task_number().await,
+            None => next_task_number(&self.state.pool, self.project_id).await,
         };
         let id = Uuid::new_v4();
         let list = |ids: &[String]| (!ids.is_empty()).then(|| SqlJson(json!(ids)));
@@ -504,6 +473,26 @@ impl TaskRuns<'_> {
         made
     }
 
+    /// The fix's failed or stopped turn `turn_id`, asked again while the task is held
+    /// (`CodeTaskFixRetry.createTurn` under `addTurn`).
+    async fn ask_fix_again(
+        &self,
+        task: &Turn,
+        user_id: Option<Uuid>,
+        turn_id: Uuid,
+    ) -> Result<Uuid, DbError> {
+        let lock = self.lock_task(task.id).await;
+        let made = async {
+            if self.latest_turn(task).await?.state() == "Working" {
+                return Err(DbError::BadData(CODE_TASK_BUSY_MESSAGE.to_string()));
+            }
+            fix_retry::create_turn(&self.state.pool, self.project_id, user_id, task, turn_id).await
+        }
+        .await;
+        self.unlock_task(lock).await;
+        made
+    }
+
     /// The task's lock, or None when it cannot be had (Valkey unreachable, or held past its
     /// wait): the turn is then checked and written without it, as Node's is.
     async fn lock_task(&self, task_id: Uuid) -> Option<HeldLock> {
@@ -559,9 +548,7 @@ impl TaskRuns<'_> {
         if CodeFixTaskType::is_fix_asked_again(recipe)
             && !CodeFixTaskType::is_production_review(task.code_fix_task_type.as_deref())
         {
-            return Err(DbError::BadData(
-                CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE.to_string(),
-            ));
+            return self.ask_fix_again(task, user_id, latest.id).await;
         }
         let request = CodeFixTaskType::is_code_request(recipe)
             .then(|| read_request(latest.task_context.as_ref()))
@@ -631,6 +618,10 @@ impl TaskRuns<'_> {
             .execute(&self.state.pool)
             .await
             .map_err(failed)?;
+            if let (Some(live), true) = (&self.state.live, done.rows_affected() > 0) {
+                // Everyone else with the task open sees it stopped now.
+                live.announce_turn(self.project_id, id, Some(task.id)).await;
+            }
             stopped += i64::try_from(done.rows_affected()).unwrap_or(0);
         }
         Ok(stopped)
@@ -694,6 +685,7 @@ async fn read_context(
         db: &state.db,
         props,
         project_id,
+        telemetry: state.telemetry.as_deref(),
     }
     .build(&inputs)
     .await
@@ -721,21 +713,12 @@ pub(crate) async fn create(
         let picked_branch = read_branch(body.get("branch"))?;
         let context = read_context(&state, &props, project_id, body.get("context")).await?;
         // The branch the task starts from, when the person picked one other than the main
-        // branch: Node checks it is on the Git server now. A repository whose server OneUptime
-        // does not reach is checked by its Runner, which stops when the branch is not there;
-        // for any other, this server cannot check it, and says so.
+        // branch: it must be on the repository's Git server now, or the Runner would start from
+        // another.
         let base_branch =
             picked_branch.filter(|branch| Some(branch) != repository.main_branch_name.as_ref());
-        if base_branch.is_some() {
-            let summaries = connection_summaries(&state.db, project_id, &[repository.id]).await?;
-            if summaries
-                .get(&repository.id)
-                .is_none_or(|summary| summary.is_reachable_from_server)
-            {
-                return Err(DbError::BadData(
-                    CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE.to_string(),
-                ));
-            }
+        if let Some(branch) = &base_branch {
+            assert_branch_exists(&state, project_id, &repository, branch).await?;
         }
         let mut request = json!({ "message": message, "context": context });
         if let (Some(branch), Some(object)) = (&base_branch, request.as_object_mut()) {

@@ -572,6 +572,50 @@ async fn increment_with_expiry_sets_ttl_once_and_never_extends_window() -> TestR
     Ok(())
 }
 
+/// Node's `GlobalCache.incrementIfBelow` script: counts to its limit, refuses past it
+/// without adding, and sets the window once, on the first increment.
+#[tokio::test]
+async fn increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing")
+            .await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let client = valkey.client();
+    let key = scratch.name("order-budget");
+    let window = Duration::from_secs(1_800);
+
+    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, Some(1));
+    let ttl: i64 = client.ttl(&key).await?;
+    assert!((1_795..=1_800).contains(&ttl), "{ttl}");
+
+    // A later increment leaves the window where the first one set it.
+    let _: i64 = client.expire(&key, 600, None).await?;
+    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, Some(2));
+    let ttl_after: i64 = client.ttl(&key).await?;
+    assert!(ttl_after > 0 && ttl_after <= 600, "{ttl_after}");
+
+    // At the limit: refused, nothing added.
+    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, None);
+    assert_eq!(valkey.get(&key).await?.as_deref(), Some("2"));
+    // The same counter under a higher limit counts on.
+    assert_eq!(valkey.increment_if_below(&key, 3, window).await?, Some(3));
+
+    // A value that is no count is refused.
+    let non_int = scratch.name("not-a-count");
+    valkey.set(&non_int, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey
+        .increment_if_below(&non_int, 5, window)
+        .await
+        .is_err());
+
+    valkey.delete(&key).await?;
+    valkey.delete(&non_int).await?;
+    Ok(())
+}
+
 /// Verifies `ValkeyCacheBackend::increment_by_with_expiry` executes a single atomic
 /// `EVAL` with `INCREMENT_WITH_EXPIRY_LUA`, without requiring an external Valkey.
 #[tokio::test]
@@ -743,6 +787,36 @@ async fn a_hash_is_read_whole_and_the_server_says_its_release() -> TestResult {
 
     let info = valkey.server_info().await?;
     assert!(info.contains("redis_version:"), "{info}");
+
+    valkey.delete(&key).await?;
+    valkey.delete(&text).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_keeps_its_newest_items_first_with_its_expiry() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("a_list_keeps_its_newest_items_first_with_its_expiry").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let key = scratch.name("process-registry-boots");
+
+    assert!(valkey.list_range(&key, 0, -1).await?.is_empty());
+    for item in ["1", "2", "3", "4"] {
+        valkey.list_push_front_kept(&key, item, 3, KEY_TTL).await?;
+    }
+    // The newest first, at most three.
+    assert_eq!(valkey.list_range(&key, 0, -1).await?, vec!["4", "3", "2"]);
+    assert_eq!(valkey.list_range(&key, 0, 0).await?, vec!["4"]);
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!(ttl > 0 && ttl <= KEY_TTL.as_secs() as i64, "{ttl}");
+
+    // A key of another kind is no list.
+    let text = scratch.name("text");
+    valkey.set(&text, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey.list_range(&text, 0, -1).await.is_err());
 
     valkey.delete(&key).await?;
     valkey.delete(&text).await?;

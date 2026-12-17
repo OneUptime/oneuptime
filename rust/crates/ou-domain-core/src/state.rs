@@ -6,7 +6,8 @@ use crate::cloud_parity::{
     to_stored_cloud_added_metrics, CloudAddedMetric, CloudResourceMetricsContext,
     CloudResourceSibling, StreamKeyRotationOutcome, AZURE_ONLY_STREAMING_MESSAGE,
 };
-use crate::custom_domains::{normalize_dns_name, LiveDnsChecker, LiveDomainVerifier};
+use crate::custom_domain_certificates::CustomDomainServices;
+use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::not_served::NotServed;
@@ -16,7 +17,6 @@ use crate::reauthentication::{
 use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
@@ -81,6 +81,20 @@ pub struct CoreDomainConfig {
     pub update_check_disabled: bool,
     /// The release channel the installation follows (`UPDATE_CHANNEL`).
     pub update_channel: ou_workers::update_check::ReleaseChannel,
+}
+
+impl CoreDomainConfig {
+    /// A value a column keeps encrypted at rest, as its readers see it: decrypted, or as it is
+    /// where it was stored before its column was kept encrypted. `None` when it is blank, or
+    /// cannot be read with this server's secrets.
+    pub fn read_stored_value(&self, stored: &str) -> Option<String> {
+        ou_crypto::read_stored_value(
+            stored.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
+    }
 }
 
 impl std::fmt::Debug for CoreDomainConfig {
@@ -1367,88 +1381,6 @@ impl CustomDomainKind {
             Self::Dashboard => "dashboard.cnameRecord",
         }
     }
-
-    /// Required update permissions in addition to ProjectOwner / ProjectAdmin.
-    pub const fn update_permissions(self) -> &'static [&'static str] {
-        match self {
-            Self::StatusPage => &["ProjectOwner", "ProjectAdmin", "EditStatusPageDomain"],
-            Self::Dashboard => &["ProjectOwner", "ProjectAdmin", "EditDashboardDomain"],
-            Self::Form => &["ProjectOwner", "ProjectAdmin", "EditFormDomain"],
-        }
-    }
-
-    /// Permissions allowed to read custom domains of this kind.
-    pub const fn read_permissions(self) -> &'static [&'static str] {
-        match self {
-            Self::StatusPage => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "Viewer",
-                "StatusPageAdmin",
-                "StatusPageMember",
-                "StatusPageViewer",
-                "ReadStatusPageDomain",
-            ],
-            Self::Dashboard => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "Viewer",
-                "SettingsAdmin",
-                "SettingsMember",
-                "SettingsViewer",
-                "ReadDashboardDomain",
-                "DashboardAdmin",
-                "DashboardMember",
-                "DashboardViewer",
-            ],
-            Self::Form => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "Viewer",
-                "IncidentAdmin",
-                "IncidentMember",
-                "IncidentViewer",
-                "ScheduledMaintenanceAdmin",
-                "ScheduledMaintenanceMember",
-                "ScheduledMaintenanceViewer",
-                "ReadForm",
-                "ReadFormDomain",
-                "FormAdmin",
-                "FormViewer",
-            ],
-        }
-    }
-}
-
-/// Custom domain record for StatusPage, Dashboard, or Form.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomDomainRecord {
-    /// Domain UUID.
-    pub id: String,
-    /// Kind (`StatusPage`, `Dashboard`, `Form`).
-    pub kind: CustomDomainKind,
-    /// Project UUID.
-    pub project_id: String,
-    /// Parent entity UUID (`statusPageId`, `dashboardId`, or `formId`).
-    pub parent_id: String,
-    /// Full FQDN (e.g. `status.acme.com`).
-    pub full_domain: String,
-    /// CNAME verification token.
-    pub cname_verification_token: String,
-    /// Whether CNAME has been verified.
-    pub is_cname_verified: bool,
-    /// Whether SSL has been provisioned.
-    pub is_ssl_provisioned: bool,
-    /// Whether a custom certificate is uploaded.
-    pub is_custom_certificate: bool,
-    /// Optional label IDs restricting update scope.
-    pub label_ids: Vec<String>,
-    /// Certificate summary metadata.
-    pub certificate_status: String,
 }
 
 /// Apex verified domain record for `DomainAPI`.
@@ -2171,7 +2103,7 @@ pub struct ResourceAiAgentRecord {
 // External Provider Traits & Reference In-Memory Implementations
 // ============================================================================
 
-/// Outcome of a DNS CNAME or TXT verification check.
+/// Outcome of a DNS TXT verification check.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DnsVerificationOutcome {
@@ -2183,16 +2115,9 @@ pub struct DnsVerificationOutcome {
     pub message: String,
 }
 
-/// Pluggable DNS CNAME/TXT verification service.
+/// Pluggable DNS TXT verification service.
 #[async_trait]
 pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
-    /// Verifies that `full_domain` CNAMEs to `expected_cname`.
-    async fn verify_cname(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError>;
-
     /// Verifies that `domain` publishes TXT `token`.
     async fn verify_txt(
         &self,
@@ -2204,33 +2129,12 @@ pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
 /// Reference in-memory `DomainVerifier`.
 #[derive(Debug, Default)]
 pub struct InMemoryDomainVerifier {
-    /// Domains explicitly configured as failing CNAME verification.
+    /// Domains explicitly configured as failing verification.
     pub failing_domains: RwLock<HashSet<String>>,
 }
 
 #[async_trait]
 impl DomainVerifier for InMemoryDomainVerifier {
-    async fn verify_cname(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError> {
-        if self.failing_domains.read().contains(full_domain) {
-            return Ok(DnsVerificationOutcome {
-                verified: false,
-                observed_records: Vec::new(),
-                message: format!(
-                    "CNAME record for {full_domain} does not point to {expected_cname}."
-                ),
-            });
-        }
-        Ok(DnsVerificationOutcome {
-            verified: true,
-            observed_records: vec![expected_cname.to_string()],
-            message: format!("CNAME record for {full_domain} points to {expected_cname}."),
-        })
-    }
-
     async fn verify_txt(
         &self,
         domain: &str,
@@ -2248,94 +2152,6 @@ impl DomainVerifier for InMemoryDomainVerifier {
             observed_records: vec![token.to_string()],
             message: format!("TXT record for {domain} verified."),
         })
-    }
-}
-
-/// Pluggable live DNS diagnostics checker.
-#[async_trait]
-pub trait DnsChecker: Send + Sync + std::fmt::Debug {
-    /// Returns structured DNS diagnostics for `full_domain`.
-    async fn check_dns(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<Value, DomainError>;
-}
-
-/// Reference in-memory `DnsChecker`.
-#[derive(Debug, Default)]
-pub struct InMemoryDnsChecker;
-
-#[async_trait]
-impl DnsChecker for InMemoryDnsChecker {
-    async fn check_dns(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<Value, DomainError> {
-        Ok(json!({
-            "domain": full_domain,
-            "expectedCname": expected_cname,
-            "found": true,
-            "records": [expected_cname],
-        }))
-    }
-}
-
-/// Pluggable SSL certificate ordering / reissuance provider.
-#[async_trait]
-pub trait SslOrderer: Send + Sync + std::fmt::Debug {
-    /// Orders an ACME certificate for `full_domain`.
-    async fn order_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-        on_demand: bool,
-    ) -> Result<Value, DomainError>;
-
-    /// Reissues an existing ACME certificate for `full_domain`.
-    async fn reissue_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-    ) -> Result<Value, DomainError>;
-}
-
-/// Reference in-memory `SslOrderer`.
-#[derive(Debug, Default)]
-pub struct InMemorySslOrderer {
-    /// Ordered domain IDs recorded for assertions.
-    pub ordered_ids: RwLock<Vec<String>>,
-}
-
-#[async_trait]
-impl SslOrderer for InMemorySslOrderer {
-    async fn order_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-        on_demand: bool,
-    ) -> Result<Value, DomainError> {
-        self.ordered_ids.write().push(domain_id.to_string());
-        Ok(json!({
-            "domainId": domain_id,
-            "domain": full_domain,
-            "status": "ordered",
-            "onDemand": on_demand,
-        }))
-    }
-
-    async fn reissue_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-    ) -> Result<Value, DomainError> {
-        self.ordered_ids.write().push(domain_id.to_string());
-        Ok(json!({
-            "domainId": domain_id,
-            "domain": full_domain,
-            "status": "reissued",
-        }))
     }
 }
 
@@ -2428,7 +2244,7 @@ pub struct GitHubInstallationRepository {
     pub html_url: String,
 }
 
-/// Connected `CodeRepository` row relevant to interactive GitHub webhooks.
+/// Connected `CodeRepository` row a GitHub deployment or release is recorded for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubCodeRepositoryRecord {
     pub id: String,
@@ -2438,17 +2254,6 @@ pub struct GitHubCodeRepositoryRecord {
     pub repository_name: String,
     pub main_branch_name: String,
     pub git_hub_app_installation_id: Option<String>,
-    pub git_hub_trigger_label: Option<String>,
-    pub is_github_commands_enabled: bool,
-}
-
-/// Lifecycle update applied to open `AIAgentTaskPullRequest` rows on webhook events.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitHubPullRequestTrackUpdate {
-    /// `"Synchronize"`, `"Closed"`, or `"Merged"`.
-    pub state: String,
-    pub merge_commit_sha: Option<String>,
-    pub merged_at: Option<DateTime<Utc>>,
 }
 
 /// Pluggable GitHub App installation client.
@@ -2486,47 +2291,6 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
         Err(DomainError::ServiceUnavailable(
             "Listing a GitHub installation's repositories is not wired on this server.".to_string(),
-        ))
-    }
-
-    /// Checks whether `username` has `write`, `maintain`, or `admin` permission on `owner/repo`.
-    async fn check_collaborator_write_permission(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        _username: &str,
-    ) -> Result<bool, DomainError> {
-        Ok(false)
-    }
-
-    /// Posts a comment on a GitHub issue or pull request. A server with no GitHub App
-    /// refuses rather than answer that it posted.
-    async fn create_issue_comment(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        _issue_number: u64,
-        _body: &str,
-    ) -> Result<(), DomainError> {
-        Err(DomainError::ServiceUnavailable(
-            "Commenting on GitHub is not wired on this server.".to_string(),
-        ))
-    }
-
-    /// Adds a reaction (e.g. `"eyes"`) to an issue/PR comment. A server with no GitHub App
-    /// refuses rather than answer that it reacted.
-    async fn add_comment_reaction(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        _comment_id: u64,
-        _reaction: &str,
-    ) -> Result<(), DomainError> {
-        Err(DomainError::ServiceUnavailable(
-            "Reacting to a GitHub comment is not wired on this server.".to_string(),
         ))
     }
 }
@@ -2608,16 +2372,6 @@ impl GitHubClient for InMemoryGitHubClient {
             default_branch: "main".to_string(),
             html_url: "https://github.com/acme-org/web-app".to_string(),
         }])
-    }
-
-    async fn check_collaborator_write_permission(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        username: &str,
-    ) -> Result<bool, DomainError> {
-        Ok(!username.eq_ignore_ascii_case("readonly-user"))
     }
 }
 
@@ -3296,39 +3050,6 @@ pub trait SettingsStore: Send + Sync {
             .await?
             .map(|definition| definition.project_id))
     }
-    /// Fetches a custom domain by kind and ID.
-    async fn get_custom_domain(
-        &self,
-        kind: CustomDomainKind,
-        id: &str,
-    ) -> Result<Option<CustomDomainRecord>, DomainError>;
-    /// Lists custom domains for a parent entity.
-    async fn list_custom_domains_for_parent(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError>;
-    /// Lists custom domains for a parent entity as the caller, applying full
-    /// table, parent, label, owned, and team-block read RBAC (#14163).
-    async fn list_custom_domains_for_parent_as_caller(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-        props: &InteractionProps,
-        _billing_enabled: bool,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        let domains = self.list_custom_domains_for_parent(kind, parent_id).await?;
-        filter_custom_domains_for_caller(domains, kind, props)
-    }
-    /// Batch-loads `AcmeCertificate.expiresAt` keyed by normalized lowercase domain name.
-    async fn get_acme_certificate_expiries(
-        &self,
-        _domains: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-        Ok(HashMap::new())
-    }
-    /// Updates a custom domain record.
-    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError>;
     /// Fetches an apex domain record.
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError>;
     /// Updates an apex domain record.
@@ -3396,29 +3117,6 @@ pub trait SettingsStore: Send + Sync {
         _repo: &str,
     ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
         Ok(None)
-    }
-    /// Enqueues a queued `AIRun` triggered by a GitHub command/issue/PR event, returning the run ID.
-    async fn enqueue_github_ai_run(
-        &self,
-        _project_id: &str,
-        _code_repository_id: &str,
-        _command_type: &str,
-        _surface: &str,
-        _conversation_number: u64,
-        _instruction: &str,
-    ) -> Result<String, DomainError> {
-        Ok(uuid::Uuid::new_v4().to_string())
-    }
-    /// Updates open `AIAgentTaskPullRequest` rows for `org/repo#pr_number` bound to `installation_id`.
-    async fn update_open_fix_pull_requests(
-        &self,
-        _installation_id: &str,
-        _org: &str,
-        _repo: &str,
-        _pr_number: i32,
-        _update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        Ok(0)
     }
 }
 
@@ -4108,15 +3806,11 @@ struct InMemoryData {
     custom_field_records: HashMap<(String, String, String), CustomFieldRecordEntry>,
     custom_field_definitions: HashMap<(String, String), CustomFieldDefinitionEntry>,
     global_config: GlobalConfigState,
-    custom_domains: HashMap<(CustomDomainKind, String), CustomDomainRecord>,
-    acme_certificates: HashMap<String, DateTime<Utc>>,
     domains: HashMap<String, DomainRecord>,
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
     github_connect_states: HashMap<String, GitHubConnectStateRecord>,
     github_code_repositories: Vec<GitHubCodeRepositoryRecord>,
-    github_ai_runs: Vec<(String, String, String, String, u64, String)>,
-    github_fix_pull_requests: Vec<(String, i32, GitHubPullRequestTrackUpdate)>,
     /// Registration tokens written by `save_registration_token` (`token -> (user_id, email, expires_at_ms)`).
     registration_tokens: HashMap<String, (String, String, i64)>,
     /// Per-project routine email reductions (`(project_id, user_id)`).
@@ -4336,28 +4030,12 @@ impl InMemoryCoreStore {
         );
     }
 
-    /// Seeds a custom domain synchronously.
-    pub fn insert_custom_domain(&self, domain: CustomDomainRecord) {
-        self.inner
-            .write()
-            .custom_domains
-            .insert((domain.kind, domain.id.to_ascii_lowercase()), domain);
-    }
-
     /// Seeds an apex domain synchronously.
     pub fn insert_domain(&self, domain: DomainRecord) {
         self.inner
             .write()
             .domains
             .insert(domain.id.to_ascii_lowercase(), domain);
-    }
-
-    /// Seeds an ACME certificate expiry for `domain` synchronously.
-    pub fn insert_acme_certificate(&self, domain: &str, expires_at: DateTime<Utc>) {
-        self.inner
-            .write()
-            .acme_certificates
-            .insert(normalize_dns_name(domain), expires_at);
     }
 
     /// Seeds an ACME challenge synchronously.
@@ -5653,42 +5331,6 @@ impl SettingsStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn get_custom_domain(
-        &self,
-        kind: CustomDomainKind,
-        id: &str,
-    ) -> Result<Option<CustomDomainRecord>, DomainError> {
-        Ok(self
-            .inner
-            .read()
-            .custom_domains
-            .get(&(kind, id.to_ascii_lowercase()))
-            .cloned())
-    }
-
-    async fn list_custom_domains_for_parent(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        Ok(self
-            .inner
-            .read()
-            .custom_domains
-            .values()
-            .filter(|d| d.kind == kind && d.parent_id.eq_ignore_ascii_case(parent_id))
-            .cloned()
-            .collect())
-    }
-
-    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .custom_domains
-            .insert((domain.kind, domain.id.to_ascii_lowercase()), domain);
-        Ok(())
-    }
-
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
         Ok(self
             .inner
@@ -5704,21 +5346,6 @@ impl SettingsStore for InMemoryCoreStore {
             .domains
             .insert(domain.id.to_ascii_lowercase(), domain);
         Ok(())
-    }
-
-    async fn get_acme_certificate_expiries(
-        &self,
-        domains: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-        let guard = self.inner.read();
-        let mut out = HashMap::new();
-        for domain in domains {
-            let norm = normalize_dns_name(domain);
-            if let Some(exp) = guard.acme_certificates.get(&norm) {
-                out.insert(norm, *exp);
-            }
-        }
-        Ok(out)
     }
 
     async fn get_acme_challenge(
@@ -5847,8 +5474,6 @@ impl SettingsStore for InMemoryCoreStore {
                         repo.default_branch.clone()
                     },
                     git_hub_app_installation_id: Some(installation_id.to_string()),
-                    git_hub_trigger_label: None,
-                    is_github_commands_enabled: true,
                 });
             imported += 1;
         }
@@ -5898,76 +5523,6 @@ impl SettingsStore for InMemoryCoreStore {
                         })
             })
             .cloned())
-    }
-
-    async fn enqueue_github_ai_run(
-        &self,
-        project_id: &str,
-        code_repository_id: &str,
-        command_type: &str,
-        surface: &str,
-        conversation_number: u64,
-        instruction: &str,
-    ) -> Result<String, DomainError> {
-        crate::github::github_task_type_for(command_type, surface)?;
-        let run_id = uuid::Uuid::new_v4().to_string();
-        self.inner.write().github_ai_runs.push((
-            run_id.clone(),
-            project_id.to_string(),
-            code_repository_id.to_string(),
-            format!("{command_type}:{surface}"),
-            conversation_number,
-            instruction.to_string(),
-        ));
-        Ok(run_id)
-    }
-
-    async fn update_open_fix_pull_requests(
-        &self,
-        installation_id: &str,
-        org: &str,
-        repo: &str,
-        pr_number: i32,
-        update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        let mut guard = self.inner.write();
-        let matching_repo_ids: Vec<String> = guard
-            .github_code_repositories
-            .iter()
-            .filter(|r| {
-                r.git_hub_app_installation_id.as_deref() == Some(installation_id)
-                    && r.organization_name.eq_ignore_ascii_case(org)
-                    && r.repository_name.eq_ignore_ascii_case(repo)
-                    && guard
-                        .projects
-                        .get(&r.project_id.to_ascii_lowercase())
-                        .is_some_and(|p| {
-                            p.github_app_installation_id.as_deref() == Some(installation_id)
-                        })
-            })
-            .map(|r| r.id.clone())
-            .collect();
-        let mut updated = 0u64;
-        for (repo_id, num, entry) in &mut guard.github_fix_pull_requests {
-            if *num == pr_number
-                && matching_repo_ids
-                    .iter()
-                    .any(|id| id.eq_ignore_ascii_case(repo_id))
-                && entry.state.eq_ignore_ascii_case("open")
-            {
-                if !update.state.eq_ignore_ascii_case("Synchronize") {
-                    entry.state = update.state.to_ascii_lowercase();
-                    if update.merge_commit_sha.is_some() {
-                        entry.merge_commit_sha = update.merge_commit_sha.clone();
-                    }
-                    if update.merged_at.is_some() {
-                        entry.merged_at = update.merged_at;
-                    }
-                }
-                updated += 1;
-            }
-        }
-        Ok(updated)
     }
 }
 
@@ -6985,6 +6540,30 @@ impl GitHubAppConfig {
     }
 }
 
+/// The Enterprise Edition feature where a master admin points Help's items -
+/// Give feedback among them - at the server's own team (Node's
+/// `EnterpriseFeature.HelpAndSupport`, as a license names it).
+pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
+
+/// Whether an Enterprise Edition feature works now (Node's
+/// `EnterpriseEdition.isFeatureActive`): its runtime, as opposed to whether
+/// its configuration may be changed. The Community Edition's answer is no
+/// ([`CommunityEditionFeatures`]); an Enterprise server answers by its license.
+pub trait EnterpriseFeatures: Send + Sync + std::fmt::Debug {
+    /// Whether `feature` (`"help-and-support"`) works now.
+    fn is_feature_active(&self, feature: &str) -> bool;
+}
+
+/// The Community Edition's features: no Enterprise feature works.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CommunityEditionFeatures;
+
+impl EnterpriseFeatures for CommunityEditionFeatures {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        false
+    }
+}
+
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
     /// Core runtime configuration.
@@ -6995,12 +6574,11 @@ pub struct CoreDomainState {
     pub store: Arc<dyn CoreStore>,
     /// Clock for verification expiries, cooldowns, and timestamps.
     pub clock: Arc<dyn Clock>,
-    /// DNS CNAME & TXT verification provider.
+    /// DNS TXT verification provider.
     pub domain_verifier: Arc<dyn DomainVerifier>,
-    /// Live DNS diagnostics provider.
-    pub dns_checker: Arc<dyn DnsChecker>,
-    /// SSL certificate ordering / reissuance provider.
-    pub ssl_orderer: Arc<dyn SslOrderer>,
+    /// What the Custom Domains routes check, order and reissue certificates with, shared with
+    /// the certificate jobs' steps. `None` on a state without a database.
+    pub custom_domains: Option<CustomDomainServices>,
     /// AI monitor query converter.
     pub ai_converter: Arc<dyn AiQueryConverter>,
     /// Probe notification dispatcher.
@@ -7032,6 +6610,9 @@ pub struct CoreDomainState {
     pub clickhouse: Option<Arc<ClickHouseClient>>,
     /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
     pub github_app: GitHubAppConfig,
+    /// What Code does with a GitHub webhook about a conversation, a pull request or its CI.
+    /// None until a deployment wires it: such an event is then answered as not served.
+    pub code_webhooks: Option<Arc<dyn crate::github::CodeWebhookHandler>>,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
     pub server_products_env: String,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
@@ -7058,78 +6639,15 @@ pub struct CoreDomainState {
     /// do - a schedule's stop it could not start again - as the step job tells them.
     /// `None` until a deployment wires its mail.
     pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
-}
-
-/// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
-fn filter_custom_domains_for_caller(
-    domains: Vec<CustomDomainRecord>,
-    kind: CustomDomainKind,
-    props: &InteractionProps,
-) -> Result<Vec<CustomDomainRecord>, DomainError> {
-    let Some(project_id) = props.normalized_tenant_id() else {
-        return Ok(Vec::new());
-    };
-    let in_project: Vec<CustomDomainRecord> = domains
-        .into_iter()
-        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
-        .collect();
-    if props.is_root || props.is_master_admin {
-        return Ok(in_project);
-    }
-    let Some(access) = props.tenant_access(&project_id) else {
-        return Err(DomainError::NotAuthorized(
-            "You are not authorized to access this project's data.".to_string(),
-        ));
-    };
-    let accepted = kind.read_permissions();
-    if access.permissions.iter().any(|row| {
-        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
-    }) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to read custom domains.".to_string(),
-        ));
-    }
-    let allow_rows: Vec<_> = access
-        .permissions
-        .iter()
-        .filter(|row| row.is_allow_row() && accepted.contains(&row.permission.as_str()))
-        .collect();
-    if allow_rows.is_empty() {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to read custom domains.".to_string(),
-        ));
-    }
-    let blocked_labels: HashSet<String> = access
-        .permissions
-        .iter()
-        .filter(|row| {
-            row.is_block_row() && row.has_labels() && accepted.contains(&row.permission.as_str())
-        })
-        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
-        .collect();
-    let project_wide = allow_rows.iter().any(|row| row.is_project_wide());
-    let allowed_labels: HashSet<String> = allow_rows
-        .iter()
-        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
-        .collect();
-
-    Ok(in_project
-        .into_iter()
-        .filter(|domain| {
-            let domain_labels: Vec<String> = domain
-                .label_ids
-                .iter()
-                .map(|l| l.to_ascii_lowercase())
-                .collect();
-            if domain_labels.iter().any(|l| blocked_labels.contains(l)) {
-                return false;
-            }
-            if project_wide {
-                return true;
-            }
-            domain_labels.iter().any(|l| allowed_labels.contains(l))
-        })
-        .collect())
+    /// The server's own mail, for what a route emails once it has answered:
+    /// Give feedback, to the team that reads it. `None` until a deployment
+    /// wires its mail, and then nothing is said to be emailed.
+    pub mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// Which Enterprise Edition features work now: none on the Community Edition.
+    pub enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// What the product feedback routes count in this process: each person's
+    /// answers an hour, and how much Give feedback is emailed.
+    pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -7181,10 +6699,12 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
+            mail: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            product_feedback_limits: Arc::default(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
-            dns_checker: Arc::new(InMemoryDnsChecker),
-            ssl_orderer: Arc::new(InMemorySslOrderer::default()),
+            custom_domains: None,
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
@@ -7206,6 +6726,7 @@ impl CoreDomainState {
                 client_secret: Some("test-github-client-secret".to_string()),
                 private_key: None,
             },
+            code_webhooks: None,
             server_products_env: String::new(),
             disable_telemetry_ingestion: false,
             env_let_projects_choose_call_voice: None,
@@ -7305,8 +6826,7 @@ impl CoreDomainState {
             store,
             clock: Arc::new(SystemClock),
             domain_verifier: Arc::new(LiveDomainVerifier::new()),
-            dns_checker: Arc::new(LiveDnsChecker::new()),
-            ssl_orderer: not_served.clone(),
+            custom_domains: None,
             ai_converter: not_served,
             probe_notifier,
             github_client,
@@ -7322,6 +6842,7 @@ impl CoreDomainState {
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
             clickhouse,
             github_app,
+            code_webhooks: None,
             server_products_env,
             disable_telemetry_ingestion,
             env_let_projects_choose_call_voice,
@@ -7335,6 +6856,9 @@ impl CoreDomainState {
             monitor_locks: cache,
             clouds,
             savings_mail: None,
+            mail: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            product_feedback_limits: Arc::default(),
         }
     }
 

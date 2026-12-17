@@ -27,13 +27,15 @@ use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use http::Method;
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
+use ou_config::{ConfigWarning, EnvSource};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{
     AuditEvent, PgService, PgServiceConfig, RealtimeEvent, SqlxPgExecutor, WorkflowTriggerEvent,
 };
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier, SsrfPolicy};
+use ou_http_kit::ssrf::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
+};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
@@ -83,12 +85,96 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "hi", "fa", "ar",
 ];
 
-/// Client IP rate-limit window (15 minutes) and maximum subscriber messages per IP.
-const SUBSCRIBER_CLIENT_WINDOW_SECS: u64 = 15 * 60;
-const SUBSCRIBER_CLIENT_MAX_REQUESTS: u64 = 60;
-/// Per-contact rate-limit window (1 hour) and maximum subscriber messages per contact.
-const SUBSCRIBER_CONTACT_WINDOW_SECS: u64 = 60 * 60;
-const SUBSCRIBER_CONTACT_MAX_REQUESTS: u64 = 10;
+/// `Number.MAX_SAFE_INTEGER`: the largest limit Node reads.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+/// How many sign-ups and manage links one client address and one contact
+/// may ask for (Node's `PublicMessageRateLimit`, `#14400`): each kind
+/// counted on its own, per client in `client_window_secs` and per contact in
+/// `contact_window_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubscriberMessageLimits {
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` (a quarter of an hour).
+    pub client_window_secs: u64,
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` (an hour).
+    pub contact_window_secs: u64,
+    /// Sign-ups (`POST /status-page/subscribe`): per client
+    /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP`, 60) and per
+    /// contact (`..._SIGN_UPS_PER_CONTACT`, 10).
+    pub sign_ups: (u64, u64),
+    /// Manage links (`POST /status-page/manage-subscription`): per client
+    /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP`, 30) and
+    /// per contact (`..._MANAGE_LINKS_PER_CONTACT`, 5): a person who lost the
+    /// link asks once or twice.
+    pub manage_links: (u64, u64),
+}
+
+impl Default for SubscriberMessageLimits {
+    fn default() -> Self {
+        Self {
+            client_window_secs: 15 * 60,
+            contact_window_secs: 60 * 60,
+            sign_ups: (60, 10),
+            manage_links: (30, 5),
+        }
+    }
+}
+
+impl SubscriberMessageLimits {
+    /// The limits `env` sets, each a whole number of 1 or more, else its
+    /// default with a warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let defaults = Self::default();
+        let mut read = |name: &str, default: u64| {
+            let key = format!("PUBLIC_MESSAGE_RATE_LIMIT_{name}");
+            let fallback = i64::try_from(default).unwrap_or(MAX_SAFE_INTEGER);
+            let value = env.parse_int(&key, fallback, Some(1), Some(MAX_SAFE_INTEGER), warnings);
+            u64::try_from(value).unwrap_or(default)
+        };
+        Self {
+            client_window_secs: read("WINDOW_SECONDS", defaults.client_window_secs),
+            contact_window_secs: read("PER_CONTACT_WINDOW_SECONDS", defaults.contact_window_secs),
+            sign_ups: (
+                read("STATUS_PAGE_SIGN_UPS_PER_IP", defaults.sign_ups.0),
+                read("STATUS_PAGE_SIGN_UPS_PER_CONTACT", defaults.sign_ups.1),
+            ),
+            manage_links: (
+                read("STATUS_PAGE_MANAGE_LINKS_PER_IP", defaults.manage_links.0),
+                read(
+                    "STATUS_PAGE_MANAGE_LINKS_PER_CONTACT",
+                    defaults.manage_links.1,
+                ),
+            ),
+        }
+    }
+
+    /// What a kind may be asked for: per client, per contact.
+    fn of(&self, kind: SubscriberMessageKind) -> (u64, u64) {
+        match kind {
+            SubscriberMessageKind::SignUp => self.sign_ups,
+            SubscriberMessageKind::ManageLink => self.manage_links,
+        }
+    }
+}
+
+/// What a subscriber endpoint sends, as its counts know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriberMessageKind {
+    /// A sign-up's confirmation.
+    SignUp,
+    /// The links to manage a subscription.
+    ManageLink,
+}
+
+impl SubscriberMessageKind {
+    /// Its name in the keys of its counts.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignUp => "status-page-sign-up",
+            Self::ManageLink => "status-page-manage-subscription",
+        }
+    }
+}
 
 /// Error messages matching legacy Node `StatusPageSubscriberService.ts`.
 pub const ONE_CONTACT_PER_SIGN_UP_MESSAGE: &str = "Please subscribe with one contact at a time.";
@@ -288,7 +374,7 @@ impl LiveSubscriberNotifier {
             return;
         };
         let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-        if is_forbidden_hostname(host_unbracketed) {
+        if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
             return;
         }
         let port = parsed.port_or_known_default().unwrap_or(443);
@@ -669,7 +755,7 @@ async fn validate_public_subscriber_webhook(raw: &str) -> Result<(), PlatformErr
         ));
     };
     let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) {
+    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
         return Err(PlatformError::BadData(
             "Webhook URL is not allowed.".to_string(),
         ));
@@ -1072,14 +1158,18 @@ fn resolve_status_page_logo_url(
     }
 }
 
-/// Enforces `PublicMessageRateLimit` style per-IP (15m) and per-contact (1h)
-/// rate limits on subscriber endpoints using `state.rate_limit_store`.
+/// Enforces `PublicMessageRateLimit` style per-IP and per-contact rate
+/// limits on subscriber endpoints using `state.rate_limit_store`, as
+/// `state.config.subscriber_message_limits` sets them for `kind`.
 async fn enforce_subscriber_rate_limit(
     state: &PlatformDomainState,
-    kind: &str,
+    kind: SubscriberMessageKind,
     client_ip: Option<&str>,
     contact_canonical: &str,
 ) -> Result<(), PlatformError> {
+    let limits = state.config.subscriber_message_limits;
+    let (per_client, per_contact) = limits.of(kind);
+    let kind = kind.as_str();
     let ip_segment = client_ip
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1087,13 +1177,13 @@ async fn enforce_subscriber_rate_limit(
     let client_key = format!("public-msg:{kind}:client:{ip_segment}");
     if let Ok(count) = state
         .rate_limit_store
-        .increment_by(&client_key, 1, SUBSCRIBER_CLIENT_WINDOW_SECS)
+        .increment_by(&client_key, 1, limits.client_window_secs)
         .await
     {
-        if count > SUBSCRIBER_CLIENT_MAX_REQUESTS {
+        if count > per_client {
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests. Please try again later.".to_string(),
-                retry_after_secs: SUBSCRIBER_CLIENT_WINDOW_SECS,
+                retry_after_secs: limits.client_window_secs,
             });
         }
     }
@@ -1103,14 +1193,14 @@ async fn enforce_subscriber_rate_limit(
     let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
     if let Ok(count) = state
         .rate_limit_store
-        .increment_by(&contact_key, 1, SUBSCRIBER_CONTACT_WINDOW_SECS)
+        .increment_by(&contact_key, 1, limits.contact_window_secs)
         .await
     {
-        if count > SUBSCRIBER_CONTACT_MAX_REQUESTS {
+        if count > per_contact {
             return Err(PlatformError::TooManyRequests {
                 message: "Too many subscription requests for this contact. Please try again later."
                     .to_string(),
-                retry_after_secs: SUBSCRIBER_CONTACT_WINDOW_SECS,
+                retry_after_secs: limits.contact_window_secs,
             });
         }
     }
@@ -1402,7 +1492,7 @@ pub(crate) async fn subscribe(
     let contact_key = format!("{}:{}", contact.channel(), contact.destination());
     enforce_subscriber_rate_limit(
         &state,
-        "status-page-sign-up",
+        SubscriberMessageKind::SignUp,
         headers.client_ip(),
         &contact_key,
     )
@@ -1619,7 +1709,7 @@ pub(crate) async fn manage_subscription(
         .unwrap_or_default();
     enforce_subscriber_rate_limit(
         &state,
-        "status-page-manage-subscription",
+        SubscriberMessageKind::ManageLink,
         headers.client_ip(),
         &contact_for_limit,
     )

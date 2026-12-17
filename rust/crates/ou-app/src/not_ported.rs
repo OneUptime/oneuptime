@@ -98,21 +98,6 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "A breakdown by cost group is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-cost/breakdown",
-        ],
-        issue: 14597,
-    },
-    NotPortedRoute {
-        answer: "A report of a cost view or a cost group is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-cost-report/:id/preview",
-            "POST /api/cloud-cost-report/:id/send-copy",
-        ],
-        issue: 14597,
-    },
-    NotPortedRoute {
         answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
@@ -127,11 +112,12 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Asking the project's members to connect their accounts is not served by this OneUptime server yet.",
+        answer: "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/workspace-ask-to-connect/:workspaceType",
+            "POST /api/ai-chat/respond-to-approval",
+            "POST /api/ai-investigation/conversation/respond-to-approval",
         ],
-        issue: 14510,
+        issue: 14462,
     },
     NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
@@ -243,10 +229,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/tables/lineage/answer",
             "POST /api/data-observability/tables/sensitivity",
             "POST /api/data-observability/watched-tables",
-            "POST /host-ai-agent-ingest/data-observability/result",
-            "POST /host-ai-agent-ingest/data-observability/work",
-            "POST /resource-ai-agent-ingest/data-observability/result",
-            "POST /resource-ai-agent-ingest/data-observability/work",
         ],
         issue: 14516,
     },
@@ -346,15 +328,25 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",
+        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         routes: &[
-            "GET /api/workspace-user-group/available",
-            "GET /api/workspace-user-group/schedule/:scheduleId",
-            "POST /api/workspace-user-group/connect",
-            "POST /api/workspace-user-group/disconnect",
-            "POST /api/workspace-user-group/sync/:workspaceUserGroupId",
+            "POST /api/ai-investigation/evidence",
         ],
-        issue: 14510,
+        issue: 14462,
+    },
+    NotPortedRoute {
+        answer: "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-investigation/code-fix-suggestion",
+            "POST /api/ai-investigation/create-fix-task",
+            "POST /api/ai-investigation/create-performance-fix-task",
+            "POST /api/ai-investigation/create-profile-fix-task",
+            "POST /api/ai-investigation/create-telemetry-improvement-task",
+            "POST /api/ai-investigation/performance-fix-suggestion",
+            "POST /api/ai-investigation/profile-fix-suggestion",
+            "POST /api/ai-investigation/telemetry-improvement-suggestion",
+        ],
+        issue: 14464,
     },
     NotPortedRoute {
         answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
@@ -364,11 +356,18 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14468,
     },
     NotPortedRoute {
-        answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
+        answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/kubernetes-resource/part/:clusterId",
+            "POST /api/ai-insight/deploy-regression-revert",
         ],
-        issue: 14503,
+        issue: 14466,
+    },
+    NotPortedRoute {
+        answer: "Reading AI connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/:id/read-now",
+        ],
+        issue: 14466,
     },
     NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
@@ -376,13 +375,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-watchlist/read-now",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading an external calendar now is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/scheduled-maintenance-external-calendar/:id/read-now",
-        ],
-        issue: 14518,
     },
     NotPortedRoute {
         answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
@@ -448,13 +440,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading what needs attention in a Kubernetes cluster is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/kubernetes-resource/needs-attention/:clusterId",
-        ],
-        issue: 14503,
-    },
-    NotPortedRoute {
         answer: "Reading what your rules could not count is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/detection-rule/uncounted",
@@ -492,11 +477,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a rule is not served by this OneUptime server yet.",
+        answer: "Running a rule of this kind is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/rule-run/:ruleType/:ruleId/run",
         ],
-        issue: 14518,
+        issue: 14664,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
@@ -513,20 +498,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running connection diagnostics is not served by this OneUptime server yet.",
+        answer: "Testing AI connections is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/security-event-connection/:connectionId/run",
-            "POST /api/security-event-connection/field-choices",
-            "POST /api/security-event-connection/test",
+            "POST /api/llm-observability-connection/test",
         ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/kubernetes-resource/compliance/:clusterId",
-        ],
-        issue: 14503,
+        issue: 14466,
     },
     NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
@@ -550,16 +526,18 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14510,
     },
     NotPortedRoute {
+        answer: "Testing {title} connections is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/llm-observability-connection/test",
+        ],
+        issue: 14466,
+    },
+    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Triaging an AI insight again is not served by this OneUptime server yet.",
-        routes: &["POST /api/ai-insight/triage-try-again"],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Turning blocking on and off is not served by this OneUptime server yet.",
@@ -580,13 +558,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// The tables whose Node service did something on a create, update, delete
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
-    NotPortedHook {
-        table: "AIRun",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
-    },
     NotPortedHook {
         table: "Alert",
         when: &[When::Create, When::Update, When::Delete],
@@ -609,32 +580,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
     },
     NotPortedHook {
-        table: "CloudBudget",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked and tidied budgets (positive amount, currency, thresholds, scope, period, monthly plan summing to the amount) and measured spend against each right after saving.",
-    },
-    NotPortedHook {
-        table: "CloudCostGroup",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the rules, the shared-cost split (Proportional by default), that percentages name groups of the same view and a per-view group limit, and kept people from changing automatic groups.",
-    },
-    NotPortedHook {
         table: "DashboardOIDC",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Filled a new OIDC provider's defaults (discovery address, scopes, claims) and, when it was switched off, ended its dashboard sign-ins.",
-    },
-    NotPortedHook {
-        table: "DashboardPlaylist",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Checked a playlist's dashboard list was well formed and its rotation interval between 10 seconds and one day.",
     },
     NotPortedHook {
         table: "DashboardSSO",
@@ -651,25 +601,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
     },
     NotPortedHook {
-        table: "DataPipeline",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Assigned a new pipeline's owners from the project's data pipeline owner rules.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
-    },
-    NotPortedHook {
-        table: "ExceptionSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Made a project's first saved exception view its default, and took the default away from the others when another became the default.",
     },
     NotPortedHook {
         table: "FormOIDC",
@@ -690,14 +626,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Limited active tests per project, checked protocol, address, fingerprint and credentials, filled them from a saved host, and woke the probe.",
-    },
-    NotPortedHook {
-        table: "HostLogSession",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Checked Android log requests (device, duration, level, note), refused a second active one, set an expiry and settled stale requests.",
+        missing: "Checked protocol, address, fingerprint and credentials, and filled them from a saved host or its credential profile.",
     },
     NotPortedHook {
         table: "Incident",
@@ -714,67 +643,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
     },
     NotPortedHook {
-        table: "IncidentEpisodeRoleMember",
-        when: &[When::Create, When::Update, When::Delete, When::Read],
-        gap: Gap::Partial,
-        issue: 14522,
-        missing: "Copied role assignments onto the episode's incidents, refused duplicates on reassign, and invited members to the episode's chat channels.",
-    },
-    NotPortedHook {
-        table: "IncomingCallLogItem",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Filed each call step written through the API under the incoming call policy of its call, whatever policy the write named.",
-    },
-    NotPortedHook {
-        table: "IncomingCallPolicyPhoneNumber",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Copied the policy's oldest remaining number onto the policy's older single-number fields after a number was attached or removed.",
-    },
-    NotPortedHook {
         table: "KubernetesAiAgent",
         when: &[When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14521,
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
-    },
-    NotPortedHook {
-        table: "LlmCostBudget",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Required a daily budget above zero, checked how spend is counted, and dropped the service when counting from providers.",
-    },
-    NotPortedHook {
-        table: "LlmModelPrice",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Refused an empty model prefix, negative or non-numeric prices and duplicate prefixes, and stored prefixes trimmed and lower-cased.",
-    },
-    NotPortedHook {
-        table: "LogSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Tidied the view's page scope, made a page's first saved view its default, and unset the old default when a new one was chosen.",
-    },
-    NotPortedHook {
-        table: "Metric",
-        when: &[When::Read],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Sped up metric list reads that look for exemplars with an extra filter, so they did not time out; the results were the same.",
-    },
-    NotPortedHook {
-        table: "MetricSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Made the project's first saved metrics view its default, and unset the old default when another view was made default.",
     },
     NotPortedHook {
         table: "Monitor",
@@ -784,53 +657,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
     },
     NotPortedHook {
-        table: "MonitorOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries when a team was added to or removed from its owners, and invited the team to the monitor's chat channels.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries, posted to Slack and Teams, when owners were added or removed, and invited a new owner into the monitor's workspace channels.",
-    },
-    NotPortedHook {
-        table: "NetworkAddressName",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked and normalized the address or subnet and tidied the name, so the same address written differently gets one name.",
-    },
-    NotPortedHook {
         table: "NetworkDeviceAutoImportRule",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Validated match criteria, patterns, addresses and polling interval, checked the monitor template's type, steps and alert policies, and re-armed recent scan results.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceDiagnostic",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Required a device in the project with a hostname and probe, a valid type and walk settings and no concurrent walk, set it pending and woke the probe; without it a diagnostic never runs.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceLink",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Refused linking a device to itself and required the parent to be one of the two ends, on create and update.",
-    },
-    NotPortedHook {
-        table: "NetworkEndpoint",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
+        missing: "Checked that a picked monitor template's steps make a device's monitor: a Network Device template's steps, a Port template's ports, and a web template's URL with a host a device's address can take.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicy",
@@ -838,13 +669,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules, owners or overrides changed.",
-    },
-    NotPortedHook {
-        table: "OnCallDutyPolicyExecutionLogTimeline",
-        when: &[When::Create, When::Update, When::Read],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Wrote a feed entry on the incident, alert or episode for each paging step: paged, acknowledged, passed on or failed.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicyUserOverride",
@@ -865,14 +689,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Cleaned up URL, interface, region and fingerprint, required a probe that may collect, reused the cloud's saved secret, capped running tests and woke the probe.",
-    },
-    NotPortedHook {
-        table: "PacketCapture",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the probe's capability and interface, the device, filter, limits and free capture slots, reset name, status and results, and deleted the stored capture file on delete.",
+        missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
     },
     NotPortedHook {
         table: "ResourceAiAgent",
@@ -882,67 +699,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
     },
     NotPortedHook {
-        table: "RumProductAnalyticsSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Required a trimmed name, checked and stripped the saved definition for its view type, kept the view type fixed and capped views per application and kind.",
-    },
-    NotPortedHook {
-        table: "RumSessionPin",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Recorded the requester as the person who pinned the session.",
-    },
-    NotPortedHook {
-        table: "RunbookRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Refused rule conditions that do not fit the rule's trigger: incident, alert or scheduled maintenance.",
-    },
-    NotPortedHook {
-        table: "RunbookVariable",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked variable names, the secret and plain value rules and runner access, kept secret-ness fixed and refused secrets for Kubernetes-agent runners.",
-    },
-    NotPortedHook {
         table: "ScheduledMaintenance",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the event's notification rules ask for, posted its Created card, state changes, notes and owners there, invited its owners, and archived them once it was completed.",
-    },
-    NotPortedHook {
-        table: "ScheduledMaintenanceExternalCalendar",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Capped calendars per project, checked the link and changed webcal to https, picked a colour, rounded the interval and read again at once after a change.",
-    },
-    NotPortedHook {
-        table: "SecurityBlockEnforcement",
-        when: &[When::Read],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Showed an applied block's destination's last confirmation time when newer than its own.",
-    },
-    NotPortedHook {
-        table: "SecurityCaseEvidence",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked evidence (files the project's uploads with size and checksum, links http or https only) and noted additions and removals on the case timeline.",
-    },
-    NotPortedHook {
-        table: "SecurityCaseNote",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Added a note-added entry to the security case's timeline, credited to the note's author.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",
@@ -952,137 +713,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
-        table: "SecurityCaseTask",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked a task's title, assignee and response step, recorded who finished it, logged changes on the case timeline, emailed the assignee and rechecked the case's steps.",
-    },
-    NotPortedHook {
-        table: "SecurityEntityCriticality",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Validated the entity's value, type and criticality, refused duplicates regardless of case, and recomputed the entity's risk score.",
-    },
-    NotPortedHook {
-        table: "SecurityEvent",
-        when: &[When::Create, When::Read],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
-    },
-    NotPortedHook {
-        table: "SecurityPlaybook",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Made containment steps need approval unless a Security Admin turned it off, and required step connections, priorities and statuses to match the product and project.",
-    },
-    NotPortedHook {
-        table: "SecurityProtectedEntity",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Accepted only users, hosts, containers, addresses, domains and file hashes, normalized each value and refused a value already protected.",
-    },
-    NotPortedHook {
-        table: "SecurityTelemetrySource",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Required a valid kind, refused a second source of that kind per project, and read from now on create and on re-enable, clearing the last error.",
-    },
-    NotPortedHook {
-        table: "ServiceAINote",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Trimmed note text and refused empty notes or notes over 2000 characters, on create and update.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveLabelRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Refused SLO name or description patterns that are neither a valid regular expression nor a wildcard.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveMonitorRule",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked criteria and patterns, adopted the SLO's legacy monitor labels, wrote SLO feed entries and synced matching monitors after every change.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Refused SLO name and description patterns that are neither a valid regular expression nor a wildcard.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused an SLO or team from another project, and wrote team-added and team-removed entries on the SLO's timeline.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Checked the SLO is the project's and the user a project member, and wrote SLO feed entries when owners were added or removed.",
-    },
-    NotPortedHook {
-        table: "StatusPageHeaderLink",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Refused deletes by query that do not name one link by id, as a workflow's delete-many can make.",
-    },
-    NotPortedHook {
-        table: "StatusPageHistoryChartBarColorRule",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Refused deletes by query that do not name one rule by id, as a workflow's delete-many can make.",
-    },
-    NotPortedHook {
-        table: "StatusPageMonitorGroupRule",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked that the rule matches something and its name pattern, and added, removed or restored matching monitor groups on the page.",
-    },
-    NotPortedHook {
-        table: "StatusPageMonitorRule",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked the match criteria and patterns, published matching monitors on the page on save, and on delete handed them to the remaining rules.",
-    },
-    NotPortedHook {
         table: "StatusPagePrivateUserSession",
         when: &[When::Update],
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "StatusPageSubscriberNotificationTemplate",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused templates that place incident labels or custom fields unless the writer may read them for every incident.",
-    },
-    NotPortedHook {
-        table: "StatusPageSubscriberNotificationTemplateStatusPage",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Applied the same incident-record check when a template was linked to a status page or a link was moved.",
     },
     NotPortedHook {
         table: "StorageArrayConnection",
@@ -1096,49 +731,21 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Validated and cleaned up system type, address, user, fingerprint and password, reused the array's saved password, capped running tests and woke the probe.",
-    },
-    NotPortedHook {
-        table: "TeamComplianceSetting",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked the rule type, tidied channels and options, refused a rule identical to another for the team, and refused turning on a rule left without severities.",
-    },
-    NotPortedHook {
-        table: "TelemetryDsym",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked and normalized a binary's UUID, symbols, name and architecture and recorded size and symbol count for writes through the generic API.",
+        missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
     },
     NotPortedHook {
         table: "TelemetryIngestionTeamLabelBudget",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Required exactly one of team or label, budgets above zero and within the project's, and kept the target fixed; ingest does not read these budgets.",
-    },
-    NotPortedHook {
-        table: "TraceSavedView",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14525,
-        missing: "Made a project's first saved trace view its default and took the default away from its other views when another became the default.",
-    },
-    NotPortedHook {
-        table: "UserNotificationEmailRollupSetting",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Refused a second rollup setting for the same person in the same project.",
+        missing: "Held a team's or a label's telemetry to its daily budget at ingest, and told ingest of a changed budget at once: ingest reads none of these budgets.",
     },
     NotPortedHook {
         table: "UserOnCallLogTimeline",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Wrote feed lines for failed, unanswered or repeated notifications, kept the step's channel list, refreshed the chat message and re-checked undelivered levels.",
+        missing: "Looked again at a level once one of its notifications was reported undelivered, and moved its run on at once when none of the level's pages could reach anybody; an answer an alternative provider's keypad or a custom channel's button writes straight to the table redraws neither the run's chat message nor the step's channel list.",
     },
     NotPortedHook {
         table: "UserSession",
@@ -1148,25 +755,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
-        table: "VMwareHealthRuleOverride",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the scope and part, copied the part's names, allowed one override per target, and checked and tidied the rules for the scope.",
-    },
-    NotPortedHook {
-        table: "VMwareVCenterConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated address, user, fingerprint and password, reused a saved vCenter's password only for the same address, probe and certificate, capped active tests and woke the probe.",
-    },
-    NotPortedHook {
         table: "XcpNgConnectionTest",
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Checked connection type, address, fingerprint and secrets, reused saved secrets, capped running tests and woke the probe.",
+        missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
     },
 ];
 
@@ -1250,8 +843,8 @@ mod tests {
             "Receiving gaps"
         );
         assert_eq!(
-            route("Running a rule is not served by this OneUptime server yet.").what(),
-            "Running a rule"
+            route("Running a rule of this kind is not served by this OneUptime server yet.").what(),
+            "Running a rule of this kind"
         );
         assert_eq!(route("Something else.").what(), "Something else.");
     }

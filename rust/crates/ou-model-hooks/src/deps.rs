@@ -7,8 +7,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
-use ou_config::EnvSource;
+use ou_config::{EnvSource, FreePlanLimits, SourceMapLimits};
 use ou_db_pg::server_products::ServerProductsSource;
+use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
 
@@ -42,9 +43,18 @@ pub struct ModelHookDeps {
     /// Where a hook refreshes or invalidates cached user/project permission snapshots
     /// (`AccessTokenService.refreshUserAllPermissions` / `TeamMemberService.refreshTokens`).
     pub permissions: PermissionRefreshRelay,
+    /// What a source map written through the API may be (`SOURCE_MAP_*`).
+    pub source_map_limits: SourceMapLimits,
+    /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
+    pub free_plan: FreePlanLimits,
     /// The release this server runs (`APP_VERSION`, else the build's), for
     /// what a hook writes to the change log; the build's when unset.
     pub app_version: Option<String>,
+    /// What a hook posts to Slack, Microsoft Teams and the other workspaces through, and
+    /// invites people to a record's channels with (Node's `WorkspaceNotificationRuleService`):
+    /// the app fills it with the workspace engine once it has built the service the engine
+    /// reads; until then it posts nothing, and says so.
+    pub workspace_messaging: WorkspaceMessagingRelay,
     /// What switches products off on the server beside what an admin saved (`SERVER_PRODUCTS`,
     /// `DISABLE_TELEMETRY_INGESTION`): a write a hook refuses while its product is off asks it.
     pub server_products: ServerProductsSource,
@@ -58,6 +68,7 @@ impl fmt::Debug for ModelHookDeps {
             .field("cache", &self.cache.is_some())
             .field("dashboard_url", &self.dashboard_url)
             .field("access_changes", &self.access_changes)
+            .field("workspace_messaging", &self.workspace_messaging.is_filled())
             .finish()
     }
 }
@@ -105,9 +116,30 @@ impl ModelHookDeps {
         self
     }
 
+    /// The same, holding source maps to `limits`.
+    pub fn with_source_map_limits(mut self, limits: SourceMapLimits) -> Self {
+        self.source_map_limits = limits;
+        self
+    }
+
+    /// The same, holding a project on the Free plan to `limits`.
+    pub fn with_free_plan_limits(mut self, limits: FreePlanLimits) -> Self {
+        self.free_plan = limits;
+        self
+    }
+
     /// The same, running `app_version`.
     pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
         self.app_version = Some(app_version.into());
+        self
+    }
+
+    /// The same, posting to the workspaces through `workspace_messaging`.
+    pub fn with_workspace_messaging(
+        mut self,
+        workspace_messaging: WorkspaceMessagingRelay,
+    ) -> Self {
+        self.workspace_messaging = workspace_messaging;
         self
     }
 
@@ -213,11 +245,12 @@ mod tests {
         assert!(deps.cache.is_none());
         assert_eq!(deps.dashboard_url.as_str(), "http://localhost/dashboard");
         assert!(!deps.access_changes.is_filled());
+        assert!(!deps.workspace_messaging.is_filled());
         assert_eq!(
             format!("{deps:?}"),
             "ModelHookDeps { billing_enabled: false, postgres: false, cache: false, \
              dashboard_url: DashboardUrl { url: \"http://localhost/dashboard\" }, \
-             access_changes: AccessChangeRelay { filled: false } }"
+             access_changes: AccessChangeRelay { filled: false }, workspace_messaging: false }"
         );
         Ok(())
     }

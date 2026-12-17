@@ -1793,6 +1793,9 @@ pub struct TelemetryState {
     /// Optional PostgreSQL pool (populated by `TelemetryState::postgres`) for resolving
     /// clusters/services on non-OTLP tables (`KubernetesCostAllocationV1`, `ChangeEventV1`, etc.).
     pub pg_pool: Option<PgPool>,
+    /// The most files one multipart dSYM upload may carry
+    /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
+    pub upload_max_files_per_request: usize,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1848,6 +1851,7 @@ impl TelemetryState {
             otlp_service: None,
             budget_gate: None,
             pg_pool: None,
+            upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1888,7 +1892,22 @@ impl TelemetryState {
             otlp_service: None,
             budget_gate: None,
             pg_pool: Some(pool),
+            upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
         }
+    }
+
+    /// Hands each data pipeline the PostgreSQL specialized-feed store records for the first
+    /// time to `first_seen` - the project's data pipeline owner rules, in production.
+    pub fn with_data_pipeline_first_seen(
+        mut self,
+        first_seen: Arc<dyn crate::secondary_stores::DataPipelineFirstSeen>,
+    ) -> Self {
+        if let Some(pool) = self.pg_pool.clone() {
+            self.feed_store = Some(Arc::new(
+                PgSecondaryFeedStore::new(pool).with_data_pipeline_first_seen(first_seen),
+            ));
+        }
+        self
     }
 
     /// Wires the production [`OtlpIngestService`] so every compatible and secondary
@@ -1911,6 +1930,13 @@ impl TelemetryState {
         self.vercel_marketplace_client_secret = secret
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Holds a multipart dSYM upload to `max_files` files
+    /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`).
+    pub fn with_upload_max_files_per_request(mut self, max_files: usize) -> Self {
+        self.upload_max_files_per_request = max_files.max(1);
         self
     }
 

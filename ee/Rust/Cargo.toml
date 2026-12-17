@@ -76,6 +76,7 @@ ou-config = { path = "../../rust/crates/ou-config" }
 ou-crypto = { path = "../../rust/crates/ou-crypto" }
 ou-db-ch = { path = "../../rust/crates/ou-db-ch" }
 ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
+ou-domain-core = { path = "../../rust/crates/ou-domain-core" }
 ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
 ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-jobs = { path = "../../rust/crates/ou-jobs" }
@@ -83,6 +84,7 @@ ou-log-redaction = { path = "../../rust/crates/ou-log-redaction" }
 ou-notifications = { path = "../../rust/crates/ou-notifications" }
 ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }
 ou-security = { path = "../../rust/crates/ou-security" }
+ou-telemetry-jobs = { path = "../../rust/crates/ou-telemetry-jobs" }
 ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }
 ou-workers = { path = "../../rust/crates/ou-workers" }

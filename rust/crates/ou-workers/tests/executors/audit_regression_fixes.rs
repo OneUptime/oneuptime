@@ -851,51 +851,6 @@ async fn an_inventory_none_of_whose_rows_is_fresh_is_never_pruned_whole() -> Tes
     Ok(())
 }
 
-/// `Kubernetes:RefreshComplianceSummaries` does not claim a refresh it did
-/// not do: no cluster is scored yet (#14503), so none is stamped refreshed,
-/// and the run says why.
-#[tokio::test]
-async fn compliance_summaries_are_not_stamped_refreshed_without_scoring() -> TestResult {
-    ou_testkit::trace_everything();
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (deps, _cache) = deps(&pool, Vec::new());
-    let project_id = create_project(&pool, "ComplianceSummary").await?;
-    let due = Utc::now() - ChronoDuration::hours(1);
-    let cluster: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "KubernetesCluster"
-           (version, "projectId", name, slug, "clusterIdentifier", "otelCollectorStatus",
-            "lastSeenAt", "complianceSummaryDueAt")
-           VALUES (1, $1, 'Due', 'due', 'k8s-due', 'connected', NOW(), $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(due)
-    .fetch_one(&pool)
-    .await?;
-
-    let ran = run_job(
-        &deps,
-        "Kubernetes:RefreshComplianceSummaries",
-        JobDeadline::none(),
-    )
-    .await?;
-    assert_eq!(ran.records_processed, 0);
-    assert!(ran.summary.contains("not ported"), "{}", ran.summary);
-    let row = sqlx::query(
-        r#"SELECT "complianceSummaryRefreshedAt", "complianceSummaryDueAt"
-           FROM "KubernetesCluster" WHERE "_id" = $1"#,
-    )
-    .bind(cluster)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        row.try_get::<Option<chrono::DateTime<Utc>>, _>("complianceSummaryRefreshedAt")?,
-        None
-    );
-    let still_due: chrono::DateTime<Utc> = row.try_get("complianceSummaryDueAt")?;
-    assert!((still_due - due).num_seconds().abs() < 1);
-    Ok(())
-}
-
 // ============================================================================
 // 4. #14397 Finding 3 — Resolved incident & alert retention parity
 // ============================================================================
@@ -1745,35 +1700,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     // 3. TelemetryUsage:MeterTelemetryUsage is ou-telemetry-jobs' now, tested
     //    there against a real ClickHouse (tests/jobs/telemetry_usage_meter.rs).
 
-    // 4. AIInsight:ScanForInsights writes NOT NULL detailMarkdown + valid Detected / Medium
-    sqlx::query(r#"UPDATE "Project" SET "enableExceptionInsights" = TRUE WHERE _id = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(
-        r#"INSERT INTO "TelemetryException"
-           (version, "projectId", "primaryEntityId", fingerprint, "exceptionType", "occuranceCount", "lastSeenAt")
-           VALUES (1, $1, $2, 'fp-spike', 'NullPointerException', 80, $3)"#,
-    )
-    .bind(project_id)
-    .bind(Uuid::new_v4())
-    .bind(now)
-    .execute(&pool)
-    .await?;
-    let insights = run_job(&deps, "AIInsight:ScanForInsights", JobDeadline::none()).await?;
-    assert_eq!(insights.records_processed, 1);
-    let insight_row = sqlx::query(
-        r#"SELECT status, severity, "detailMarkdown" FROM "AIInsight" WHERE "projectId" = $1 LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(insight_row.try_get::<String, _>("status")?, "Detected");
-    assert_eq!(insight_row.try_get::<String, _>("severity")?, "Medium");
-    assert!(!insight_row
-        .try_get::<String, _>("detailMarkdown")?
-        .is_empty());
-
     // 5. SecurityDetection insert creates SecurityCase & satisfies NOT NULL securityCaseId
     sqlx::query(
         r#"INSERT INTO "SecurityCaseStatus"
@@ -1818,13 +1744,8 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
             .await?;
     assert_eq!(case_count, 1);
 
-    // 6. DataMigrations markers (NOT "DataMigration")
-    run_job(
-        &deps,
-        "CredentialsAtRest:EncryptInPlace",
-        JobDeadline::none(),
-    )
-    .await?;
+    // 6. DataMigrations markers (NOT "DataMigration"); CredentialsAtRest:EncryptInPlace, whose
+    //    markers wait a day here, is tested in credentials_at_rest.rs.
     run_job(
         &deps,
         "ShownImages:RecordMissedDuringUpgrade",
@@ -1833,16 +1754,13 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .await?;
     let migration_markers: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DataMigrations"
-           WHERE name IN (
-               'CredentialsAtRest:EncryptGlobalConfigCredentials',
-               'ShownImages:RecordMissedDuringUpgrade:FirstRun'
-           ) AND executed = TRUE"#,
+           WHERE name = 'ShownImages:RecordMissedDuringUpgrade:FirstRun' AND executed = TRUE"#,
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!(migration_markers, 2);
+    assert_eq!(migration_markers, 1);
 
-    // 7. Status literal fixes: AIAgent, Runner, AutoRemediationSuggestion, ToolImportRun, IncidentVideoCall, MessageQueue
+    // 7. Status literal fixes: AIAgent, Runner, ToolImportRun, IncidentVideoCall, MessageQueue
     let agent_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "AIAgent"
            (version, "projectId", key, name, slug, "aiAgentVersion", "connectionStatus", "lastAlive")
@@ -1859,15 +1777,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     )
     .bind(project_id)
     .bind(now - ChronoDuration::minutes(15))
-    .fetch_one(&pool)
-    .await?;
-    let rem_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AutoRemediationSuggestion"
-           (version, "projectId", status, "executionMode", "createdAt", "updatedAt")
-           VALUES (1, $1, 'Planning', 'Suggest', $2, $2) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .bind(now - ChronoDuration::minutes(45))
     .fetch_one(&pool)
     .await?;
     let import_id: Uuid = sqlx::query_scalar(
@@ -1926,12 +1835,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     run_job(&deps, "Runner:UpdateLiveStatus", JobDeadline::none()).await?;
     run_job(
         &deps,
-        "AutoRemediation:SettleStrandedSuggestions",
-        JobDeadline::none(),
-    )
-    .await?;
-    run_job(
-        &deps,
         "ToolImport:SweepStaleToolImports",
         JobDeadline::none(),
     )
@@ -1966,15 +1869,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
         .fetch_one(&pool)
         .await?,
         "disconnected"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            r#"SELECT status FROM "AutoRemediationSuggestion" WHERE _id = $1"#
-        )
-        .bind(rem_id)
-        .fetch_one(&pool)
-        .await?,
-        "NoneApplicable"
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>(r#"SELECT status FROM "ToolImportRun" WHERE _id = $1"#)

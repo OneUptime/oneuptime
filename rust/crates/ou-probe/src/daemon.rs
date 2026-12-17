@@ -37,9 +37,12 @@ use crate::network_device::{
     DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
-use crate::receivers::netflow::NetFlowReceiver;
-use crate::receivers::snmp_trap::{parse_v3_users_from_receiver_response, SnmpTrapReceiver};
-use crate::receivers::syslog::SyslogReceiver;
+use crate::receivers::flow_address_namer::FlowAddressNamer;
+use crate::receivers::netflow::{bind_flow_port, NetFlowReceiver};
+use crate::receivers::snmp_trap::{
+    bind_trap_port, parse_v3_users_from_receiver_response, SnmpTrapReceiver,
+};
+use crate::receivers::syslog::{bind_syslog_port, SyslogReceiver};
 use crate::recent_problems::{
     ProbeRecentLogLevel, ProbeRecentProblemsTracker, CHECK_IN_LOG_LINES_FIELD,
     PROBE_RECENT_PROBLEMS_FIELD,
@@ -61,7 +64,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::TcpListener;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
@@ -1793,16 +1796,15 @@ impl ProbeDaemon {
 
     async fn spawn_passive_receivers(&self, tasks: &mut JoinSet<()>, shutdown: &ShutdownSignal) {
         if self.config.snmp_trap_receiver_enabled {
-            let bind_addr = format!(
-                "{}:{}",
-                self.config.bind_host, self.config.snmp_trap_receiver_port
-            );
-            match UdpSocket::bind(&bind_addr).await {
-                Ok(sock) => {
+            let port = self.config.snmp_trap_receiver_port;
+            let bind_addr = format!("{}:{port}", self.config.bind_host);
+            match bind_trap_port(&self.config.bind_host, port).await {
+                Ok(sockets) => {
                     let recv = (*self.snmp_trap_receiver).clone();
                     let sig = shutdown.clone();
                     tasks.spawn(async move {
-                        recv.run_on_socket(sock, Duration::from_secs(5), sig).await;
+                        recv.run_on_sockets(sockets, Duration::from_secs(5), sig)
+                            .await;
                     });
                 }
                 Err(err) => {
@@ -1812,44 +1814,48 @@ impl ProbeDaemon {
         }
 
         if self.config.syslog_receiver_enabled {
-            let bind_addr = format!(
-                "{}:{}",
-                self.config.bind_host, self.config.syslog_receiver_port
-            );
-            match (
-                UdpSocket::bind(&bind_addr).await,
-                TcpListener::bind(&bind_addr).await,
-            ) {
-                (Ok(udp), Ok(tcp)) => {
-                    let recv = SyslogReceiver::new(
-                        self.client.clone(),
-                        self.config.syslog_rate_limit_per_minute,
-                    );
-                    let sig = shutdown.clone();
-                    tasks.spawn(async move {
-                        recv.run_udp_and_tcp(udp, tcp, Duration::from_secs(5), sig)
-                            .await;
-                    });
-                }
-                (udp_res, tcp_res) => {
-                    let (udp_err, tcp_err) = (udp_res.err(), tcp_res.err());
-                    tracing::warn!(%bind_addr, ?udp_err, ?tcp_err, "{SYSLOG_BIND_FAILED}");
-                }
+            let port = self.config.syslog_receiver_port;
+            let bind_addr = format!("{}:{port}", self.config.bind_host);
+            let (udp, tcp) = bind_syslog_port(&self.config.bind_host, port).await;
+            if udp.is_err() || tcp.is_err() {
+                let (udp_err, tcp_err) = (udp.as_ref().err(), tcp.as_ref().err());
+                tracing::warn!(%bind_addr, ?udp_err, ?tcp_err, "{SYSLOG_BIND_FAILED}");
+            }
+            // Either half alone still receives what is sent to it.
+            let (udp, tcp) = (udp.unwrap_or_default(), tcp.unwrap_or_default());
+            if !udp.is_empty() || !tcp.is_empty() {
+                let recv = SyslogReceiver::new(
+                    self.client.clone(),
+                    self.config.syslog_rate_limit_per_minute,
+                );
+                let sig = shutdown.clone();
+                tasks.spawn(async move {
+                    recv.run_on(udp, tcp, Duration::from_secs(5), sig).await;
+                });
             }
         }
 
         if self.config.netflow_receiver_enabled {
+            // One collector for every port: its limit, templates and buffer are the probe's,
+            // not a port's.
+            let namer = FlowAddressNamer::new(self.config.flow_names.clone());
+            if let Some(lookups) = self.config.flow_names.describe() {
+                tracing::info!("{lookups}");
+            }
+            let collector = NetFlowReceiver::new(
+                self.client.clone(),
+                self.config.netflow_rate_limit_per_minute,
+                namer,
+            );
             for port in self.config.netflow_listening_ports() {
                 let bind_addr = format!("{}:{port}", self.config.bind_host);
-                match UdpSocket::bind(&bind_addr).await {
-                    Ok(sock) => {
-                        let recv = NetFlowReceiver::new(
-                            self.client.clone(),
-                            self.config.netflow_rate_limit_per_minute,
-                        );
+                match bind_flow_port(&self.config.bind_host, port).await {
+                    Ok(sockets) => {
+                        let recv = collector.clone();
                         let sig = shutdown.clone();
                         tasks.spawn(async move {
-                            recv.run_on_socket(sock, Duration::from_secs(5), sig).await;
+                            recv.run_on_sockets(sockets, Duration::from_secs(5), sig)
+                                .await;
                         });
                     }
                     Err(err) => {
@@ -2086,7 +2092,9 @@ mod tests {
         SnmpV3AuthProtocol, SnmpV3PrivProtocol, SnmpValue, SnmpVarbind, PDU_TRAP_V2,
     };
     use crate::receivers::snmp_trap::SNMP_TRAP_OID_VARBIND;
-    use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
+    use crate::test_support::{
+        capture_logs, dns_reply, joined, serve, wait_until, FakeDns, FakeResolver,
+    };
     use axum::extract::Path;
     use axum::http::{HeaderValue, StatusCode};
     use axum::response::IntoResponse;
@@ -2149,16 +2157,6 @@ mod tests {
             RuntimeState::new("probe", "OneUptime", "18.7.0", "dev"),
             ShutdownController::new(),
         )
-    }
-
-    /// Polls `done` every few milliseconds, failing after ten seconds instead of hanging.
-    async fn wait_until(done: &dyn Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !done() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
     }
 
     #[derive(Clone, Default)]
@@ -3237,7 +3235,7 @@ mod tests {
         use axum::response::IntoResponse;
 
         // Start a local mock SNMP agent.
-        let snmp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let snmp_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
         let snmp_port = snmp_sock.local_addr()?.port();
         let (stop_snmp, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let snmp_task = tokio::spawn(async move {

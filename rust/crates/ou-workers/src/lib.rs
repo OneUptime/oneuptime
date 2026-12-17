@@ -13,6 +13,9 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
+pub mod job_failures;
+pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod node_dates;
 pub mod not_ported;
@@ -23,6 +26,7 @@ pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
+pub mod scheduled_job_records;
 pub mod self_heartbeat;
 pub mod update_check;
 pub mod user_notifications;
@@ -33,15 +37,20 @@ pub mod user_notifications;
 /// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
 /// run, whatever is registered for it.
 pub mod executors {
+    pub mod ai_agent_status;
     pub mod ai_and_platform;
     pub mod code_fix_queue;
+    pub mod credentials_at_rest;
+    pub mod data_migration_markers;
     pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod finding_alerts;
     pub mod health_record;
+    pub(crate) mod incident_custom_fields;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;
+    pub mod llm_budgets;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_added;
@@ -59,12 +68,14 @@ pub mod executors {
     pub mod server_alert_test;
     pub mod server_sending_states;
     pub mod shown_images;
+    pub mod sign_in_settings_cleared;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_user_groups;
 }
 
 pub use crate::backlog::{
@@ -76,8 +87,8 @@ pub use crate::cron::{
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
-    BrandingSource, ExecutorDeps, InstallationHealthSource, InvestigationAdmission,
-    OneUptimeBranding, RecordOnCallPolicyStarter,
+    BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
+    RecordOnCallPolicyStarter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
@@ -136,7 +147,9 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, EnvSource};
-use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome, PgJobQueue};
+use ou_jobs::{
+    retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobFailure, NackOutcome, PgJobQueue,
+};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -226,6 +239,27 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         base_backoff: Duration,
         max_backoff: Duration,
     ) -> Result<NackOutcome, WorkerError>;
+
+    /// Fails a claimed job as [`Self::nack`] does, keeping what its attempt
+    /// left for the failed-job view ([`JobFailure`]); a backend that keeps
+    /// nothing more keeps its reason.
+    async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, WorkerError> {
+        self.nack(
+            job_id,
+            worker_id,
+            &failure.reason,
+            base_backoff,
+            max_backoff,
+        )
+        .await
+    }
 
     /// Moves a claimed job back to queued state with `delay` WITHOUT consuming an attempt
     /// (used for unknown one-off jobs during rolling upgrades).
@@ -382,6 +416,20 @@ impl WorkerQueueBackend for PgQueueBackend {
     ) -> Result<NackOutcome, WorkerError> {
         self.inner
             .nack(job_id, worker_id, error_msg, base_backoff, max_backoff)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, WorkerError> {
+        self.inner
+            .fail(job_id, worker_id, failure, base_backoff, max_backoff)
             .await
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }
@@ -549,6 +597,7 @@ pub struct InMemoryQueueBackend {
     next_id: AtomicI64,
     jobs: Mutex<HashMap<i64, InMemoryJobRow>>,
     dead_letters: Mutex<Vec<InMemoryJobRow>>,
+    failures: Mutex<Vec<(i64, JobFailure)>>,
     fail_backlog_reads: AtomicBool,
 }
 
@@ -559,6 +608,7 @@ impl InMemoryQueueBackend {
             next_id: AtomicI64::new(1),
             jobs: Mutex::new(HashMap::new()),
             dead_letters: Mutex::new(Vec::new()),
+            failures: Mutex::new(Vec::new()),
             fail_backlog_reads: AtomicBool::new(false),
         }
     }
@@ -629,6 +679,12 @@ impl InMemoryQueueBackend {
     /// Returns all dead-lettered rows across queues.
     pub fn dead_letters(&self) -> Vec<InMemoryJobRow> {
         self.dead_letters.lock().clone()
+    }
+
+    /// What each failed attempt left ([`WorkerQueueBackend::fail`]), with its
+    /// job's id, in the order they failed.
+    pub fn failures(&self) -> Vec<(i64, JobFailure)> {
+        self.failures.lock().clone()
     }
 }
 
@@ -721,6 +777,11 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             attempts: row.attempts,
             max_attempts: row.max_attempts,
             lease_expires_at: expires_at,
+            priority: row.priority,
+            idempotency_key: row.idempotency_key.clone(),
+            created_at: None,
+            available_at: Some(row.available_at),
+            processed_at: Some(now),
         }))
     }
 
@@ -771,6 +832,27 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         row.status = InMemoryJobStatus::Queued;
         row.available_at = Utc::now() + ChronoDuration::milliseconds(delay_ms);
         Ok(NackOutcome::ScheduledRetry { retry_delay })
+    }
+
+    async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, WorkerError> {
+        let outcome = self
+            .nack(
+                job_id,
+                worker_id,
+                &failure.reason,
+                base_backoff,
+                max_backoff,
+            )
+            .await?;
+        self.failures.lock().push((job_id, failure.clone()));
+        Ok(outcome)
     }
 
     async fn move_to_delayed(
@@ -1779,11 +1861,11 @@ impl WorkerRuntime {
     pub(crate) async fn process_claimed_job_with_fallback(
         &self,
         queue: QueueName,
-        claimed: ClaimedJob,
+        mut claimed: ClaimedJob,
         fallback_job_name: Option<&str>,
     ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
-        let (base_backoff, max_backoff) = retry_backoff(&policy);
+        let (base_backoff, max_backoff) = retry_backoff_of(&policy, &claimed.payload);
         let explicit_job_name = claimed
             .payload
             .get("jobName")
@@ -1876,12 +1958,18 @@ impl WorkerRuntime {
                 UnknownJobAction::FailedUnrecoverable { reason } => {
                     let reason = self.no_executor_words(&job_name, reason);
                     say_job_failed(queue, &job_name, claimed.id, &reason);
+                    let failure = job_failures::unrun_failure(
+                        queue,
+                        &claimed,
+                        &reason,
+                        (Duration::ZERO, Duration::ZERO),
+                    );
                     let _ = self
                         .queue_backend
-                        .nack(
+                        .fail(
                             claimed.id,
                             &self.config.worker_id,
-                            &reason,
+                            &failure,
                             Duration::ZERO,
                             Duration::ZERO,
                         )
@@ -1898,6 +1986,14 @@ impl WorkerRuntime {
 
         let timeout = Duration::from_millis(self.dictionary.timeout_ms(&job_name));
         let scheduled_meta = self.dictionary.get_scheduled(&job_name);
+        // The attempt's log, from the line Node's queue worker started a job
+        // with, kept with what the job ran with should it fail.
+        let schedule = scheduled_meta
+            .as_ref()
+            .filter(|_| is_scheduled_run)
+            .map(|meta| meta.effective_schedule.clone());
+        let run = job_failures::AttemptRun::start(&claimed, &job_name, timeout, schedule);
+        let payload = std::mem::take(&mut claimed.payload);
 
         // 2. Scheduled or owner-dispatched job -> run under distributed cron lease + report.
         if let Some(meta) = scheduled_meta {
@@ -1905,7 +2001,7 @@ impl WorkerRuntime {
                 ScheduledExecutionParams {
                     job_name: job_name.clone(),
                     queue,
-                    payload: claimed.payload.clone(),
+                    payload,
                     attempt: claimed.attempts,
                     max_attempts: claimed.max_attempts,
                     timeout,
@@ -1950,12 +2046,21 @@ impl WorkerRuntime {
                 Err(failure) => {
                     let error = failure.error.to_string();
                     say_job_failed(queue, &job_name, claimed.id, &error);
+                    let kept = job_failures::failed_attempt(
+                        queue,
+                        &claimed,
+                        &job_name,
+                        &failure.error,
+                        (base_backoff, max_backoff),
+                        self.config.cron_lock.grace_duration,
+                        run,
+                    );
                     let nack = self
                         .queue_backend
-                        .nack(
+                        .fail(
                             claimed.id,
                             &self.config.worker_id,
-                            &error,
+                            &kept,
                             base_backoff,
                             max_backoff,
                         )
@@ -1977,7 +2082,7 @@ impl WorkerRuntime {
         let ctx = WorkerJobContext {
             job_name: job_name.clone(),
             queue,
-            payload: claimed.payload,
+            payload,
             deadline,
             report: report.clone(),
             attempt: claimed.attempts,
@@ -2009,12 +2114,21 @@ impl WorkerRuntime {
             Err(err) => {
                 let error = err.to_string();
                 say_job_failed(queue, &job_name, claimed.id, &error);
+                let kept = job_failures::failed_attempt(
+                    queue,
+                    &claimed,
+                    &job_name,
+                    &err,
+                    (base_backoff, max_backoff),
+                    self.config.cron_lock.grace_duration,
+                    run,
+                );
                 let nack = self
                     .queue_backend
-                    .nack(
+                    .fail(
                         claimed.id,
                         &self.config.worker_id,
-                        &error,
+                        &kept,
                         base_backoff,
                         max_backoff,
                     )
@@ -2098,6 +2212,23 @@ fn retry_backoff(policy: &QueuePolicy) -> (Duration, Duration) {
         (policy.retry.base_backoff, policy.retry.max_backoff)
     } else {
         (Duration::from_secs(5), Duration::MAX)
+    }
+}
+
+/// The field of a job's payload that sets its own wait before its second try, doubled
+/// before each try after (Node's `addJob` option `backoffDelayInMs`).
+pub const JOB_BACKOFF_DELAY_FIELD: &str = "backoffDelayInMs";
+
+/// [`retry_backoff`], or the job's own (`payload`'s [`JOB_BACKOFF_DELAY_FIELD`]) where it
+/// was queued with one: exponential from it, with no ceiling, as BullMQ waits.
+fn retry_backoff_of(policy: &QueuePolicy, payload: &Value) -> (Duration, Duration) {
+    match payload
+        .get(JOB_BACKOFF_DELAY_FIELD)
+        .and_then(Value::as_u64)
+        .filter(|delay| *delay > 0)
+    {
+        Some(delay) => (Duration::from_millis(delay), Duration::MAX),
+        None => retry_backoff(policy),
     }
 }
 

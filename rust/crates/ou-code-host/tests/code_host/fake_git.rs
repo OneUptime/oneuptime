@@ -23,6 +23,11 @@ pub fn forgejo_token() -> String {
     ["forgejo", "good", "token", "0002"].join("-")
 }
 
+/// The project access token GitLab makes when asked.
+pub fn minted_gitlab_token() -> String {
+    ["glpat", "minted", "token", "0004"].join("-")
+}
+
 /// The password Git takes, for `ada`.
 pub fn git_password() -> String {
     ["git", "good", "password", "0003"].join("-")
@@ -49,6 +54,11 @@ pub struct FakeGit {
     pub gitlab_open_merge_requests: Arc<Mutex<Vec<Value>>>,
     /// Whether a pull or merge request of the branch is there already (409).
     pub is_pull_request_there: Arc<Mutex<bool>>,
+    /// What GitLab answers when asked to make a project access token, when not the token
+    /// it made: its status and body.
+    pub gitlab_access_token_refusal: Arc<Mutex<Option<(u16, Value)>>>,
+    /// Whether GitLab refuses to revoke project access tokens (403).
+    pub is_revoking_refused: Arc<Mutex<bool>>,
 }
 
 impl FakeGit {
@@ -152,6 +162,7 @@ async fn answer(
     let host = header(&headers, "host");
     let base = format!("http://{host}");
     let path = uri.path();
+    let query = format!("{}&", uri.query().unwrap_or_default());
 
     if let Some(api) = path.strip_prefix("/api/v4") {
         if header(&headers, "private-token") != gitlab_token() {
@@ -205,6 +216,66 @@ async fn answer(
                     StatusCode::CREATED,
                     json!({"id": 5007, "iid": 7, "state": "opened", "web_url": format!("{base}/acme/backend/api/-/merge_requests/7")}),
                 )
+            }
+            ("POST", "/projects/101/access_tokens") => {
+                let refusal = fake
+                    .gitlab_access_token_refusal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some((status, body)) = refusal {
+                    return json_answer(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
+                        body,
+                    );
+                }
+                let asked: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                json_answer(
+                    StatusCode::CREATED,
+                    json!({"id": 77, "name": asked["name"], "scopes": asked["scopes"], "access_level": asked["access_level"], "expires_at": asked["expires_at"], "token": minted_gitlab_token()}),
+                )
+            }
+            ("DELETE", token) if token.starts_with("/projects/101/access_tokens/") => {
+                if *fake
+                    .is_revoking_refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                {
+                    return json_answer(StatusCode::FORBIDDEN, json!({"message": "403 Forbidden"}));
+                }
+                if token.ends_with("/404") {
+                    return json_answer(StatusCode::NOT_FOUND, json!({"message": "404 Not Found"}));
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+            ("GET", "/projects/101/repository/branches") => {
+                // GitLab's search matches inside names too, on older versions.
+                let all = ["develop", "feature/cart", "old-feature"];
+                let names: Vec<Value> = all
+                    .iter()
+                    .filter(|name| !query.contains("search=") || name.contains("feature"))
+                    .map(|name| json!({"name": name}))
+                    .collect();
+                json_answer(StatusCode::OK, Value::Array(names))
+            }
+            ("GET", "/projects/101/repository/branches/feature%2Fcart") => {
+                json_answer(StatusCode::OK, json!({"name": "feature/cart"}))
+            }
+            ("GET", "/projects/101/repository/tree") => {
+                let is_second = query.contains("page_token=src%2Fa.ts");
+                let entries = if is_second {
+                    json!([{"type": "blob", "path": "src/b.ts"}])
+                } else {
+                    json!([{"type": "tree", "path": "src"}, {"type": "blob", "path": "src/a.ts"}])
+                };
+                let mut response = json_answer(StatusCode::OK, entries);
+                let next = format!(
+                    "<{base}/api/v4/projects/101/repository/tree?page_token=src%2Fa.ts>; rel=\"next\", <{base}/first>; rel=\"first\""
+                );
+                if let (false, Ok(next)) = (is_second, next.parse()) {
+                    response.headers_mut().insert("link", next);
+                }
+                response
             }
             ("GET", "/projects/101/merge_requests") => json_answer(
                 StatusCode::OK,
@@ -260,6 +331,21 @@ async fn answer(
                 json_answer(
                     StatusCode::CREATED,
                     json!({"id": 4012, "number": 12, "state": "open", "html_url": format!("{base}/ada/app/pulls/12")}),
+                )
+            }
+            ("GET", "/repos/ada/app/branches") => json_answer(
+                StatusCode::OK,
+                json!([{"name": "main"}, {"name": "release/1"}, {"name": "release/2"}]),
+            ),
+            ("GET", "/repos/ada/app/branches/release/1") => {
+                json_answer(StatusCode::OK, json!({"name": "release/1"}))
+            }
+            ("GET", "/repos/ada/app/git/trees/release%2F1") => {
+                let is_first = query.contains("page=1&");
+                let file = if is_first { "main.go" } else { "jobs/run.go" };
+                json_answer(
+                    StatusCode::OK,
+                    json!({"tree": [{"type": "blob", "path": file}], "truncated": is_first}),
                 )
             }
             ("GET", "/repos/ada/app/pulls") => json_answer(

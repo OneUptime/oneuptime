@@ -1,11 +1,13 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
 mod boot_warnings;
+mod datastores;
 mod migrate;
 mod ops;
 
 use axum::Router;
 use clap::{Parser, Subcommand};
+use ou_app::datastore_wait::DatastoreWait;
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
@@ -31,11 +33,7 @@ pub const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest the last send of OneUptime's own metrics may hold up a stop.
 const OWN_TELEMETRY_FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long one Valkey reachability attempt waits during server boot before
-/// updating `/status/ready` and retrying (`#14395`).
-const VALKEY_BOOT_ATTEMPT_WAIT: Duration = Duration::from_secs(5);
-
-/// Pause between Valkey boot connection attempts while `/status/live` stays healthy.
+/// Pause before the server is composed again, where Valkey went away meanwhile.
 const VALKEY_BOOT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// The Enterprise Edition's module, as an Enterprise build of the server
@@ -260,12 +258,22 @@ async fn build_stateless_docs_server(
     Ok((router, None))
 }
 
+/// How long the server waits for its datastores as it is put together: for
+/// Valkey as it is composed, and for each datastore as its boot steps run.
+#[derive(Debug, Clone, Copy)]
+struct DatastoreWaits {
+    /// The composition's own wait for Valkey.
+    valkey: Duration,
+    /// Each datastore's wait as the server boots.
+    boot: DatastoreWait,
+}
+
 async fn build_app_server_with_context(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
     enterprise: Enterprise,
-    datastore_wait: Duration,
+    waits: DatastoreWaits,
     shutdown_signal: ShutdownSignal,
     fatal_tx: Option<watch::Sender<Option<String>>>,
 ) -> Result<(Router, Option<ou_app::Routes>), String> {
@@ -281,7 +289,16 @@ async fn build_app_server_with_context(
     if is_stateless_docs_only(config) {
         return build_stateless_docs_server(config, env, state, enterprise).await;
     }
-    let mut boot_steps = Vec::new();
+    // Every role reads PostgreSQL first, and most ClickHouse: until each
+    // answers, the log and `/status/ready` say why not.
+    let mut boot_steps = vec![datastores::postgres_step(env, waits.boot, fatal_tx.clone())];
+    if datastores::waits_for_clickhouse(config, env) {
+        boot_steps.push(datastores::clickhouse_step(
+            env,
+            waits.boot,
+            fatal_tx.clone(),
+        ));
+    }
     // What OneUptime Health's "Run the migrations again" runs: the migrations
     // as this server's start runs them, where it applies them as it starts.
     let mut migrations = None;
@@ -397,7 +414,7 @@ async fn build_app_server_with_context(
         files: ou_app::AppFiles::from_env(env),
         boot_steps,
         boot_policy: ou_app::BootPolicy::default(),
-        datastore_wait,
+        datastore_wait: waits.valkey,
         health_interval: std::time::Duration::from_secs(5),
         // None from the Community build, which nothing in ee/ is linked
         // into: it runs the Community Edition, and refuses to start where
@@ -424,7 +441,10 @@ async fn build_app_server_for_serve(
             env,
             state,
             enterprise,
-            Duration::from_secs(1),
+            DatastoreWaits {
+                valkey: Duration::from_secs(1),
+                boot: DatastoreWait::from_env(env),
+            },
             shutdown_signal,
             Some(fatal_tx),
         )
@@ -441,33 +461,13 @@ async fn build_app_server_for_serve(
         None
     };
 
+    // One wait for all the datastores: DATASTORE_BOOT_WAIT_TIMEOUT_MS bounds it.
+    let boot_wait = DatastoreWait::from_env(env);
     loop {
         if let Some((url, tls)) = &valkey_target {
-            let endpoint = ou_app::datastores::valkey_endpoint_label(url);
-            state.gate().set_waiting_for(format!("Valkey ({endpoint})"));
-            loop {
-                let connected = tokio::select! {
-                    () = shutdown_signal.clone().wait() => return Ok(None),
-                    res = ou_app::datastores::connect_valkey(url, tls, VALKEY_BOOT_ATTEMPT_WAIT) => res,
-                };
-                match connected {
-                    Ok(_) => break,
-                    Err(err) => {
-                        let detail = err.to_string();
-                        state
-                            .gate()
-                            .set_waiting_for(format!("Valkey ({endpoint}): {detail}"));
-                        tracing::warn!(
-                            endpoint = %endpoint,
-                            error = %detail,
-                            "Valkey could not be reached yet; retrying while /status/live remains healthy"
-                        );
-                        tokio::select! {
-                            () = shutdown_signal.clone().wait() => return Ok(None),
-                            () = tokio::time::sleep(VALKEY_BOOT_RETRY_DELAY) => {}
-                        }
-                    }
-                }
+            tokio::select! {
+                () = shutdown_signal.clone().wait() => return Ok(None),
+                answered = datastores::wait_for_valkey(url, tls, boot_wait, state.gate()) => answered?,
             }
         }
 
@@ -478,7 +478,10 @@ async fn build_app_server_for_serve(
                 env,
                 state.clone(),
                 enterprise.clone(),
-                Duration::from_secs(10),
+                DatastoreWaits {
+                    valkey: Duration::from_secs(10),
+                    boot: boot_wait,
+                },
                 shutdown_signal.clone(),
                 Some(fatal_tx.clone()),
             ) => res,
@@ -547,7 +550,10 @@ pub async fn build_app_router(
         env,
         state,
         enterprise,
-        std::time::Duration::from_secs(300),
+        DatastoreWaits {
+            valkey: std::time::Duration::from_secs(300),
+            boot: DatastoreWait::from_env(env),
+        },
         signal,
         None,
     )
@@ -615,6 +621,17 @@ pub async fn serve_with_shutdown(
     .await
 }
 
+/// `GRPC_MAX_CONCURRENT_STREAMS`: the streams one OTLP/gRPC connection may
+/// have open at once, with a warning at start for a value it does not take.
+fn otlp_grpc_max_concurrent_streams(env: &EnvSource) -> u32 {
+    let mut warnings = Vec::new();
+    let streams = ou_telemetry::grpc_max_concurrent_streams(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    streams
+}
+
 /// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
 ///
 /// Binds the HTTP listener immediately so `/status/live` answers `200 OK` and
@@ -631,6 +648,7 @@ pub async fn serve_with_shutdown_and_drain(
     drain_timeout: Duration,
 ) -> Result<String, String> {
     let grpc_addr = otlp_grpc_bind_addr(config, env)?;
+    let grpc_streams = grpc_addr.map(|_| otlp_grpc_max_concurrent_streams(env));
     let mqtt_cfg = mqtt_tcp_config(config, env);
     if config.role != AppRole::Home {
         let _ = ou_app::edition::decide(env, enterprise.clone()).map_err(|e| e.to_string())?;
@@ -736,48 +754,54 @@ pub async fn serve_with_shutdown_and_drain(
         }
     });
 
-    let grpc_task = grpc_addr.map(|grpc_addr| {
-        let mut routes_wait = routes_rx.clone();
-        let wait_routes_shutdown = internal_shutdown.subscribe();
-        let wait_otlp_shutdown = internal_shutdown.subscribe();
-        let run_shutdown = internal_shutdown.subscribe();
-        tokio::spawn(async move {
-            let routes = tokio::select! {
-                res = routes_wait.wait_for(Option::is_some) => match res {
-                    Ok(guard) => guard.clone(),
-                    Err(_) => None,
-                },
-                () = wait_routes_shutdown.wait() => None,
-            };
-            let Some(routes) = routes else {
-                return Ok::<(), String>(());
-            };
-            let mut otlp_rx = routes.subscribe_otlp_service();
-            let service = tokio::select! {
-                res = otlp_rx.wait_for(Option::is_some) => match res {
-                    Ok(guard) => guard.clone(),
-                    Err(_) => None,
-                },
-                () = wait_otlp_shutdown.wait() => None,
-            };
-            let Some(service) = service else {
-                return Ok::<(), String>(());
-            };
-            let handle = ou_telemetry::spawn_production_otlp_grpc_server(grpc_addr, service)
+    let grpc_task = grpc_addr
+        .zip(grpc_streams)
+        .map(|(grpc_addr, grpc_streams)| {
+            let mut routes_wait = routes_rx.clone();
+            let wait_routes_shutdown = internal_shutdown.subscribe();
+            let wait_otlp_shutdown = internal_shutdown.subscribe();
+            let run_shutdown = internal_shutdown.subscribe();
+            tokio::spawn(async move {
+                let routes = tokio::select! {
+                    res = routes_wait.wait_for(Option::is_some) => match res {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => None,
+                    },
+                    () = wait_routes_shutdown.wait() => None,
+                };
+                let Some(routes) = routes else {
+                    return Ok::<(), String>(());
+                };
+                let mut otlp_rx = routes.subscribe_otlp_service();
+                let service = tokio::select! {
+                    res = otlp_rx.wait_for(Option::is_some) => match res {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => None,
+                    },
+                    () = wait_otlp_shutdown.wait() => None,
+                };
+                let Some(service) = service else {
+                    return Ok::<(), String>(());
+                };
+                let handle = ou_telemetry::spawn_production_otlp_grpc_server(
+                    grpc_addr,
+                    service,
+                    grpc_streams,
+                )
                 .await
                 .map_err(|e| {
                     let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
                     tracing::error!("{msg}");
                     msg
                 })?;
-            let bound = handle.local_addr;
-            tracing::info!(%bound, "OTLP gRPC server listening");
-            run_shutdown.wait().await;
-            handle.shutdown().await;
-            tracing::info!(%bound, "OTLP gRPC server stopped");
-            Ok(())
-        })
-    });
+                let bound = handle.local_addr;
+                tracing::info!(%bound, "OTLP gRPC server listening");
+                run_shutdown.wait().await;
+                handle.shutdown().await;
+                tracing::info!(%bound, "OTLP gRPC server stopped");
+                Ok(())
+            })
+        });
 
     let mqtt_task = mqtt_cfg.map(|mqtt_cfg| {
         let mut routes_wait = routes_rx.clone();
@@ -1124,6 +1148,9 @@ pub async fn run(enterprise: Enterprise) -> ExitCode {
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }
+    // This is a server process: it keeps its record for Health > Processes,
+    // as a test's composition does not (#14998).
+    ou_app::record_this_process();
     let mut env = EnvSource::from_process_env();
     match &mut env {
         Ok(env) => match run_cli(std::env::args_os(), env, enterprise).await {
@@ -2089,6 +2116,80 @@ mod tests {
         Ok(())
     }
 
+    /// A server whose PostgreSQL does not answer waits for it, and says which
+    /// one and why on `/status/ready`, as the doctor's wait line says it.
+    #[tokio::test]
+    async fn a_server_waits_for_postgresql_and_says_why_on_status_ready(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_postgres_port = closed.local_addr()?.port().to_string();
+        drop(closed);
+        let free = TcpListener::bind("127.0.0.1:0").await?;
+        let http_port = free.local_addr()?.port();
+        drop(free);
+
+        let env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", closed_postgres_port.as_str()),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("CLICKHOUSE_CONNECT_NON_FATAL", "true"),
+            ("BLOB_STORE_BACKEND", "memory"),
+        ]);
+        let cfg = AppConfig::from_env(&env, Some(AppRole::Api), Some(http_port))?;
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let gate = state.gate().clone();
+        let shutdown = Arc::new(ShutdownController::new());
+        let signal = shutdown.subscribe();
+        let server = tokio::spawn(async move {
+            serve_with_shutdown_and_drain(
+                &cfg,
+                &env,
+                state,
+                signal,
+                None,
+                Duration::from_millis(200),
+            )
+            .await
+        });
+
+        let addr = format!("127.0.0.1:{http_port}");
+        let said = format!(
+            "The server is starting: PostgreSQL (127.0.0.1:{closed_postgres_port}): connection refused (ECONNREFUSED)."
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let ready_text = loop {
+            let mut text = String::new();
+            if let Ok(mut stream) = tokio::net::TcpStream::connect(&addr).await {
+                stream
+                    .write_all(
+                        b"GET /status/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await?;
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await?;
+                text = String::from_utf8_lossy(&buf).into_owned();
+                if text.contains(&said) {
+                    break text;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "/status/ready never said why PostgreSQL does not answer: {text}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(
+            ready_text.contains("503 Service Unavailable"),
+            "{ready_text}"
+        );
+
+        shutdown.trigger(&gate);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), server).await???;
+        assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn non_migrating_pod_fails_fast_on_encryption_secret_mismatch_and_schema_timeout(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2099,6 +2200,11 @@ mod tests {
             (
                 "RUN_DATABASE_MIGRATIONS_ON_BOOT".to_string(),
                 "false".to_string(),
+            ),
+            // This pod has no ClickHouse, and does not wait for one.
+            (
+                "CLICKHOUSE_CONNECT_NON_FATAL".to_string(),
+                "true".to_string(),
             ),
             ("BLOB_STORE_BACKEND".to_string(), "memory".to_string()),
             (

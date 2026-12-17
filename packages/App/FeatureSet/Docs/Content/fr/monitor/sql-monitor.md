@@ -157,7 +157,15 @@ Une valeur au-dessus du maximum est ramenée au maximum.
 
 ### Authentification Windows intégrée
 
-Pour Microsoft SQL Server, **Authentification** propose **Windows Integrated Authentication**, qui ouvre une connexion approuvée avec l'identité du processus de la sonde au lieu d'un nom d'utilisateur et d'un mot de passe. La sonde de cette version ne peut pas encore se connecter ainsi : une vérification échoue avec `Windows Integrated Authentication is not available in this probe build` ou, quand la sonde n'a pas de ticket Kerberos, avec `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. En attendant, donnez au moniteur une connexion SQL Server en lecture seule sous **Nom d'utilisateur et mot de passe**.
+Pour Microsoft SQL Server, choisissez **Windows Integrated Authentication** sous **Authentification** pour ouvrir une connexion approuvée avec l'identité du processus de la sonde. Le formulaire masque alors **Nom d'utilisateur** et **Mot de passe**, et aucun des deux n'est transmis au pilote. Comme la sonde a besoin d'une identité approuvée par votre domaine, utilisez une sonde auto-hébergée pour ce mode d'authentification.
+
+La sonde se connecte avec Kerberos, que seule l'image officielle de la sonde (`oneuptime/probe`) inclut. Il lui faut :
+
+1. **Un compte** de votre domaine pour la sonde, avec une connexion SQL Server en lecture seule.
+2. **La configuration Kerberos** du domaine SQL Server. Montez-la dans le conteneur sous `/etc/krb5.conf`, ou définissez `KRB5_CONFIG` avec son emplacement. La sonde doit atteindre un contrôleur de domaine sur le port `88`.
+3. **Un keytab** de ce compte. Montez-le dans le conteneur, rendez-le lisible par le processus de la sonde, qui s'exécute en tant qu'utilisateur `65532`, et définissez `KRB5_CLIENT_KTNAME` avec son chemin. La sonde obtient alors elle-même ses tickets Kerberos et les renouvelle. Si vous tenez vous-même un cache de tickets, définissez plutôt `KRB5CCNAME` avec celui-ci.
+
+SQL Server doit avoir un nom de principal de service `MSSQLSvc` approprié, les horloges de la sonde et du contrôleur de domaine doivent être synchronisées, et la sonde doit résoudre et atteindre SQL Server par le nom d'hôte couvert par ce principal de service. N'accordez à l'identité approuvée que les permissions de base de données dont la requête de surveillance a besoin.
 
 ## Écrire la requête
 
@@ -265,7 +273,7 @@ Le certificat de la base de données est auto-signé, ou la sonde ne lui fait pa
 :::
 
 :::details L'authentification Windows intégrée échoue
-La sonde de cette version ne peut pas encore se connecter à SQL Server avec un compte Windows : voir [Authentification Windows intégrée](#authentification-windows-intégrée). Donnez au moniteur une connexion SQL Server en lecture seule sous **Nom d'utilisateur et mot de passe**.
+La sonde a besoin de l'image officielle de la sonde et d'une identité approuvée par votre domaine. L'erreur de la vérification dit pourquoi Kerberos a refusé, par exemple parce que la sonde n'a pas de ticket, ou parce que le domaine n'a pas ce nom de principal de service. Vérifiez la configuration dans [Authentification Windows intégrée](#authentification-windows-intégrée).
 :::
 
 ## Prochaines étapes

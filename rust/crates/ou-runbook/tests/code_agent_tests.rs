@@ -21,11 +21,11 @@ use ou_runbook::{
     AgentLoopVerdict, CodeAgentError, CodeAgentServer, CodeAgentWorkspaceGuard,
     CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus,
     InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, ReproductionPhaseState, ReproductionStateMachine, RunnerSandboxConfig,
-    RunnerSandboxDriver, SandboxNetworkPolicy, SandboxRuntimeMode, SecretRedactor,
-    TaskHandlerRegistry, TestWeakeningGuard, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES,
-    BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
-    WORKSPACE_TOOL_NAMES,
+    OpenPullRequestRequest, RecordPullRequestRequest, ReproductionPhaseState,
+    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxNetworkPolicy,
+    SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry, TestWeakeningGuard,
+    WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
+    RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -133,7 +133,7 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
                 assert_eq!(body["aiAgentId"], "agent-1");
                 assert_eq!(body["aiAgentKey"], "agent-secret-key-999");
                 assert_eq!(
-                    body["runnerCodeFixCapabilities"],
+                    body["codeFixCapabilities"],
                     json!(RUNNER_CODE_FIX_CAPABILITIES)
                 );
                 log_inner.lock().push(route.to_string());
@@ -276,7 +276,18 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
     )
     .await?;
     assert_eq!(pr_url, "https://github.com/acme/app/pull/42");
-    client.record_pull_request("t1", &pr_url, Some(42)).await?;
+    client
+        .record_pull_request(&RecordPullRequestRequest {
+            task_id: "t1".to_string(),
+            code_repository_id: "r1".to_string(),
+            pull_request_url: pr_url.clone(),
+            pull_request_number: Some(42),
+            title: "Fix".to_string(),
+            head_ref_name: "fix/1".to_string(),
+            base_ref_name: "main".to_string(),
+            ..RecordPullRequestRequest::default()
+        })
+        .await?;
     client.post_github_review("t1", "LGTM", "APPROVE").await?;
     let comp = CodeAgentServer::llm_completion(&client, "t1", &[], &[]).await?;
     assert_eq!(comp.content, "done");
@@ -1028,6 +1039,12 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
                     arguments: json!({ "path": "missing.txt" }),
                 }],
             },
+            // Stopped going round in a loop, the model is asked for a last answer, without tools.
+            LlmCompletionResponse {
+                limits: None,
+                content: "missing.txt is not in the repository.".to_string(),
+                tool_calls: Vec::new(),
+            },
         ])),
         opened_prs: Mutex::new(Vec::new()),
     });
@@ -1042,6 +1059,13 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
     let loop_out = loop_agent.run(&loop_ctx, ws.path(), "b", false).await?;
     assert!(loop_out.stopped_by_loop_detector);
     assert!(loop_out.loop_stop_reason.is_some());
+    assert!(
+        loop_out
+            .summary
+            .starts_with("missing.txt is not in the repository."),
+        "{}",
+        loop_out.summary
+    );
     Ok(())
 }
 

@@ -1,8 +1,7 @@
 //! Real RFC 8555 ACME v2 client, PostgreSQL/in-memory ACME storage, `acme-dns` DNS-01 provider,
-//! PKCS#10 DER CSR generation, proportional certificate renewal (`CertificateLifetime.ts`),
-//! structured RFC 7807 ACME error classification (`CertificateOrderError.ts`), uploaded custom
-//! domain certificate validation (`UploadedCertificate.ts`), and actionable custom domain owner
-//! notice classification (`CustomDomainCertificateNotices.ts`) (`#14444`).
+//! PKCS#10 DER CSR generation, proportional certificate renewal (`CertificateLifetime.ts`) and
+//! uploaded custom domain certificate validation (`UploadedCertificate.ts`) (`#14444`). What a
+//! failed order says is [`crate::acme_order_error`]'s.
 
 use crate::tls::{
     acme_dns01_txt_value, certificate_covers_host, compile_certified_key, normalize_hostname,
@@ -23,7 +22,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hmac::{Hmac, Mac};
 use ou_admin::certificates::{EncryptionSecrets, ACME_ACCOUNT_KEY_RECORD_DOMAIN};
-use ou_http_kit::trusting_process_roots;
+use ou_http_kit::{
+    node_tls_config, trusting_process_roots, unanswered_code, unanswered_reason, CertificateCheck,
+};
 use parking_lot::RwLock;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
@@ -270,7 +271,7 @@ fn parse_uploaded_key_der(
 }
 
 // ============================================================================
-// Structured RFC 7807 ACME Error Classification & Actionable Owner Notices
+// The ACME server's problems (RFC 7807)
 // ============================================================================
 
 /// RFC 7807 ACME problem details object returned by an ACME server or authorization challenge.
@@ -288,286 +289,6 @@ pub struct AcmeProblemDetails {
     /// Optional subproblems.
     #[serde(default)]
     pub subproblems: Vec<AcmeProblemDetails>,
-}
-
-/// Root cause category of an ACME order failure (`CertificateOrderFailureCause.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CertificateOrderFailureCause {
-    /// DNS resolution failure (NXDOMAIN, SERVFAIL, missing record).
-    Dns,
-    /// CAA record forbids this CA from issuing for the domain.
-    Caa,
-    /// CA could not reach port 80 / connection refused / timeout.
-    Connection,
-    /// Port 80 responded with wrong content (another server or proxy stripping challenge path).
-    IncorrectResponse,
-    /// Account-wide CA rate limit (operator/installation side, not customer DNS!).
-    RateLimitedAccount,
-    /// Per-domain CA rate limit.
-    RateLimitedDomain,
-    /// CA rejected the domain name (private/reserved/disallowed TLD).
-    RejectedName,
-    /// External Account Binding rejected by CA (operator configuration error).
-    EabError,
-    /// ACME server unreachable / network / proxy error (operator side).
-    ServerUnreachable,
-    /// Other CA or protocol error.
-    Other,
-}
-
-/// Who can take action on a certificate failure (`CertificateOrderFailureSide`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CertificateOrderFailureSide {
-    /// Customer/project owner can fix (e.g. DNS CNAME, CAA record, proxy stripping path).
-    Customer,
-    /// OneUptime operator/server admin must fix (e.g. EAB config, CA unreachable, account rate limit, port 80 closed globally).
-    Operator,
-    /// Transient issue; OneUptime will retry automatically.
-    Temporary,
-}
-
-/// Classified certificate order error with real reason and actionable guidance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClassifiedCertificateError {
-    /// Categorized cause.
-    pub cause: CertificateOrderFailureCause,
-    /// Responsible side (`Customer`, `Operator`, or `Temporary`).
-    pub side: CertificateOrderFailureSide,
-    /// Real human-readable reason (suitable for UI, logs, and owner/admin emails).
-    pub reason: String,
-    /// Raw CA detail, if any.
-    pub detail: String,
-    /// Optional retry timestamp from `Retry-After`.
-    pub retry_after: Option<DateTime<Utc>>,
-}
-
-/// Classifies an RFC 7807 ACME problem into a truthful cause, responsible side, and exact
-/// actionable reason (`CertificateOrderError.ts`). Never blames customer DNS for CA/server errors.
-pub fn classify_acme_problem(
-    problem: &AcmeProblemDetails,
-    domain: &str,
-    authority_name: &str,
-    is_primary_host: bool,
-    retry_after: Option<DateTime<Utc>>,
-) -> ClassifiedCertificateError {
-    let active = problem.subproblems.first().unwrap_or(problem);
-    let kind = active.problem_type.to_ascii_lowercase();
-    let detail = active.detail.trim().to_string();
-    let detail_lc = detail.to_ascii_lowercase();
-
-    if kind.ends_with(":caa") || detail_lc.contains("caa record") {
-        return ClassifiedCertificateError {
-            cause: CertificateOrderFailureCause::Caa,
-            side: CertificateOrderFailureSide::Customer,
-            reason: format!(
-                "A CAA DNS record on {domain} forbids {authority_name} from issuing a certificate. Add a CAA record allowing {authority_name} to issue for {domain}. ({detail})"
-            ),
-            detail,
-            retry_after,
-        };
-    }
-
-    if kind.ends_with(":dns")
-        || detail_lc.contains("nxdomain")
-        || detail_lc.contains("dns problem")
-        || detail_lc.contains("servfail")
-    {
-        return ClassifiedCertificateError {
-            cause: CertificateOrderFailureCause::Dns,
-            side: CertificateOrderFailureSide::Customer,
-            reason: format!("{authority_name} could not resolve DNS for {domain}: {detail}"),
-            detail,
-            retry_after,
-        };
-    }
-
-    if kind.ends_with(":connection")
-        || detail_lc.contains("connection refused")
-        || detail_lc.contains("timeout during connect")
-    {
-        let side = if is_primary_host {
-            CertificateOrderFailureSide::Operator
-        } else {
-            CertificateOrderFailureSide::Customer
-        };
-        return ClassifiedCertificateError {
-            cause: CertificateOrderFailureCause::Connection,
-            side,
-            reason: format!(
-                "{authority_name} could not reach {domain} on port 80: open port 80 and verify the domain points to OneUptime. ({detail})"
-            ),
-            detail,
-            retry_after,
-        };
-    }
-
-    if kind.ends_with(":unauthorized")
-        && (detail_lc.contains("invalid response")
-            || detail_lc.contains("incorrect")
-            || detail_lc.contains("key authorization"))
-    {
-        return ClassifiedCertificateError {
-            cause: CertificateOrderFailureCause::IncorrectResponse,
-            side: CertificateOrderFailureSide::Customer,
-            reason: format!(
-                "Port 80 of {domain} reached another server or a proxy that did not pass /.well-known/acme-challenge/ to OneUptime. ({detail})"
-            ),
-            detail,
-            retry_after,
-        };
-    }
-
-    if kind.ends_with(":ratelimited") || active.status == Some(429) {
-        let is_account = detail_lc.contains("new orders")
-            || detail_lc.contains("account")
-            || detail_lc.contains("registrations");
-        let retry_clause = retry_after
-            .map(|dt| format!(" Retry after {}.", dt.format("%Y-%m-%d %H:%M UTC")))
-            .unwrap_or_default();
-        return if is_account {
-            ClassifiedCertificateError {
-                cause: CertificateOrderFailureCause::RateLimitedAccount,
-                side: CertificateOrderFailureSide::Operator,
-                reason: format!(
-                    "Nothing to change on {domain}: this installation's {authority_name} account hit a rate limit.{retry_clause} ({detail})"
-                ),
-                detail,
-                retry_after,
-            }
-        } else {
-            ClassifiedCertificateError {
-                cause: CertificateOrderFailureCause::RateLimitedDomain,
-                side: CertificateOrderFailureSide::Temporary,
-                reason: format!(
-                    "{authority_name} rate-limited certificate orders for {domain}.{retry_clause} OneUptime will retry automatically. ({detail})"
-                ),
-                detail,
-                retry_after,
-            }
-        };
-    }
-
-    if kind.ends_with(":externalaccountrequired")
-        || detail_lc.contains("external account binding")
-        || detail_lc.contains("eab")
-    {
-        return ClassifiedCertificateError {
-            cause: CertificateOrderFailureCause::EabError,
-            side: CertificateOrderFailureSide::Operator,
-            reason: format!(
-                "{authority_name} rejected this server's External Account Binding (ACME_EAB_KID / ACME_EAB_HMAC_KEY) credentials: {detail}"
-            ),
-            detail,
-            retry_after,
-        };
-    }
-
-    if kind.ends_with(":rejectedidentifier") || kind.ends_with(":unsupportedidentifier") {
-        return ClassifiedCertificateError {
-            cause: CertificateOrderFailureCause::RejectedName,
-            side: if is_primary_host {
-                CertificateOrderFailureSide::Operator
-            } else {
-                CertificateOrderFailureSide::Customer
-            },
-            reason: format!(
-                "{authority_name} refuses to issue a certificate for {domain}: {detail}"
-            ),
-            detail,
-            retry_after,
-        };
-    }
-
-    ClassifiedCertificateError {
-        cause: CertificateOrderFailureCause::Other,
-        side: CertificateOrderFailureSide::Temporary,
-        reason: if detail.is_empty() {
-            format!("{authority_name} certificate order for {domain} failed ({kind}).")
-        } else {
-            format!("{authority_name} certificate order for {domain} failed: {detail}")
-        },
-        detail,
-        retry_after,
-    }
-}
-
-/// Decision on whether project owners should receive a certificate notice email
-/// (`CustomDomainCertificateNotices.ts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OwnerCertificateNoticeDecision {
-    /// Do not email project owners (e.g. operator-side problem, healthy cert, or transient failure).
-    DoNotEmail,
-    /// Email project owners with an actionable, truthful reason.
-    EmailOwners {
-        /// Stable problem identifier.
-        problem: &'static str,
-        /// Exact human-readable reason for the email body.
-        reason: String,
-    },
-}
-
-/// Evaluates whether a custom domain's certificate state warrants emailing project owners:
-/// - Never emails owners for operator-side or temporary CA issues (no daily spam blaming DNS!).
-/// - Emails owners when their uploaded certificate expires within 30 or 7 days (or has expired).
-/// - Emails owners when a customer-actionable renewal/order failure has persisted >= 24h while
-///   the certificate is missing or has < 21 days left.
-pub fn evaluate_owner_certificate_notice(
-    domain: &str,
-    is_custom_certificate: bool,
-    cert_expires_at: Option<DateTime<Utc>>,
-    last_failure: Option<&ClassifiedCertificateError>,
-    failure_persisted_for: ChronoDuration,
-    now: DateTime<Utc>,
-) -> OwnerCertificateNoticeDecision {
-    if is_custom_certificate {
-        if let Some(exp) = cert_expires_at {
-            if exp <= now {
-                return OwnerCertificateNoticeDecision::EmailOwners {
-                    problem: "uploaded-certificate-expired",
-                    reason: format!(
-                        "The uploaded certificate for {domain} expired on {}. Upload a renewed certificate to restore HTTPS.",
-                        exp.format("%Y-%m-%d")
-                    ),
-                };
-            }
-            let days_left = (exp - now).num_days();
-            if days_left <= 30 {
-                return OwnerCertificateNoticeDecision::EmailOwners {
-                    problem: if days_left <= 7 {
-                        "uploaded-certificate-expiring-7d"
-                    } else {
-                        "uploaded-certificate-expiring-30d"
-                    },
-                    reason: format!(
-                        "The uploaded certificate for {domain} expires on {} ({days_left} days left). Upload a renewed certificate before then.",
-                        exp.format("%Y-%m-%d")
-                    ),
-                };
-            }
-        }
-        return OwnerCertificateNoticeDecision::DoNotEmail;
-    }
-
-    let Some(failure) = last_failure else {
-        return OwnerCertificateNoticeDecision::DoNotEmail;
-    };
-    if failure.side != CertificateOrderFailureSide::Customer {
-        return OwnerCertificateNoticeDecision::DoNotEmail;
-    }
-    if failure_persisted_for < ChronoDuration::hours(24) {
-        return OwnerCertificateNoticeDecision::DoNotEmail;
-    }
-    let urgent = cert_expires_at.is_none_or(|exp| exp - now < ChronoDuration::days(21));
-    if !urgent {
-        return OwnerCertificateNoticeDecision::DoNotEmail;
-    }
-
-    OwnerCertificateNoticeDecision::EmailOwners {
-        problem: "managed-certificate-renewal-failed",
-        reason: failure.reason.clone(),
-    }
 }
 
 // ============================================================================
@@ -1510,10 +1231,6 @@ pub struct AcmeOrderOptions {
     pub poll_interval: Duration,
     /// Maximum polling attempts per authorization or finalization step.
     pub max_poll_attempts: usize,
-    /// Whether this order is for the installation's primary `HOST` (affects error classification).
-    pub is_primary_host: bool,
-    /// Human-readable CA name for error messages (default `"Let's Encrypt"` or directory host).
-    pub authority_name: Option<String>,
 }
 
 impl Default for AcmeOrderOptions {
@@ -1521,8 +1238,6 @@ impl Default for AcmeOrderOptions {
         Self {
             poll_interval: Duration::from_secs(2),
             max_poll_attempts: 45,
-            is_primary_host: false,
-            authority_name: None,
         }
     }
 }
@@ -1548,38 +1263,79 @@ impl EnsureCertificateOutcome {
     }
 }
 
-/// Error returned by [`AcmeOrderExecutor`] carrying optional classified RFC 7807 details.
-#[derive(Debug, thiserror::Error)]
-pub enum AcmeOrderError {
-    /// ACME CA returned an RFC 7807 problem details error, classified with real reason.
-    #[error("{classified_reason}")]
-    CaProblem {
-        /// Human-readable classified reason.
-        classified_reason: String,
-        /// Full structured classification.
-        classified: Box<ClassifiedCertificateError>,
-    },
-    /// Transport, storage, or cryptographic error.
-    #[error(transparent)]
-    Tls(#[from] TlsError),
+/// A request of an order that got no answer at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnansweredRequest {
+    /// Where it went.
+    pub url: String,
+    /// Node's code for why, where it has one (`ECONNREFUSED`).
+    pub code: Option<String>,
+    /// Why, in words.
+    pub message: String,
 }
 
-impl AcmeOrderError {
-    /// Returns the real human-readable failure message suitable for logs, UI, and owner emails.
-    pub fn real_reason(&self) -> String {
-        match self {
-            Self::CaProblem {
-                classified_reason, ..
-            } => classified_reason.clone(),
-            Self::Tls(e) => e.to_string(),
+impl UnansweredRequest {
+    /// Why the request to `url` got no answer, as `error` tells it.
+    fn of(url: &str, error: &reqwest::Error) -> Self {
+        let message = unanswered_reason(error, &[]).to_string();
+        // What Node adds for its own command line says nothing of this server.
+        let message = message
+            .split_once("; if the root CA is installed locally")
+            .map_or(message.as_str(), |(reason, _)| reason)
+            .to_string();
+        Self {
+            url: url.to_string(),
+            code: unanswered_code(error).map(ToString::to_string),
+            message,
         }
     }
+}
 
-    /// Returns the structured classification if this failure came from an RFC 7807 ACME problem.
-    pub fn classified(&self) -> Option<&ClassifiedCertificateError> {
-        match self {
-            Self::CaProblem { classified, .. } => Some(classified.as_ref()),
-            Self::Tls(_) => None,
+/// Why an order failed, as [`AcmeOrderExecutor`] met it. [`crate::acme_order_error::describe`]
+/// puts it in words, and says whose move it is.
+#[derive(Debug, thiserror::Error)]
+pub enum AcmeOrderError {
+    /// The ACME server refused: an error answer's problem document, or the one of an
+    /// authorization or an order it found invalid.
+    #[error("{} ({})", .problem.detail, .problem.problem_type)]
+    Refused {
+        /// What it said.
+        problem: Box<AcmeProblemDetails>,
+        /// When it takes another order, from its `Retry-After` header.
+        retry_after: Option<DateTime<Utc>>,
+    },
+    /// A request of the order got no answer at all.
+    #[error("no answer from {}: {}", .0.url, .0.message)]
+    Unanswered(UnansweredRequest),
+    /// The ACME server's directory answered, but with no directory.
+    #[error("the ACME directory answered with {}", .status.map_or_else(|| "nothing it could read".to_string(), |status| format!("HTTP {status}")))]
+    NoDirectory {
+        /// The HTTP error it answered with; `None` for an answer that is no directory.
+        status: Option<u16>,
+    },
+    /// OneUptime itself will not order with what it is given (a setting, an account key it cannot
+    /// use), and says what to change.
+    #[error("{0}")]
+    NotOrdered(String),
+    /// Anything else: the database, an answer that makes no sense.
+    #[error(transparent)]
+    Tls(TlsError),
+}
+
+impl From<TlsError> for AcmeOrderError {
+    fn from(error: TlsError) -> Self {
+        match error {
+            TlsError::Acme(sentence)
+                if [
+                    ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE,
+                    ACCOUNT_KEY_UNREADABLE_MESSAGE,
+                    ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE,
+                ]
+                .contains(&sentence.as_str()) =>
+            {
+                Self::NotOrdered(sentence)
+            }
+            error => Self::Tls(error),
         }
     }
 }
@@ -1615,7 +1371,11 @@ impl AcmeOrderExecutor {
         dns_provider: Option<Arc<dyn Dns01Provider>>,
     ) -> Result<Self, TlsError> {
         config.validate()?;
-        let http = trusting_process_roots(reqwest::Client::builder())
+        // Trusting this process's roots, a certificate it refuses told in Node's words.
+        let tls = node_tls_config(CertificateCheck::Required)
+            .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| TlsError::Acme(format!("ACME HTTP client setup failed: {e}")))?;
@@ -1661,19 +1421,6 @@ impl AcmeOrderExecutor {
         }
         self.account_key_override = pem;
         Ok(self)
-    }
-
-    fn authority_name(&self, options: &AcmeOrderOptions) -> String {
-        if let Some(ref custom) = options.authority_name {
-            return custom.clone();
-        }
-        if self.config.uses_lets_encrypt_budget() {
-            return "Let's Encrypt".to_string();
-        }
-        url::Url::parse(&self.config.directory_url)
-            .ok()
-            .and_then(|u| u.host_str().map(ToString::to_string))
-            .unwrap_or_else(|| "the ACME certificate authority".to_string())
     }
 
     /// Ensures `domain` has a valid, non-expiring certificate in `storage` at timestamp `now`.
@@ -1728,29 +1475,24 @@ impl AcmeOrderExecutor {
                 "ACME domain cannot be empty".to_string(),
             )));
         }
-        let authority = self.authority_name(options);
 
         // 1. Fetch ACME directory
+        let directory_url = &self.config.directory_url;
         let dir_resp = self
             .http
-            .get(&self.config.directory_url)
+            .get(directory_url)
             .send()
             .await
-            .map_err(|e| {
-                TlsError::Acme(format!(
-                    "failed to reach ACME directory {}: {e}",
-                    self.config.directory_url
-                ))
-            })?;
+            .map_err(|e| unanswered(directory_url, &e))?;
         if !dir_resp.status().is_success() {
-            return Err(self
-                .handle_http_error(dir_resp, &norm_domain, &authority, options)
-                .await);
+            return Err(AcmeOrderError::NoDirectory {
+                status: Some(dir_resp.status().as_u16()),
+            });
         }
-        let directory: AcmeDirectory = dir_resp
-            .json()
-            .await
-            .map_err(|e| TlsError::Acme(format!("invalid ACME directory JSON: {e}")))?;
+        let directory: AcmeDirectory = dir_resp.json().await.map_err(|e| {
+            tracing::debug!("{directory_url} answered with no ACME directory: {e}");
+            AcmeOrderError::NoDirectory { status: None }
+        })?;
 
         // 2. The account key: LETS_ENCRYPT_ACCOUNT_KEY's, or the one stored (made once)
         let account_key = self.load_or_create_account_key(storage).await?;
@@ -1796,9 +1538,6 @@ impl AcmeOrderExecutor {
                 None,
                 Some(&account_payload),
                 &mut nonce,
-                &norm_domain,
-                &authority,
-                options,
             )
             .await?;
         let account_kid = acc_resp
@@ -1822,9 +1561,6 @@ impl AcmeOrderExecutor {
                 Some(&account_kid),
                 Some(&order_payload),
                 &mut nonce,
-                &norm_domain,
-                &authority,
-                options,
             )
             .await?;
         let order_url = order_resp
@@ -1846,7 +1582,6 @@ impl AcmeOrderExecutor {
                 &account_kid,
                 &mut nonce,
                 &norm_domain,
-                &authority,
                 storage,
                 options,
             )
@@ -1866,9 +1601,6 @@ impl AcmeOrderExecutor {
                 Some(&account_kid),
                 Some(&finalize_payload),
                 &mut nonce,
-                &norm_domain,
-                &authority,
-                options,
             )
             .await?;
         order = fin_resp
@@ -1887,13 +1619,7 @@ impl AcmeOrderExecutor {
                     status: Some(403),
                     subproblems: Vec::new(),
                 });
-                return Err(self.ca_problem_error(
-                    &problem,
-                    &norm_domain,
-                    &authority,
-                    options,
-                    None,
-                ));
+                return Err(refused(problem, None));
             }
             attempts += 1;
             if attempts > options.max_poll_attempts {
@@ -1911,9 +1637,6 @@ impl AcmeOrderExecutor {
                     Some(&account_kid),
                     None,
                     &mut nonce,
-                    &norm_domain,
-                    &authority,
-                    options,
                 )
                 .await?;
             order = poll_resp
@@ -1934,9 +1657,6 @@ impl AcmeOrderExecutor {
                 Some(&account_kid),
                 None,
                 &mut nonce,
-                &norm_domain,
-                &authority,
-                options,
             )
             .await?;
         let cert_pem = cert_resp
@@ -1989,15 +1709,17 @@ impl AcmeOrderExecutor {
             .ok_or_else(|| TlsError::Acme(ACCOUNT_KEY_UNREADABLE_MESSAGE.to_string()))
     }
 
-    async fn fetch_nonce(&self, new_nonce_url: &str) -> Result<String, TlsError> {
+    async fn fetch_nonce(&self, new_nonce_url: &str) -> Result<String, AcmeOrderError> {
         let resp = self
             .http
             .head(new_nonce_url)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("ACME newNonce request failed: {e}")))?;
+            .map_err(|e| unanswered(new_nonce_url, &e))?;
         extract_replay_nonce(&resp).ok_or_else(|| {
-            TlsError::Acme("ACME newNonce response missing Replay-Nonce".to_string())
+            AcmeOrderError::Tls(TlsError::Acme(
+                "ACME newNonce response missing Replay-Nonce".to_string(),
+            ))
         })
     }
 
@@ -2010,9 +1732,6 @@ impl AcmeOrderExecutor {
         kid: Option<&str>,
         payload: Option<&serde_json::Value>,
         nonce: &mut String,
-        domain: &str,
-        authority: &str,
-        options: &AcmeOrderOptions,
     ) -> Result<reqwest::Response, AcmeOrderError> {
         for attempt in 0..2 {
             let jws = account_key.sign_jws(url, nonce, kid, payload)?;
@@ -2023,7 +1742,7 @@ impl AcmeOrderExecutor {
                 .json(&jws)
                 .send()
                 .await
-                .map_err(|e| TlsError::Acme(format!("ACME POST {url} failed: {e}")))?;
+                .map_err(|e| unanswered(url, &e))?;
             if let Some(next_nonce) = extract_replay_nonce(&resp) {
                 *nonce = next_nonce;
             }
@@ -2046,13 +1765,7 @@ impl AcmeOrderExecutor {
                     }
                     continue;
                 }
-                return Err(self.ca_problem_error(
-                    &problem,
-                    domain,
-                    authority,
-                    options,
-                    retry_after,
-                ));
+                return Err(refused(problem, retry_after));
             }
             return Err(AcmeOrderError::Tls(TlsError::Acme(format!(
                 "ACME POST {url} returned HTTP {}: {}",
@@ -2074,7 +1787,6 @@ impl AcmeOrderExecutor {
         account_kid: &str,
         nonce: &mut String,
         domain: &str,
-        authority: &str,
         storage: &dyn AcmeStorage,
         options: &AcmeOrderOptions,
     ) -> Result<(), AcmeOrderError> {
@@ -2086,9 +1798,6 @@ impl AcmeOrderExecutor {
                 Some(account_kid),
                 None,
                 nonce,
-                domain,
-                authority,
-                options,
             )
             .await?;
         let authz: AcmeAuthorizationResponse = resp
@@ -2154,9 +1863,6 @@ impl AcmeOrderExecutor {
                     Some(account_kid),
                     Some(&empty_obj),
                     nonce,
-                    domain,
-                    authority,
-                    options,
                 )
                 .await?;
 
@@ -2169,9 +1875,6 @@ impl AcmeOrderExecutor {
                         Some(account_kid),
                         None,
                         nonce,
-                        domain,
-                        authority,
-                        options,
                     )
                     .await?;
                 let updated: AcmeAuthorizationResponse = poll_resp
@@ -2191,9 +1894,7 @@ impl AcmeOrderExecutor {
                                 status: Some(403),
                                 subproblems: Vec::new(),
                             });
-                        return Err(
-                            self.ca_problem_error(&problem, domain, authority, options, None)
-                        );
+                        return Err(refused(problem, None));
                     }
                     _ => {
                         tokio::time::sleep(options.poll_interval).await;
@@ -2218,47 +1919,19 @@ impl AcmeOrderExecutor {
 
         trigger_and_poll
     }
+}
 
-    async fn handle_http_error(
-        &self,
-        resp: reqwest::Response,
-        domain: &str,
-        authority: &str,
-        options: &AcmeOrderOptions,
-    ) -> AcmeOrderError {
-        let status = resp.status();
-        let retry_after = parse_retry_after(&resp);
-        let body = resp.text().await.unwrap_or_default();
-        if let Ok(problem) = serde_json::from_str::<AcmeProblemDetails>(&body) {
-            return self.ca_problem_error(&problem, domain, authority, options, retry_after);
-        }
-        AcmeOrderError::Tls(TlsError::Acme(format!(
-            "ACME directory returned HTTP {}: {}",
-            status.as_u16(),
-            body.trim()
-        )))
+/// The ACME server's refusal.
+fn refused(problem: AcmeProblemDetails, retry_after: Option<DateTime<Utc>>) -> AcmeOrderError {
+    AcmeOrderError::Refused {
+        problem: Box::new(problem),
+        retry_after,
     }
+}
 
-    fn ca_problem_error(
-        &self,
-        problem: &AcmeProblemDetails,
-        domain: &str,
-        authority: &str,
-        options: &AcmeOrderOptions,
-        retry_after: Option<DateTime<Utc>>,
-    ) -> AcmeOrderError {
-        let classified = classify_acme_problem(
-            problem,
-            domain,
-            authority,
-            options.is_primary_host,
-            retry_after,
-        );
-        AcmeOrderError::CaProblem {
-            classified_reason: classified.reason.clone(),
-            classified: Box::new(classified),
-        }
-    }
+/// A request to `url` that got no answer.
+fn unanswered(url: &str, error: &reqwest::Error) -> AcmeOrderError {
+    AcmeOrderError::Unanswered(UnansweredRequest::of(url, error))
 }
 
 fn extract_replay_nonce(resp: &reqwest::Response) -> Option<String> {

@@ -16,7 +16,7 @@ use ou_ingest::auth::{
 };
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
 use ou_ingest::secondary;
-use ou_ingest::secondary_stores::{DedupNamespace, ValkeyDedupStore};
+use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, ValkeyDedupStore};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
     DEFAULT_MAX_MAPS_PER_RELEASE,
@@ -1161,5 +1161,84 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
             .await?;
     assert_eq!(final_status, "Ended");
 
+    Ok(())
+}
+
+/// What a pipeline recorded for the first time was handed to: each project and pipeline once.
+#[derive(Debug, Default)]
+struct FirstSeenRecorder {
+    seen: parking_lot::Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl DataPipelineFirstSeen for FirstSeenRecorder {
+    async fn first_seen(&self, project_id: &str, pipeline_id: &str) {
+        self.seen
+            .lock()
+            .push((project_id.to_string(), pipeline_id.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    let project_str = project_id.to_string();
+    let secret = "first-seen-secret-key";
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project_str.clone(),
+        secret,
+    ));
+    let recorder = Arc::new(FirstSeenRecorder::default());
+    let state = TelemetryState::postgres(
+        key_store,
+        Arc::new(MemoryIngestBuffer::new()),
+        pool.clone(),
+        None,
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    )
+    .with_data_pipeline_first_seen(Arc::clone(&recorder) as Arc<dyn DataPipelineFirstSeen>);
+    let app = secondary::router(state);
+    let event = |state: &str| {
+        json!([{
+            "eventType": state,
+            "eventTime": Utc::now().to_rfc3339(),
+            "run": { "runId": "run-1" },
+            "job": { "namespace": "airflow://prod", "name": "daily_orders" },
+        }])
+    };
+    // A START, then a COMPLETE of the same run: one pipeline, recorded once.
+    for state in ["START", "COMPLETE"] {
+        let answer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/telemetry/openlineage/api/v1/lineage")
+                    .header("x-oneuptime-token", secret)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(event(state).to_string()))?,
+            )
+            .await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+    }
+    let pipeline: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataPipeline" WHERE "projectId" = $1 AND "pipelineKey" = 'airflow://prod/daily_orders'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        seen = recorder.seen.lock().clone();
+        if !seen.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen, vec![(project_str, pipeline.to_string())]);
     Ok(())
 }

@@ -20,7 +20,10 @@
 //! [`register_executors`] ([`jobs`]).
 
 pub mod ai_holds;
+pub mod chat_people;
+pub mod chat_text;
 pub mod execute_pending;
+pub mod handoff_posts;
 pub mod in_flight;
 pub mod jobs;
 pub mod page_again;
@@ -28,8 +31,11 @@ pub mod run_message;
 pub mod runs;
 pub mod schedule_handoff;
 pub mod schedule_roster;
+pub mod severity_rule_backfill;
+pub mod shift_materializer;
+pub mod shift_reminders;
 pub mod stuck;
 pub mod user_on_call_pending;
 
 pub use jobs::register_executors;
-pub use run_message::OnCallWorkspaceMessaging;
+pub use run_message::{OnCallWorkspaceMessaging, RunMessageRefresher};
