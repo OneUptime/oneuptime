@@ -490,8 +490,6 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Эти метрики записывают зонды, кроме `probe.scheduling.*`, `probe.dispatch.lag` и `probe.monitor_test.wait`, которые записывают серверы `app`, раздающие зондам работу.
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Счётчик | `1` | `monitor.type`, `outcome` | Выполненные проверки мониторов по `monitor.type` и `outcome` |

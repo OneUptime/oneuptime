@@ -162,9 +162,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             "Rum:ReconcilePinnedCopies" => {
                 reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
             }
-            "Rum:ProcessSessionErasureRequests" => {
-                process_session_erasure_requests(&self.deps, &ctx.deadline).await?
-            }
             "Rum:PublishSessionReplayBudgetMetrics" => {
                 publish_session_replay_budget_metrics(&self.deps, &ctx.deadline).await?
             }
@@ -2777,24 +2774,231 @@ async fn enforce_product_analytics_retention(
     Ok(mutations_issued)
 }
 
+/// Whether erasure tombstoned the session (`replay:erased:<projectId>`,
+/// `isSessionErased`); an error when Valkey cannot answer, as Node's throws.
+async fn is_session_erased(
+    deps: &ExecutorDeps,
+    project_id: &str,
+    session_id: &str,
+) -> Result<bool, String> {
+    if session_id.is_empty() {
+        return Ok(false);
+    }
+    let Some(client) = deps
+        .valkey
+        .as_ref()
+        .map(|valkey| valkey.client())
+        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
+    else {
+        return Err(
+            "Redis is not connected; cannot check the session replay erasure tombstone".to_string(),
+        );
+    };
+    let member: i64 = fred::interfaces::ClientLike::custom(
+        client,
+        fred::types::CustomCommand::new_static(
+            "SISMEMBER",
+            fred::types::ClusterHash::FirstKey,
+            false,
+        ),
+        vec![
+            format!("replay:erased:{project_id}"),
+            session_id.to_string(),
+        ],
+    )
+    .await
+    .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?;
+    Ok(member == 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinalizeMode {
-    /// Every tab has ended (`isFinal` or max chunk index >= 479) and 60s grace elapsed.
+    /// Every tab has ended (`isFinal` or max chunk index >= 479) and 60s grace
+    /// elapsed (`Rum:FinalizeEndedSessions`).
     Ended,
-    /// No chunk arrived for 10 minutes (`IdleTimeout`).
+    /// No chunk arrived for 10 minutes (`Rum:FinalizeSessions`).
     IdleTimeout,
-    /// Unfinalized session older than 24h (`OrphanSweep` / `recording-lost` if 0 chunks).
+    /// A session never finalized, past the longest a session records
+    /// (`Rum:SweepNeverFinalizedSessions`): sealed from its chunks, or as
+    /// `recording-lost` when none are left.
     OrphanSweep,
 }
 
-impl FinalizeMode {
-    const fn sealed_reason(self) -> &'static str {
-        match self {
-            Self::Ended => "ended",
-            Self::IdleTimeout => "idle-timeout",
-            Self::OrphanSweep => "orphan-sweep",
+/// The longest a session records (`SESSION_REPLAY_MAX_SESSION_MS`).
+const SESSION_REPLAY_MAX_SESSION_MS: i64 = 4 * 60 * 60 * 1000;
+/// Trace ids a session header keeps at most (`MAX_TRACE_IDS_PER_SESSION`).
+const MAX_TRACE_IDS_PER_SESSION: usize = 200;
+/// Exception groups a session header keeps at most
+/// (`MAX_EXCEPTION_FINGERPRINTS_PER_SESSION`).
+const MAX_EXCEPTION_FINGERPRINTS_PER_SESSION: usize = 100;
+/// Padding of the correlation reads' window, for clock skew and ingest
+/// delay (`SESSION_CORRELATION_WINDOW_PADDING_MS`).
+const SESSION_CORRELATION_WINDOW_PADDING_MS: i64 = 30 * 60 * 1000;
+/// How old a never-finalized session must be to be swept: past the longest
+/// a session records, and half an hour more (`SWEEP_MIN_SESSION_AGE_MS`).
+const SWEEP_MIN_SESSION_AGE_MS: i64 = SESSION_REPLAY_MAX_SESSION_MS + 30 * 60 * 1000;
+/// How far back one sweep looks (`SWEEP_LOOKBACK_MS`).
+const SWEEP_LOOKBACK_DAYS: i64 = 35;
+/// Sessions one sweep takes (`MAX_SWEEP_SESSIONS_PER_RUN`).
+const MAX_SWEEP_SESSIONS_PER_RUN: usize = 500;
+
+/// Why a session was sealed, as Node's `resolveSealedReason` says it: the
+/// ingest's own reason (`budget`, `truncated`) stands; else a tab that sent
+/// its final chunk, a session at the longest one records, one at the chunk
+/// cap, and otherwise one that went quiet.
+fn resolve_sealed_reason(
+    existing_reason: &str,
+    has_final_chunk: bool,
+    duration_ms: i64,
+    max_chunk_index: i64,
+) -> &'static str {
+    match existing_reason {
+        "budget" => "budget",
+        "truncated" => "truncated",
+        _ if has_final_chunk => "final-chunk",
+        _ if duration_ms >= SESSION_REPLAY_MAX_SESSION_MS => "duration-cap",
+        _ if max_chunk_index + 1 >= SESSION_REPLAY_MAX_CHUNKS_PER_TAB => "truncated",
+        _ => "idle-timeout",
+    }
+}
+
+/// The seal reason the ingest gate left for the session
+/// (`replay:seal:<projectId>:<sessionId>`, `readSealHint`). Best effort: no
+/// Valkey, or a failed read, is no hint.
+async fn seal_hint(deps: &ExecutorDeps, project_id: &str, session_id: &str) -> Option<String> {
+    let client = deps
+        .valkey
+        .as_ref()
+        .map(|valkey| valkey.client())
+        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))?;
+    let hint: Option<String> = fred::interfaces::ClientLike::custom(
+        client,
+        fred::types::CustomCommand::new_static("GET", fred::types::ClusterHash::FirstKey, false),
+        vec![format!("replay:seal:{project_id}:{session_id}")],
+    )
+    .await
+    .ok()
+    .flatten();
+    hint.filter(|hint| !hint.is_empty())
+}
+
+/// `existing` first, then `additional`, each value once, at most `cap`
+/// (`mergeCappedArray`): the ids the session showed while live keep their place.
+fn merge_capped(existing: &[String], additional: &[String], cap: usize) -> Vec<String> {
+    let mut merged: Vec<String> = Vec::new();
+    for value in existing.iter().chain(additional) {
+        if merged.len() >= cap {
+            break;
+        }
+        if !value.is_empty() && !merged.contains(value) {
+            merged.push(value.clone());
         }
     }
+    merged
+}
+
+/// The texts of a JSON array.
+fn text_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The traces and exception groups each session of a project took part in
+/// (`fetchSessionCorrelation`): read from the spans and the exception
+/// occurrences stamped with the session, an exception counted once (its
+/// repeats name the session that delivered them). A read that fails is
+/// logged, and the sessions are sealed without it.
+async fn session_correlation(
+    ch: &ou_db_ch::ClickHouseClient,
+    project_id: &str,
+    session_ids: &[String],
+    window_start: DateTime<Utc>,
+    window_end: DateTime<Utc>,
+) -> HashMap<String, (Vec<String>, Vec<String>)> {
+    let mut correlation: HashMap<String, (Vec<String>, Vec<String>)> = HashMap::new();
+    if session_ids.is_empty() {
+        return correlation;
+    }
+    let read = |table: &str, select: &str, time_column: &str, extra: &str| {
+        let mut statement = ou_db_ch::Statement::from_sql(select);
+        statement.push_sql(" FROM ");
+        statement.push_identifier(ch.database());
+        statement.push_sql(".");
+        statement.push_identifier(table);
+        statement.push_sql(" WHERE projectId = ");
+        statement.push_param(ou_db_ch::ChParamType::String, project_id.to_string());
+        statement.push_sql(&format!(" AND {time_column} >= "));
+        statement.push_param(
+            ou_db_ch::ChParamType::DateTime64,
+            ou_db_ch::format_clickhouse_datetime64(window_start),
+        );
+        statement.push_sql(&format!(" AND {time_column} <= "));
+        statement.push_param(
+            ou_db_ch::ChParamType::DateTime64,
+            ou_db_ch::format_clickhouse_datetime64(window_end),
+        );
+        statement.push_sql(" AND sessionId IN ");
+        statement.push_param(
+            ou_db_ch::ChParamType::ArrayString,
+            ou_db_ch::to_array_text(session_ids),
+        );
+        statement.push_sql(extra);
+        statement.push_sql(" GROUP BY sessionId");
+        statement
+    };
+    let settings = ou_db_ch::QuerySettings {
+        max_execution_time_secs: Some(50),
+        ..ou_db_ch::QuerySettings::default()
+    };
+    let fingerprints = read(
+        "ExceptionItemV3",
+        &format!("SELECT sessionId AS sessionId, groupUniqArray({MAX_EXCEPTION_FINGERPRINTS_PER_SESSION})(fingerprint) AS exceptionFingerprints"),
+        "time",
+        " AND fingerprint != '' AND duplicateOf = ''",
+    );
+    match ch.query_statement_json_values(&fingerprints, &settings).await {
+        Ok(rows) => {
+            for row in rows {
+                if let Some(session) = row.get("sessionId").and_then(Value::as_str) {
+                    correlation.entry(session.to_string()).or_default().1 =
+                        text_array(row.get("exceptionFingerprints"));
+                }
+            }
+        }
+        Err(err) => tracing::error!(
+            "Rum:FinalizeSessions: could not read exception fingerprints for {} session(s) in project {project_id}; finalizing without them: {err}",
+            session_ids.len()
+        ),
+    }
+    let traces = read(
+        "SpanItemV3",
+        &format!("SELECT sessionId AS sessionId, groupUniqArray({MAX_TRACE_IDS_PER_SESSION})(traceId) AS traceIds"),
+        "startTime",
+        " AND traceId != ''",
+    );
+    match ch.query_statement_json_values(&traces, &settings).await {
+        Ok(rows) => {
+            for row in rows {
+                if let Some(session) = row.get("sessionId").and_then(Value::as_str) {
+                    correlation.entry(session.to_string()).or_default().0 =
+                        text_array(row.get("traceIds"));
+                }
+            }
+        }
+        Err(err) => tracing::error!(
+            "Rum:FinalizeSessions: could not read span trace ids for {} session(s) in project {project_id}; finalizing without them: {err}",
+            session_ids.len()
+        ),
+    }
+    correlation
 }
 
 /// Finalizes ended/idle/orphaned `RumSessionV1` headers by computing real aggregate
@@ -2872,17 +3076,30 @@ async fn finalize_rum_sessions(
             )
         }
         FinalizeMode::OrphanSweep => {
-            let cutoff = (now - ChronoDuration::hours(24))
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string();
+            // Sessions with a provisional row in the last 35 days, past the
+            // longest a session records; re-checked from a session length
+            // before the floor, so a finalized row at an earlier start is seen
+            // (`buildNeverFinalizedStatement`).
+            let format = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+            let cutoff = format(now - ChronoDuration::milliseconds(SWEEP_MIN_SESSION_AGE_MS));
+            let floor = now - ChronoDuration::days(SWEEP_LOOKBACK_DAYS);
+            let recheck_floor =
+                format(floor - ChronoDuration::milliseconds(SESSION_REPLAY_MAX_SESSION_MS));
+            let floor = format(floor);
             format!(
                 "SELECT projectId, rumApplicationId, sessionId \
                  FROM {db}.RumSessionV1 \
-                 WHERE retentionDate >= now() \
+                 WHERE startTime >= '{recheck_floor}' AND startTime < '{cutoff}' \
+                   AND retentionDate >= now() \
+                   AND (projectId, rumApplicationId, sessionId) GLOBAL IN ( \
+                     SELECT projectId, rumApplicationId, sessionId FROM {db}.RumSessionV1 \
+                     WHERE startTime >= '{floor}' AND startTime < '{cutoff}' \
+                       AND retentionDate >= now() AND isFinalized = false \
+                   ) \
                  GROUP BY projectId, rumApplicationId, sessionId \
-                 HAVING argMax(isFinalized, version) = false \
-                    AND argMax(startTime, version) <= '{cutoff}' \
-                 LIMIT 200"
+                 HAVING argMax(toUInt8(isFinalized), version) = 0 \
+                 ORDER BY max(startTime) DESC \
+                 LIMIT {MAX_SWEEP_SESSIONS_PER_RUN}"
             )
         }
     };
@@ -2900,6 +3117,19 @@ async fn finalize_rum_sessions(
     for cand in candidates {
         if deadline.has_passed() {
             break;
+        }
+        // An erased session gets no header: its deletes are in flight, and a
+        // row written now would outlive them (`isSessionErased`). Fails closed.
+        match is_session_erased(deps, &cand.project_id, &cand.session_id).await {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %cand.session_id,
+                    "Rum: could not check the session's erasure tombstone, so it is not sealed this run: {err}"
+                );
+                continue;
+            }
         }
         let pid_esc = escape_ch_lit(&cand.project_id);
         let aid_esc = escape_ch_lit(&cand.rum_application_id);
@@ -2928,7 +3158,7 @@ async fn finalize_rum_sessions(
         // Read all deduplicated chunks for this session (without payload column).
         let chunk_sql = format!(
             "SELECT tabId, chunkIndex, chunkStartOffsetMs, chunkEndOffsetMs, \
-             eventCount, hasFullSnapshot, payloadBytes, errorCount, \
+             eventCount, hasFullSnapshot, isFinal, payloadBytes, errorCount, \
              rageClickCount, deadClickCount, errorClickCount, refreshRageCount, \
              clickCount, customEventCount, customSignalCount, customSignalFrustrationCount, \
              customSignalNames, url, routes \
@@ -2968,6 +3198,7 @@ async fn finalize_rum_sessions(
         let mut first_url = String::new();
         let mut last_url = String::new();
         let mut per_tab_indexes: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut has_final_chunk = false;
 
         for c in &chunks {
             let Some(co) = c.as_object() else {
@@ -3020,6 +3251,7 @@ async fn finalize_rum_sessions(
                 first_error_offset_ms =
                     Some(first_error_offset_ms.map_or(start_off, |p| p.min(start_off)));
             }
+            has_final_chunk |= b("isFinal");
             if b("hasFullSnapshot") {
                 if let Ok(ci32) = i32::try_from(cidx) {
                     full_snap_indexes.insert(ci32);
@@ -3076,17 +3308,26 @@ async fn finalize_rum_sessions(
         } else {
             first_url
         };
+        let existing_exit = hdr_obj
+            .get("exitUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let final_exit = if !last_url.is_empty() {
             last_url
+        } else if !existing_exit.is_empty() {
+            existing_exit
         } else {
             final_entry.clone()
         };
 
-        let sealed_reason = if chunk_count == 0 && mode == FinalizeMode::OrphanSweep {
-            "recording-lost"
-        } else {
-            mode.sealed_reason()
-        };
+        // The idle and ended finalizers seal only sessions with chunks: one
+        // with none is the sweep's, which seals it as lost once it can no
+        // longer receive any (`no-chunks`).
+        let recording_lost = chunk_count == 0;
+        if recording_lost && mode != FinalizeMode::OrphanSweep {
+            continue;
+        }
 
         let existing_dur = hdr_obj
             .get("durationMs")
@@ -3095,7 +3336,44 @@ async fn finalize_rum_sessions(
                     .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
             })
             .unwrap_or(0);
-        let duration_ms = existing_dur.max(max_end_offset_ms);
+        // A lost recording ends where it started: nothing of it is left.
+        let duration_ms = if recording_lost {
+            0
+        } else {
+            existing_dur.max(max_end_offset_ms)
+        };
+        // What the ingest gate left about why uploads stopped wins over the
+        // header's own reason: it learned it after the header was written.
+        let existing_reason = match seal_hint(deps, &cand.project_id, &cand.session_id).await {
+            Some(hint) => hint,
+            None => hdr_obj
+                .get("sealedReason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        };
+        let sealed_reason = if recording_lost {
+            "recording-lost"
+        } else {
+            resolve_sealed_reason(
+                &existing_reason,
+                has_final_chunk,
+                duration_ms,
+                max_chunk_index,
+            )
+        };
+        let start_time = hdr_obj
+            .get("startTime")
+            .map(ou_db_ch::parse_datetime_value)
+            .and_then(Result::ok);
+        if let Some(start) = start_time {
+            hdr_obj.insert(
+                "endTime".to_string(),
+                json!(ou_db_ch::format_clickhouse_datetime64(
+                    start + ChronoDuration::milliseconds(duration_ms)
+                )),
+            );
+        }
         let new_version = Utc::now().timestamp_millis().max(1) as u64;
 
         hdr_obj.insert("version".to_string(), json!(new_version));
@@ -3107,32 +3385,42 @@ async fn finalize_rum_sessions(
         hdr_obj.insert("missingChunkCount".to_string(), json!(missing_chunks));
         hdr_obj.insert("eventCount".to_string(), json!(event_count));
         hdr_obj.insert("payloadBytes".to_string(), json!(payload_bytes));
-        hdr_obj.insert("hasError".to_string(), json!(error_count > 0));
-        hdr_obj.insert("errorCount".to_string(), json!(error_count));
-        hdr_obj.insert("rageClickCount".to_string(), json!(rage_count));
-        hdr_obj.insert("deadClickCount".to_string(), json!(dead_count));
-        hdr_obj.insert("errorClickCount".to_string(), json!(err_click_count));
-        hdr_obj.insert("refreshRageCount".to_string(), json!(refresh_count));
+        // A lost recording keeps what the ingest counted from its first
+        // chunk: the only evidence left of the session (`sealLostSession`).
+        if !recording_lost {
+            hdr_obj.insert("hasError".to_string(), json!(error_count > 0));
+            hdr_obj.insert("errorCount".to_string(), json!(error_count));
+            hdr_obj.insert("rageClickCount".to_string(), json!(rage_count));
+            hdr_obj.insert("deadClickCount".to_string(), json!(dead_count));
+            hdr_obj.insert("errorClickCount".to_string(), json!(err_click_count));
+            hdr_obj.insert("refreshRageCount".to_string(), json!(refresh_count));
+            hdr_obj.insert("customSignalCount".to_string(), json!(custom_sig_count));
+            hdr_obj.insert(
+                "customSignalFrustrationCount".to_string(),
+                json!(custom_frust_count),
+            );
+            hdr_obj.insert(
+                "customSignalNames".to_string(),
+                json!(custom_sig_names.into_iter().collect::<Vec<_>>()),
+            );
+        }
         hdr_obj.insert("clickCount".to_string(), json!(click_count));
         hdr_obj.insert("customEventCount".to_string(), json!(custom_event_count));
-        hdr_obj.insert("customSignalCount".to_string(), json!(custom_sig_count));
+        // Wall clock: never more than the session lasted, however many tabs.
         hdr_obj.insert(
-            "customSignalFrustrationCount".to_string(),
-            json!(custom_frust_count),
+            "activeMs".to_string(),
+            json!(active_ms.clamp(0, duration_ms.max(0))),
         );
-        hdr_obj.insert(
-            "customSignalNames".to_string(),
-            json!(custom_sig_names.into_iter().collect::<Vec<_>>()),
-        );
-        hdr_obj.insert("activeMs".to_string(), json!(active_ms));
         hdr_obj.insert(
             "firstErrorOffsetMs".to_string(),
             json!(first_error_offset_ms.unwrap_or(0)),
         );
         hdr_obj.insert("entryUrl".to_string(), json!(final_entry));
         hdr_obj.insert("exitUrl".to_string(), json!(final_exit));
-        hdr_obj.insert("pageCount".to_string(), json!(routes.len().max(1)));
-        hdr_obj.insert("routes".to_string(), json!(routes));
+        if !recording_lost {
+            hdr_obj.insert("pageCount".to_string(), json!(routes.len().max(1)));
+            hdr_obj.insert("routes".to_string(), json!(routes));
+        }
         hdr_obj.insert(
             "fullSnapshotChunkIndexes".to_string(),
             json!(full_snap_indexes.into_iter().collect::<Vec<_>>()),
@@ -3143,6 +3431,102 @@ async fn finalize_rum_sessions(
 
         finalized_rows.push(hdr_val);
     }
+
+    // The traces and exception groups each session took part in, one read
+    // of each table per project, merged after the ids its header showed
+    // while live.
+    let mut by_project: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, row) in finalized_rows.iter().enumerate() {
+        if let Some(project_id) = row.get("projectId").and_then(Value::as_str) {
+            by_project
+                .entry(project_id.to_string())
+                .or_default()
+                .push(index);
+        }
+    }
+    for (project_id, indexes) in by_project {
+        let mut session_ids: Vec<String> = Vec::new();
+        let mut window: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
+        for &index in &indexes {
+            let Some(row) = finalized_rows.get(index) else {
+                continue;
+            };
+            if let Some(session) = row.get("sessionId").and_then(Value::as_str) {
+                session_ids.push(session.to_string());
+            }
+            let start = row
+                .get("startTime")
+                .map(ou_db_ch::parse_datetime_value)
+                .and_then(Result::ok);
+            let end = row
+                .get("endTime")
+                .map(ou_db_ch::parse_datetime_value)
+                .and_then(Result::ok);
+            if let Some(start) = start {
+                // The sweep knows a session's start: its window closes a
+                // whole session length after it.
+                let end = if mode == FinalizeMode::OrphanSweep {
+                    start + ChronoDuration::milliseconds(SESSION_REPLAY_MAX_SESSION_MS)
+                } else {
+                    end.unwrap_or(start).max(start)
+                };
+                window = Some(match window {
+                    Some((low, high)) => (low.min(start), high.max(end)),
+                    None => (start, end),
+                });
+            }
+        }
+        let Some((low, high)) = window else {
+            continue;
+        };
+        let padding = ChronoDuration::milliseconds(SESSION_CORRELATION_WINDOW_PADDING_MS);
+        let correlation =
+            session_correlation(ch, &project_id, &session_ids, low - padding, high + padding).await;
+        for index in indexes {
+            let Some(row) = finalized_rows.get_mut(index).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            let session = row
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let (traces, fingerprints) = correlation.get(&session).cloned().unwrap_or_default();
+            let trace_ids = merge_capped(
+                &text_array(row.get("traceIds")),
+                &traces,
+                MAX_TRACE_IDS_PER_SESSION,
+            );
+            let exception_fingerprints = merge_capped(
+                &text_array(row.get("exceptionFingerprints")),
+                &fingerprints,
+                MAX_EXCEPTION_FINGERPRINTS_PER_SESSION,
+            );
+            row.insert("traceIds".to_string(), json!(trace_ids));
+            row.insert(
+                "exceptionFingerprints".to_string(),
+                json!(exception_fingerprints),
+            );
+        }
+    }
+
+    // Checked again right before the insert: an erasure may have tombstoned
+    // a session while its header was being built.
+    let mut unerased = Vec::with_capacity(finalized_rows.len());
+    for row in finalized_rows {
+        let project_id = row
+            .get("projectId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let session_id = row
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Ok(false) = is_session_erased(deps, project_id, session_id).await {
+            unerased.push(row);
+        }
+    }
+    let finalized_rows = unerased;
 
     if !finalized_rows.is_empty() {
         let mut buf = Vec::with_capacity(finalized_rows.len() * 512);
@@ -3579,38 +3963,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// Processes pending `RumSessionErasureRequest` rows.
-async fn process_session_erasure_requests(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "RumSessionErasureRequest"
-           SET "status" = 'Completed',
-               "completedAt" = $1,
-               "attempts" = COALESCE("attempts", 0) + 1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RumSessionErasureRequest"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Pending'
-               ORDER BY "requestedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// Publishes `oneuptime.rum.session.replay.budget.*` gauges into ClickHouse `MetricItemV3`
