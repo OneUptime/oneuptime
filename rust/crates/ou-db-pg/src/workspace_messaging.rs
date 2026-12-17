@@ -527,6 +527,54 @@ pub struct WorkspaceMessageOfMany {
     /// What kind of thing it says: a channel hears of the records whose messages say the same,
     /// by one author, in one message (`sayTogetherAs`).
     pub say_together_as: String,
+    /// How a channel that hears of several of the records hears of them
+    /// (`getMarkdownOfMany`).
+    pub of_many: WorkspaceSaidOfMany,
+}
+
+/// How many of the records one message about many names: the rest it counts
+/// (`MonitorStatusChangeMessage.MONITORS_NAMED`). Twenty links fit Slack's 3,000 characters a
+/// section, Microsoft Teams' card and a phone's screen.
+pub const RECORDS_NAMED_OF_MANY: usize = 20;
+
+/// A message about many records as each of them says it: what it opens with, which they
+/// share, and the record itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSaidOfMany {
+    /// Its Markdown before how many records there are: `➡️ Changed the State of **`.
+    pub before_count: String,
+    /// Its Markdown after it: ` Monitors** to **Under Maintenance**:`.
+    pub after_count: String,
+    /// The record, as the list under it names it: a link to it.
+    pub item: String,
+}
+
+impl WorkspaceSaidOfMany {
+    /// The Markdown of several records said in one message, in their order: how many, a
+    /// bullet for each of the first [`RECORDS_NAMED_OF_MANY`], and how many more there are.
+    /// Empty for none.
+    pub fn markdown_of(said: &[&Self]) -> String {
+        let Some(first) = said.first() else {
+            return String::new();
+        };
+        let items: Vec<String> = said
+            .iter()
+            .take(RECORDS_NAMED_OF_MANY)
+            .map(|said| format!("- {}", said.item))
+            .collect();
+        let mut markdown = format!(
+            "{}{}{}\n{}",
+            first.before_count,
+            said.len(),
+            first.after_count,
+            items.join("\n")
+        );
+        let not_named = said.len() - items.len();
+        if not_named > 0 {
+            markdown.push_str(&format!("\n\n_And {not_named} more._"));
+        }
+        markdown
+    }
 }
 
 /// Where a message was posted (`WorkspacePostedMessage`).

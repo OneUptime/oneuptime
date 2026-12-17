@@ -10,7 +10,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceChannelToSkip, WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason,
     WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
     WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    WorkspaceRecordChannel, WorkspaceSaidOfMany, WorkspaceType, WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -224,6 +224,11 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
         .post_messages_together(&[WorkspaceMessageOfMany {
             message: message.clone(),
             say_together_as: "declared".to_string(),
+            of_many: WorkspaceSaidOfMany {
+                before_count: "Declared **".to_string(),
+                after_count: " Incidents**:".to_string(),
+                item: "INC-7".to_string(),
+            },
         }])
         .await;
     relay

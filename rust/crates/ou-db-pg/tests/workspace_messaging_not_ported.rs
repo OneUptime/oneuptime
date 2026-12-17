@@ -6,7 +6,7 @@ use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval,
     WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
     WorkspaceMessageOfMany, WorkspaceMessaging, WorkspaceMessagingRelay, WorkspaceRecord,
-    WorkspaceType,
+    WorkspaceSaidOfMany, WorkspaceType,
 };
 use parking_lot::Mutex;
 
@@ -61,6 +61,11 @@ async fn call_everything(messaging: &dyn WorkspaceMessaging) -> TestResult {
         .post_messages_together(&[WorkspaceMessageOfMany {
             message: message.clone(),
             say_together_as: "declared".to_string(),
+            of_many: WorkspaceSaidOfMany {
+                before_count: "Declared **".to_string(),
+                after_count: " Incidents**:".to_string(),
+                item: "INC-7".to_string(),
+            },
         }])
         .await;
     messaging

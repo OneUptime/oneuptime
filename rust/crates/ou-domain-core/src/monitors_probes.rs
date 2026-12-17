@@ -993,20 +993,17 @@ async fn file_status_change_feed_item_here(
         matches!(state.config.http_protocol, ou_auth::HttpProtocol::Https),
         &state.config.host,
     );
-    let item = match monitor_status_follow_up::status_change_feed_item(
-        pool,
-        &dashboard_url,
-        &change,
-    )
-    .await
+    let text = match monitor_status_follow_up::status_change_text(pool, &dashboard_url, &change)
+        .await
     {
-        Ok(Some(item)) => item,
+        Ok(Some(text)) => text,
         Ok(None) => return,
         Err(err) => {
             tracing::error!(%monitor_id, error = %err, "Status change {timeline_id}: its feed item could not be made");
             return;
         }
     };
+    let item = monitor_status_follow_up::status_change_feed_item(&change, &text);
     let written = sqlx::query(
         r#"INSERT INTO "MonitorFeed" (
                "_id", "projectId", "monitorId", "feedInfoInMarkdown",

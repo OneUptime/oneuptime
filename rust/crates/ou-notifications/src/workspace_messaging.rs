@@ -8,7 +8,7 @@
 //!   (`send_workspace_notification_summary`), Microsoft Teams reaction-note sync
 //!   (`sync_microsoft_teams_reaction_notes`), and workspace app health checks.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks,
     WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    WorkspaceRecordChannel, WorkspaceSaidOfMany, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
@@ -1808,6 +1808,46 @@ fn record_channel_wants(
 /// is a Microsoft Teams chat.
 type Destination = (WorkspaceType, String, Option<String>, Option<String>, bool);
 
+/// A project's connected workspaces and its rules for one kind of record.
+struct ProjectWorkspaces {
+    auths: Vec<DecryptedWorkspaceAuth>,
+    rules: Vec<LoadedWorkspaceRule>,
+}
+
+/// What one channel hears of at once: the records one change moved whose messages say the
+/// same, by one author, in the order they were made.
+struct HeardTogether<'a> {
+    destination: Destination,
+    said: Vec<&'a WorkspaceMessageOfMany>,
+}
+
+/// Adds `said` to what its channel hears: beside those that say the same, or apart
+/// (`sendWorkspaceMarkdownNotificationsTogether`).
+fn hear<'a>(
+    heard: &mut Vec<HeardTogether<'a>>,
+    said: &'a WorkspaceMessageOfMany,
+    destination: Destination,
+) {
+    let together = heard.iter_mut().find(|heard| {
+        let same_place =
+            heard.destination.0 == destination.0 && heard.destination.1 == destination.1;
+        same_place
+            && heard.said.first().is_some_and(|first| {
+                first.say_together_as == said.say_together_as
+                    && first.message.record.project_id == said.message.record.project_id
+                    && first.message.author_user_id == said.message.author_user_id
+                    && first.message.author_api_key_name == said.message.author_api_key_name
+            })
+    });
+    match together {
+        Some(together) => together.said.push(said),
+        None => heard.push(HeardTogether {
+            destination,
+            said: vec![said],
+        }),
+    }
+}
+
 /// Every place a message of `kinds` about a record goes (Node's
 /// `WorkspaceNotificationRuleService.getMessageDestinations`): the channels OneUptime opened
 /// for the record that a rule they were opened for wants it in ([`record_channel_wants`]),
@@ -2377,33 +2417,83 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
-        let mut grouped: BTreeMap<(String, String, Option<String>), Vec<&WorkspaceMessage>> =
-            BTreeMap::new();
-        for item in messages {
-            let key = (
-                item.message.record.project_id.clone(),
-                item.say_together_as.clone(),
-                item.message.author_user_id.clone(),
-            );
-            grouped.entry(key).or_default().push(&item.message);
-        }
-        for (_, group) in grouped {
-            if group.len() == 1 {
-                if let Some(first) = group.first() {
-                    let _ = self.post_message(first).await;
-                }
+        // Each project's rules and workspaces, read once for all its messages.
+        let mut projects: HashMap<(String, WorkspaceEventType), ProjectWorkspaces> = HashMap::new();
+        let mut heard: Vec<HeardTogether<'_>> = Vec::new();
+        for said in messages {
+            let record = &said.message.record;
+            let key = (record.project_id.clone(), record.event_type);
+            if !projects.contains_key(&key) {
+                let read = ProjectWorkspaces {
+                    auths: self.load_project_workspace_auths(&record.project_id).await,
+                    rules: self.load_rules(&record.project_id, record.event_type).await,
+                };
+                projects.insert(key.clone(), read);
+            }
+            let Some(project) = projects
+                .get(&key)
+                .filter(|project| !project.auths.is_empty())
+            else {
                 continue;
+            };
+            let snap = self.load_record_snapshot(record).await;
+            let destinations =
+                message_destinations_wanting(&project.rules, snap.as_ref(), &said.message);
+            for destination in destinations {
+                hear(&mut heard, said, destination);
             }
-            if let Some(first) = group.first() {
-                let combined_md = group
-                    .iter()
-                    .map(|m| m.markdown.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n---\n\n");
-                let mut combined = (*first).clone();
-                combined.markdown = combined_md;
-                let _ = self.post_message(&combined).await;
-            }
+        }
+        for HeardTogether { destination, said } in heard {
+            let Some(first) = said.first() else {
+                continue;
+            };
+            let record = &first.message.record;
+            let Some(auth) = projects
+                .get(&(record.project_id.clone(), record.event_type))
+                .and_then(|project| {
+                    project
+                        .auths
+                        .iter()
+                        .find(|auth| auth.workspace_type == destination.0)
+                })
+            else {
+                continue;
+            };
+            // A channel that hears of one record alone reads that record's own message.
+            let markdown = if said.len() == 1 {
+                first.message.markdown.clone()
+            } else {
+                let of_many: Vec<&WorkspaceSaidOfMany> =
+                    said.iter().map(|said| &said.of_many).collect();
+                WorkspaceSaidOfMany::markdown_of(&of_many)
+            };
+            let (workspace_type, channel_id, channel_name, team_id, is_chat) = destination;
+            let posted = self
+                .post_to_channel(
+                    auth,
+                    &channel_id,
+                    team_id.as_deref(),
+                    is_chat,
+                    "",
+                    &markdown,
+                    &[],
+                    &[],
+                    None,
+                )
+                .await;
+            self.log_workspace_post(
+                record,
+                workspace_type,
+                &channel_id,
+                channel_name.as_deref(),
+                posted.as_deref(),
+                &markdown,
+                if posted.is_some() { "Success" } else { "Error" },
+                posted
+                    .is_none()
+                    .then_some("Failed to deliver workspace message"),
+            )
+            .await;
         }
     }
 

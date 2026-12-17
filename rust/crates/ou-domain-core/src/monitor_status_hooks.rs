@@ -453,8 +453,15 @@ impl ModelHooks for MonitorStatusChangeHooks {
         let is_current = !is_set(created.get("endsAt"));
         let moved = write_around(ctx, &carried, &created, is_current, &on_create.create_by).await;
         // Queued under the lock, so a later status change is queued, and followed up, after.
+        // One OneUptime makes with others is followed up with them, by whoever makes them.
+        let create_by = &on_create.create_by;
+        let is_one_of_many = create_by.props.is_root
+            && create_by
+                .misc_data_props
+                .get(monitor_status_follow_up::FOLLOWED_UP_TOGETHER)
+                == Some(&json!(true));
         let change = StatusChange::of(&created).filter(|_| !carried.marks_the_switch_only);
-        if let (Ok(()), Some(change)) = (&moved, &change) {
+        if let (Ok(()), Some(change), false) = (&moved, &change, is_one_of_many) {
             queue_follow_up(ctx.service, change).await;
         }
         give_back(carried.lock).await;
