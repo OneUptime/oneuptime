@@ -606,7 +606,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
+        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
         "OpenStack:RefreshCapacity",

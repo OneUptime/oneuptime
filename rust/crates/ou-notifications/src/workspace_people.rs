@@ -88,7 +88,7 @@ pub(crate) async fn account(
         Uuid::parse_str(project_id.trim()).ok()?,
         Uuid::parse_str(user_id.trim()).ok()?,
     );
-    let row: Result<Option<(Option<String>, Option<Value>)>, sqlx::Error> = sqlx::query_as(
+    let row = sqlx::query_as::<_, (Option<String>, Option<Value>)>(
         r#"SELECT "workspaceUserId", "miscData"
            FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = $3
