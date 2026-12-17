@@ -1,0 +1,512 @@
+[
+  {
+    "name": "get_trace",
+    "title": "Get Trace Waterfall",
+    "description": "Get the full span waterfall for a traceId with durations, statuses, parent-child hierarchy, and exceptions.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "traceId": {
+          "type": "string",
+          "description": "Trace ID."
+        }
+      },
+      "required": [
+        "traceId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_traces",
+    "title": "Query Trace Latency",
+    "description": "Aggregate span latency percentiles (avg, p50, p90, p95, p99), counts, and errors grouped by operation, service, kind, or status.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "groupBy": {
+          "type": "string",
+          "description": "Dimension to group by (default name = span/oper…",
+          "enum": [
+            "name",
+            "primaryEntityId",
+            "kind",
+            "statusCode",
+            "isRootSpan"
+          ]
+        },
+        "metric": {
+          "type": "string",
+          "description": "Metric used to rank the groups (default p95Dura…",
+          "enum": [
+            "count",
+            "errorCount",
+            "avgDuration",
+            "minDuration",
+            "maxDuration",
+            "p50Duration",
+            "p90Duration",
+            "p95Duration",
+            "p99Duration"
+          ]
+        },
+        "nameSearchText": {
+          "type": "string",
+          "description": "Only spans whose name contains this text."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "hasException": {
+          "type": "boolean",
+          "description": "Only spans that recorded an exception."
+        },
+        "rootOnly": {
+          "type": "boolean",
+          "description": "Only root spans (whole-request latency)."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "log_histogram",
+    "title": "Log Volume Histogram",
+    "description": "Get time-bucketed log counts split by severity to spot error spikes and onset timestamps.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "severityTexts": {
+          "type": "array",
+          "description": "Filter to these severities before bucketing.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bodySearchText": {
+          "type": "string",
+          "description": "Only count logs whose body contains this text."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_logs",
+    "title": "Search Logs",
+    "description": "Search recent log lines by time range, severity, body substring, traceId, serviceId, or attributes.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "severityTexts": {
+          "type": "array",
+          "description": "Filter by severity, e.g.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bodySearchText": {
+          "type": "string",
+          "description": "Only logs whose body contains this text."
+        },
+        "traceId": {
+          "type": "string",
+          "description": "Trace ID."
+        },
+        "serviceId": {
+          "type": "string",
+          "description": "Service UUID."
+        },
+        "attributes": {
+          "type": "object",
+          "description": "Only logs whose attributes equal these values,…",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "lookup_context",
+    "title": "Lookup Telemetry Context",
+    "description": "Discover telemetry services (name to ID), metric names, and attribute keys for logs, traces, metrics, or exceptions.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "What to look up (required).",
+          "enum": [
+            "services",
+            "metricNames",
+            "attributeKeys"
+          ]
+        },
+        "nameSearch": {
+          "type": "string",
+          "description": "Filter results whose name contains this text."
+        },
+        "telemetryType": {
+          "type": "string",
+          "description": "For attributeKeys lookups: which signal's attri…",
+          "enum": [
+            "Log",
+            "Trace",
+            "Metric",
+            "Exception"
+          ]
+        },
+        "metricName": {
+          "type": "string",
+          "description": "For attributeKeys lookups of telemetryType Metr…"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_metrics",
+    "title": "Query Aggregated Metrics",
+    "description": "Query aggregated metric time series (avg, min, max, sum, count), filtered or grouped by service, host, or attributes.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "attributes": {
+          "type": "object",
+          "description": "Only data points whose attributes equal these v…",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "groupBy": {
+          "type": "array",
+          "description": "Up to 3 attribute keys to read one series per v…",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metricName": {
+          "type": "string",
+          "description": "Exact metric name (required)."
+        },
+        "aggregationType": {
+          "type": "string",
+          "description": "How to aggregate.",
+          "enum": [
+            "Avg",
+            "Max",
+            "Min",
+            "Sum",
+            "Count",
+            "P50",
+            "P75",
+            "P90",
+            "P95",
+            "P99"
+          ]
+        },
+        "entityId": {
+          "type": "string",
+          "description": "Service, host, or monitor UUID."
+        }
+      },
+      "required": [
+        "metricName"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "top_exceptions",
+    "title": "Top Exceptions",
+    "description": "Get top exceptions grouped by fingerprint, ranked by occurrence count with first-seen and last-seen timestamps.",
+    "toolsets": [
+      "sre",
+      "telemetry"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "lastSeenWithinHours": {
+          "type": "number",
+          "description": "Lookback hours."
+        },
+        "includeResolved": {
+          "type": "boolean",
+          "description": "Include resolved."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_incidents",
+    "title": "Query Incidents Summary",
+    "description": "Query active, resolved, or single incidents with state, severity, owners, affected monitors/SLOs, root cause, and telemetry window.",
+    "toolsets": [
+      "sre",
+      "incidents"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "description": "Get one incident by its ID (includes descriptio…"
+        },
+        "state": {
+          "type": "string",
+          "description": "Filter by current state: 'active' = not yet res…",
+          "enum": [
+            "active",
+            "resolved",
+            "any"
+          ]
+        },
+        "createdWithinHours": {
+          "type": "number",
+          "description": "Only incidents created within this many hours (…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_incidents",
+    "title": "Search Incidents",
+    "description": "Search historical and active incidents by symptom, title, or root-cause keywords.",
+    "toolsets": [
+      "sre",
+      "incidents"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "searchText": {
+          "type": "string",
+          "description": "What happened, in your words or the error's (e.…"
+        },
+        "createdWithinHours": {
+          "type": "number",
+          "description": "Only incidents created within this many hours (…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "searchText"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_incident_timeline",
+    "title": "Get Incident Timeline",
+    "description": "Get the merged chronological timeline of state transitions, notes, and feed events for an incident.",
+    "toolsets": [
+      "sre",
+      "incidents"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "description": "The incident's ID (from query_incidents or sear…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "incidentId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_alerts",
+    "title": "Query Alerts Summary",
+    "description": "Query active, resolved, or single alerts with state, severity, source monitor/SLO, description, and owners.",
+    "toolsets": [
+      "sre",
+      "alerts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "alertId": {
+          "type": "string",
+          "description": "Get one alert by its ID (includes description a…"
+        },
+        "state": {
+          "type": "string",
+          "description": "Filter by current alert state: 'active' = not y…",
+          "enum": [
+            "active",
+            "resolved",
+            "any"
+          ]
+        },
+        "createdWithinHours": {
+          "type": "number",
+          "description": "Only alerts created within this many hours (def…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_alerts",
+    "title": "Search Alerts",
+    "description": "Search alerts by symptom, title, or description keywords.",
+    "toolsets": [
+      "sre",
+      "alerts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "searchText": {
+          "type": "string",
+          "description": "What happened, in your words or the error's (e.…"
+        },
+        "createdWithinHours": {
+          "type": "number",
+          "description": "Only alerts created within this many hours (def…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "searchText"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_alert_timeline",
+    "title": "Get Alert Timeline",
+    "description": "Get the merged chronological timeline of state transitions, notes, and feed events for an alert.",
+    "toolsets": [
+      "sre",
+      "alerts"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "alertId": {
+          "type": "string",
+          "description": "The alert's ID (from query_alerts)."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "alertId"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

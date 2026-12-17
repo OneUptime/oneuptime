@@ -382,18 +382,11 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "start_code_task",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
-    "lookup_context",
-    "get_trace",
-    "query_traces",
     "query_feature_flag_impact",
     "baseline_anomaly",
-    "query_metrics",
-    "top_exceptions",
     "find_code_for_exception",
     "search_code",
     "read_code_file",
-    "log_histogram",
-    "search_logs",
     "get_profile_hotspots",
     "compare_profiles",
     "get_profile_function",
@@ -467,6 +460,9 @@ fn tool_matches_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
 fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
     let table = tool.table_name.as_deref().unwrap_or("");
     let name = tool.name.as_str();
+    if let Some(held) = crate::toolbox::in_toolset(name, toolset) {
+        return held;
+    }
     match toolset {
         "sre" => name.starts_with("sre_") || name == "get_ai_investigation",
         "closed-loop" => matches!(
@@ -1607,6 +1603,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .chain(crate::setup_health_tool::setup_health_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
     .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
+    .chain(crate::toolbox::descriptors())
     .chain(crate::docs_tools::docs_tool_descriptors())
     .collect()
 }

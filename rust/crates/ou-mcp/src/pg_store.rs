@@ -25,6 +25,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission, UserType,
@@ -54,6 +55,7 @@ use crate::server::{
 };
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::telemetry_tools::run_telemetry_tool;
+use crate::toolbox::Toolbox;
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -109,6 +111,7 @@ pub struct PgMcpBackend {
     auth_resolver: Option<Arc<dyn AuthResolver>>,
     api_client: Option<Arc<dyn McpApiClient>>,
     dashboard_base_url: Option<String>,
+    server_products: Option<ServerProducts>,
     docs_reader: Option<Arc<dyn McpDocsReader>>,
 }
 
@@ -118,6 +121,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_api_client", &self.api_client.is_some())
             .field("dashboard_base_url", &self.dashboard_base_url)
+            .field("has_server_products", &self.server_products.is_some())
             .field("has_docs_reader", &self.docs_reader.is_some())
             .finish()
     }
@@ -131,6 +135,7 @@ impl PgMcpBackend {
             auth_resolver: None,
             api_client: None,
             dashboard_base_url: None,
+            server_products: None,
             docs_reader: None,
         }
     }
@@ -147,6 +152,7 @@ impl PgMcpBackend {
             auth_resolver: Some(auth_resolver),
             api_client: None,
             dashboard_base_url: None,
+            server_products: None,
             docs_reader: None,
         }
     }
@@ -165,6 +171,25 @@ impl PgMcpBackend {
     pub fn with_dashboard_base_url(mut self, dashboard_base_url: impl Into<String>) -> Self {
         self.dashboard_base_url = Some(dashboard_base_url.into());
         self
+    }
+
+    /// The products this server switches off (Admin Dashboard > Settings > Products): a tool of
+    /// one that is off is refused. Without them, every product is on.
+    #[must_use]
+    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = Some(server_products);
+        self
+    }
+
+    /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
+    fn toolbox(&self) -> Toolbox<'_> {
+        Toolbox {
+            service: &self.service,
+            auth: self.auth_resolver.as_deref(),
+            api: self.api_client.as_deref(),
+            products: self.server_products.as_ref(),
+            dashboard_base_url: self.dashboard_base_url.as_deref(),
+        }
     }
 
     /// The closed-loop tools, run as the caller on this backend's service and routes.
@@ -753,6 +778,10 @@ impl McpToolBackend for PgMcpBackend {
             .run(&tool.name, ctx, arguments)
             .await
         {
+            return result;
+        }
+        // So does a refusal of one of OneUptime AI's tools.
+        if let Some(result) = self.toolbox().run(&tool.name, ctx, arguments).await {
             return result;
         }
         // A telemetry tool reads its analytics route, and a refusal keeps the status code and the

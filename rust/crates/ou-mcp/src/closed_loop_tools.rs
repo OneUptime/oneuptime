@@ -18,9 +18,8 @@
 //! and `Unexpected argument(s)` names what it refuses in that order.
 
 use chrono::{DateTime, Utc};
-use http::{HeaderMap, HeaderName, HeaderValue};
 use ou_ai::{RedactionOptions, ToolResultSerializer};
-use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver, ResolvedApiKey};
+use ou_base_api::AuthResolver;
 use ou_db_ch::change_events::{
     change_event_attr, DEFAULT_CHANGE_EVENT_TYPE, MAX_CHANGE_EVENT_AGE_IN_DAYS,
     MAX_CHANGE_EVENT_ATTRIBUTES, MAX_CHANGE_EVENT_DESCRIPTION_LENGTH,
@@ -29,20 +28,24 @@ use ou_db_ch::change_events::{
     RESERVED_CHANGE_ATTRIBUTE_PREFIX,
 };
 use ou_db_ch::format_clickhouse_datetime64;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::{find_table, PgService};
 use ou_sandbox::js::date as js_date;
 use ou_sandbox::js::utf16::utf16_slice;
 use ou_sandbox::js::value::number_to_js_string;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::api_client::McpApiClient;
-use crate::catalog::{
-    is_js_whitespace, not_run_message, McpOperation, McpToolAccess, McpToolDescriptor,
-    McpToolFailure, ToolAnnotations, ToolExecutionContext,
+use crate::caller::{
+    encode_uri_component, js_trim, parse_node_uuid, refusal, resolve_caller, status_of, ToolCaller,
+    ToolFamily,
 };
-use crate::telemetry_tools::credential_headers;
+use crate::catalog::{
+    not_run_message, McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure,
+    ToolAnnotations, ToolExecutionContext,
+};
+
+pub use crate::caller::READ_ONLY_CONNECTION_REFUSAL;
 
 /// `record_deployment`: records a deployment or change marker (`handleRecordDeployment`).
 pub const RECORD_DEPLOYMENT_TOOL_NAME: &str = "record_deployment";
@@ -57,8 +60,13 @@ pub const RECORD_CHANGE_EVENT_TYPES: [&str; 6] = [
     "custom",
 ];
 
-/// What a read-only connection is told of a tool that makes changes (`resolveClosedLoopContext`).
-pub const READ_ONLY_CONNECTION_REFUSAL: &str = "This connection was authorized as read-only, and this tool makes changes. The user must authorize read and write access to use it.";
+/// The closed-loop tools, in the words of a refusal (`resolveClosedLoopContext`,
+/// `assertScopedClosedLoopContext`).
+const FAMILY: ToolFamily = ToolFamily {
+    tools: "closed-loop MCP tools",
+    subject: "Closed-loop MCP tools",
+    makes_changes: true,
+};
 
 /// The arguments `record_deployment` takes: its input schema's properties (`assertAllowedKeys`).
 const RECORD_DEPLOYMENT_ARGUMENTS: [&str; 14] = [
@@ -112,18 +120,6 @@ const TOP_LEVEL_FIELDS: [(&[&str], &str); 7] = [
 /// Milliseconds in a day and in a minute.
 const MS_PER_DAY: f64 = 86_400_000.0;
 const MS_PER_MINUTE: f64 = 60_000.0;
-
-/// What `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()`.
-const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
 
 /// Whether `name` is a closed-loop tool this server runs.
 pub fn is_closed_loop_tool(name: &str) -> bool {
@@ -236,8 +232,7 @@ impl ClosedLoopTools<'_> {
                 RECORD_DEPLOYMENT_TOOL_NAME,
             )));
         };
-        let caller = resolve_caller(auth, ctx).await?;
-        assert_scoped(&caller)?;
+        let caller = resolve_caller(auth, ctx, FAMILY).await?;
 
         // `ServerProducts.assertRecordTableIsOn(ChangeEvent)`: change events are of no product,
         // so no product switched off refuses one (`closed_loop_tools` tests hold that).
@@ -360,155 +355,6 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
-// The caller
-// ============================================================================
-
-/// Who a closed-loop tool runs as (`ClosedLoopToolContext`): the project, its permissions there
-/// as OneUptime's routes take them, and the credential its writes are sent with.
-struct ClosedLoopCaller {
-    project_id: String,
-    props: InteractionProps,
-    headers: Vec<(String, String)>,
-}
-
-/// The caller of a tool that makes changes (`resolveClosedLoopContext`): a project's API key, or
-/// a client signed in to a project with read and write access, neither of them blocked.
-async fn resolve_caller(
-    auth: &dyn AuthResolver,
-    ctx: &ToolExecutionContext,
-) -> Result<ClosedLoopCaller, McpToolFailure> {
-    let no_credential = || {
-        refusal(
-            401,
-            "API key or OAuth sign-in is required to run closed-loop MCP tools.",
-        )
-    };
-    let headers = credential_headers(ctx).map_err(|_| no_credential())?;
-    let project_id = if ctx.is_oauth {
-        if !ctx.can_write {
-            return Err(refusal(403, READ_ONLY_CONNECTION_REFUSAL));
-        }
-        let (Some(project_id), Some(user_id)) = (
-            nonblank(ctx.project_id.as_deref()),
-            nonblank(ctx.user_id.as_deref()),
-        ) else {
-            return Err(refusal(
-                401,
-                "The OAuth sign-in is missing project or user context.",
-            ));
-        };
-        if auth
-            .is_user_blocked(user_id)
-            .await
-            .map_err(caller_failure)?
-        {
-            return Err(refusal(401, "Your user account has been blocked."));
-        }
-        project_id.to_owned()
-    } else {
-        // A project's API key (`ApiKeyService.findApiKey`): the Master API Key is none, and a
-        // key of a plan that has no API keys is refused with its 402 (`PlanCutoffCredentialAccess`).
-        let invalid = || refusal(401, "Invalid API Key.");
-        let key = ctx
-            .api_key
-            .as_deref()
-            .map(js_trim)
-            .and_then(parse_node_uuid)
-            .ok_or_else(invalid)?;
-        match auth.resolve_api_key(key).await.map_err(caller_failure)? {
-            Some(ResolvedApiKey::Project {
-                is_read_only: true, ..
-            }) => return Err(refusal(403, READ_ONLY_CONNECTION_REFUSAL)),
-            Some(ResolvedApiKey::Project { project_id, .. }) => project_id,
-            _ => return Err(invalid()),
-        }
-    };
-    let project_id = project_id.to_ascii_lowercase();
-    let blocked = auth
-        .get_project(&project_id)
-        .await
-        .map_err(caller_failure)?
-        .is_some_and(|project| project.is_blocked);
-    if blocked {
-        return Err(refusal(403, "This project has been blocked."));
-    }
-    // The caller's permissions as the routes take them: its teams, its labels, its plan.
-    let request = AuthRequestInput {
-        headers: header_map(&headers).ok_or_else(no_credential)?,
-        ..AuthRequestInput::default()
-    };
-    let props = authenticate_request(auth, &request)
-        .await
-        .map_err(caller_failure)?;
-    Ok(ClosedLoopCaller {
-        project_id,
-        props,
-        headers,
-    })
-}
-
-/// `text` when it holds more than white space.
-fn nonblank(text: Option<&str>) -> Option<&str> {
-    text.map(str::trim).filter(|text| !text.is_empty())
-}
-
-/// A closed-loop tool runs in one project, as no server admin and with write access
-/// (`assertScopedClosedLoopContext`).
-fn assert_scoped(caller: &ClosedLoopCaller) -> Result<(), McpToolFailure> {
-    let props = &caller.props;
-    if props.is_root || props.is_master_admin {
-        return Err(refusal(
-            403,
-            "Closed-loop MCP tools cannot execute with root or master-admin privileges.",
-        ));
-    }
-    if props.is_multi_tenant_request {
-        return Err(refusal(
-            403,
-            "Closed-loop MCP tools must be scoped to a single project.",
-        ));
-    }
-    let tenant = props.tenant_id.as_deref().map(str::to_ascii_lowercase);
-    if caller.project_id.is_empty() || tenant.as_deref() != Some(caller.project_id.as_str()) {
-        return Err(refusal(
-            403,
-            "Closed-loop MCP tools require a valid single-project tenant scope.",
-        ));
-    }
-    if props.is_read_only_credential {
-        return Err(refusal(
-            403,
-            "This connection was authorized as read-only, and this tool makes changes.",
-        ));
-    }
-    Ok(())
-}
-
-/// The credential headers as a request carries them; none when one cannot be sent.
-fn header_map(headers: &[(String, String)]) -> Option<HeaderMap> {
-    let mut map = HeaderMap::new();
-    for (name, value) in headers {
-        map.append(
-            HeaderName::from_bytes(name.as_bytes()).ok()?,
-            HeaderValue::from_str(value).ok()?,
-        );
-    }
-    Some(map)
-}
-
-/// What telling the caller apart failed with. A refusal keeps its status code - a plan that has
-/// no API keys its 402 (`PlanCutoffCredentialAccess`), a former member its 401; a failure of
-/// the database's has none, as Node told an error that was not the API's.
-fn caller_failure(error: DbError) -> McpToolFailure {
-    match error {
-        DbError::Database(_) | DbError::ServiceUnavailable(_) | DbError::QueryTimeout(_) => {
-            McpToolFailure::from(error.to_string())
-        }
-        refused => refusal(status_of(&refused), refused.to_string()),
-    }
-}
-
-// ============================================================================
 // Arguments (`assertAllowedKeys`, `readOptionalEnum`, `readOptionalUuid`, `readOptionalString`)
 // ============================================================================
 
@@ -601,16 +447,6 @@ fn read_optional_string(
         }
         Some(_) => Err(refusal(400, format!("'{key}' must be a string."))),
     }
-}
-
-/// A UUID as `ObjectID.isValidUUID` takes one: hyphenated, of either case.
-fn parse_node_uuid(text: &str) -> Option<Uuid> {
-    let well_formed = text.len() == 36
-        && text.char_indices().all(|(at, c)| match at {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        });
-    well_formed.then(|| Uuid::parse_str(text).ok()).flatten()
 }
 
 // ============================================================================
@@ -748,11 +584,6 @@ fn js_number(number: &serde_json::Number) -> f64 {
     number.as_f64().unwrap_or(f64::NAN)
 }
 
-/// JavaScript's `String.prototype.trim`.
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
-}
-
 // ============================================================================
 // The service, the write and the answer
 // ============================================================================
@@ -767,7 +598,7 @@ struct FoundService {
 /// (`ServiceService.findOneBy` with the caller's props); none when there is none it may.
 async fn find_service(
     service: &PgService,
-    caller: &ClosedLoopCaller,
+    caller: &ToolCaller,
     column: &str,
     value: &str,
 ) -> Result<Option<FoundService>, McpToolFailure> {
@@ -806,7 +637,7 @@ async fn find_service(
 /// (`ChangeEventService.create`), and answers with what it created.
 async fn create_change_event(
     api: &dyn McpApiClient,
-    caller: &ClosedLoopCaller,
+    caller: &ToolCaller,
     data: Map<String, Value>,
 ) -> Result<Value, McpToolFailure> {
     let crud_path = ou_schema_ir::find_ch_table(CHANGE_EVENT_TABLE)
@@ -847,23 +678,9 @@ fn dashboard_url(base: Option<&str>, project_id: &str, sub_path: &str) -> Option
     ))
 }
 
-/// JavaScript's `encodeURIComponent`.
-fn encode_uri_component(text: &str) -> String {
-    utf8_percent_encode(text, URI_COMPONENT).to_string()
-}
-
 // ============================================================================
 // Refusals
 // ============================================================================
-
-/// A refusal with the status code Node gave it (`OneUptimeApiError`).
-fn refusal(status: u16, message: impl Into<String>) -> McpToolFailure {
-    McpToolFailure {
-        message: message.into(),
-        status_code: Some(status),
-        details: None,
-    }
-}
 
 /// A refusal met while running, as `mapErrorToApiError` tells one: its words redacted.
 fn redacted_refusal(status: u16, message: &str) -> McpToolFailure {
@@ -877,15 +694,6 @@ fn redacted_refusal(status: u16, message: &str) -> McpToolFailure {
         ToolResultSerializer::redact_and_omit_embedded_data(message, RedactionOptions::default())
             .text,
     )
-}
-
-/// The status code `mapErrorToApiError` gives an error of the server's: a refused permission
-/// 403, any other the code of its kind.
-fn status_of(error: &DbError) -> u16 {
-    match error {
-        DbError::NotAuthorized(_) => 403,
-        other => other.http_status(),
-    }
 }
 
 #[cfg(test)]

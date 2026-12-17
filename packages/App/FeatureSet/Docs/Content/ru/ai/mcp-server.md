@@ -377,9 +377,9 @@ This server does not offer the following tools of OneUptime's MCP server yet. Th
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `trigger_runbook`, `trigger_workflow`
-- **Investigating**: `lookup_context`, `get_trace`, `query_traces`, `query_feature_flag_impact`, `baseline_anomaly`, `query_metrics`, `top_exceptions`, `find_code_for_exception`, `search_code`, `read_code_file`, `log_histogram`, `search_logs`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
+- **Investigating**: `query_feature_flag_impact`, `baseline_anomaly`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
 
-The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, `get_setup_health`, the public status page tools, `record_deployment` and the tools for incident response below work.
+Every other tool this page names works.
 
 ## Инструменты для реагирования на инциденты
 
@@ -403,6 +403,18 @@ The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delet
 Инструмент **`get_data_table_lineage`** сообщает агенту, из чего строится таблица, за которой следит Data Observability, и что строится из неё, прежде чем он изменит таблицу или доверится её данным: вышестоящие и нижестоящие таблицы, которые отстают, удалены, имеют открытые оповещения или чей конвейер не прошёл последний запуск, сначала ближайшие, каждая с числом шагов до неё, затем остальные, конвейеры, которые загружают её источники извне, и BI-дашборды, построенные на ней. Он проходит три шага в каждую сторону или до пяти с `depth`. Передайте `table` так же, как для `get_data_table_freshness`. Он ничего не меняет.
 
 Инструмент **`oneuptime_move_in_list`** перемещает строку упорядоченного списка, например уровень серьёзности инцидента, состояние инцидента или статус монитора, на место другой строки, как это делает перетаскивание в панели управления: строки между ними сдвигаются на одно место, а в ответ он возвращает каждую строку, номер которой изменился. Передайте `resource` (например, `Incident Severity`), `id` строки и `placeOfId`, ID строки, место которой она занимает. Запись номера строки через её инструмент `update_` ставит только эту строку, рядом с любой строкой, у которой уже есть этот номер.
+
+## Tools for investigating
+
+These tools find out what happened in your project's telemetry. They change nothing, so a read-only connection can use them too:
+
+- **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
+- **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time
+- **`get_trace`** / **`query_traces`**: one trace's spans as a tree, and how long operations take and how often they fail
+- **`query_metrics`**: a metric over time, as one number or as one series for each value of an attribute
+- **`top_exceptions`**: the open exceptions seen most, when each was first and last seen, and where in the code it happened
+
+A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets and personal data, and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.
 
 ## Инструменты для настройки
 
