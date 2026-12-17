@@ -3,10 +3,11 @@
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
 use crate::monitors::check_budget::cap_attempt_timeout;
-use crate::monitors::ssl::{
-    check_certificate_revocation, describe_revocation, parse_x509_der,
+use crate::monitors::revocation::{
+    check_certificate_revocation, describe_revocation, RevocationEgress,
     DEFAULT_REVOCATION_CHECK_TIMEOUT,
 };
+use crate::monitors::ssl::parse_x509_der;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
 use crate::outbound_proxy::ProbeProxy;
@@ -422,14 +423,142 @@ async fn expand_and_fill_totp_batch(
     })
 }
 
-struct AttemptFailure {
+/// Why a request got no answer.
+pub(crate) struct AttemptFailure {
     phase: RequestFailedPhase,
-    error_code: Option<String>,
-    failure_cause: String,
+    pub(crate) error_code: Option<String>,
+    /// Why, in a few words.
+    pub(crate) failure_cause: String,
     error_description: String,
     raw_error_message: Option<String>,
     is_timeout: bool,
     refusal: Option<Refusal>,
+}
+
+/// The `error_code` of an answer longer than the probe reads.
+pub(crate) const RESPONSE_TOO_LARGE: &str = "RESPONSE_TOO_LARGE";
+
+/// A request made ready to go to the addresses just approved for its URL, and nowhere else,
+/// directly or through the probe's proxy (`HttpMonitorRequest.prepare`). It follows no
+/// redirect: each is a request of its own, approved again.
+pub(crate) struct PinnedRequest {
+    pub(crate) client: Client,
+    pub(crate) url: Url,
+    pub(crate) headers: HeaderMap,
+    /// The tunnel a request to an `https:` URL goes to the approved address in, through the
+    /// proxy. It closes with this.
+    tunnel: Option<PinnedTunnel>,
+    bare_host: String,
+    destination_authority: String,
+    is_ipv6_dest: bool,
+}
+
+impl PinnedRequest {
+    /// The request for `url`, whose host `addresses` were approved for. `builder` holds its
+    /// TLS settings and timeout.
+    pub(crate) async fn prepare(
+        builder: reqwest::ClientBuilder,
+        url: &Url,
+        addresses: &[IpAddr],
+        mut headers: HeaderMap,
+        proxy: &ProbeProxy,
+        extra_roots: &[CertificateDer<'static>],
+        timeout: Duration,
+    ) -> Result<Self, AttemptFailure> {
+        let mut builder = builder.redirect(redirect::Policy::none()).no_proxy();
+        let raw_host = url.host_str().unwrap_or("");
+        let bare_host = raw_host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let target_port = url.port_or_known_default().unwrap_or(80);
+        let destination_authority = authority(raw_host, target_port);
+        let mut request_url = url.clone();
+        let mut pinned_tunnel = None;
+        let is_ipv6_dest = is_ipv6_destination(&bare_host, addresses);
+        // Through the proxy, the request still goes to the address just approved, as the Node
+        // probe's went: the proxy is not left to look the name up again.
+        let proxied = proxy.proxy_for(url).zip(addresses.first());
+        if let Some((proxy, &address)) = proxied {
+            if url.scheme().eq_ignore_ascii_case("https") {
+                // reqwest's TLS goes to the URL's name, inside a tunnel to the address.
+                let started = PinnedTunnel::start(
+                    proxy,
+                    destination_authority.clone(),
+                    SocketAddr::new(address, target_port),
+                    extra_roots,
+                )
+                .await;
+                let tunnel = started.map_err(|err| {
+                    classify_io_error(&err, &bare_host, is_ipv6_dest, Some(target_port))
+                })?;
+                builder =
+                    builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(|e| {
+                        classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
+                    })?);
+                pinned_tunnel = Some(tunnel);
+            } else {
+                // The proxy is asked for the address, and the server for the name in Host.
+                if !headers.contains_key(header::HOST) {
+                    let host = match url.port() {
+                        Some(port) => format!("{raw_host}:{port}"),
+                        None => raw_host.to_string(),
+                    };
+                    // A URL's host is always a header value.
+                    headers.extend(
+                        HeaderValue::from_str(&host)
+                            .ok()
+                            .map(|host| (header::HOST, host)),
+                    );
+                }
+                let _ = request_url.set_ip_host(address);
+                builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| {
+                    classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
+                })?);
+            }
+        } else if !addresses.is_empty() && bare_host.parse::<IpAddr>().is_err() {
+            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(
+                bare_host.clone(),
+                addresses.to_vec(),
+            )));
+        }
+        let client = builder
+            .build()
+            .map_err(|e| classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None))?;
+        Ok(Self {
+            client,
+            url: request_url,
+            headers,
+            tunnel: pinned_tunnel,
+            bare_host,
+            destination_authority,
+            is_ipv6_dest,
+        })
+    }
+
+    /// Why sending it failed with `error`, given why its TLS failed, if that is known.
+    fn failure_of(
+        &self,
+        error: reqwest::Error,
+        timeout: Duration,
+        tls_failure: Option<TlsVerifyFailure>,
+    ) -> AttemptFailure {
+        match self.tunnel.as_ref().and_then(PinnedTunnel::refusal_error) {
+            Some(refusal) => classify_tunnel_error(&refusal, &self.destination_authority),
+            None => classify_reqwest_error(
+                error,
+                &self.bare_host,
+                self.is_ipv6_dest,
+                timeout,
+                tls_failure,
+            ),
+        }
+    }
+
+    /// Why sending it failed with `error`.
+    pub(crate) fn failure(&self, error: reqwest::Error, timeout: Duration) -> AttemptFailure {
+        self.failure_of(error, timeout, None)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -661,6 +790,7 @@ async fn run_single_http_attempt(
             &current_url,
             &config.ssrf_policy,
             config.private_network_hint.as_deref(),
+            MONITOR_TARGET_LABEL,
         )
         .await?;
         if first_dns_ms.is_none() {
@@ -668,13 +798,6 @@ async fn run_single_http_attempt(
         }
 
         let is_https = validated_url.scheme().eq_ignore_ascii_case("https");
-        let raw_host = validated_url.host_str().unwrap_or("");
-        let bare_host = raw_host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_string();
-        let target_port = validated_url.port_or_known_default().unwrap_or(80);
-        let destination_authority = authority(raw_host, target_port);
 
         // Node `HttpMonitorRequest.getTlsOptionsForHop`:
         // - `allowSelfSignedCertificates` applies only on hops matching the monitor's own hostname.
@@ -712,72 +835,25 @@ async fn run_single_http_attempt(
                 refusal: Some(Refusal::InvalidTarget),
             }
         })?;
-        let mut builder = Client::builder()
+        let builder = Client::builder()
             .use_preconfigured_tls(tls_cfg)
-            .redirect(redirect::Policy::none())
-            .timeout(timeout)
-            .no_proxy();
-        let mut request_url = validated_url.clone();
-        let mut request_headers = current_headers.clone();
-        let mut pinned_tunnel = None;
-        let is_ipv6_dest = is_ipv6_destination(&bare_host, &resolved_ips);
-        // Through the proxy, the request still goes to the address just approved, as the Node
-        // probe's went: the proxy is not left to look the name up again.
-        let proxied = config
-            .proxy
-            .proxy_for(&validated_url)
-            .zip(resolved_ips.first());
-        if let Some((proxy, &address)) = proxied {
-            if is_https {
-                // reqwest's TLS goes to the URL's name, inside a tunnel to the address.
-                let started = PinnedTunnel::start(
-                    proxy,
-                    destination_authority.clone(),
-                    SocketAddr::new(address, target_port),
-                    config.trusted_cas.certificates(),
-                )
-                .await;
-                let tunnel = started.map_err(|err| {
-                    classify_io_error(&err, &bare_host, is_ipv6_dest, Some(target_port))
-                })?;
-                builder =
-                    builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(|e| {
-                        classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
-                    })?);
-                pinned_tunnel = Some(tunnel);
-            } else {
-                // The proxy is asked for the address, and the server for the name in Host.
-                if !request_headers.contains_key(header::HOST) {
-                    let host = match validated_url.port() {
-                        Some(port) => format!("{raw_host}:{port}"),
-                        None => raw_host.to_string(),
-                    };
-                    // A URL's host is always a header value.
-                    request_headers.extend(
-                        HeaderValue::from_str(&host)
-                            .ok()
-                            .map(|host| (header::HOST, host)),
-                    );
-                }
-                let _ = request_url.set_ip_host(address);
-                builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| {
-                    classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
-                })?);
-            }
-        } else if !resolved_ips.is_empty() && bare_host.parse::<IpAddr>().is_err() {
-            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(
-                bare_host.clone(),
-                resolved_ips.clone(),
-            )));
-        }
-        let client = builder
-            .build()
-            .map_err(|e| classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None))?;
+            .timeout(timeout);
+        let pinned = PinnedRequest::prepare(
+            builder,
+            &validated_url,
+            &resolved_ips,
+            current_headers.clone(),
+            &config.proxy,
+            config.trusted_cas.certificates(),
+            timeout,
+        )
+        .await?;
 
         let send_start = Instant::now();
-        let mut req = client
-            .request(current_method.clone(), request_url)
-            .headers(request_headers);
+        let mut req = pinned
+            .client
+            .request(current_method.clone(), pinned.url.clone())
+            .headers(pinned.headers.clone());
         if let Some(ref b) = current_body {
             // Node's ApiMonitor/axios sends bodies on GET too; only HEAD omits a body.
             if current_method != Method::HEAD {
@@ -785,13 +861,10 @@ async fn run_single_http_attempt(
             }
         }
 
-        let resp = req.send().await.map_err(|e| {
-            if let Some(refusal) = pinned_tunnel.as_ref().and_then(PinnedTunnel::refusal_error) {
-                return classify_tunnel_error(&refusal, &destination_authority);
-            }
-            let tls_err = tls_failure.lock().take();
-            classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, tls_err)
-        })?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| pinned.failure_of(e, timeout, tls_failure.lock().take()))?;
         let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status();
         let resp_headers = resp.headers().clone();
@@ -918,6 +991,12 @@ async fn run_single_http_attempt(
             let remaining = attempt_deadline.saturating_duration_since(Instant::now());
             let rev_budget = remaining.min(DEFAULT_REVOCATION_CHECK_TIMEOUT);
             let rev_deadline = Instant::now() + rev_budget;
+            let egress = RevocationEgress {
+                ssrf_policy: config.ssrf_policy.clone(),
+                private_network_hint: config.private_network_hint.clone().unwrap_or_default(),
+                proxy: config.proxy.clone(),
+                trusted_cas: config.trusted_cas.clone(),
+            };
             for hop in &answered_hop_certs {
                 let left = rev_deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -926,9 +1005,8 @@ async fn run_single_http_attempt(
                 let outcome = check_certificate_revocation(
                     &hop.leaf_der,
                     &hop.intermediates_der,
-                    config.trusted_cas.certificates(),
                     &hop.stapled_ocsp,
-                    &config.proxy,
+                    &egress,
                     left,
                 )
                 .await;
@@ -2172,10 +2250,16 @@ fn is_private_only_ssrf_block(
     saw_private
 }
 
-async fn resolve_and_validate_ssrf(
+/// What a refusal of a monitor's own URL calls it (`MONITOR_TARGET_LABEL`).
+const MONITOR_TARGET_LABEL: &str = "Monitor target";
+
+/// Resolves `raw_url`'s host and holds its addresses to `policy`, which a refusal names
+/// `target_label`. Answers the URL, the addresses approved, and how long the lookup took.
+pub(crate) async fn resolve_and_validate_ssrf(
     raw_url: &str,
     policy: &SsrfPolicy,
     private_network_hint: Option<&str>,
+    target_label: &str,
 ) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
     let parsed = Url::parse(raw_url).map_err(|e| {
         let msg = format!("invalid URL '{raw_url}': {e}");
@@ -2254,7 +2338,7 @@ async fn resolve_and_validate_ssrf(
                     // and `ProbeExecution.spec.ts:397`.
                     if let Ok(ip) = bare_host.parse::<IpAddr>() {
                         if let Some(exact) = format_literal_ip_refusal(
-                            "Monitor target",
+                            target_label,
                             ip,
                             policy.allow_private_networks,
                             private_network_hint,
@@ -2304,7 +2388,8 @@ async fn resolve_and_validate_ssrf(
     Ok((validated, resolved_ips, dns_ms))
 }
 
-async fn read_bounded_bytes(
+/// Reads an answer's body, up to `max_bytes`.
+pub(crate) async fn read_bounded_bytes(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Bytes, AttemptFailure> {
@@ -2313,7 +2398,7 @@ async fn read_bounded_bytes(
             let msg = format!("response exceeded {max_bytes} bytes limit");
             return Err(AttemptFailure {
                 phase: RequestFailedPhase::ServerResponse,
-                error_code: Some("RESPONSE_TOO_LARGE".to_string()),
+                error_code: Some(RESPONSE_TOO_LARGE.to_string()),
                 failure_cause: msg.clone(),
                 error_description: format!("Request failed: {msg}"),
                 raw_error_message: Some(msg),
@@ -2351,7 +2436,7 @@ async fn read_bounded_bytes(
             let msg = format!("response exceeded {max_bytes} bytes limit");
             return Err(AttemptFailure {
                 phase: RequestFailedPhase::ServerResponse,
-                error_code: Some("RESPONSE_TOO_LARGE".to_string()),
+                error_code: Some(RESPONSE_TOO_LARGE.to_string()),
                 failure_cause: msg.clone(),
                 error_description: format!("Request failed: {msg}"),
                 raw_error_message: Some(msg),
