@@ -626,8 +626,8 @@ async fn a_provider_turned_off_or_deleted_is_heard_of_at_once(shared: &Shared) -
     // One of the server's own providers, which signs people in to every project.
     let global = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "GlobalSSO" ("_id", "version", "name", "signatureMethod", "digestMethod", "signOnURL", "issuerURL", "publicCertificate", "isEnabled")
-        VALUES ($1, 1, 'Company', 'RSA-SHA256', 'SHA256', 'https://idp.example.com/sso', 'https://idp.example.com', 'certificate', true)"#,
+        r#"INSERT INTO "GlobalSSO" ("_id", "version", "name", "description", "signatureMethod", "digestMethod", "signOnURL", "issuerURL", "publicCertificate", "isEnabled")
+        VALUES ($1, 1, 'Company', 'The company provider', 'RSA-SHA256', 'SHA256', 'https://idp.example.com/sso', 'https://idp.example.com', 'certificate', true)"#,
     )
     .bind(global)
     .execute(&world.pool)
