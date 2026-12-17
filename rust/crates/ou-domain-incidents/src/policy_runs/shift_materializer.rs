@@ -231,7 +231,13 @@ pub async fn attached_policies(
     schedule_id: Uuid,
 ) -> Result<Vec<ShiftPolicy>, DomainError> {
     // The policy, its name, the rule, its name and its place.
-    type AttachmentRow = (Uuid, Option<String>, Option<Uuid>, Option<String>, Option<i32>);
+    type AttachmentRow = (
+        Uuid,
+        Option<String>,
+        Option<Uuid>,
+        Option<String>,
+        Option<i32>,
+    );
     let rows: Vec<AttachmentRow> = sqlx::query_as(
         r#"SELECT a."onCallDutyPolicyId", p."name", a."onCallDutyPolicyEscalationRuleId",
                       r."name", r."order"
