@@ -46,7 +46,7 @@ use crate::tool_import::schedule_rules::{
 };
 use crate::tool_import::support::{
     as_array, as_number, as_string, cap_records, clean_email, clean_name, clean_time,
-    create_client, field, optional_list, to_fatal_read_error, unique_strings, PeopleIndex,
+    create_client, either, field, optional_list, to_fatal_read_error, unique_strings, PeopleIndex,
     ReadContext, ReadSettings,
 };
 use crate::tool_import::types::{
@@ -145,17 +145,6 @@ async fn read_paged(
     }
 }
 
-/// JavaScript's truthiness of a JSON value (`value || other`).
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
 async fn read_people(
     client: &mut ToolImportHttpClient,
     members_by_team: &mut HashMap<String, Vec<String>>,
@@ -185,11 +174,7 @@ async fn read_people(
             continue;
         }
         let email = clean_email(field(user, "email"));
-        let name = if is_truthy(field(user, "name")) {
-            field(user, "name")
-        } else {
-            field(user, "username")
-        };
+        let name = either(field(user, "name"), field(user, "username"));
         people.push(ImportedPerson {
             name: clean_name(name, email.as_deref().unwrap_or(&source_id)),
             source_id: source_id.clone(),

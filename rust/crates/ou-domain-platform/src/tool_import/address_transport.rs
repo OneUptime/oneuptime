@@ -159,6 +159,9 @@ mod tests {
     use super::*;
     use crate::tool_import::adapters::fixture_api::RecordingPacer;
     use crate::tool_import::http::{ClientOptions, Pacer, ToolImportHttpClient};
+    use axum::response::IntoResponse;
+    use ou_http_kit::egress::check_address;
+    use parking_lot::Mutex;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -385,6 +388,72 @@ mod tests {
         assert_eq!(
             refusal(&resolving(self_hosted(HOST), Ok(Vec::new())), USERS).await?,
             "Could not resolve grafana oncall host oncall.acme.example."
+        );
+        Ok(())
+    }
+
+    /// An address of this machine that is not its loopback, or none where it
+    /// has no other network. Nothing is sent to find it.
+    fn own_network_address() -> Option<IpAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        check_address(ip, false).is_none().then_some(ip)
+    }
+
+    #[tokio::test]
+    async fn a_host_that_passes_is_called_at_the_address_checked_and_a_redirect_is_not_followed(
+    ) -> TestResult {
+        let Some(address) = own_network_address() else {
+            return Ok(());
+        };
+        let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+        let requests = Arc::clone(&seen);
+        let answer = move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+            let token = headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(ToString::to_string);
+            requests.lock().push((uri.to_string(), token));
+            let is_moved = uri.path() == "/moved/";
+            async move {
+                if is_moved {
+                    return axum::response::Redirect::temporary("/api/v1/users/").into_response();
+                }
+                axum::Json(serde_json::json!({ "results": [] })).into_response()
+            }
+        };
+        let listener = tokio::net::TcpListener::bind((address, 0)).await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, axum::Router::new().fallback(answer)).await;
+        });
+        // No DNS knows this name: only the address the guard checked answers for it.
+        let own = resolving(self_hosted(HOST), Ok(vec![address, address]));
+        let get = |path: &str| HttpRequest {
+            url: format!("http://{HOST}:{port}{path}"),
+            headers: vec![("Authorization".to_string(), "4f7c2a9e1b8d".to_string())],
+            timeout_ms: 10_000,
+        };
+        let read = own
+            .send(get("/api/v1/users/?page=1"))
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(read.status, 200);
+        assert_eq!(read.body_json, Some(serde_json::json!({ "results": [] })));
+        // A redirect is the answer, as it is: nothing follows it.
+        let moved = own
+            .send(get("/moved/"))
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(moved.status, 307);
+        let token = Some("4f7c2a9e1b8d".to_string());
+        assert_eq!(
+            *seen.lock(),
+            vec![
+                ("/api/v1/users/?page=1".to_string(), token.clone()),
+                ("/moved/".to_string(), token)
+            ]
         );
         Ok(())
     }

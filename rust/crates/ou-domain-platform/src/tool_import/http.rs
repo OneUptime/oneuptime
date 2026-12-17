@@ -92,14 +92,26 @@ impl From<HttpError> for ReadError {
 }
 
 /// One GET (`ToolImportHttpRequest`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
     /// The whole URL.
     pub url: String,
-    /// Its headers.
+    /// Its headers: the person's key among them.
     pub headers: Vec<(String, String)>,
     /// How long it may take.
     pub timeout_ms: u64,
+}
+
+/// The request without its headers' values: one of them carries the key.
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("HttpRequest")
+            .field("url", &self.url)
+            .field("headers", &names)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 /// The answer to it (`ToolImportHttpResponse`).
@@ -912,6 +924,18 @@ mod tests {
             "PagerDuty did not accept the API key (Bad key [REDACTED])."
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_request_written_out_for_a_log_names_its_headers_and_never_the_key() {
+        let request = HttpRequest {
+            url: "https://api.pagerduty.com/users".into(),
+            headers: vec![("Authorization".into(), "Token token=secret-key".into())],
+            timeout_ms: 30_000,
+        };
+        let written = format!("{request:?}");
+        assert!(written.contains("Authorization"), "{written}");
+        assert!(!written.contains("secret-key"), "{written}");
     }
 
     #[tokio::test]

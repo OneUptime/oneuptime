@@ -42,8 +42,8 @@ use crate::tool_import::schedule_rules::{
 };
 use crate::tool_import::support::{
     as_array, as_number, as_string, cap_records, clean_description, clean_email, clean_name,
-    clean_time, create_client, encode_component, field, is_list_not_available, optional_list,
-    to_fatal_read_error, unique_strings, PeopleIndex, ReadContext, ReadSettings,
+    clean_time, create_client, either, encode_component, field, is_list_not_available,
+    optional_list, to_fatal_read_error, unique_strings, PeopleIndex, ReadContext, ReadSettings,
 };
 use crate::tool_import::types::{
     note, note_with, ImportedPerson, ImportedPolicy, ImportedPolicyLevel, ImportedRestriction,
@@ -440,12 +440,7 @@ async fn read_policies(
         let team_slug = as_string(field(field(summary, "team"), "slug"));
         let mut policy_notes = Vec::new();
         let levels = to_levels(as_array(field(&detail, "steps")), people, &mut policy_notes);
-        let detail_name = field(&detail, "name");
-        let name = if is_truthy(detail_name) {
-            detail_name
-        } else {
-            field(listed, "name")
-        };
+        let name = either(field(&detail, "name"), field(listed, "name"));
         policies.push(ImportedPolicy {
             name: clean_name(name, &slug),
             description: None,
@@ -471,17 +466,6 @@ fn flatten(values: &[Value]) -> impl Iterator<Item = &Value> {
         Value::Array(inner) => inner.as_slice(),
         other => std::slice::from_ref(other),
     })
-}
-
-/// Whether JavaScript counts `value` as true, as `value || other` asks.
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
 }
 
 /// `toTime`: a time as an ISO string, from an ISO string or epoch

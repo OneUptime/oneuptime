@@ -703,3 +703,98 @@ async fn a_grafana_oncall_install_is_read_at_its_own_address_and_imported_with_i
     );
     Ok(())
 }
+
+/// Reads Grafana OnCall at `api_url` as a server does, through the egress
+/// guard, with `settings`; answers the run as the read left it.
+async fn read_through_the_guard(
+    project: &Project,
+    settings: &RunSettings,
+    api_url: &str,
+) -> TestResult<(ExecuteOutcome, sqlx::postgres::PgRow)> {
+    let run_id = runs::start_read(
+        &project.pool,
+        settings,
+        &project.project_id,
+        &project.owner_id,
+        &json!({ "source": "GrafanaOnCall", "apiUrl": api_url, "apiKey": TOKEN }),
+        Utc::now(),
+    )
+    .await?;
+    let deps = ExecuteDeps {
+        settings: settings.clone(),
+        guards_given_addresses: true,
+        ..project.executor(LocalTransport::new(HashMap::new()))
+    };
+    let outcome = runs::execute_run(&deps, &run_id).await?;
+    Ok((outcome, project.run(&run_id).await?))
+}
+
+#[tokio::test]
+async fn an_address_the_egress_guard_refuses_is_never_called_and_the_run_says_why() -> TestResult {
+    let Some(project) = project().await? else {
+        return Ok(());
+    };
+    // A service on the server's own loopback, which no import may reach.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let inside = format!("http://{}/oncall", listener.local_addr()?);
+    let own_network = RunSettings {
+        blocks_private_addresses: false,
+        ..project.settings.clone()
+    };
+    let cloud = RunSettings {
+        blocks_private_addresses: true,
+        ..project.settings.clone()
+    };
+    for (settings, api_url, reason) in [
+        (
+            &own_network,
+            inside.as_str(),
+            "Grafana OnCall host 127.0.0.1 is not allowed: loopback address.",
+        ),
+        (
+            &own_network,
+            "https://169.254.169.254/latest",
+            "Grafana OnCall host 169.254.169.254 is not allowed: link-local address (cloud metadata range).",
+        ),
+        (
+            &cloud,
+            "https://10.0.3.7/oncall",
+            "Grafana OnCall host 10.0.3.7 is not allowed: private network address.",
+        ),
+    ] {
+        let (outcome, run) = read_through_the_guard(&project, settings, api_url).await?;
+        assert_eq!(outcome, ExecuteOutcome::Failed(reason.to_string()), "{api_url}");
+        assert_eq!(run.try_get::<String, _>("status")?, "Failed", "{api_url}");
+        assert_eq!(
+            run.try_get::<Option<String>, _>("error")?.as_deref(),
+            Some(reason)
+        );
+        assert_eq!(
+            run.try_get::<Option<String>, _>("apiKey")?,
+            None,
+            "the token is dropped"
+        );
+        assert_eq!(run.try_get::<Option<Value>, _>("snapshot")?, None);
+    }
+    let knocked =
+        tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(knocked.is_err(), "the loopback service was called");
+
+    // Where private networks are kept off, the token goes out over https only.
+    let refused = runs::start_read(
+        &project.pool,
+        &cloud,
+        &project.project_id,
+        &project.owner_id,
+        &json!({ "source": "GrafanaOnCall", "apiUrl": inside, "apiKey": TOKEN }),
+        Utc::now(),
+    )
+    .await
+    .err()
+    .ok_or("plain http is refused on OneUptime Cloud")?;
+    assert_eq!(
+        refused.to_string(),
+        "The Grafana OnCall API URL must start with https://."
+    );
+    Ok(())
+}
