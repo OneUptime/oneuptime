@@ -148,12 +148,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIChat:InvestigateAfterDailyLimitReset",
         14466,
-        "Nothing records an investigation skipped for the daily limit, so nothing is queued when the limit resets; the eligibility and budget checks are missing too.",
+        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
     ),
     partial(
         "AIChat:InvestigateAfterRuleWait",
         14466,
-        "Ends due rule waits and queues the run on project switches only; Node re-checked the rule, severity and budget and kept the rule's wait and LLM provider.",
+        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
     ),
     partial(
         "AIChat:ProcessQueuedInvestigations",
@@ -680,16 +680,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
-    not_run(
-        "Probe:UpdateBehind",
-        14514,
-        "Wrote how late each connected probe is and re-checked Probe Status monitors when one fell behind or caught up; the job here only cleared the columns.",
-    ),
-    partial(
-        "ProbeStatusMonitor:CheckProbeStatus",
-        14514,
-        "Judges the first criteria step only, never sees a probe behind, and judges a step naming no probes on all of them; Node judged each step on its own probes.",
-    ),
     partial(
         "Rum:FinalizeEndedSessions",
         14517,
@@ -714,11 +704,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rum:SweepNeverFinalizedSessions",
         14517,
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
-    ),
-    partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
