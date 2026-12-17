@@ -8,6 +8,7 @@ mod credentials_at_rest;
 mod domains;
 mod fixtures;
 mod health_record;
+mod kubernetes_cleanup;
 mod llm_budgets;
 mod llm_connections;
 mod recording_rules;
