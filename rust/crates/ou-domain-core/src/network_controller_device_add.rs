@@ -18,7 +18,7 @@
 //! writes; the person's create carries what they could give Add Device themselves.
 
 use crate::infra_jobs::discovered_inventory::clean_discovered_text;
-use crate::live_clients::{decrypt_secrets_text, meraki_region_spec};
+use crate::live_clients::{decrypt_secrets_text, meraki_region_spec, MerakiRegionSpec};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
@@ -733,7 +733,11 @@ impl MerakiEndpoint {
     pub fn of_region(region: &str) -> Self {
         let spec = meraki_region_spec(region)
             .or_else(|| meraki_region_spec("global"))
-            .expect("the global Meraki region is known");
+            .unwrap_or(MerakiRegionSpec {
+                key: "global",
+                api_base_url: "https://api.meraki.com/api/v1",
+                allowed_domain: "meraki.com",
+            });
         let api_host = Url::parse(spec.api_base_url)
             .ok()
             .and_then(|url| url.host_str().map(str::to_string))
@@ -3197,7 +3201,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_reads_back_what_it_wrote_and_a_former_list_is_counted() {
+    fn a_state_reads_back_what_it_wrote_and_a_former_list_is_counted() -> Result<(), &'static str> {
         let mut state = DeviceAddState::queued(
             DeviceAddRequest {
                 product_types: vec!["switch".to_string()],
@@ -3217,18 +3221,19 @@ mod tests {
             "sw-2",
             DEVICE_ADD_NAME_TAKEN_REASON,
         );
-        let read = DeviceAddState::read(Some(&state.to_json())).expect("it reads back");
+        let read = DeviceAddState::read(Some(&state.to_json())).ok_or("it reads back")?;
         assert_eq!(read.failure_reasons[0].count, 2);
         assert!(read.is_under_way(Utc::now()));
         let mut former = state.to_json();
         former["failureReasons"] = Value::Null;
         former["failures"] = json!([{"name": "a", "reason": "x"}, {"name": "b", "reason": "x"}]);
-        let read = DeviceAddState::read(Some(&former)).expect("it reads back");
+        let read = DeviceAddState::read(Some(&former)).ok_or("it reads back")?;
         assert_eq!(read.failure_reasons[0].names, vec!["a", "b"]);
         assert_eq!(
             normalize_mac("0xAABB.CCDD.EEFF").as_deref(),
             Some("aa:bb:cc:dd:ee:ff")
         );
+        Ok(())
     }
 
     #[test]
