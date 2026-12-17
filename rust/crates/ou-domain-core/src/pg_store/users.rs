@@ -34,10 +34,12 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::totp_otp_url;
+use ou_auth::session_audit::{SessionAudit, SessionKind};
 use ou_db_pg::{AccessChange, Slug};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What `revokedReason` holds for a session ended because it was signed in
@@ -170,16 +172,25 @@ fn api_key_from(row: &PgRow) -> Result<ApiKeyRecord, sqlx::Error> {
 impl PgCoreStore {
     /// Announces the sessions `ended` - those a write just ended, in its
     /// order - to every server, as Node's `UserSessionService.onUpdateSuccess`
-    /// does (`endSessionsEverywhere`): nothing when it ended none.
+    /// does (`endSessionsEverywhere`): nothing when it ended none. Then each
+    /// end goes into the audit log, with why it ended.
     async fn announce_sessions_ended(&self, ended: Vec<String>) {
-        let Some(announcer) = self.access_changes.as_ref().filter(|_| !ended.is_empty()) else {
+        if ended.is_empty() {
             return;
-        };
-        let change = AccessChange::SessionsEnded {
-            user_id: None,
-            session_ids: Some(ended),
-        };
-        announcer.announce(change).await;
+        }
+        let ids: Vec<Uuid> = ended.iter().filter_map(|id| id_of(id)).collect();
+        if let Some(announcer) = &self.access_changes {
+            let change = AccessChange::SessionsEnded {
+                user_id: None,
+                session_ids: Some(ended),
+            };
+            announcer.announce(change).await;
+        }
+        if let Some(recorder) = &self.audit {
+            SessionAudit::new(self.pool.clone(), Arc::clone(recorder))
+                .ended(SessionKind::User, &ids, None)
+                .await;
+        }
     }
 
     /// The users `rows` hold, each with its sign-in methods and the count of

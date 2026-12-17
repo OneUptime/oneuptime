@@ -30,6 +30,7 @@ pub mod request_transport;
 pub mod router;
 pub mod saml;
 pub mod server_sending;
+pub mod session_audit;
 pub mod session_length;
 pub mod sign_up_attempt;
 pub mod sso_hooks;

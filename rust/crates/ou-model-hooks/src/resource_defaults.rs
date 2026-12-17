@@ -4384,12 +4384,12 @@ impl PrivateUserHooks {
         ctx: HookContext<'_>,
         user_ids: &[Uuid],
         reason: &str,
-    ) {
+    ) -> Result<(), DbError> {
         if user_ids.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(session_table) = find_table(self.kind.session_table()) else {
-            return;
+            return Ok(());
         };
         let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         for user_id in user_ids {
@@ -4406,11 +4406,15 @@ impl PrivateUserHooks {
                 "revokedReason".to_string(),
                 Value::String(reason.to_string()),
             );
-            let _ = ctx
-                .service
-                .update_by(session_table, UpdateBy::new(q, upd, root_no_hooks()))
-                .await;
+            // With the session table's own hooks: the audit log says how each ended.
+            ctx.service
+                .update_by(
+                    session_table,
+                    UpdateBy::new(q, upd, InteractionProps::root()),
+                )
+                .await?;
         }
+        Ok(())
     }
 }
 
@@ -4726,7 +4730,7 @@ impl ModelHooks for PrivateUserHooks {
             .is_some_and(|c| c.password_changed);
         if password_changed {
             self.revoke_sessions_for_users(ctx, updated_ids, "Password changed")
-                .await;
+                .await?;
         }
         Ok(())
     }
@@ -4738,7 +4742,7 @@ impl ModelHooks for PrivateUserHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         self.revoke_sessions_for_users(ctx, deleted_ids, "User deleted")
-            .await;
+            .await?;
         Ok(())
     }
 }
