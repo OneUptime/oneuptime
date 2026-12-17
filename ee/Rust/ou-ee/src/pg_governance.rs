@@ -3165,14 +3165,10 @@ impl PgGovernanceStore {
             run.started_at,
         ));
         let cancelled = async {
-            loop {
-                let requested = *cancel.borrow_and_update();
-                if requested {
-                    return;
-                }
-                if cancel.changed().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
+            let nobody_can_ask = cancel.wait_for(|requested| *requested).await.is_err();
+            match nobody_can_ask {
+                true => std::future::pending().await,
+                false => (),
             }
         };
         let outcome = tokio::select! {

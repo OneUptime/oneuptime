@@ -10,7 +10,7 @@ use ou_config::EnvSource;
 use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_license::{
     customer_license_email_dedup_key, decide_customer_license_email, license_expiry_reminder_copy,
-    CustomerLicenseEmailAction, PgLicenseStore, ACTIVITY_USER_LIMIT_EMAIL,
+    CustomerLicenseEmailAction, PgLicenseStore, ACTIVITY_RENEWAL_EMAIL, ACTIVITY_USER_LIMIT_EMAIL,
     MAX_LICENSE_EMAIL_ATTEMPTS,
 };
 use parking_lot::Mutex;
@@ -354,6 +354,90 @@ async fn a_refused_email_is_tried_a_quarter_hour_later_four_times_at_most() -> T
         activities(&pool, license).await?.len() as i64,
         MAX_LICENSE_EMAIL_ATTEMPTS
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renewal_or_a_user_limit_email_nobody_got_is_not_counted_as_sent() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = now_in_micros();
+    let old = now + ChronoDuration::days(60);
+    let renewed = old + ChronoDuration::days(365);
+    // An evaluation license with no company name yet.
+    let license = insert_license(
+        &pool,
+        " ",
+        renewed,
+        false,
+        Some(old),
+        Some("owner@acme.test"),
+        None,
+        Some(5),
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "EnterpriseLicense" SET "isEvaluationLicense" = true WHERE _id = $1"#)
+        .bind(license)
+        .execute(&pool)
+        .await?;
+    // Two installations with a master admin in common, and an address that is none.
+    let admins = ["admin@acme.test", "not an address"];
+    insert_instance(&pool, license, 4, &admins, now).await?;
+    insert_instance(&pool, license, 4, &["Admin@acme.test "], now).await?;
+    let store = store(&pool);
+    let mailbox = Mailbox::default();
+    *mailbox.refuse.lock() = true;
+
+    let run = store
+        .process_pending_customer_emails_with_mailer(Some(&mailbox), URL, now)
+        .await?;
+    assert_eq!((run.sent, run.undelivered), (0, 1));
+    let reminders = store
+        .process_expiry_reminders_with_mailer(Some(&mailbox), URL, now)
+        .await?;
+    assert_eq!(reminders.user_limit_emails, 0);
+    let recorded: Vec<(String, Option<String>)> = activities(&pool, license)
+        .await?
+        .into_iter()
+        .map(|(activity, delivery, _)| (activity, delivery))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            (
+                ACTIVITY_RENEWAL_EMAIL.to_string(),
+                Some("Failed".to_string())
+            ),
+            (
+                ACTIVITY_USER_LIMIT_EMAIL.to_string(),
+                Some("Failed".to_string())
+            ),
+        ]
+    );
+    // The customer still does not know of the renewal.
+    assert_eq!(told(&pool, license).await?, (false, Some(old)));
+
+    // A quarter of an hour later the mail service takes it.
+    *mailbox.refuse.lock() = false;
+    let run = store
+        .process_pending_customer_emails_with_mailer(
+            Some(&mailbox),
+            URL,
+            now + ChronoDuration::minutes(15),
+        )
+        .await?;
+    assert_eq!((run.sent, run.undelivered), (1, 0));
+    let sent = mailbox.take();
+    assert_eq!(
+        sent.iter().map(|s| s.to.as_str()).collect::<Vec<_>>(),
+        vec!["owner@acme.test", "admin@acme.test"]
+    );
+    assert!(sent[0]
+        .subject
+        .starts_with("Your OneUptime Enterprise license for your company is renewed until "));
+    assert_eq!(sent[0].vars["licenseType"], json!("Evaluation"));
+    assert_eq!(told(&pool, license).await?, (false, Some(renewed)));
     Ok(())
 }
 

@@ -834,6 +834,15 @@ async fn backups_turned_off_drop_the_retry_and_queued_runs_go_as_their_master_ad
     worker.scheduler.wait_for_current_run().await;
     assert_eq!(run_row(&pool, manual).await?.0, "succeeded");
 
+    // Still off, with no retry waiting and no run going on: nothing to do.
+    let quiet = tick(&worker).await?;
+    assert!(
+        quiet.summary.contains("nothing was due"),
+        "{}",
+        quiet.summary
+    );
+    worker.scheduler.wait_for_current_run().await;
+
     // Turned on again and due while a backup waits to start: that backup stands for it.
     sqlx::query(r#"UPDATE "BackupSetting" SET "isEnabled" = true WHERE _id = $1"#)
         .bind(setting)
@@ -884,6 +893,110 @@ async fn backups_turned_off_drop_the_retry_and_queued_runs_go_as_their_master_ad
         backup_cancelled_message("drill"),
         backup_cancelled_message("backup")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_moved_on_meanwhile_is_left_as_it_is() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let stale = Uuid::new_v4();
+    let queued = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "startedAt", "heartbeatAt")
+           VALUES ($1, 1, 'backup', 'manual', 'running', $3, $3),
+                  ($2, 1, 'backup', 'manual', 'queued', NULL, NULL)"#,
+    )
+    .bind(stale)
+    .bind(queued)
+    .bind(now - ChronoDuration::minutes(5))
+    .execute(&pool)
+    .await?;
+    // As if its worker, or another tick, changed each run's status just before this did.
+    sqlx::query(
+        r#"CREATE FUNCTION moved_on() RETURNS trigger AS $$
+           BEGIN
+             IF NEW.status <> OLD.status THEN RETURN NULL; END IF;
+             RETURN NEW;
+           END $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER moved_on BEFORE UPDATE ON "BackupRun"
+           FOR EACH ROW EXECUTE FUNCTION moved_on()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let lic = license(now - ChronoDuration::days(1));
+    let worker = worker(&pool, &EnvSource::new(), Arc::clone(&lic))?;
+    let recovered = worker
+        .store
+        .recover_stale_backup_runs(None, true, now)
+        .await?;
+    assert_eq!(recovered, 0);
+    assert_eq!(run_row(&pool, stale).await?.0, "running");
+
+    // A queued run that started meanwhile is asked to stop, as a running one is.
+    let ids = Identities::new();
+    let router = build_pg_backup_router(
+        Arc::new(PgGovernanceApiState {
+            is_billing_enabled: false,
+            license: lic,
+            internal_service_secret: "secret".to_string(),
+            store: Arc::clone(&worker.store),
+        }),
+        ids.auth(),
+    );
+    let (status, body) = send(
+        &router,
+        "/backup/cancel",
+        ids.master_admin()?,
+        json!({ "backupRunId": queued.to_string() }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["isCancelled"], json!(false));
+    assert_eq!(body["isCancelRequested"], json!(true));
+    let requested: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "cancelRequestedAt" FROM "BackupRun" WHERE _id = $1"#)
+            .bind(queued)
+            .fetch_one(&pool)
+            .await?;
+    assert!(requested.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_nobody_can_cancel_any_more_goes_on_to_its_end() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let objects: Objects = Arc::new(RwLock::new(BTreeMap::new()));
+    let endpoint = serve_s3(Arc::clone(&objects)).await?;
+    let tools = tempfile::TempDir::new()?;
+    postgres_tools(tools.path(), 1)?;
+    let env = EnvSource::from_pairs([(
+        BACKUP_POSTGRES_BIN_DIR_ENV,
+        tools.path().to_str().ok_or("tools dir")?,
+    )]);
+    let now = Utc::now();
+    insert_setting(&pool, &endpoint, None).await?;
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status) VALUES ($1, 1, 'backup', 'manual', 'queued')"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let worker = worker(&pool, &env, license(now - ChronoDuration::days(1)))?;
+    let (claimed, _) = worker.store.claim_next_backup_run(true, now).await?;
+    let run = claimed.ok_or("the queued run")?;
+    let (heartbeat, cancel) = tokio::sync::watch::channel(false);
+    drop(heartbeat);
+    worker.store.execute_backup_run(&run, &env, cancel).await?;
+    assert_eq!(run_row(&pool, run.id).await?.0, "succeeded");
     Ok(())
 }
 

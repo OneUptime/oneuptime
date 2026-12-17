@@ -221,7 +221,8 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
         insert_severity(&pool, "AlertSeverity", second).await?,
     ];
     // Someone on two teams of the first project and in the second; someone invited who has
-    // not accepted; a member who already has the channel's on-call rule.
+    // not accepted; a member who already has the channel's on-call rule and one of its
+    // incident rules.
     let both = insert_user(&pool).await?;
     let invited = insert_user(&pool).await?;
     let kept = insert_user(&pool).await?;
@@ -244,16 +245,19 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
         Some(Utc::now() - ChronoDuration::days(1)),
     )
     .await?;
-    let kept_rule = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "UserNotificationRule"
-           (_id, version, "projectId", "userId", "ruleType", "customNotificationChannelId", "notifyAfterMinutes")
-           VALUES ($1, 1, $2, $3, $4, $5, 15)"#,
+           (_id, version, "projectId", "userId", "ruleType", "incidentSeverityId", "customNotificationChannelId", "notifyAfterMinutes")
+           VALUES ($1, 1, $3, $4, $5, NULL, $8, 15),
+                  ($2, 1, $3, $4, $6, $7, $8, 30)"#,
     )
-    .bind(kept_rule)
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
     .bind(first)
     .bind(kept)
     .bind(GOES_ON_CALL)
+    .bind(INCIDENT_EXECUTED)
+    .bind(first_incident[0])
     .bind(channel)
     .execute(&pool)
     .await?;
@@ -318,6 +322,16 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
     assert_eq!(kept_rules.len(), expected_first.len());
     assert!(kept_rules.contains(&(GOES_ON_CALL.to_string(), None, None, 15)));
     assert!(!kept_rules.contains(&(GOES_ON_CALL.to_string(), None, None, 0)));
+    let incident_rule = |minutes: i32| {
+        (
+            INCIDENT_EXECUTED.to_string(),
+            Some(first_incident[0]),
+            None,
+            minutes,
+        )
+    };
+    assert!(kept_rules.contains(&incident_rule(30)));
+    assert!(!kept_rules.contains(&incident_rule(0)));
 
     // The other channels are left alone: off, not paging everyone, or done already.
     for other in [off, not_everyone, done] {
