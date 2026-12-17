@@ -13,7 +13,7 @@ use ou_domain_core::monitors_probes::MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSA
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -26,10 +26,8 @@ fn register(hooks: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
 }
 
 /// A status event, as its row says it.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 struct Event {
-    #[sqlx(rename = "_id")]
     id: Uuid,
     monitor_status_id: Uuid,
     starts_at: Option<DateTime<Utc>>,
@@ -123,14 +121,29 @@ impl Seeded {
 
     /// The monitor's status events, the first first.
     async fn events(&self) -> Result<Vec<Event>, sqlx::Error> {
-        sqlx::query_as(
+        let rows = sqlx::query(
             r#"SELECT "_id", "monitorStatusId", "startsAt", "endsAt", "isMonitoringOff",
                       "isOwnerNotified", "rootCause"
                FROM "MonitorStatusTimeline" WHERE "monitorId" = $1 ORDER BY "startsAt""#,
         )
         .bind(self.monitor)
         .fetch_all(&self.api.pool)
-        .await
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Event {
+                    id: row.try_get("_id")?,
+                    monitor_status_id: row.try_get("monitorStatusId")?,
+                    starts_at: row.try_get("startsAt")?,
+                    ends_at: row.try_get("endsAt")?,
+                    is_monitoring_off: row
+                        .try_get::<Option<bool>, _>("isMonitoringOff")?
+                        .unwrap_or(false),
+                    is_owner_notified: row.try_get("isOwnerNotified")?,
+                    root_cause: row.try_get("rootCause")?,
+                })
+            })
+            .collect()
     }
 
     async fn current_status(&self) -> Result<Uuid, sqlx::Error> {
