@@ -3185,3 +3185,173 @@ async fn a_code_repositorys_commands_and_runner_take_what_a_runbook_step_takes()
         .await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// UserNotificationRule / UserNotificationSetting
+// ---------------------------------------------------------------------------
+
+/// A saved email address of `user_id`, as the person's notification settings keep it.
+async fn insert_user_email(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"UserEmail\" (_id, version, \"projectId\", \"userId\", email, \"isAddedByAdmin\", \
+         \"verificationCode\", \"verificationFailedAttempts\", \"isVerified\") \
+         VALUES ($1, 1, $2, $3, $4, false, '123456', 0, true)",
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(format!("{}@example.com", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_their_own_methods(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let rules = table("UserNotificationRule")?;
+    let settings = table("UserNotificationSetting")?;
+    let project = h.project_id.to_string();
+    // The owner, signed in: what everyone signed in holds, and Project Owner in the project.
+    let mut owner = owner_props(&h);
+    owner.user_global_access_permission = Some(ou_db_pg::UserGlobalAccessPermission {
+        project_ids: vec![project.clone()],
+        global_permissions: ["Public", "User", "CurrentUser"].map(String::from).to_vec(),
+    });
+
+    let stranger = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ($1, 1, 'Mallory', $2, $3)",
+    )
+    .bind(stranger)
+    .bind(format!("mallory-{}@example.com", stranger.simple()))
+    .bind(format!("mallory-{}", stranger.simple()))
+    .execute(&pool)
+    .await?;
+    let own_email = insert_user_email(&pool, h.project_id, h.user_id).await?;
+    let others_email = insert_user_email(&pool, h.project_id, h.other_user_id).await?;
+    let rule = |user: Uuid, method: Value| {
+        let mut data = json!({
+            "projectId": project,
+            "userId": user.to_string(),
+            "ruleType": "When incident on-call policy is executed",
+            "notifyAfterMinutes": 0,
+            "repeatEveryMinutes": 0,
+        });
+        if let (Some(data), Some(method)) = (data.as_object_mut(), method.as_object()) {
+            data.extend(method.clone());
+        }
+        row(data)
+    };
+    let count_rules = |user: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let (n,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM \"UserNotificationRule\" WHERE \"userId\" = $1 AND \"deletedAt\" IS NULL",
+            )
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+            Ok::<i64, sqlx::Error>(n)
+        }
+    };
+
+    // A rule for somebody who is not in the project is refused, and nothing is saved.
+    let for_stranger = h
+        .service
+        .create(
+            rules,
+            rule(stranger, json!({ "userEmailId": own_email.to_string() })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(
+        matches!(&for_stranger, Err(DbError::BadData(m)) if m == "Notification rule user is not a member of this project."),
+        "{for_stranger:?}"
+    );
+    assert_eq!(count_rules(stranger).await?, 0);
+
+    // A method of another person is refused.
+    let others_method = h
+        .service
+        .create(
+            rules,
+            rule(
+                h.user_id,
+                json!({ "userEmailId": others_email.to_string() }),
+            ),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(
+        matches!(&others_method, Err(DbError::BadData(m)) if m == "Notification method does not belong to this user."),
+        "{others_method:?}"
+    );
+
+    // Two methods in one rule are refused.
+    let two_methods = h
+        .service
+        .create(
+            rules,
+            rule(
+                h.user_id,
+                json!({ "userEmailId": own_email.to_string(), "userSmsId": Uuid::new_v4().to_string() }),
+            ),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(
+        matches!(&two_methods, Err(DbError::BadData(m)) if m == "A notification rule can target only one notification method at a time."),
+        "{two_methods:?}"
+    );
+    assert_eq!(count_rules(h.user_id).await?, 0);
+
+    // A rule for a member, on their own method, is saved.
+    h.service
+        .create(
+            rules,
+            rule(h.user_id, json!({ "userEmailId": own_email.to_string() })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    assert_eq!(count_rules(h.user_id).await?, 1);
+
+    // A person has one setting per event.
+    let event = "Send incident created notification when I am the owner of the incident";
+    let setting = || {
+        row(json!({
+            "projectId": project,
+            "userId": h.user_id.to_string(),
+            "eventType": event,
+            "alertByEmail": true,
+        }))
+    };
+    h.service
+        .create(settings, setting(), &owner, vec![])
+        .await?;
+    let second = h.service.create(settings, setting(), &owner, vec![]).await;
+    assert!(
+        matches!(&second, Err(DbError::BadData(m)) if *m == format!("Notification setting for {event} already exists for this user.")),
+        "{second:?}"
+    );
+    let (settings_kept,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM \"UserNotificationSetting\" WHERE \"userId\" = $1 AND \"eventType\" = $2 AND \"deletedAt\" IS NULL",
+    )
+    .bind(h.user_id)
+    .bind(event)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(settings_kept, 1);
+    Ok(())
+}
