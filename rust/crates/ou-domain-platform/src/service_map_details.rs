@@ -185,7 +185,7 @@ fn db_failure(err: &DbError, headers: &RequestHeaders) -> Response {
 }
 
 /// A failure of this server's own setup, said as it is.
-fn server_failure(message: &str, headers: &RequestHeaders) -> Response {
+pub(crate) fn server_failure(message: &str, headers: &RequestHeaders) -> Response {
     wire_answer(build_error_response(
         ExceptionCode::ServerException,
         message,

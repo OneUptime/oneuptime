@@ -365,6 +365,18 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::service_map_details::post_service_operational_status),
         )
         .route(
+            "/telemetry/scrub-rule-value-counts",
+            post(crate::scrub_rule_helpers::post_scrub_rule_value_counts),
+        )
+        .route(
+            "/telemetry/scrub-rules-hiding-addresses",
+            post(crate::scrub_rule_helpers::post_scrub_rules_hiding_addresses),
+        )
+        .route(
+            "/telemetry/scrub-rule-hash-instead",
+            post(crate::scrub_rule_helpers::post_scrub_rule_hash_instead),
+        )
+        .route(
             "/receiving-gaps",
             post(crate::receiving_gaps::post_receiving_gaps),
         )
