@@ -38,6 +38,7 @@ pub mod secondary_decoders;
 pub mod secondary_stores;
 pub mod session_replay;
 pub mod source_maps;
+pub mod telemetry_writer;
 pub mod wire;
 
 use axum::Router;

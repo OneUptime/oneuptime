@@ -463,9 +463,9 @@ impl Composition {
                         self,
                         &signing_key,
                     )?);
+                    let delivery = ingest::wal_delivery_client(self, &signing_key)?;
                     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let handles = runtime
-                        .spawn_background_tasks(self.datastores.clickhouse.clone(), shutdown_rx);
+                    let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
                     let mut bg = self.started.background.lock().await;
                     bg.otlp_shutdown = Some(shutdown_tx);
                     bg.otlp_tasks = handles;

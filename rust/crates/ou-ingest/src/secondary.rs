@@ -26,6 +26,7 @@ use crate::secondary_decoders::{
     DEFAULT_SECONDARY_RETENTION_DAYS,
 };
 use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
+use crate::telemetry_writer::{telemetry_writer_insert, telemetry_writer_shed_rate};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
@@ -5290,119 +5291,8 @@ async fn android_agent_log_sessions(
 }
 
 // ============================================================================
-// 7. Internal Telemetry Writer & Metrics Endpoints
+// 7. Internal Metrics Endpoints
 // ============================================================================
-
-/// Node's answer to rows for a table this server does not write
-/// (`handleParsedWriterInsert`): 503, for a worker that runs a newer image
-/// than this writer asks again.
-fn known_writer_table(table: &str) -> Result<(), Response> {
-    if ou_db_ch::schema::is_analytics_table(table) {
-        return Ok(());
-    }
-    let shown: String = table.chars().take(100).collect();
-    Err(json_error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        format!("Unknown analytics table: {shown}. If this writer pod is mid-rolling-upgrade, retries will succeed once it runs the newer image."),
-    ))
-}
-
-async fn telemetry_writer_insert(
-    State(state): State<TelemetryState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    if state.shedding.is_writer_forwarding_enabled() {
-        return Err(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "This pod forwards telemetry inserts and does not accept /telemetry-writer/insert.",
-        ));
-    }
-
-    let estimated_bytes = body.len() as u64;
-    let Some(_guard) = state.shedding.try_acquire_writer(estimated_bytes) else {
-        return Err(json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Telemetry writer is at its inflight capacity; retry with backoff.",
-        ));
-    };
-
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-
-    let ct = header_str(&headers, "content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ct.contains("ndjson") {
-        let text = String::from_utf8_lossy(&decoded);
-        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-        let Some(meta_line) = lines.next() else {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "Empty NDJSON telemetry writer body.",
-            ));
-        };
-        let meta: Value = serde_json::from_str(meta_line)
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid NDJSON metadata line."))?;
-        let table = meta
-            .get("tableName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if table.is_empty() {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "tableName is required in NDJSON header.",
-            ));
-        }
-        known_writer_table(table)?;
-        let mut rows = Vec::new();
-        for line in lines {
-            let v: Value = serde_json::from_str(line)
-                .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Malformed NDJSON row."))?;
-            rows.push(v);
-        }
-        write_rows_http(state.ingest_buffer.as_ref(), table, &rows).await?;
-        return Ok((
-            StatusCode::OK,
-            Json(json!({ "tableName": table, "insertedRows": rows.len() })),
-        )
-            .into_response());
-    }
-
-    let payload: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON writer insert body."))?;
-    let table = payload
-        .get("tableName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let Some(rows) = payload.get("rows").and_then(Value::as_array) else {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "rows array is required.",
-        ));
-    };
-    if table.is_empty() {
-        return Err(json_error(
-            StatusCode::BAD_REQUEST,
-            "tableName is required.",
-        ));
-    }
-    known_writer_table(table)?;
-
-    write_rows_http(state.ingest_buffer.as_ref(), table, rows).await?;
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "tableName": table, "insertedRows": rows.len() })),
-    )
-        .into_response())
-}
-
-async fn telemetry_writer_shed_rate(State(state): State<TelemetryState>) -> Response {
-    let shed_count = state.shedding.writer_shed_count();
-    (StatusCode::OK, Json(json!({ "shedCount": shed_count }))).into_response()
-}
 
 async fn metrics_queue_size(State(state): State<TelemetryState>) -> Response {
     match state.job_enqueuer.backlog_size().await {
