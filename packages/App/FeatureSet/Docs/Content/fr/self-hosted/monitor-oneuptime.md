@@ -490,8 +490,6 @@ Les journaux, métriques, traces et le reste que OneUptime ingère pour ses proj
 
 Les sondes enregistrent celles-ci, sauf les métriques `probe.scheduling.*`, `probe.dispatch.lag` et `probe.monitor_test.wait`, qu'enregistrent les serveurs `app` qui distribuent leur travail aux sondes.
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Compteur | `1` | `monitor.type`, `outcome` | Vérifications de moniteurs exécutées, par `monitor.type` et `outcome` |
