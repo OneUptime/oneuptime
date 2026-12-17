@@ -78,6 +78,7 @@ fn ingestion_key(project_id: Uuid) -> AuthorizedIngest {
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     }
 }
 

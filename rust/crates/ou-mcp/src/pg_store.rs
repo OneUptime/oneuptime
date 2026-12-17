@@ -18,7 +18,7 @@
 //! - [`PgProjectEventAccessGuard`]: implements [`ProjectEventAccessGuard`] for `/mcp/events` and
 //!   `/mcp/webhooks` over the live `"Project"` row (`ProjectService.isProjectBlocked`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission, UserType,
+    UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -288,16 +288,11 @@ impl PgMcpBackend {
                     props.is_subscription_unpaid = project.is_subscription_unpaid;
                 }
             } else {
-                let perms: Vec<UserPermission> = ctx
-                    .permissions
-                    .iter()
-                    .map(|p| UserPermission::allow(p.clone()))
-                    .collect();
                 let mut tenant_map = HashMap::new();
                 tenant_map.insert(
                     project_id.clone(),
                     UserTenantAccessPermission {
-                        permissions: perms,
+                        permissions: ctx.permissions.clone(),
                         is_sso_sign_in_awaited: false,
                     },
                 );
@@ -328,15 +323,12 @@ impl PgMcpBackend {
                 .map(|s| (*s).to_owned())
                 .collect(),
         });
-        let perms: Vec<UserPermission> = ctx
-            .permissions
-            .iter()
-            .map(|p| UserPermission::allow(p.clone()))
-            .collect();
+        // The key's own rows, as on the API: a grant limited to labels reaches the records that
+        // carry them, and a block takes away what it names.
         props.user_tenant_access_permission.insert(
             project_id.clone(),
             UserTenantAccessPermission {
-                permissions: perms,
+                permissions: ctx.permissions.clone(),
                 is_sso_sign_in_awaited: false,
             },
         );
@@ -853,7 +845,7 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
             ResolvedApiKey::Master { .. } => Some(ApiKeyIdentity {
                 project_id: None,
                 key_name: MASTER_API_KEY_AUDIT_NAME.to_owned(),
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
                 can_write: true,
                 is_master_admin: true,
             }),
@@ -869,24 +861,10 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
                 if project.is_blocked {
                     return None;
                 }
-                let blocked_wide: HashSet<&str> = permissions
-                    .permissions
-                    .iter()
-                    .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-                    .map(|p| p.permission.as_str())
-                    .collect();
-                let allowed: BTreeSet<String> = permissions
-                    .permissions
-                    .iter()
-                    .filter(|p| {
-                        !p.is_block_permission && !blocked_wide.contains(p.permission.as_str())
-                    })
-                    .map(|p| p.permission.clone())
-                    .collect();
                 Some(ApiKeyIdentity {
                     project_id: Some(project_id),
                     key_name: api_key_name,
-                    permissions: allowed,
+                    permissions: permissions.permissions,
                     can_write: !is_read_only,
                     is_master_admin: false,
                 })
@@ -1029,25 +1007,13 @@ impl LiveAccessChecker for PgLiveAccessChecker {
             None => (false, false, Vec::new()),
             Some(tp) => {
                 // Every project member may authorize MCP clients UNLESS one of their teams
-                // holds a block row on `AuthorizeMcpClient`.
-                let mcp_blocked = tp.permissions.iter().any(|p| {
-                    p.is_block_permission
-                        && p.permission == "AuthorizeMcpClient"
-                        && p.label_ids.is_empty()
-                });
-                let wide_blocks: HashSet<&str> = tp
+                // holds a block row on `AuthorizeMcpClient`: labels on it count for nothing, as
+                // a grant has none for them to select.
+                let mcp_blocked = tp
                     .permissions
                     .iter()
-                    .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-                    .map(|p| p.permission.as_str())
-                    .collect();
-                let mut perm_set = BTreeSet::new();
-                for p in &tp.permissions {
-                    if !p.is_block_permission && !wide_blocks.contains(p.permission.as_str()) {
-                        perm_set.insert(p.permission.clone());
-                    }
-                }
-                (true, !mcp_blocked, perm_set.into_iter().collect())
+                    .any(|row| row.is_block_row() && row.permission == "AuthorizeMcpClient");
+                (true, !mcp_blocked, tp.permissions)
             }
         };
 
