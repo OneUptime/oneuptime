@@ -4,6 +4,7 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
@@ -4243,6 +4244,9 @@ pub struct PlatformDomainState {
     /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
     /// Settings), as the scheduled reads do; `None` without a PostgreSQL database.
     pub external_calendar_reader: Option<ExternalCalendarReader>,
+    /// What runs and tests the project's connections to security products; `None` where no server
+    /// composed it, whose routes then refuse.
+    pub security_connections: Option<Arc<SecurityConnections>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4319,6 +4323,7 @@ impl PlatformDomainState {
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
             external_calendar_reader: None,
+            security_connections: None,
             receiving_coverage,
             import_query_converter: None,
         }
@@ -4451,6 +4456,12 @@ impl PlatformDomainState {
     /// Reads calendars now through `reader` (a test's, whose server is on this machine).
     pub fn with_external_calendar_reader(mut self, reader: ExternalCalendarReader) -> Self {
         self.external_calendar_reader = Some(reader);
+        self
+    }
+
+    /// Runs and tests the project's connections to security products through `connections`.
+    pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
+        self.security_connections = Some(Arc::new(connections));
         self
     }
 

@@ -11,10 +11,12 @@
 //!   verifies armed notices, and delivers emails / SSRF-checked webhooks with retry backoff.
 
 use crate::cloud_parity::validate_outbound_http_url;
+use crate::openstack_notices::{is_notice_armed, NoticeAddress};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::webhook_address::mask_webhook_address_in;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -1063,6 +1065,7 @@ pub async fn run_openstack_send_project_notices(
         .build()
         .ok();
     let mail_service = deps.effective_mail_service();
+    let read_stored = |stored: &str| deps.read_stored_value(stored);
 
     let mut processed = 0u64;
     for delivery_id in pending_ids {
@@ -1096,7 +1099,8 @@ pub async fn run_openstack_send_project_notices(
         let attempts: i32 = del.try_get("attempts").unwrap_or(1);
 
         let notice = sqlx::query(
-            r#"SELECT "isEnabled", "email", "webhookUrl", "statusPageId", "previewedRecipient"
+            r#"SELECT "isEnabled", "email", "webhookUrl", "statusPageId", "previewSeenAt",
+                      "previewedRecipient"
                FROM "OpenStackProjectNotice"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -1118,28 +1122,9 @@ pub async fn run_openstack_send_project_notices(
             continue;
         };
 
-        let is_enabled: bool = notice.try_get("isEnabled").unwrap_or(false);
-        let email: Option<String> = notice.try_get("email").unwrap_or(None);
-        let webhook_url: Option<String> = notice.try_get("webhookUrl").unwrap_or(None);
-        let status_page_id: Option<Uuid> = notice.try_get("statusPageId").unwrap_or(None);
-        let previewed: Option<String> = notice.try_get("previewedRecipient").unwrap_or(None);
-
-        let current_recipient = email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                webhook_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .map(str::to_string)
-            .or_else(|| status_page_id.map(|id| id.to_string()));
-
-        let armed = is_enabled
-            && current_recipient.is_some()
-            && previewed.as_deref() == current_recipient.as_deref();
+        // Its address and who it was previewed for are kept encrypted at rest.
+        let tells = NoticeAddress::of_row(&notice, &read_stored)?;
+        let armed = is_notice_armed(&notice, &read_stored)?;
 
         if !armed {
             sqlx::query(
@@ -1172,69 +1157,71 @@ pub async fn run_openstack_send_project_notices(
             .map(str::to_string)
             .unwrap_or_else(|| format!("{subject} (affected part: {part_key})."));
 
-        let send_outcome: Result<(), (bool, String)> =
-            if let Some(addr) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let msg = OutgoingEmail {
-                    to_email: addr.to_string(),
-                    envelope: EmailEnvelope {
-                        subject: subject.clone(),
-                        is_subject_literal: true,
-                        body: Some(format!("<p>{}</p>", body_text)),
-                        ..Default::default()
-                    },
+        let send_outcome: Result<(), (bool, String)> = if let Some(addr) = &tells.email {
+            let msg = OutgoingEmail {
+                to_email: addr.clone(),
+                envelope: EmailEnvelope {
+                    subject: subject.clone(),
+                    is_subject_literal: true,
+                    body: Some(format!("<p>{}</p>", body_text)),
                     ..Default::default()
-                };
-                let opts = EmailSendOptions {
-                    project_id: Some(project_id.to_string()),
-                    ..Default::default()
-                };
-                mail_service
-                    .send(&msg, &opts)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| (true, format!("Email delivery failed: {e}")))
-            } else if let Some(url) = webhook_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                match validate_outbound_http_url(url, "webhookUrl", true) {
-                    Err(e) => Err((false, e.to_string())),
-                    Ok(valid_url) => match http.as_ref() {
-                        None => Err((true, "HTTP client unavailable.".to_string())),
-                        Some(client) => {
-                            let webhook_body = json!({
-                                "deliveryId": delivery_id.to_string(),
-                                "event": event,
-                                "openStackCloudId": cloud_id.to_string(),
-                                "openStackProjectId": os_proj_id,
-                                "partKey": part_key,
-                                "subject": subject,
-                                "summary": body_text,
-                                "facts": facts,
-                                "sentAt": iso(now),
-                            });
-                            match client
-                                .post(&valid_url)
-                                .header("X-OneUptime-Delivery-Id", delivery_id.to_string())
-                                .json(&webhook_body)
-                                .send()
-                                .await
-                            {
-                                Ok(r) if r.status().is_success() => Ok(()),
-                                Ok(r) => {
-                                    let code = r.status().as_u16();
-                                    let retryable = code == 429 || code >= 500;
-                                    Err((retryable, format!("Webhook returned HTTP {code}.")))
-                                }
-                                Err(e) => Err((true, format!("Webhook request failed: {e}"))),
-                            }
-                        }
-                    },
-                }
-            } else {
-                Ok(())
+                },
+                ..Default::default()
             };
+            let opts = EmailSendOptions {
+                project_id: Some(project_id.to_string()),
+                ..Default::default()
+            };
+            mail_service
+                .send(&msg, &opts)
+                .await
+                .map(|_| ())
+                .map_err(|e| (true, format!("Email delivery failed: {e}")))
+        } else if let Some(url) = &tells.webhook_url {
+            match validate_outbound_http_url(url, "webhookUrl", true) {
+                Err(e) => Err((false, e.to_string())),
+                Ok(valid_url) => match http.as_ref() {
+                    None => Err((true, "HTTP client unavailable.".to_string())),
+                    Some(client) => {
+                        let webhook_body = json!({
+                            "deliveryId": delivery_id.to_string(),
+                            "event": event,
+                            "openStackCloudId": cloud_id.to_string(),
+                            "openStackProjectId": os_proj_id,
+                            "partKey": part_key,
+                            "subject": subject,
+                            "summary": body_text,
+                            "facts": facts,
+                            "sentAt": iso(now),
+                        });
+                        match client
+                            .post(&valid_url)
+                            .header("X-OneUptime-Delivery-Id", delivery_id.to_string())
+                            .json(&webhook_body)
+                            .send()
+                            .await
+                        {
+                            Ok(r) if r.status().is_success() => Ok(()),
+                            Ok(r) => {
+                                let code = r.status().as_u16();
+                                let retryable = code == 429 || code >= 500;
+                                Err((retryable, format!("Webhook returned HTTP {code}.")))
+                            }
+                            // The project's people read why, and an address is its credential.
+                            Err(e) => Err((
+                                true,
+                                mask_webhook_address_in(
+                                    &format!("Webhook request failed: {e}"),
+                                    url,
+                                ),
+                            )),
+                        }
+                    }
+                },
+            }
+        } else {
+            Ok(())
+        };
 
         match send_outcome {
             Ok(()) => {

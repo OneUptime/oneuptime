@@ -412,7 +412,7 @@ impl LinkSecrets {
     /// The secrets `env` gives.
     pub fn from_env(env: &EnvSource) -> Self {
         Self {
-            current: env.encryption_secret().unwrap_or_default(),
+            current: env.encryption_secret_or_default(),
             previous: env.previous_encryption_secret(),
         }
     }
