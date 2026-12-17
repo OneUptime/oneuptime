@@ -4827,7 +4827,6 @@ async fn product_analytics_events_ingest(
             .get(&app_id.to_ascii_lowercase())
             .cloned()
     };
-    let captures_geo = app_policy.as_ref().is_some_and(|app| app.capture_geo);
     if let Some(app) = app_policy {
         if !app.enabled {
             return Ok(product_analytics_204("disabled"));
@@ -4891,13 +4890,7 @@ async fn product_analytics_events_ingest(
 
     let _ = recorder_kind;
     let now = Utc::now();
-    let country_code = if captures_geo {
-        crate::session_replay::trusted_country_code(&headers, state.trusted_geo_header.as_deref())
-    } else {
-        String::new()
-    };
-    let (rows, metrics_req) =
-        build_product_analytics_rows(&policy.project_id, app_id, obj, &country_code, now);
+    let (rows, metrics_req) = build_product_analytics_rows(&policy.project_id, app_id, obj, now);
 
     if let Err(resp) = write_rows_http(
         state.ingest_buffer.as_ref(),

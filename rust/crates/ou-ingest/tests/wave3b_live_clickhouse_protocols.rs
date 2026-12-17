@@ -427,7 +427,6 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
             enabled: true,
             require_consent: false,
             allowed_origins: vec!["https://app.example".to_string()],
-            capture_geo: false,
         },
     );
 

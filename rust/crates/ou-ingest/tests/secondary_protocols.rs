@@ -848,7 +848,6 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             enabled: true,
             require_consent: true,
             allowed_origins: vec!["https://shop.example".to_string()],
-            capture_geo: false,
         },
     );
     state.analytics_apps.write().insert(
@@ -859,7 +858,6 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             enabled: false,
             require_consent: false,
             allowed_origins: Vec::new(),
-            capture_geo: false,
         },
     );
 
@@ -2446,7 +2444,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
             enabled: true,
             require_consent: true,
             allowed_origins: vec!["https://ok.app".to_string()],
-            capture_geo: false,
         },
     );
     state.analytics_apps.write().insert(
@@ -2457,7 +2454,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
             enabled: false,
             require_consent: false,
             allowed_origins: Vec::new(),
-            capture_geo: false,
         },
     );
     let app = secondary::router(state.clone());
@@ -3530,7 +3526,6 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             enabled: true,
             require_consent: false,
             allowed_origins: vec!["https://ok.app".to_string()],
-            capture_geo: false,
         },
     );
     state.analytics_apps.write().insert(
@@ -3541,7 +3536,6 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             enabled: true,
             require_consent: false,
             allowed_origins: Vec::new(),
-            capture_geo: false,
         },
     );
     for app_id in ["pa-open", "pa-open", "pa-any", "pa-unknown"] {

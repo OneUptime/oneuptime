@@ -302,7 +302,6 @@ impl AnalyticsAppStore for PgAnalyticsAppStore {
                         enabled: true,
                         require_consent: policy.consent_mode == "RequireExplicit",
                         allowed_origins: policy.allowed_origins.clone(),
-                        capture_geo: policy.capture_geo,
                     })
                 }
                 None => {

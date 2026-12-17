@@ -1806,10 +1806,6 @@ pub struct TelemetryState {
     /// The most files one multipart dSYM upload may carry
     /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
     pub upload_max_files_per_request: usize,
-    /// The header a trusted proxy names a visitor's country in
-    /// (`SESSION_REPLAY_TRUSTED_GEO_HEADER`); without one, no Product
-    /// Analytics event has a country.
-    pub trusted_geo_header: Option<String>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1847,8 +1843,6 @@ pub struct ProductAnalyticsAppPolicy {
     pub require_consent: bool,
     /// Allowed origins for browser requests (empty -> allow all).
     pub allowed_origins: Vec<String>,
-    /// Whether its events say the visitor's country (`sessionReplayCaptureGeo`).
-    pub capture_geo: bool,
 }
 
 impl TelemetryState {
@@ -1887,7 +1881,6 @@ impl TelemetryState {
             pg_pool: None,
             product_analytics_batch_claim_ttl: DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL,
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
-            trusted_geo_header: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1935,7 +1928,6 @@ impl TelemetryState {
             pg_pool: Some(pool),
             product_analytics_batch_claim_ttl: DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL,
             upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
-            trusted_geo_header: None,
         }
     }
 
@@ -1975,13 +1967,6 @@ impl TelemetryState {
     /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`).
     pub fn with_upload_max_files_per_request(mut self, max_files: usize) -> Self {
         self.upload_max_files_per_request = max_files.max(1);
-        self
-    }
-
-    /// Reads a Product Analytics visitor's country from `header`, a trusted
-    /// proxy's ([`crate::session_replay::trusted_geo_header`]).
-    pub fn with_trusted_geo_header(mut self, header: Option<String>) -> Self {
-        self.trusted_geo_header = header;
         self
     }
 

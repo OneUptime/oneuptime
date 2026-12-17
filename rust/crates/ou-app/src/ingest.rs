@@ -891,8 +891,7 @@ pub fn secondary_router(context: &Context<'_>) -> Router {
     let upload_limits = ou_config::SourceMapLimits::from_env(context.env, &mut Vec::new());
     let state = production_telemetry_state(context)
         .with_product_analytics_batch_claim_ttl(batch_claim_ttl)
-        .with_upload_max_files_per_request(upload_limits.max_files_per_request)
-        .with_trusted_geo_header(session_replay::trusted_geo_header(context.env));
+        .with_upload_max_files_per_request(upload_limits.max_files_per_request);
     secondary::router(state)
 }
 

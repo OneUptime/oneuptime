@@ -2126,13 +2126,10 @@ pub fn build_kubernetes_cost_rows_and_metrics(
 
 /// Translates a `/session-replay/v1/events` batch into schema-valid
 /// `RumProductAnalyticsEventV1` ClickHouse rows plus any custom `metrics[]`.
-/// `country_code` is what a trusted proxy says: a country the batch names is
-/// whatever its sender wrote, and is not read (#14724).
 pub fn build_product_analytics_rows(
     project_id: &str,
     rum_application_id: &str,
     batch: &Map<String, Value>,
-    country_code: &str,
     now: DateTime<Utc>,
 ) -> (Vec<Value>, OtlpMetricsRequest) {
     let session_id = batch
@@ -2163,6 +2160,11 @@ pub fn build_product_analytics_rows(
         .to_string();
     let os_name = batch
         .get("osName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let country_code = batch
+        .get("countryCode")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
@@ -2218,7 +2220,7 @@ pub fn build_product_analytics_rows(
                 "deviceType": obj.get("deviceType").and_then(Value::as_str).unwrap_or(&device_type),
                 "browserName": obj.get("browserName").and_then(Value::as_str).unwrap_or(&browser_name),
                 "osName": obj.get("osName").and_then(Value::as_str).unwrap_or(&os_name),
-                "countryCode": country_code,
+                "countryCode": obj.get("countryCode").and_then(Value::as_str).unwrap_or(&country_code),
                 "appVersion": obj.get("appVersion").and_then(Value::as_str).unwrap_or(&app_version),
                 "properties": props,
                 "userProperties": user_props,
