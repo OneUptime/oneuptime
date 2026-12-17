@@ -3,7 +3,6 @@
 //! the probes busy for most of their work, minutes on end, is told, and since when.
 
 use chrono::{DateTime, Utc};
-use fred::interfaces::HashesInterface;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_domain_core::probe_valkey::{read_probe_work_status, read_scheduling_views};
 use ou_monitor::probe_extras::{
@@ -114,9 +113,8 @@ async fn a_replica_writes_its_view_into_the_hash_on_valkey() -> TestResult {
     let entries = valkey.hash_entries(PROBE_SCHEDULING_METRICS_KEY).await;
     let views = read_scheduling_views(Some(&cache), now.timestamp_millis()).await;
     let (is_known, _) = read_probe_work_status(Some(&cache), now.timestamp_millis()).await;
-    let _: Result<i64, _> = valkey
-        .client()
-        .hdel(PROBE_SCHEDULING_METRICS_KEY, name.as_str())
+    let _ = valkey
+        .hash_delete(PROBE_SCHEDULING_METRICS_KEY, std::slice::from_ref(&name))
         .await;
 
     assert!(entries?.contains_key(&name));

@@ -35,7 +35,6 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
-use fred::interfaces::HashesInterface;
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -964,9 +963,11 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
 
         // Clean up what this test wrote: its replica's field of the hash, and its keys.
         if let Some(valkey) = shared.as_valkey() {
-            let _: Result<i64, _> = valkey
-                .client()
-                .hdel(PROBE_SCHEDULING_METRICS_KEY, replica_id.as_str())
+            let _ = valkey
+                .hash_delete(
+                    PROBE_SCHEDULING_METRICS_KEY,
+                    std::slice::from_ref(&replica_id),
+                )
                 .await;
         }
         let _ = shared
