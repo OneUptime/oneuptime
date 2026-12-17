@@ -655,8 +655,8 @@ fn pinned_values_of<'q>(
 /// One condition on one value, as the engine compares them.
 fn compare_value(op: &FilterOp, value: &str) -> bool {
     match op {
-        FilterOp::Eq(expected) => value == expected,
-        FilterOp::Ne(expected) => value != expected,
+        FilterOp::Eq(expected) => value == expected.as_str(),
+        FilterOp::Ne(expected) => value != expected.as_str(),
         FilterOp::In(values) => values.contains(value),
         FilterOp::LikeSubstring(lowered) => value.to_lowercase().contains(lowered.as_str()),
         FilterOp::LikeRegex(pattern, _) => pattern.is_match(value),
