@@ -6,7 +6,7 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, PgService};
 use ou_domain_incidents::hooks::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 /// Adds a calendar as the project's owner does: its id, or the refusal.
@@ -26,7 +26,7 @@ async fn add(service: &PgService, data: Value) -> Result<String, DbError> {
 
 /// What is kept of a calendar: its host, colour and interval, whether it is read at once, what
 /// its last read found, and how many of its events are kept.
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq)]
 struct Kept {
     host: Option<String>,
     color: String,
@@ -38,7 +38,7 @@ struct Kept {
 }
 
 async fn kept(pool: &PgPool, id: Uuid) -> Result<Kept, sqlx::Error> {
-    sqlx::query_as(
+    let kept = sqlx::query(
         r#"SELECT "calendarHost" AS host, "color", "refreshIntervalInMinutes" AS interval,
                   COALESCE("nextReadAt" <= now(), false) AS is_due, "lastReadError" AS last_error,
                   "eventCount" AS event_count,
@@ -48,7 +48,16 @@ async fn kept(pool: &PgPool, id: Uuid) -> Result<Kept, sqlx::Error> {
     )
     .bind(id)
     .fetch_one(pool)
-    .await
+    .await?;
+    Ok(Kept {
+        host: kept.try_get("host")?,
+        color: kept.try_get("color")?,
+        interval: kept.try_get("interval")?,
+        is_due: kept.try_get("is_due")?,
+        last_error: kept.try_get("last_error")?,
+        event_count: kept.try_get("event_count")?,
+        events: kept.try_get("events")?,
+    })
 }
 
 #[tokio::test]
@@ -109,7 +118,8 @@ async fn a_calendar_is_kept_as_it_is_read_and_a_new_link_forgets_the_old_one() -
     )))
     .execute(&pool)
     .await?;
-    let edit = |data: Value| service.update_one_by_id(table, id, row(data), None, &member(USER_A));
+    let owner = member(USER_A);
+    let edit = |data: Value| service.update_one_by_id(table, id, row(data), None, &owner);
     // A new name changes nothing of when it is read; a new interval has it read at once.
     let renamed = edit(json!({ "name": "Public holidays" })).await?;
     assert_eq!(renamed, 1);
