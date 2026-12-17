@@ -3,5 +3,6 @@
 //! of them.
 
 mod crowdstrike_falcon;
+mod microsoft;
 mod okta;
 mod support;

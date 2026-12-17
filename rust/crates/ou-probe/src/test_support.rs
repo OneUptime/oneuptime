@@ -13,6 +13,16 @@ pub(crate) async fn joined<T>(task: tokio::task::JoinHandle<T>) -> std::io::Resu
         .map_err(std::io::Error::other)
 }
 
+/// Polls `done` every few milliseconds, failing after ten seconds instead of hanging.
+pub(crate) async fn wait_until(done: &dyn Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+}
+
 /// Items recorded by a fake ingest endpoint.
 pub(crate) type Collected = Arc<Mutex<Vec<serde_json::Value>>>;
 

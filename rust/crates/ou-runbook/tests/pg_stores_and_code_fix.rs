@@ -1680,9 +1680,9 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
     .execute(&pool)
     .await?;
 
-    // Data Observability is not ported (#14516): the agent that asks for its databases' work,
-    // or reports what it read, is told so, and no database is claimed or marked collected -
-    // the Dashboard shows it waiting, not attempted.
+    // On a server built without Data Observability, the agent that asks for its databases'
+    // work, or reports what it read, is told so, and no database is claimed or marked
+    // collected - the Dashboard shows it waiting, not attempted.
     let refusal =
         json!({ "message": DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, "code": "api_missing" });
     let (st_work, work_resp) = send_json(

@@ -505,6 +505,8 @@ struct ReachedStatusPages {
 /// background color, matching Node's `Color.shouldUseDarkText`.
 pub fn contrast_text_color(hex: &str) -> &'static str {
     let clean = hex.trim().trim_start_matches('#');
+    // A color is typed: one with other letters in it is no hex color, and reads as none.
+    let clean = if clean.is_ascii() { clean } else { "" };
     let rgb = if clean.len() == 6 {
         let r = u8::from_str_radix(&clean[0..2], 16).ok();
         let g = u8::from_str_radix(&clean[2..4], 16).ok();
@@ -3915,7 +3917,7 @@ pub fn compute_next_reminder_time(
         let Some(delta) = parse_recurring_duration(entry) else {
             continue;
         };
-        let candidate = starts_at - delta;
+        let candidate = ou_tz::earlier(starts_at, Some(delta));
         if candidate > now && best.is_none_or(|b| candidate < b) {
             best = Some(candidate);
         }
@@ -3936,12 +3938,12 @@ fn parse_recurring_duration(entry: &Value) -> Option<ChronoDuration> {
         .unwrap_or(1)
         .max(1);
     match interval_type {
-        "Minute" | "Minutes" => Some(ChronoDuration::minutes(count)),
-        "Hour" | "Hours" => Some(ChronoDuration::hours(count)),
-        "Day" | "Days" => Some(ChronoDuration::days(count)),
-        "Week" | "Weeks" => Some(ChronoDuration::weeks(count)),
-        "Month" | "Months" => Some(ChronoDuration::days(count * 30)),
-        "Year" | "Years" => Some(ChronoDuration::days(count * 365)),
+        "Minute" | "Minutes" => ChronoDuration::try_minutes(count),
+        "Hour" | "Hours" => ChronoDuration::try_hours(count),
+        "Day" | "Days" => ChronoDuration::try_days(count),
+        "Week" | "Weeks" => ChronoDuration::try_weeks(count),
+        "Month" | "Months" => ChronoDuration::try_days(count.checked_mul(30)?),
+        "Year" | "Years" => ChronoDuration::try_days(count.checked_mul(365)?),
         _ => None,
     }
 }
@@ -4054,13 +4056,19 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
 /// across DST transitions (matching Node's `Recurring.getOccurrence`).
 fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
     let target_date = if days >= 0 {
-        dt.date_naive()
-            .checked_add_days(Days::new(days as u64))
-            .unwrap_or_else(|| dt.date_naive())
+        dt.date_naive().checked_add_days(Days::new(days as u64))
     } else {
         dt.date_naive()
             .checked_sub_days(Days::new(days.unsigned_abs()))
-            .unwrap_or_else(|| dt.date_naive())
+    };
+    let Some(target_date) = target_date else {
+        // More days than the calendar holds: the first or the last time OneUptime keeps.
+        let end = if days < 0 {
+            ou_tz::EARLIEST
+        } else {
+            ou_tz::latest()
+        };
+        return end.with_timezone(&dt.timezone());
     };
     let naive = target_date.and_time(dt.time());
     dt.timezone()
@@ -4071,7 +4079,7 @@ fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(days))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(days)))
 }
 
 fn parse_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
@@ -4110,7 +4118,10 @@ pub fn compute_next_report_date(
 
     for step in 1..=2000i64 {
         let candidate = match interval_type {
-            "Hour" | "Hours" => anchor + ChronoDuration::hours(count.saturating_mul(step)),
+            "Hour" | "Hours" => ou_tz::later(
+                anchor,
+                ChronoDuration::try_hours(count.saturating_mul(step)),
+            ),
             "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
             "Week" | "Weeks" => {
                 add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
@@ -4145,14 +4156,21 @@ pub fn compute_initial_next_report_date(
 }
 
 fn add_months_tz(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
-    let total_months = (dt.year() * 12 + (dt.month0() as i32)) + months;
+    let total_months = (dt.year() * 12 + (dt.month0() as i32)).saturating_add(months);
     let new_year = total_months.div_euclid(12);
     let new_month0 = total_months.rem_euclid(12) as u32;
     let max_day = days_in_month(new_year, new_month0 + 1);
     let new_day = dt.day().min(max_day);
-    let naive = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day)
-        .unwrap_or_else(|| dt.date_naive())
-        .and_time(dt.time());
+    let Some(date) = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day) else {
+        // More months than the calendar holds: the first or the last time OneUptime keeps.
+        let end = if months < 0 {
+            ou_tz::EARLIEST
+        } else {
+            ou_tz::latest()
+        };
+        return end.with_timezone(&dt.timezone());
+    };
+    let naive = date.and_time(dt.time());
     dt.timezone()
         .from_local_datetime(&naive)
         .earliest()
@@ -4160,7 +4178,7 @@ fn add_months_tz(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
             let shifted = naive + ChronoDuration::hours(1);
             dt.timezone().from_local_datetime(&shifted).earliest()
         })
-        .unwrap_or(dt + ChronoDuration::days(i64::from(months) * 30))
+        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(i64::from(months) * 30)))
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
@@ -4307,16 +4325,21 @@ pub fn resolve_status_page_report_period(
                 _ => start_of_local_midnight(tz, local_sent.date_naive()),
             };
             let start_tz = match itype {
-                "Hour" | "Hours" => end_exclusive_tz - ChronoDuration::hours(icount),
+                "Hour" | "Hours" => {
+                    ou_tz::earlier(end_exclusive_tz, ChronoDuration::try_hours(icount))
+                }
                 "Day" | "Days" => add_calendar_days_tz(end_exclusive_tz, -icount),
-                "Week" | "Weeks" => add_calendar_days_tz(end_exclusive_tz, -icount * 7),
+                "Week" | "Weeks" => {
+                    add_calendar_days_tz(end_exclusive_tz, (-icount).saturating_mul(7))
+                }
                 "Month" | "Months" => {
                     add_months_tz(end_exclusive_tz, -i32::try_from(icount).unwrap_or(1))
                 }
                 "Year" | "Years" => {
-                    add_months_tz(end_exclusive_tz, -i32::try_from(icount * 12).unwrap_or(12))
+                    let months = i32::try_from(icount.saturating_mul(12)).unwrap_or(12);
+                    add_months_tz(end_exclusive_tz, -months)
                 }
-                _ => add_calendar_days_tz(end_exclusive_tz, -icount * 7),
+                _ => add_calendar_days_tz(end_exclusive_tz, (-icount).saturating_mul(7)),
             };
             let start_utc = start_tz.with_timezone(&Utc);
             let end_exclusive_utc = end_exclusive_tz.with_timezone(&Utc);
@@ -4335,7 +4358,7 @@ pub fn resolve_status_page_report_period(
             )
         } else {
             let days = i64::from(report_data_in_days.filter(|&d| d >= 1).unwrap_or(30));
-            let start_utc = sent_at - ChronoDuration::days(days);
+            let start_utc = ou_tz::earlier(sent_at, ChronoDuration::try_days(days));
             (start_utc, sent_at, days, "Rolling".to_string(), None, 1)
         };
 
@@ -8445,5 +8468,48 @@ mod tests {
             "state changed"
         );
         Ok(())
+    }
+
+    /// A count is typed, and may be any number: the job works out some time, and goes on.
+    #[test]
+    fn intervals_of_any_count_make_a_time() -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 17, 10, 0, 0)
+            .single()
+            .ok_or("a time")?;
+        for unit in ["Minute", "Hour", "Day", "Week", "Month", "Year"] {
+            for count in [1_000_000_000, i64::from(i32::MAX), i64::MAX] {
+                let interval = json!({ "intervalType": unit, "intervalCount": { "value": count } });
+                // So long before the event, nobody is reminded.
+                assert_eq!(
+                    compute_next_reminder_time(now, Some(&json!([interval])), now),
+                    None,
+                    "{unit} {count}"
+                );
+                let next = compute_next_report_date(now, Some(&interval), Some("UTC"), now);
+                assert!(next > now, "{unit} {count}: {next}");
+                for period in [None, Some("Previous Calendar Period")] {
+                    let shown = resolve_status_page_report_period(
+                        period,
+                        Some(&interval),
+                        Some(i32::MAX),
+                        Some("UTC"),
+                        now,
+                    );
+                    assert!(shown.start_date <= shown.end_date, "{unit} {count}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_color_with_other_letters_in_it_is_shown_with_white_text() {
+        for color in ["aéaaa", "#é12a1", "é1", "#ффф", "цвет"] {
+            assert_eq!(contrast_text_color(color), "#ffffff", "{color}");
+        }
+        assert_eq!(contrast_text_color("#ffffff"), "#000000");
+        assert_eq!(contrast_text_color("#fff"), "#000000");
+        assert_eq!(contrast_text_color("#1e293b"), "#ffffff");
     }
 }
