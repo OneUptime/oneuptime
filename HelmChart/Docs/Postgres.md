@@ -1022,8 +1022,9 @@ Notes on the migration Job:
 - **Fresh installs with `migrate.hook: false`:** the pods likewise wait for the
   Job to create the schema, instead of crash-looping on an empty database.
   While the database itself is still starting, each app, worker,
-  telemetry-writer and ingest pod waits for it, and for Valkey and ClickHouse,
-  in its own process, for as long as they take, instead of restarting. It is
+  telemetry-writer and ingest pod waits for it, and for Valkey and ClickHouse
+  (an ingest pod, for Valkey only), in its own process, for as long as they
+  take, instead of restarting. It is
   live meanwhile and not ready, and its log says each round which one it waits
   for, why, and what to check. The nginx pod's certificate sidecar connects
   until the database answers, and nginx serves meanwhile. Set

@@ -1177,7 +1177,12 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     .bind(ch_http)
     .bind(format!("http://{hook_addr}/hook"))
     .bind(ch_localhost)
-    .bind(format!("http://localhost:{}/hook", hook_addr.port()))
+    // Kept encrypted at rest, as the API stores it (with the store's secret while its
+    // environment sets none); the others are as a release before stored them.
+    .bind(ou_crypto::encrypt(
+        &format!("http://localhost:{}/hook", hook_addr.port()),
+        "secret",
+    ))
     .bind(ch_redirect)
     .bind(format!("http://{hook_addr}/redirect"))
     .bind(ch_metadata)

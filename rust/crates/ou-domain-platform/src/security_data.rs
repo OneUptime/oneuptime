@@ -6,6 +6,7 @@
 //! `DataObservabilityAPI`, `DataSecurityAPI`, and `DataSourceAPI` (100,000-char
 //! query cap + <=100 serviceIds / <=100 seriesLabels narrowing).
 
+use crate::security_connections;
 use crate::security_data_hooks::network_address_block::{
     self, contains_block, parse as parse_address_block, AddressFamily,
 };
@@ -726,15 +727,15 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-connection/test",
-            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
+            post(security_connections::post_test),
         )
         .route(
             "/security-event-connection/field-choices",
-            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
+            post(security_connections::post_field_choices),
         )
         .route(
             "/security-event-connection/{connectionId}/run",
-            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
+            post(security_connections::post_run),
         )
         .route(
             "/security-event-connection/{connectionId}/crowdsec/lift-ban",
@@ -4146,21 +4147,6 @@ static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
 const CONNECTION_UPDATE: Permissions = Permissions::Of(
     Model::Table("SecurityEventConnection"),
     DatabaseRequestType::Update,
-);
-
-/// `SecurityEventConnectionAPI`'s diagnostics: `/test`, `/field-choices`
-/// and `/:connectionId/run`.
-static CONNECTION_DIAGNOSTICS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            CONNECTION_UPDATE,
-            "Project Owners, Project Admins, and Security Admins can run connection diagnostics.",
-        ),
-    ],
-    "Running connection diagnostics is not served by this OneUptime server yet.",
 );
 
 /// `/:connectionId/crowdsec/lift-ban`.

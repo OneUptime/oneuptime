@@ -2669,6 +2669,12 @@ impl PgGovernanceStore {
             return Ok((false, None, format!("Channel '{name}' is disabled")));
         }
         let policy = self.ssrf_policy.read().clone();
+        // The address is kept encrypted at rest; one that cannot be read is refused as an address.
+        let (secret, previous_secret) = self.encryption_secrets();
+        let webhook_url = webhook_url.map(|stored| {
+            ou_crypto::read_stored_value(&stored, &secret, previous_secret.as_deref())
+                .unwrap_or(stored)
+        });
         let (ok, status_code, message) = match webhook_url
             .as_deref()
             .map(str::trim)
