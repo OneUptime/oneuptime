@@ -703,7 +703,7 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
         // SSO teams: none, or one given alone.
         ("ProjectSSO", json!({}), &owner, Ok(())),
         ("ProjectOIDC", json!({ "teams": TEAM }), &owner, Ok(())),
-        ("TeamComplianceSetting", json!({ "ruleType": "HasNotificationEmailMethod", "incidentSeverities": [INCIDENT_SEVERITY], "alertSeverities": [{ "_id": ALERT_SEVERITY }] }), &owner, Ok(())),
+        ("TeamComplianceSetting", json!({ "teamId": TEAM, "ruleType": "HasNotificationCallMethod", "incidentSeverities": [INCIDENT_SEVERITY], "alertSeverities": [{ "_id": ALERT_SEVERITY }] }), &owner, Ok(())),
         ("DatabaseServerEndpoint", json!({ "databaseServerId": DATABASE }), &owner, Ok(())),
         // An import rule's templates, as the person may read them; OneUptime needs a project.
         ("NetworkDeviceAutoImportRule", json!({ "monitorTemplateId": MONITOR_TEMPLATE, "oidTemplateId": OID_TEMPLATE }), &owner, Ok(())),
@@ -741,7 +741,13 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
         ),
         ("MonitorProbe", json!({}), &owner, Ok(())),
         ("TelemetryIngestionTeamLabelBudget", json!({ "teamId": MISSING }), &nowhere, Ok(())),
-        ("TeamComplianceSetting", json!({ "ruleType": "HasNotificationEmailMethod", "incidentSeverities": [MISSING] }), &nowhere, Ok(())),
+        // A compliance rule is a team's of a project, before any of its severities is read.
+        (
+            "TeamComplianceSetting",
+            json!({ "teamId": TEAM, "ruleType": "HasNotificationCallMethod", "incidentSeverities": [MISSING] }),
+            &nowhere,
+            refused("Project ID is required."),
+        ),
         ("AlertEpisodeMember", json!({ "alertEpisodeId": MISSING }), &nowhere, Ok(())),
         ("IncidentAlert", json!({ "incidentId": MISSING }), &nowhere, Ok(())),
         ("Host", json!({ "collectionProbeId": THEIR_PROBE }), &nowhere, Ok(())),

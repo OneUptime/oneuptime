@@ -17,7 +17,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[tokio::test]
 async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+    let (project, team, label) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     // The project may send 10 GB of logs a day, and 20 GB of everything.
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "logsDailyIngestionBudgetInGB", "totalDailyIngestionBudgetInGB")
@@ -30,6 +30,13 @@ async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
         r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Payments', 'payments', 1)"#,
     )
     .bind(team)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version") VALUES ($1, $2, 'EU', 'eu', '#3b82f6', 1)"#,
+    )
+    .bind(label)
     .bind(project)
     .execute(&pool)
     .await?;
@@ -54,7 +61,7 @@ async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
     let logs = "logsDailyIngestionBudgetInGB";
     for (data, refusal) in [
         (json!({ logs: 5 }), NEEDS_ONE_TARGET.to_string()),
-        (json!({ "teamId": team, "labelId": team, logs: 5 }), NEEDS_ONE_TARGET.to_string()),
+        (json!({ "teamId": team, "labelId": label, logs: 5 }), NEEDS_ONE_TARGET.to_string()),
         (json!({ "teamId": team, logs: "" }), NEEDS_A_BUDGET.to_string()),
         (
             json!({ "teamId": team, logs: "12" }),
