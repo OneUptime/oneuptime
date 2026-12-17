@@ -183,5 +183,13 @@ fn a_product_this_server_does_not_read_says_so() {
         unread.as_deref(),
         Some("Microsoft Sentinel is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.")
     );
+    // A product that sends its alerts has no place to keep: only its test is asked here.
+    let untested = connector(Provider::CrowdSec, nobody())
+        .err()
+        .map(|e| e.to_string());
+    assert_eq!(
+        untested.as_deref(),
+        Some("CrowdSec connections are not tested by this OneUptime server yet.")
+    );
     assert!(connector(Provider::OktaSystemLog, nobody()).is_ok());
 }

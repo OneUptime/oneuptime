@@ -18,7 +18,7 @@ use ou_ai::store::{
     CodeFixClaimer, CodeFixRunEnd, CodeWorkerKind, CompleteInvestigationInput,
     CreateConversationMessageInput, PgAiPipelinesStore, PullRequestRecord,
     RepositoryRunnerDecision, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput,
+    UpsertConversationInput,
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -1305,7 +1305,7 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
 }
 
 #[tokio::test]
-async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> TestResult {
+async fn pg_insights_security_cases_and_global_llms() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
     let other_project_id = seed_project(&pool).await?;
@@ -1673,76 +1673,6 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         vec!["Project GPT", "Global Claude"]
     );
 
-    // ExternalMcpServer tool discovery create + update persistence.
-    let mcp = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: None,
-            project_id: Some(project_id.to_string()),
-            name: "Cluster MCP".to_string(),
-            url: "https://mcp.example.com/v1".to_string(),
-            discovered_tools: vec!["list_pods".to_string(), "describe_node".to_string()],
-        })
-        .await?;
-    assert_eq!(mcp.discovered_tools, vec!["list_pods", "describe_node"]);
-
-    // Cross-tenant project CANNOT overwrite another project's ExternalMcpServer via serverId.
-    let other_project_id = seed_project(&pool).await?;
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: Some(other_project_id.to_string()),
-                name: "Hijacked MCP".to_string(),
-                url: "https://evil.example.com/mcp".to_string(),
-                discovered_tools: vec!["pwn".to_string()],
-            })
-            .await,
-        Err(DbError::Forbidden(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: None,
-                name: "Unscoped MCP".to_string(),
-                url: "https://evil.example.com/mcp".to_string(),
-                discovered_tools: vec!["pwn".to_string()],
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-
-    let mcp_updated = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: Some(mcp.id.clone()),
-            project_id: Some(project_id.to_string()),
-            name: "Cluster MCP v2".to_string(),
-            url: "https://mcp.example.com/v2".to_string(),
-            discovered_tools: vec!["list_pods".to_string(), "get_events".to_string()],
-        })
-        .await?;
-    assert_eq!(mcp_updated.name, "Cluster MCP v2");
-    assert_eq!(
-        mcp_updated.discovered_tools,
-        vec!["list_pods", "get_events"]
-    );
-
-    let fetched_mcp = store
-        .get_external_mcp_server(&mcp.id)
-        .await?
-        .ok_or("missing mcp server")?;
-    assert_eq!(
-        fetched_mcp.discovered_tools,
-        vec!["list_pods", "get_events"]
-    );
-    assert_eq!(
-        store
-            .list_external_mcp_servers(&project_id.to_string())
-            .await?
-            .len(),
-        1
-    );
-
     Ok(())
 }
 
@@ -1975,7 +1905,6 @@ async fn pg_a_run_ends_once_and_a_passing_failure_is_tried_again_while_nothing_w
 async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
-    let user_id = seed_user(&pool, "http-user").await?;
     let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
     let case_id = seed_security_case(&pool, project_id).await?;
     let agent_id = seed_ai_agent(&pool, project_id).await?;
@@ -2010,90 +1939,35 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
 
-    // 1. Ask AI Chat persisted to PostgreSQL.
-    let (st, chat_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "userId": user_id.to_string(),
-            "message": "Why are requests timing out?"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{chat_resp}");
-    let conv_id = chat_resp["conversationId"]
-        .as_str()
-        .ok_or("convId")?
-        .to_string();
-    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
-    let msg_id = chat_resp["messageId"]
-        .as_str()
-        .ok_or("messageId")?
-        .to_string();
+    // 2. The investigation card and its buttons are read and pressed by a signed-in person
+    // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
+    for (path, body) in [
+        (
+            "/ai-investigation/conversation",
+            json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/investigate-now",
+            json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/try-again",
+            json!({"subjectType": "alert", "subjectId": alert_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/incident",
+            json!({"incidentId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/alert",
+            json!({"alertId": alert_id.to_string()}),
+        ),
+    ] {
+        let (st, answer) = send_json(&app, Method::POST, path, Some(body)).await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+    }
 
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/rename-conversation",
-        Some(json!({"conversationId": conv_id, "title": "Timeout triage"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/message-feedback",
-        Some(json!({"messageId": msg_id, "rating": "up"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, appr) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/respond-to-approval",
-        Some(json!({
-            "approvalId": "ap-http-1",
-            "decision": "approve",
-            "runId": run_id,
-            "messageId": msg_id,
-            "toolName": "restart_service"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{appr}");
-    assert_eq!(appr["eventType"], json!("ActionExecuted"));
-    assert!(appr["eventId"].is_string());
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/cancel-run",
-        Some(json!({"runId": run_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, conv_get) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/conversation",
-        Some(json!({"conversationId": conv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(conv_get["conversation"]["title"], json!("Timeout triage"));
-    assert_eq!(
-        conv_get["conversation"]["messages"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
-
-    // 2. SRE Investigation + PG AutoRemediationDecision settle-once handoff + active PG lock.
+    // A WaitingForInvestigation decision settles once, in its own project only.
     let decision_id = Uuid::new_v4().to_string();
     pg_store
         .create_remediation_decision(AutoRemediationDecisionRecord {
@@ -2107,85 +1981,26 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             updated_at: Utc::now(),
         })
         .await?;
-
-    let (st, inv_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "incidentId": incident_id.to_string(),
-            "title": "Primary DB saturation"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{inv_resp}");
-    assert_eq!(inv_resp["remediationHandoffSettled"], json!(true));
-    let inv_id = inv_resp["investigation"]["id"]
-        .as_str()
-        .ok_or("inv_id")?
-        .to_string();
-
+    assert!(
+        !pg_store
+            .try_settle_remediation_decision(&decision_id, &Uuid::new_v4().to_string(), None)
+            .await?
+    );
+    assert!(
+        pg_store
+            .try_settle_remediation_decision(&decision_id, &project_id.to_string(), None)
+            .await?
+    );
+    assert!(
+        !pg_store
+            .try_settle_remediation_decision(&decision_id, &project_id.to_string(), None)
+            .await?
+    );
     let settled_dec = pg_store
         .get_remediation_decision(&decision_id)
         .await?
         .ok_or("missing decision")?;
     assert_eq!(settled_dec.stage, "Evaluated");
-
-    // Pre-seed an active Running investigation in PG for alert -> HTTP returns 409 Conflict.
-    let active_alert_run = pg_store
-        .try_begin_investigation(BeginInvestigationInput {
-            id: None,
-            project_id: project_id.to_string(),
-            subject_kind: "alert".to_string(),
-            subject_id: alert_id.to_string(),
-            title: Some("In-flight alert investigation".to_string()),
-        })
-        .await?
-        .ok_or("expected active alert run")?;
-    let (st_conflict, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "alertId": alert_id.to_string()
-        })),
-    )
-    .await?;
-    assert_eq!(st_conflict, StatusCode::CONFLICT);
-    pg_store
-        .fail_investigation(&active_alert_run.id, "cleanup")
-        .await?;
-
-    let (st, ev_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/evidence",
-        Some(json!({"investigationId": inv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ev_resp["evidence"].as_array().map(Vec::len), Some(1));
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/verdict",
-        Some(json!({"investigationId": inv_id, "verdict": "Confirmed"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, inc_lookup) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/incident",
-        Some(json!({"incidentId": incident_id.to_string()})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(inc_lookup["investigation"]["verdict"], json!("Confirmed"));
 
     // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion (#14463 #2:
     //    must require an existing suggestionId and never insert a stray row).
@@ -2791,7 +2606,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Done")
     );
 
-    // 7. Global LLMs & External MCP Server discovery over HTTP backed by PG.
+    // 7. Global LLMs over HTTP backed by PG; Node has no route that discovers an MCP server.
     let (st, llms_resp) = send_json(
         &app,
         Method::POST,
@@ -2802,7 +2617,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(llms_resp["globalLlms"][0]["name"], json!("Global OpenAI"));
 
-    let (st, mcp_resp) = send_json(
+    let (st, _) = send_json(
         &app,
         Method::POST,
         "/external-mcp-server/discover",
@@ -2814,19 +2629,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{mcp_resp}");
-    let mcp_id = mcp_resp["server"]["id"]
-        .as_str()
-        .ok_or("mcp id")?
-        .to_string();
-    let stored_mcp = pg_store
-        .get_external_mcp_server(&mcp_id)
-        .await?
-        .ok_or("missing persisted mcp")?;
-    assert_eq!(
-        stored_mcp.discovered_tools,
-        vec!["status_check", "metrics_read"]
-    );
+    assert_eq!(st, StatusCode::NOT_FOUND);
 
     Ok(())
 }
@@ -2848,7 +2651,7 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
     let state = AiState::new(default_provider()).with_store(pg_store);
     assert!(format!("{state:?}").contains("PgAiPipelinesStore"));
 
-    // Error paths: invalid decisions, invalid subject kind, missing projectId on ExternalMcpServer.
+    // Error paths: invalid decisions, invalid subject kind.
     assert!(matches!(
         store
             .record_approval_decision(ApprovalDecisionInput {
@@ -2878,30 +2681,6 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
                 subject_kind: "monitor".to_string(),
                 subject_id: Uuid::new_v4().to_string(),
                 title: None,
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: None,
-                project_id: None,
-                name: "NoProj".to_string(),
-                url: "https://mcp.example.com".to_string(),
-                discovered_tools: vec!["t".to_string()],
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(Uuid::new_v4().to_string()),
-                project_id: None,
-                name: "Missing".to_string(),
-                url: "https://mcp.example.com".to_string(),
-                discovered_tools: vec!["t".to_string()],
             })
             .await,
         Err(DbError::BadData(_))
@@ -3025,35 +2804,6 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
         .execute(&pool)
         .await?;
     assert!(!store.heartbeat_ai_agent(&agent_id.to_string(), now).await?);
-
-    let mcp = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: Some(Uuid::new_v4().to_string()),
-            project_id: Some(project_id.to_string()),
-            name: "Explicit ID MCP".to_string(),
-            url: "https://mcp.example.com/explicit".to_string(),
-            discovered_tools: vec!["tool_a".to_string()],
-        })
-        .await?;
-    sqlx::query(
-        r#"UPDATE "ExternalMcpServer" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::parse_str(&mcp.id)?)
-    .execute(&pool)
-    .await?;
-    assert!(store.get_external_mcp_server(&mcp.id).await?.is_none());
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: Some(project_id.to_string()),
-                name: "Soft Deleted MCP".to_string(),
-                url: "https://mcp.example.com/deleted".to_string(),
-                discovered_tools: vec!["tool_a".to_string()],
-            })
-            .await,
-        Err(DbError::NotFound(_))
-    ));
 
     Ok(())
 }

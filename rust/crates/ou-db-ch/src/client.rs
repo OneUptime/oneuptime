@@ -71,10 +71,14 @@ impl ClickHouseError {
 
 impl From<reqwest::Error> for ClickHouseError {
     fn from(err: reqwest::Error) -> Self {
+        // With its causes: on its own it says that the request failed, and not
+        // that the connection was refused, or the host name not found.
+        let causes = std::iter::successors(std::error::Error::source(&err), |cause| cause.source());
+        let said = causes.fold(err.to_string(), |said, cause| format!("{said}: {cause}"));
         if err.is_timeout() {
-            Self::Timeout(err.to_string())
+            Self::Timeout(said)
         } else {
-            Self::Http(err.to_string())
+            Self::Http(said)
         }
     }
 }
