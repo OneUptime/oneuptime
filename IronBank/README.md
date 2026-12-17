@@ -39,28 +39,23 @@ OneUptime release (linux/amd64, on Docker Hub) by digest. Each Dockerfile
 copies what that image adds onto an Iron Bank base image of the same
 distribution. It then installs the same Alpine or Debian packages and sets the
 release's environment, user, entrypoint and start command again. Because the
-distributions match, what the release compiled runs unchanged: its native
-modules, and the JavaScript its build compiled from OneUptime's TypeScript
-(the start command runs `Index.js` after Common's `PrecompiledSourceMaps.js`;
-no Iron Bank image loads TypeScript or ts-node).
+distributions match, what the release compiled runs unchanged: the App's, the
+runner's and the probe's Rust binaries, built for Debian 12's C library, and
+the ingress's certificate sidecar, a static binary. No Iron Bank image has
+Node.js.
 
-`/usr/src` is copied from a `shipped` stage: the release with its test
-directories (`/usr/src/Common/Tests`, `/usr/src/app/Tests`) removed, so that no
-layer of the image carries them. No image runs its tests, and one of Common's
-test fixtures (an SVG data URI with a script in it) is what ClamAV calls
-phishing. Iron Bank's pipeline fails an image on any ClamAV detection.
 `Tests/Ops/IronBankApp.test.js` and `IronBankProjects.test.js` hold each
-Dockerfile to the Dockerfile its release is built from
-(`packages/<Service>/Dockerfile.tpl`). When one of those changes what its image
+Dockerfile to the Dockerfile its release is built from (`rust/Dockerfile.app`,
+`rust/Dockerfile.runner`, `rust/Dockerfile.probe` and
+`packages/Nginx/Dockerfile.tpl`). When one of those changes what its image
 sets, those suites say what to change here.
 
-- **App.** It copies `/usr/src` and installs `bash`, `curl` and the PostgreSQL
-  clients that backups use. Data Security's names-and-addresses model, which
-  the workers run inside the scanner, comes from the manifest's resources
-  instead of the release: the files of the revision
-  `packages/Common/Server/Utils/DataSecurity/Model/NameAddressModel.json` pins,
-  by URL and sha256, copied to `/usr/src/DataSecurityModel`. The shipped stage
-  leaves the release's copy out, so no layer carries it twice. Only the Enterprise Edition is on Iron Bank, as a
+- **App.** It copies the Enterprise Edition's server, `oneuptime`, its health
+  check `oneuptime-healthcheck`, the `pg_dump` and `pg_restore` of PostgreSQL
+  16, 17 and 18 that database backups run (with the release's `libpq.so.5`),
+  and `/usr/src`: the web frontends' built files and pages, the docs, and what
+  the App serves at `/install`. It installs `ca-certificates` and the libraries
+  the PostgreSQL tools link. Only the Enterprise Edition is on Iron Bank, as a
   "commercial" image. Production use of it needs an Enterprise license
   (`ee/LICENSE`). Without one it runs a 14-day trial, for evaluation. After
   that, SCIM and audit logging stop and enterprise configuration becomes
@@ -69,13 +64,17 @@ sets, those suites say what to change here.
 - **Ingress.** It copies the nginx configuration, `run.sh` in `/usr/src` and
   the certificate sidecar, `oneuptime-ingress`, a static binary. Iron Bank's
   nginx image already has nginx 1.30's modules, `njs` included, so this adds
-  only `libxml2`, which `njs` links.
-- **Runner.** It copies `/usr/src`, kubectl (which the release downloads and
-  checks against its sha256), the release's CA certificates and the JavaScript
-  sandbox in `/usr/lib/oneuptime-runner`: the launcher that starts each of a
-  global Runner's JavaScript steps as a user of its own (setuid root, run by
-  the `node` group alone, which the Dockerfile sets again) and the bundle that
-  step's process runs.
+  only `libxml2`, which `njs` links. `/usr/src` is copied from a `shipped`
+  stage: the release with its test directories (`/usr/src/Common/Tests`,
+  `/usr/src/app/Tests`) removed, so that no layer of the image carries them.
+  No image runs its tests, and one of Common's test fixtures (an SVG data URI
+  with a script in it) is what ClamAV calls phishing. Iron Bank's pipeline
+  fails an image on any ClamAV detection.
+- **Runner.** It copies the runner, `oneuptime-runner`, kubectl (which the
+  release downloads and checks against its sha256) and the release's CA
+  certificates. It installs the Debian packages the release keeps: the tools
+  runbook steps run with (`bash`, `curl`, `git`, `openssh-client`, `wget` and
+  archive tools) and `tini`, its entrypoint.
 - **Probe.** It copies the probe's one binary, `/usr/local/bin/oneuptime`,
   its health check `/usr/local/bin/oneuptime-healthcheck`, and the release's
   CA certificates. It installs the Debian packages the release keeps: the
@@ -104,17 +103,22 @@ updates the tag, the version label, the resource's digest, the release stage,
 image on Docker Hub:
 
 ```bash
-node Scripts/IronBank/PinRelease.js --project Probe --version 16.0.0
+node Scripts/IronBank/PinRelease.js --project Probe --version <version>
 ```
 
 It refuses, pinning and with `--check`, a release whose own start command
-runs another file than the project's Dockerfile does. The App's, the Probe's
-and the Runner's Dockerfiles start `Index.js`, which releases ship from 16.0.0
-on, since the images compile their JavaScript; earlier releases started
-`Index.ts` through ts-node, so they cannot be pinned under these Dockerfiles.
-A pull request's preflight checks and builds the committed pins, so when a
-change to the Dockerfiles needs a newer release than they name, move all four
-projects to it as soon as it is published.
+runs another file than the project's Dockerfile does. The App's and the
+Probe's Dockerfiles start the Rust binary `/usr/local/bin/oneuptime` (the
+probe's with `--role probe`), and the Runner's
+`/usr/local/bin/oneuptime-runner`. A release whose images are Node.js ones, as
+every release up to 18.7.2 is, starts `Index.js` instead, so it cannot be
+pinned under these Dockerfiles. The App, the runner and the probe move to the
+first release built from `rust/Dockerfile.app`, `rust/Dockerfile.runner` and
+`rust/Dockerfile.probe` once it is published (#13761), and the ingress to the
+first whose image has `oneuptime-ingress` (#14284). A pull request's preflight
+checks and builds the committed pins, so when a change to the Dockerfiles
+needs a newer release than they name, move all four projects to it as soon as
+it is published.
 
 ## What CI does: the Iron Bank Preflight workflow
 
@@ -137,9 +141,11 @@ do, so the findings are known before a merge request reaches Repo1:
      PostgreSQL, ClickHouse and Valkey, under the release's own
      `Tests/Ops/AppImageRuntime.test.js`, run in a checkout of its tag: a
      newer suite checks what newer images add;
-   - for the others, runs their smoke tests (`Scripts/IronBank/smoke_test.sh`):
-     nginx loads its configuration, the runner's tools run, the probe's SQL
-     Server driver and browsers work;
+   - runs each image's smoke test (`Scripts/IronBank/smoke_test.sh`): the
+     App's binaries and its PostgreSQL tools run, nginx loads its
+     configuration and the certificate sidecar runs, the runner's and the
+     probe's binaries and tools run, and the App, the runner and the probe run
+     as 65532;
    - scans the image and its base image with Grype and Trivy, and its files
      with ClamAV.
 5. Writes the findings into the run's summary (`Scripts/IronBank/NewFindings.js`).
