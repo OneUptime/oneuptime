@@ -1110,6 +1110,121 @@ async fn pg_runbook_store_encrypts_and_decrypts_webhook_secret_key() -> TestResu
     Ok(())
 }
 
+/// An agent registers only with a project-wide server ingestion key (`TelemetryIngest`): a
+/// browser key, which stands in public web pages, a mobile key and a key pinned to one service are
+/// refused in Node's words, on each of the three registration routes, and register nothing.
+#[tokio::test]
+async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Key Types', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("key-types-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let server = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook-key-types:",
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let router = server.router();
+    let mut keys = Vec::new();
+    for (key_type, pinned) in [
+        ("Browser", None),
+        ("Mobile", None),
+        ("Server", Some("checkout-api")),
+        ("Server", None),
+    ] {
+        let key = format!("tik-{}", Uuid::new_v4().simple());
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey"
+                 ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey",
+                  "secretKeyHash", "isEnabled", "keyType", "pinnedServiceName")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, TRUE, $6, $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(format!("{key_type} key"))
+        .bind(&key)
+        .bind(sha256_hex(&key))
+        .bind(key_type)
+        .bind(pinned)
+        .execute(&pool)
+        .await?;
+        keys.push(key);
+    }
+    let routes = [
+        (
+            "/kubernetes-ai-agent-ingest/register",
+            json!({ "clusterName": "key-types-prod" }),
+            "Kubernetes AI agent registration",
+            "a Kubernetes cluster",
+        ),
+        (
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": "Host", "resourceIdentifier": "key-types-01.internal" }),
+            "infrastructure AI agent registration",
+            "your infrastructure",
+        ),
+        (
+            "/host-ai-agent-ingest/register",
+            json!({ "hostName": "key-types-host" }),
+            "infrastructure AI agent registration",
+            "your infrastructure",
+        ),
+    ];
+    for (route, body, surface, reach) in &routes {
+        let refusals = [
+            format!("A browser ingestion key cannot be used for {surface}. Use a server ingestion key."),
+            format!("A mobile ingestion key cannot be used for {surface}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."),
+            format!("This telemetry ingestion key is pinned to a single service, so it cannot be used for {surface}: that grants access to {reach}, not to one service's telemetry."),
+        ];
+        for (key, refusal) in keys.iter().zip(refusals.iter()) {
+            let (status, answer) = send_json(
+                &router,
+                Method::POST,
+                route,
+                &[("x-oneuptime-token", key.as_str())],
+                body.clone(),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {answer}");
+            let message = answer["message"].as_str().unwrap_or_default();
+            assert!(message.starts_with(refusal.as_str()), "{route}: {message}");
+        }
+    }
+    for table in ["KubernetesAiAgent", "ResourceAiAgent"] {
+        let registered: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(registered, 0, "{table}: a refused key registers nothing");
+    }
+    // The project's unpinned server key registers each agent.
+    for (route, body, _, _) in &routes {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            route,
+            &[("x-oneuptime-token", keys[3].as_str())],
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+    Ok(())
+}
+
 /// A step that picks another project's Runner is refused at dispatch, and a Runner of one project
 /// never claims a job of another: a project's steps run only on its own Runners or a global one.
 #[tokio::test]
