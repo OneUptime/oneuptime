@@ -1,0 +1,248 @@
+//! Links between devices, discovered devices and auto-import rules, written through the generic
+//! CRUD API with the server's hooks.
+
+use crate::api::{id_of, message_of, Api, Res};
+use axum::http::StatusCode;
+use ou_domain_core::network_rules::register_network_rule_hooks;
+use ou_testkit::or_skip;
+use serde_json::json;
+use sqlx::Row;
+use uuid::Uuid;
+
+type TestResult = Res<()>;
+
+async fn device(api: &Api, name: &str) -> Res<String> {
+    let (status, created) = api
+        .create(
+            "network-device",
+            json!({ "name": name, "hostname": format!("{name}.lan") }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    Ok(id_of(&created))
+}
+
+#[tokio::test]
+async fn a_link_joins_two_devices_and_its_parent_is_one_of_them() -> TestResult {
+    let api = or_skip!(Api::start(register_network_rule_hooks).await?);
+    let (core, edge, other) = (
+        device(&api, "core").await?,
+        device(&api, "edge").await?,
+        device(&api, "other").await?,
+    );
+    let path = "network-device-link";
+    for (data, message) in [
+        (
+            json!({ "fromDeviceId": core }),
+            "A link needs a device at each end.",
+        ),
+        (
+            json!({ "fromDeviceId": core, "toDeviceId": core.to_uppercase() }),
+            "A device cannot be linked to itself.",
+        ),
+        (
+            json!({ "fromDeviceId": core, "toDeviceId": edge, "parentDeviceId": other }),
+            "The parent device must be one of the two devices this link connects.",
+        ),
+    ] {
+        let (status, body) = api.create(path, data.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{data}: {body}");
+        assert_eq!(message_of(&body), message, "{data}");
+    }
+    let (status, created) = api
+        .create(path, json!({ "fromDeviceId": core, "toDeviceId": edge, "parentDeviceId": core.to_uppercase() }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let link = id_of(&created);
+
+    // Moving an end away from the declared parent leaves a parent the link no longer touches.
+    let (status, body) = api
+        .update(path, &link, json!({ "fromDeviceId": other }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "The parent device must be one of the two devices this link connects."
+    );
+    let (status, body) = api
+        .update(path, &link, json!({ "toDeviceId": core }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(message_of(&body), "A device cannot be linked to itself.");
+    // Clearing the parent with the move makes it a peer link again.
+    let (status, body) = api
+        .update(
+            path,
+            &link,
+            json!({ "fromDeviceId": other, "parentDeviceId": null }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = sqlx::query(
+        r#"SELECT "fromDeviceId", "parentDeviceId" FROM "NetworkDeviceLink" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&link)?)
+    .fetch_one(&api.pool)
+    .await?;
+    assert_eq!(
+        row.try_get::<Uuid, _>("fromDeviceId")?,
+        Uuid::parse_str(&other)?
+    );
+    assert_eq!(row.try_get::<Option<Uuid>, _>("parentDeviceId")?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_discovered_device_a_person_edits_is_marked_so_age_out_keeps_it() -> TestResult {
+    let api = or_skip!(Api::start(register_network_rule_hooks).await?);
+    let switch = Uuid::parse_str(&device(&api, "switch").await?)?;
+    let endpoint = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkEndpoint" ("_id", "projectId", "macAddress", "attachedNetworkDeviceId", "version")
+           VALUES ($1, $2, '00:05:0b:b0:7f:fc', $3, 1)"#,
+    )
+    .bind(endpoint)
+    .bind(api.project)
+    .bind(switch)
+    .execute(&api.pool)
+    .await?;
+    let edited_at = |api: &Api| {
+        let pool = api.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+                r#"SELECT "editedAt" FROM "NetworkEndpoint" WHERE "_id" = $1"#,
+            )
+            .bind(endpoint)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    // A classification keeps a device for as long as it has one: a change of it alone marks nothing.
+    let (status, body) = api
+        .update(
+            "network-endpoint",
+            &endpoint.to_string(),
+            json!({ "classification": "Printer" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(edited_at(&api).await?, None);
+    let (status, body) = api
+        .update(
+            "network-endpoint",
+            &endpoint.to_string(),
+            json!({ "vendor": "Sicom" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        edited_at(&api).await?.is_some(),
+        "a person's change of the vendor marks the device"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_auto_import_rule_needs_a_condition_an_interval_and_a_template_that_fits() -> TestResult
+{
+    let api = or_skip!(Api::start(register_network_rule_hooks).await?);
+    let path = "network-device-auto-import-rule";
+    for (data, message) in [
+        (
+            json!({ "name": "All" }),
+            "At least one of Host IP Is In, System Name Pattern, System Description Pattern, or System Object ID Pattern is required.",
+        ),
+        (
+            json!({ "name": "Bad IP", "ipMatchTarget": "10.0.0" }),
+            "\"10.0.0\" is not a valid Host IP condition. Use CIDR notation (e.g. 192.168.1.0/24) or octet-range notation, where any octet may be an inclusive low-high range (e.g. 10.16-22.0-255.51-66).",
+        ),
+        (
+            json!({ "name": "Bad OID", "sysObjectIdPattern": "enterprises.9" }),
+            "System Object ID Pattern must be an OID prefix (1.3.6.1.4.1.9) or a '*' wildcard OID pattern (1.3.6.1.4.1.9.*) — digits, dots and '*' only: enterprises.9",
+        ),
+        (
+            json!({ "name": "Bad name", "sysNamePattern": "core-(" }),
+            "System Name Pattern is neither a valid regular expression nor a '*' wildcard pattern, so it would never match: core-(",
+        ),
+        (
+            json!({ "name": "Interval", "ipMatchTarget": "10.0.0.0/8", "pollingIntervalInMinutes": 3 }),
+            "Pick how often devices are checked: every 1, 2, 5, 10, 15, 30 or 60 minutes.",
+        ),
+        (
+            json!({ "name": "Criteria", "criteria": { "schemaVersion": 1, "filterCondition": "All", "filters": [{ "field": "vendor", "operator": "Equals", "value": "x" }] } }),
+            "Unsupported auto-import match condition: vendor",
+        ),
+    ] {
+        let (status, body) = api.create(path, data.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{data}: {body}");
+        assert_eq!(message_of(&body), message, "{data}");
+    }
+
+    // A template no device's monitor can be made from, and one an alert policy provisions from.
+    let dns_template = Uuid::new_v4();
+    let ping_template = Uuid::new_v4();
+    for (id, kind) in [(dns_template, "DNS"), (ping_template, "Ping")] {
+        sqlx::query(r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug", "monitorType", "version") VALUES ($1, $2, $3, $4, $5, 1)"#)
+            .bind(id)
+            .bind(api.project)
+            .bind(format!("{kind} template"))
+            .bind(format!("template-{id}"))
+            .bind(kind)
+            .execute(&api.pool)
+            .await?;
+    }
+    let (status, body) = api
+        .create(path, json!({ "name": "DNS", "ipMatchTarget": "10.0.0.0/8", "monitorTemplateId": dns_template }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device."
+    );
+
+    // A rule that can import hands the project's recent scan results back to the sweep.
+    let probe = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Probe" ("_id", "key", "name", "slug", "probeVersion", "projectId", "isGlobalProbe", "version") VALUES ($1, $2, 'P', $3, '1.0.0', $4, false, 1)"#)
+        .bind(probe)
+        .bind(format!("key-{probe}"))
+        .bind(format!("p-{probe}"))
+        .bind(api.project)
+        .execute(&api.pool)
+        .await?;
+    let scan = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan" ("_id", "projectId", "probeId", "cidr", "status", "completedAt", "autoImportProcessedAt", "version")
+           VALUES ($1, $2, $3, '10.0.0.0/24', 'Completed', now(), now(), 1)"#,
+    )
+    .bind(scan)
+    .bind(api.project)
+    .bind(probe)
+    .execute(&api.pool)
+    .await?;
+    let (status, created) = api
+        .create(path, json!({ "name": "Stores", "ipMatchTarget": "10.0.0.0/8", "monitorTemplateId": ping_template, "pollingIntervalInMinutes": "10" }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let processed: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        r#"SELECT "autoImportProcessedAt" FROM "NetworkDeviceDiscoveryScan" WHERE "_id" = $1"#,
+    )
+    .bind(scan)
+    .fetch_one(&api.pool)
+    .await?;
+    assert_eq!(
+        processed, None,
+        "the scan's results were handed back to the sweep"
+    );
+
+    // An edit is checked as the rule will be after it.
+    let rule = id_of(&created);
+    let (status, body) = api
+        .update(path, &rule, json!({ "ipMatchTarget": "" }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "At least one of Host IP Is In, System Name Pattern, System Description Pattern, or System Object ID Pattern is required."
+    );
+    Ok(())
+}

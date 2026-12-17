@@ -1266,7 +1266,14 @@ fn register_model_hooks_inner(
     register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
     // Network rules, hidden map nodes and site status history; infrastructure tables.
     ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
-    ou_domain_core::infra_hooks::register_infra_hooks(registry)?;
+    // Probes are told of the work these tables ask for through the app's Valkey.
+    let probe_cache = deps
+        .cache
+        .clone()
+        .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>);
+    ou_domain_core::infra_hooks::register_infra_hooks(registry, probe_cache.clone())?;
+    ou_domain_core::probe_work_hooks::register_probe_work_hooks(registry, probe_cache)?;
+    ou_domain_platform::network_address_names::register_network_address_name_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
