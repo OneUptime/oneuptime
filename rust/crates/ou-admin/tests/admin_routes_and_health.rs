@@ -386,27 +386,64 @@ async fn metrics_probe_scheduling_reads_live_postgres_and_valkey() -> TestResult
     .execute(&pool)
     .await?;
 
+    // Two App replicas' views as each writes them into the hash (Node's
+    // `ProbeSchedulingMetricsSnapshot`), one written a minute ago by a replica that
+    // stopped, and a field that is no view at all.
     let cache_key = format!("test-admin-probe-sched:{}", Uuid::new_v4().simple());
+    let now_ms = Utc::now().timestamp_millis();
+    let lane = |running: u64, waiting: u64, slots: u64, refused: u64, p95: f64| {
+        json!({
+            "running": running,
+            "waiting": waiting,
+            "maxConcurrentRequests": slots,
+            "slotWaitMs": { "count": 4, "mean": p95 / 2.0, "p50": p95 / 2.0, "p95": p95, "p99": p95, "max": p95 },
+            "refused": refused,
+            "refusedQueueFull": refused,
+            "refusedWaitedTooLong": 0,
+            "reconnectsAsked": 0
+        })
+    };
+    let summary = |p50: f64, p95: f64, max: f64| json!({ "count": 3, "mean": p50, "p50": p50, "p95": p95, "p99": max, "max": max });
+    let view = |replica: &str, at: i64, work: Value, handed_out: u64| {
+        json!({
+            "replica": replica,
+            "at": at,
+            "windowSeconds": 60,
+            "lanes": {
+                "work": work,
+                "monitor-list": lane(1, 0, 32, 2, 4.0),
+                "network-devices": lane(0, 0, 0, 0, 0.0),
+                "monitor-tests": lane(0, 1, 16, 0, 0.0)
+            },
+            "monitorsHandedOut": handed_out,
+            "dispatchLagSeconds": summary(14.0, 40.0, 45.0),
+            "monitorsLateByAnInterval": 1,
+            "monitorTestsHandedOut": 2,
+            "monitorTestWaitSeconds": summary(1.0, 5.0, 5.0),
+            "refusalEpisodes": []
+        })
+    };
+    let ttl = Duration::from_secs(60);
+    for (field, written) in [
+        (
+            "app-1:7",
+            view("app-1:7", now_ms - 5_000, lane(2, 3, 16, 1, 12.5), 7),
+        ),
+        (
+            "app-2:9",
+            view("app-2:9", now_ms - 1_000, lane(1, 0, 16, 0, 30.0), 5),
+        ),
+        (
+            "app-3:4",
+            view("app-3:4", now_ms - 60_000, lane(9, 9, 9, 9, 99.0), 99),
+        ),
+    ] {
+        valkey
+            .hash_set_with_expiry(&cache_key, field, &written.to_string(), ttl)
+            .await?;
+    }
     valkey
-        .set(
-            &cache_key,
-            json!([
-                {
-                    "queueDepth": 4,
-                    "running": 2,
-                    "slots": 16,
-                    "slotWaitP95Ms": 12.5,
-                    "slotWaitMaxMs": 30.0,
-                    "refusedLastMinute": 1,
-                    "reconnectsAskedLastMinute": 0,
-                    "monitorTestQueueDepth": 1,
-                    "monitorsHandedOutLastMinute": 7,
-                    "dispatchLagP95Seconds": 3.5
-                }
-            ])
-            .to_string(),
-            Duration::from_secs(60),
-        )
+        .hash_set_with_expiry(&cache_key, "garbage", "not a view", ttl)
         .await?;
 
     let state = base_admin_state(pool)
@@ -417,29 +454,43 @@ async fn metrics_probe_scheduling_reads_live_postgres_and_valkey() -> TestResult
     // Unauthenticated call succeeds (matching Node /metrics/probe-scheduling).
     let (status, _, body) =
         send(&router, Method::GET, "/metrics/probe-scheduling", &[], None).await?;
+    let left = valkey.hash_entries(&cache_key).await?;
     let _ = valkey.delete(&cache_key).await;
 
     assert_eq!(status, StatusCode::OK, "body={body}");
     assert_eq!(body["fleetWide"], true);
-    assert_eq!(body["replicasReporting"], 1);
+    assert_eq!(body["replicasReporting"], 2);
+    assert_eq!(body["windowSeconds"], 60);
     assert_eq!(body["probesTotal"], 2);
     assert_eq!(body["probesConnected"], 1);
     assert_eq!(body["monitorProbesEnabled"], 3);
     assert_eq!(body["overdueMonitorProbes"], 2);
-    assert_eq!(body["queueDepth"], 6); // 4 from Valkey + 2 overdue in PG
-    assert_eq!(body["running"], 2);
-    assert_eq!(body["slots"], 16);
-    assert_eq!(body["monitorsHandedOutPerMinute"], 8); // 7 from Valkey + 1 recent ping in PG
-    assert!(
-        body["dispatchLagMaxSeconds"].as_f64().unwrap_or(0.0) >= 40.0,
-        "expected >=40s lag, got {}",
-        body["dispatchLagMaxSeconds"]
-    );
-    assert!(
-        body["dispatchLagP50Seconds"].as_f64().unwrap_or(0.0) >= 14.0,
-        "expected >=14s p50 lag, got {}",
-        body["dispatchLagP50Seconds"]
-    );
+    // The requests waiting for a slot, as Node counts them: 3 on one replica. The 2 checks
+    // due that no probe was handed yet are counted beside it.
+    assert_eq!(body["queueDepth"], 3);
+    assert_eq!(body["running"], 2 + 1 + 1 + 1);
+    assert_eq!(body["slots"], 32);
+    assert_eq!(body["slotWaitP95Ms"], 30.0);
+    assert_eq!(body["refusalsPerMinute"], 1 + 2 + 2);
+    assert_eq!(body["monitorListSlots"], 64);
+    assert_eq!(body["monitorTestQueueDepth"], 2);
+    assert_eq!(body["monitorTestSlots"], 32);
+    assert_eq!(body["monitorsHandedOutPerMinute"], 12);
+    assert_eq!(body["dispatchLagP50Seconds"], 14.0);
+    assert_eq!(body["dispatchLagP95Seconds"], 40.0);
+    assert_eq!(body["dispatchLagMaxSeconds"], 45.0);
+    assert_eq!(body["monitorsLateByAnIntervalPerMinute"], 2);
+    assert_eq!(body["monitorTestsHandedOutPerMinute"], 4);
+    assert_eq!(body["monitorTestWaitP95Seconds"], 5.0);
+    // The busiest replica first; no replica is named.
+    assert_eq!(body["replicas"][0]["queueDepth"], 3);
+    assert_eq!(body["replicas"][0]["monitorsHandedOutLastMinute"], 7);
+    assert_eq!(body["replicas"][1]["queueDepth"], 0);
+    assert!(!body.to_string().contains("app-1"), "body={body}");
+    // The stopped replica's view and the field that was no view are taken out.
+    let mut kept: Vec<&String> = left.keys().collect();
+    kept.sort();
+    assert_eq!(kept, vec!["app-1:7", "app-2:9"]);
     Ok(())
 }
 

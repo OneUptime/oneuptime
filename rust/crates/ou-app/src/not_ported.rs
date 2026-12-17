@@ -924,13 +924,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked evidence (files the project's uploads with size and checksum, links http or https only) and noted additions and removals on the case timeline.",
     },
     NotPortedHook {
-        table: "SecurityCaseNote",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Added a note-added entry to the security case's timeline, credited to the note's author.",
-    },
-    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -971,13 +964,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Accepted only users, hosts, containers, addresses, domains and file hashes, normalized each value and refused a value already protected.",
-    },
-    NotPortedHook {
-        table: "SecurityTelemetrySource",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Required a valid kind, refused a second source of that kind per project, and read from now on create and on re-enable, clearing the last error.",
     },
     NotPortedHook {
         table: "ServiceAINote",
