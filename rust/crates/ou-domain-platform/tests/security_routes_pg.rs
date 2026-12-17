@@ -300,7 +300,11 @@ async fn the_rules_page_is_told_of_events_no_rule_judged_or_could_count() -> Tes
     assert_eq!(late["eventCount"], 1, "{late}");
     let source = &late["sources"][0];
     assert_eq!(
-        (&source["productName"], &source["vendorName"], &source["eventCount"]),
+        (
+            &source["productName"],
+            &source["vendorName"],
+            &source["eventCount"]
+        ),
         (&json!("SSH"), &json!("OpenSSH"), &json!(1))
     );
     assert!(

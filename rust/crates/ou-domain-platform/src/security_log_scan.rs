@@ -50,13 +50,13 @@ use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
     ParamOptions, QuerySettings, Statement,
 };
-use ou_security_rules::real_time;
 use ou_security::log_parsers::sensitive_file_answers::keep_sensitive_file_outcomes;
 use ou_security::log_parsers::{
     parse_security_log_line, security_log_prefilter, SecurityLogLine, SecurityLogPrefilter,
     TrustedProxies, SECURITY_LOG_FORMAT_ATTRIBUTE,
 };
 use ou_security::normalized_event::NormalizedEvent;
+use ou_security_rules::real_time;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;

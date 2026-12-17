@@ -955,9 +955,39 @@ async fn rules_in_real_time_judge_the_events_of_a_write_once_they_can_be_read() 
     )
     .with_clickhouse(ch.clone());
     let budget = StdDuration::from_secs(120);
-    let each = save_rule(&pool, project, "Root", "title: R\ndetection:\n  s: {user: root}\n  condition: s", 1, None, None, None).await?;
-    let three = save_rule(&pool, project, "Three", FAILED_SIGN_IN_SIGMA, 3, Some(false), None, None).await?;
-    let off = save_rule(&pool, project, "Off", FAILED_SIGN_IN_SIGMA, 1, None, None, None).await?;
+    let each = save_rule(
+        &pool,
+        project,
+        "Root",
+        "title: R\ndetection:\n  s: {user: root}\n  condition: s",
+        1,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    let three = save_rule(
+        &pool,
+        project,
+        "Three",
+        FAILED_SIGN_IN_SIGMA,
+        3,
+        Some(false),
+        None,
+        None,
+    )
+    .await?;
+    let off = save_rule(
+        &pool,
+        project,
+        "Off",
+        FAILED_SIGN_IN_SIGMA,
+        1,
+        None,
+        None,
+        None,
+    )
+    .await?;
     sqlx::query(
         r#"UPDATE "DetectionRule" SET "isRealTime" = true, "isEnabled" = ("_id" <> $2) WHERE "projectId" = $1"#,
     )
@@ -989,7 +1019,11 @@ async fn rules_in_real_time_judge_the_events_of_a_write_once_they_can_be_read() 
 
     store_events(&ch, &write).await?;
     let summary = evaluate_real_time(&deps, &again, budget).await?;
-    assert_eq!((summary.rules_evaluated, summary.rules_failed), (2, 0), "{summary:?}");
+    assert_eq!(
+        (summary.rules_evaluated, summary.rules_failed),
+        (2, 0),
+        "{summary:?}"
+    );
     assert_eq!(
         findings_by_message(&ch, each).await?,
         [format!("Detection: Root — {address} (1 events)")]
@@ -999,7 +1033,15 @@ async fn rules_in_real_time_judge_the_events_of_a_write_once_they_can_be_read() 
         [format!("Detection: Three — {address} (3 events)")]
     );
     assert!(findings_of(&ch, off).await?.is_empty());
-    assert_eq!(count(&pool, r#"SELECT COUNT(*) FROM "Alert" WHERE "projectId" = $1"#, project).await?, 1);
+    assert_eq!(
+        count(
+            &pool,
+            r#"SELECT COUNT(*) FROM "Alert" WHERE "projectId" = $1"#,
+            project
+        )
+        .await?,
+        1
+    );
     let matched: Option<DateTime<Utc>> =
         sqlx::query_scalar(r#"SELECT "lastMatchAt" FROM "DetectionRule" WHERE "_id" = $1"#)
             .bind(three)

@@ -38,7 +38,6 @@ use crate::security_trusted_proxies::trusted_proxies_of;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use futures::stream::{self, StreamExt};
 use ou_db_ch::ClickHouseClient;
-use ou_security_rules::real_time;
 use ou_security::log_parsers::TrustedProxies;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security::telemetry_signals::audit::{
@@ -57,6 +56,7 @@ use ou_security::telemetry_signals::rum::{
 use ou_security::telemetry_signals::{
     is_set_aside_signal, signal_of, SecurityTelemetrySourceKind, SECURITY_TELEMETRY_VENDOR_NAME,
 };
+use ou_security_rules::real_time;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;

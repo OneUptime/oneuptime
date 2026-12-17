@@ -11,13 +11,15 @@ use crate::detection_reads::check_read_fits;
 use crate::sigma_clickhouse::compile;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::{CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use ou_security_rules::real_time::{
-    enqueue_handover, handover_window, real_time_problem, TimeRange, MAX_REAL_TIME_RULES,
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
 };
 use ou_security::sigma::watchlists::definition_references;
 use ou_security::sigma::{parse_definition, DetectionRuleDefinition};
 use ou_security_rules::reader::RuleReader;
+use ou_security_rules::real_time::{
+    enqueue_handover, handover_window, real_time_problem, TimeRange, MAX_REAL_TIME_RULES,
+};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
@@ -195,7 +197,8 @@ async fn check_real_time_update(
                 window: handover_window(
                     now,
                     row.get("lastEvaluatedAt").and_then(date_of),
-                    row.get("evaluationIntervalInMinutes").and_then(Value::as_i64),
+                    row.get("evaluationIntervalInMinutes")
+                        .and_then(Value::as_i64),
                 ),
             });
         }

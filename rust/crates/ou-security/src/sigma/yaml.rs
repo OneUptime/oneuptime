@@ -421,7 +421,10 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn one(text: &str) -> Result<YamlValue, String> {
-        Ok(load_all(text)?.into_iter().next().unwrap_or(YamlValue::Null))
+        Ok(load_all(text)?
+            .into_iter()
+            .next()
+            .unwrap_or(YamlValue::Null))
     }
 
     fn text(value: &str) -> YamlValue {

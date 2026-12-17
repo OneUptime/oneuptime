@@ -318,13 +318,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/scheduled-maintenance/generate-note-from-ai/:scheduledMaintenanceId",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",
@@ -567,6 +560,20 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
+        table: "Alert",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the alert's notification rules ask for, posted its Created card, state changes, notes, owners and edits there, invited its owners and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "AlertEpisode",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
         table: "CloudAccount",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::NotRun,
@@ -665,6 +672,20 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked Android log requests (device, duration, level, note), refused a second active one, set an expiry and settled stale requests.",
     },
     NotPortedHook {
+        table: "Incident",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the incident's notification rules ask for, posted its Created card, state changes, notes, owners, roles, postmortem and edits there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "IncidentEpisode",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
         table: "IncidentEpisodeRoleMember",
         when: &[When::Create, When::Update, When::Delete, When::Read],
         gap: Gap::Partial,
@@ -728,6 +749,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Made the project's first saved metrics view its default, and unset the old default when another view was made default.",
     },
     NotPortedHook {
+        table: "Monitor",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
+    },
+    NotPortedHook {
         table: "MonitorOwnerTeam",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -775,6 +803,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14523,
         missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
+    },
+    NotPortedHook {
+        table: "OnCallDutyPolicy",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules, owners or overrides changed.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicyExecutionLogTimeline",
@@ -847,25 +882,18 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked variable names, the secret and plain value rules and runner access, kept secret-ness fixed and refused secrets for Kubernetes-agent runners.",
     },
     NotPortedHook {
+        table: "ScheduledMaintenance",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the event's notification rules ask for, posted its Created card, state changes, notes and owners there, invited its owners, and archived them once it was completed.",
+    },
+    NotPortedHook {
         table: "ScheduledMaintenanceExternalCalendar",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14525,
         missing: "Capped calendars per project, checked the link and changed webcal to https, picked a colour, rounded the interval and read again at once after a change.",
-    },
-    NotPortedHook {
-        table: "SecurityBlockEnforcement",
-        when: &[When::Read],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Showed an applied block's destination's last confirmation time when newer than its own.",
-    },
-    NotPortedHook {
-        table: "SecurityCaseEvidence",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked evidence (files the project's uploads with size and checksum, links http or https only) and noted additions and removals on the case timeline.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",
@@ -875,39 +903,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
-        table: "SecurityCaseTask",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked a task's title, assignee and response step, recorded who finished it, logged changes on the case timeline, emailed the assignee and rechecked the case's steps.",
-    },
-    NotPortedHook {
-        table: "SecurityEntityCriticality",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Validated the entity's value, type and criticality, refused duplicates regardless of case, and recomputed the entity's risk score.",
-    },
-    NotPortedHook {
-        table: "SecurityEvent",
-        when: &[When::Create, When::Read],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
-    },
-    NotPortedHook {
         table: "SecurityPlaybook",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Made containment steps need approval unless a Security Admin turned it off, and required step connections, priorities and statuses to match the product and project.",
-    },
-    NotPortedHook {
-        table: "SecurityProtectedEntity",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Accepted only users, hosts, containers, addresses, domains and file hashes, normalized each value and refused a value already protected.",
     },
     NotPortedHook {
         table: "ServiceAINote",

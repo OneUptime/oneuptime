@@ -448,9 +448,9 @@ mod tests {
     fn rule(condition: &str, counts_in_windows: bool) -> Result<ScreenedRule, String> {
         Ok(ScreenedRule {
             id: Uuid::new_v4(),
-            rules: vec![
-                parse_rule(&format!("detection:\n  s: {{{condition}}}\n  condition: s"))?,
-            ],
+            rules: vec![parse_rule(&format!(
+                "detection:\n  s: {{{condition}}}\n  condition: s"
+            ))?],
             counts_in_windows,
         })
     }

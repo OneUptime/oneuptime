@@ -475,7 +475,6 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-
     fn with_detection(detection: &str) -> String {
         format!("title: T\ndetection:\n{detection}")
     }
