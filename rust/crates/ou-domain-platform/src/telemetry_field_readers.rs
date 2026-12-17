@@ -25,7 +25,9 @@
 //! they were written: the first few a reader is said to read may differ, never whether it reads.)
 
 use crate::drop_filter_impact::Signal;
-use crate::slo_request_filter::{parse_slo_request_filter, SearchValueOperator, SearchValuePredicate};
+use crate::slo_request_filter::{
+    parse_slo_request_filter, SearchValueOperator, SearchValuePredicate,
+};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_telemetry::pipelines::{CompiledFilter, FilterComparison, FilterOp};
 use serde::Serialize;
@@ -1093,7 +1095,13 @@ pub fn slo_telemetry_queries(slo: &RequestSlo) -> Vec<ReadQuery> {
 }
 
 /// An SLO as read: its id, name, SLI type, request filter and services.
-type SloRow = (String, Option<String>, Option<String>, Option<String>, Vec<String>);
+type SloRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+);
 
 /// The project's request SLOs whose spans a change reaches (`findReaders` of the
 /// ServiceLevelObjective kind): an archived SLO is measured no more, and is left out.
@@ -1311,8 +1319,14 @@ mod tests {
         let query = &queries[0];
         assert_eq!(query.signal, Signal::Trace);
         assert_eq!(query.service_ids, Some(vec![SERVICE.to_string()]));
-        assert_eq!(query.pinned.get("isEntrySpan"), Some(&vec!["true".to_string()]));
-        assert_eq!(query.pinned.get("name"), Some(&vec!["POST /checkout".to_string()]));
+        assert_eq!(
+            query.pinned.get("isEntrySpan"),
+            Some(&vec!["true".to_string()])
+        );
+        assert_eq!(
+            query.pinned.get("name"),
+            Some(&vec!["POST /checkout".to_string()])
+        );
         assert!(!query.pinned.contains_key("attributes.http.route"));
         let reads: Vec<(FieldPart, Option<&str>, FieldUse)> = query
             .references
@@ -1330,8 +1344,9 @@ mod tests {
         assert!(slo_telemetry_queries(&slo("Metric", None, &[SERVICE])).is_empty());
         assert!(slo_telemetry_queries(&slo("Request Latency", None, &[])).is_empty());
 
-        let row_fields: BTreeSet<&'static str> =
-            ["name", "isEntrySpan", "primaryEntityId"].into_iter().collect();
+        let row_fields: BTreeSet<&'static str> = ["name", "isEntrySpan", "primaryEntityId"]
+            .into_iter()
+            .collect();
         let reaches = |filter: &str| {
             let filter = ou_telemetry::pipelines::compile_filter(filter, false);
             let reading = DropFilterReading {

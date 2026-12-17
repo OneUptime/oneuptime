@@ -698,7 +698,10 @@ async fn the_request_slos_whose_entry_spans_a_trace_filter_takes_are_named() -> 
         (&metric, "Queue depth", "Metric", false),
     ] {
         store
-            .seed_row("ServiceLevelObjective", slo(id, name, sli_type, is_archived))
+            .seed_row(
+                "ServiceLevelObjective",
+                slo(id, name, sli_type, is_archived),
+            )
             .await?;
         store
             .seed_row(
@@ -737,7 +740,11 @@ async fn the_request_slos_whose_entry_spans_a_trace_filter_takes_are_named() -> 
         );
     }
     // Someone who may write trace filters but not read SLOs sees how many, not which.
-    let writer = member_headers("slo-readers-writer", &project, "CreateProjectTraceDropFilter");
+    let writer = member_headers(
+        "slo-readers-writer",
+        &project,
+        "CreateProjectTraceDropFilter",
+    );
     let (_, answer) = post(&router, TRACES, &writer, ask("name = 'POST /checkout'")).await?;
     assert_eq!(
         answer["readers"]["ServiceLevelObjective"],
