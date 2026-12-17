@@ -75,6 +75,7 @@ use crate::tls_certificates::{
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
     TLS_CERTIFICATES_CHECK,
 };
+use crate::update_available::{update_available_finding, UpdateSource};
 use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
@@ -576,6 +577,7 @@ pub struct PgInstallationHealthFindings {
     server_products: String,
     watching_since: DateTime<Utc>,
     scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+    updates: Option<Arc<dyn UpdateSource>>,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
@@ -616,6 +618,7 @@ impl PgInstallationHealthFindings {
             server_products: String::new(),
             watching_since: process_started_at(),
             scheduled_jobs: None,
+            updates: None,
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
@@ -648,6 +651,13 @@ impl PgInstallationHealthFindings {
     /// is not made: this process does not run the background jobs' code.
     pub fn with_scheduled_jobs(mut self, jobs: Option<Arc<dyn ScheduledJobsSource>>) -> Self {
         self.scheduled_jobs = jobs;
+        self
+    }
+
+    /// What the update check stored, for what lies between this server's
+    /// release and a newer one ([`crate::update_available`]).
+    pub fn with_update_source(mut self, updates: Option<Arc<dyn UpdateSource>>) -> Self {
+        self.updates = updates;
         self
     }
 
@@ -1663,8 +1673,8 @@ impl PgInstallationHealthFindings {
     }
 
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
-    /// when it is newer than this server's (`updateFindings`, read without the
-    /// update's details: the catalogue's words, worth a look).
+    /// when it is newer than this server's (`versionFindings`): said by what
+    /// lies in between, as the update check read it ([`UpdateSource`]).
     async fn check_version(&self, checks: &mut Checks) {
         let latest = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
@@ -1681,16 +1691,29 @@ impl PgInstallationHealthFindings {
                         crate::admin_health::is_update_available(&self.app_version, latest)
                     });
                 if let Some(latest) = newer {
-                    checks.push(
-                        finding(
-                            "update-available",
-                            InstallationHealthLevel::Warn,
-                            self.install_kind,
-                        )
-                        .value("current", self.app_version.clone())
-                        .value("latest", latest)
-                        .build(),
-                    );
+                    // What lies in between; a read that fails says so, and
+                    // the finding says what is known without it, as Node's.
+                    let update = match &self.updates {
+                        None => None,
+                        Some(updates) => match within_deadline(updates.update()).await {
+                            Ok(Ok(update)) => update,
+                            Ok(Err(err)) => {
+                                checks.failed("version", err);
+                                None
+                            }
+                            Err(reason) => {
+                                checks.not_run("version", reason);
+                                None
+                            }
+                        },
+                    };
+                    checks.push(update_available_finding(
+                        &self.app_version,
+                        &latest,
+                        update.as_ref(),
+                        self.install_kind,
+                        Utc::now(),
+                    ));
                 }
             }
             Err(err) => checks.failed("version", err),

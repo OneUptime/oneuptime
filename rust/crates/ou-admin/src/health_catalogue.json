@@ -1311,7 +1311,12 @@
     "telemetryLost.body-expired": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: it waited in the queue longer than OneUptime keeps it, as the workers were too far behind.",
     "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the queue's Valkey lost what it held, as when it restarts without keeping its data.",
     "telemetryLost.scrub-rules-unreadable": "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
-    "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up."
+    "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
+    "update.behind": "This server runs OneUptime {{current}}, more than 30 days behind: a newer release came out on {{time}}. {{latest}} is the latest.",
+    "update.breakingChanges": "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+    "update.routine": "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
+    "update.securityAdvisory": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out.",
+    "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update."
   },
   "sentences": {
     "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
@@ -1630,6 +1635,10 @@
     }
   },
   "plurals": {
+    "breakingChanges": {
+      "one": "{{count}} breaking change",
+      "other": "{{count}} breaking changes"
+    },
     "clickhouseQueuedFiles": {
       "one": "{{count}} file",
       "other": "{{count}} files"
