@@ -101,7 +101,7 @@ async fn seed_responses(pool: &PgPool) -> TestResult {
             PROJECT_A,
             "operational",
             json!({
-                "name": "Operational", "color": "#000000"
+                "name": "Operational", "color": "#000000", "priority": 1
             }),
         ),
     )
@@ -123,6 +123,7 @@ async fn seed_responses(pool: &PgPool) -> TestResult {
 }
 
 /// An incident or an alert of `project`, opened `ago`, in `state`.
+#[allow(clippy::too_many_arguments)]
 async fn open(
     pool: &PgPool,
     table: &str,
@@ -635,7 +636,11 @@ async fn a_timeline_is_what_was_done_and_by_whom_the_newest_last() -> TestResult
     let missing = mcp.read(key, "get_incident_timeline", json!({})).await?;
     assert_eq!(
         missing["citation"],
-        json!({ "label": "Incident timeline (no incident id)" })
+        json!({
+            "label": "Incident timeline (no incident id)",
+            "url": format!("{DASHBOARD}/{PROJECT_A}/incidents"),
+            "target": { "type": "Incidents" },
+        })
     );
 
     // An alert's, the same way.

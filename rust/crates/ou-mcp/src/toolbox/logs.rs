@@ -117,7 +117,8 @@ pub(super) async fn log_histogram(
 }
 
 /// One row per moment, with a column for each severity (`Error=12 | Warn=3`), oldest first: fewer
-/// rows than one for each severity of each moment.
+/// rows than one for each severity of each moment. The store answers a moment's severities in no
+/// order of its own, so they are put in one.
 fn serialize_buckets(buckets: &[Map<String, Value>]) -> Serialized {
     let mut moments: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     for bucket in buckets {
@@ -137,7 +138,8 @@ fn serialize_buckets(buckets: &[Map<String, Value>]) -> Serialized {
     serialize_rows(
         &moments
             .into_iter()
-            .map(|(time, counts)| {
+            .map(|(time, mut counts)| {
+                counts.sort_by(|a, b| a.0.cmp(&b.0));
                 let mut fields = vec![("time".to_owned(), json!(time))];
                 fields.extend(counts);
                 fields
@@ -160,9 +162,9 @@ mod tests {
                 .unwrap_or_default()
         };
         let written = serialize_buckets(&[
-            bucket("2026-01-01T01:00:00.000Z", "ERROR", 12),
-            bucket("2026-01-01T00:00:00.000Z", "INFO", 40),
             bucket("2026-01-01T01:00:00.000Z", "INFO", 7),
+            bucket("2026-01-01T00:00:00.000Z", "INFO", 40),
+            bucket("2026-01-01T01:00:00.000Z", "ERROR", 12),
         ]);
         assert_eq!(
             written.text,

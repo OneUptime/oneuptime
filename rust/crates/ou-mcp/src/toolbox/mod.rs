@@ -48,7 +48,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use self::args::Args;
-use self::citation::{citation, CitationTarget};
+use self::citation::{citation, derived_target, CitationTarget};
 use self::error::ToolError;
 use self::read::Reader;
 use self::serialize::{Serialized, HIDE_ALL};
@@ -372,6 +372,10 @@ impl Toolbox<'_> {
             tracing::debug!(tool = tool.name, error = %error.message, "an MCP tool of OneUptime AI's did not run");
             McpToolFailure::from(error)
         })?;
+        let output = ToolOutput {
+            target: output.target.or_else(|| derived_target(tool.name, &taken)),
+            ..output
+        };
         Ok(self.answer(tool, definition, output, &caller.project_id))
     }
 

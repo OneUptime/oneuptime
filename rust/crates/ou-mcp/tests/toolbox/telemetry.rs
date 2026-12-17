@@ -437,15 +437,19 @@ async fn logs_are_searched_and_counted_over_time_as_far_as_the_caller_reads() ->
         .await?;
     assert_eq!(last_hour["data"], json!("(no rows found)"));
 
-    // Counted over time: a row for each moment, a column for each severity.
+    // Counted over time, the two hours cut in 48: a row for each moment with a log, a column for
+    // each severity.
     let counted = mcp
         .read(&mcp.keys.member_a, "log_histogram", window(json!({})))
         .await?;
-    let rows = lines(&counted);
-    assert_eq!(rows.len(), 2, "{counted}");
-    assert!(rows[0].ends_with("| INFO=1"), "{counted}");
-    assert!(rows[1].contains("ERROR=2"), "{counted}");
-    assert!(rows[1].contains("INFO=1"), "{counted}");
+    assert_eq!(
+        lines(&counted),
+        [
+            format!("time={} | INFO=1", iso(at(3))),
+            format!("time={} | ERROR=1", iso(at(63))),
+            format!("time={} | ERROR=1 | INFO=1", iso(at(66))),
+        ]
+    );
     assert_eq!(
         counted["citation"]["label"],
         json!(format!(
@@ -468,9 +472,12 @@ async fn logs_are_searched_and_counted_over_time_as_far_as_the_caller_reads() ->
     let counted = mcp
         .read(&mcp.keys.storefront_a, "log_histogram", window(json!({})))
         .await?;
-    assert!(
-        lines(&counted)[1].ends_with("| ERROR=1"),
-        "the payments service's logs are counted: {counted}"
+    assert_eq!(
+        lines(&counted),
+        [
+            format!("time={} | INFO=1", iso(at(3))),
+            format!("time={} | ERROR=1", iso(at(63))),
+        ]
     );
     let not_theirs = mcp
         .read(

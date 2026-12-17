@@ -79,6 +79,60 @@ pub(crate) fn window_words(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
     format!("{} \u{2013} {}", iso(start), iso(end))
 }
 
+/// The page the result of the tool `name` is on when the tool names none (`deriveCitationTarget`):
+/// the record its arguments name, or the list the record is of. An id that is not one names no
+/// record.
+pub(crate) fn derived_target(name: &str, arguments: &Map<String, Value>) -> Option<CitationTarget> {
+    let given = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(js_trim)
+            .filter(|text| !text.is_empty())
+    };
+    let record_or = |key: &str, param: &'static str, record: &'static str, list: &'static str| {
+        match given(key).filter(|id| parse_node_uuid(id).is_some()) {
+            Some(id) => CitationTarget::page(record).with(param, id),
+            None => CitationTarget::page(list),
+        }
+    };
+    Some(match name {
+        "query_incidents" | "get_incident_timeline" => {
+            record_or("incidentId", "incidentId", "IncidentView", "Incidents")
+        }
+        "search_incidents" => CitationTarget::page("Incidents"),
+        "query_alerts" | "get_alert_timeline" => {
+            record_or("alertId", "alertId", "AlertView", "Alerts")
+        }
+        "search_alerts" => CitationTarget::page("Alerts"),
+        "query_monitors" => record_or("monitorId", "monitorId", "MonitorView", "Monitors"),
+        "get_trace" => match given("traceId").filter(|id| is_trace_id(id)) {
+            Some(id) => CitationTarget::page("TraceView").with("traceId", id),
+            None => CitationTarget::page("Traces"),
+        },
+        "query_traces" => CitationTarget::page("Traces"),
+        "get_profile_hotspots" | "compare_profiles" | "get_profile_function" => {
+            let page = CitationTarget::page("Profiles");
+            match given("serviceId").filter(|id| parse_node_uuid(id).is_some()) {
+                Some(id) => page.with("serviceId", id),
+                None => page,
+            }
+        }
+        "search_logs" | "log_histogram" => CitationTarget::page("Logs"),
+        "query_metrics" | "baseline_anomaly" => CitationTarget::page("Metrics"),
+        "top_exceptions" | "find_code_for_exception" => CitationTarget::page("Exceptions"),
+        "query_on_call_policies" | "get_on_call_status" | "query_on_call_pages" => record_or(
+            "onCallPolicyId",
+            "onCallDutyPolicyId",
+            "OnCallPolicyView",
+            "OnCallPolicies",
+        ),
+        "query_slos" => record_or("sloId", "sloId", "SloView", "Slos"),
+        "query_runbooks" => record_or("runbookId", "runbookId", "RunbookView", "Runbooks"),
+        _ => return None,
+    })
+}
+
 /// A trace's id as the dashboard's address takes it: 16 to 64 hexadecimal digits.
 pub(crate) fn is_trace_id(text: &str) -> bool {
     (16..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -285,6 +339,43 @@ mod tests {
             deep_link(Some(" / "), PROJECT, &CitationTarget::page("Logs")),
             None
         );
+    }
+
+    #[test]
+    fn a_result_is_on_the_record_its_arguments_name_or_on_the_list() {
+        let derived = |name: &str, arguments: Value| {
+            let arguments = arguments.as_object().cloned().unwrap_or_default();
+            derived_target(name, &arguments)
+        };
+        for (name, arguments, wanted) in [
+            (
+                "get_incident_timeline",
+                json!({ "incidentId": RECORD }),
+                Some(CitationTarget::page("IncidentView").with("incidentId", RECORD)),
+            ),
+            (
+                "get_incident_timeline",
+                json!({ "incidentId": "the one from today" }),
+                Some(CitationTarget::page("Incidents")),
+            ),
+            (
+                "query_on_call_policies",
+                json!({ "onCallPolicyId": RECORD }),
+                Some(CitationTarget::page("OnCallPolicyView").with("onCallDutyPolicyId", RECORD)),
+            ),
+            (
+                "get_trace",
+                json!({ "traceId": "0af7651916cd43dd8448eb211c80319c" }),
+                Some(
+                    CitationTarget::page("TraceView")
+                        .with("traceId", "0af7651916cd43dd8448eb211c80319c"),
+                ),
+            ),
+            ("get_trace", json!({}), Some(CitationTarget::page("Traces"))),
+            ("lookup_context", json!({ "incidentId": RECORD }), None),
+        ] {
+            assert_eq!(derived(name, arguments), wanted, "{name}");
+        }
     }
 
     #[test]
