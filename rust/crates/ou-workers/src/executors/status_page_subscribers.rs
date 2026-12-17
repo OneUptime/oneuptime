@@ -435,7 +435,7 @@ struct IncidentCustomField {
     name: String,
     /// What a custom template places it by: its Template Variable key, or else its name.
     key: String,
-    /// Its type ("Date and Time"), when the project still has the field.
+    /// Its type (`CustomFieldType`: "DateTime"), when the project still has the field.
     field_type: Option<String>,
     /// Marked `includeInSubscriberNotifications`: OneUptime's own messages carry it.
     is_included: bool,
@@ -7492,7 +7492,7 @@ mod tests {
         let impact = IncidentCustomField {
             name: "Next update".to_string(),
             key: "nextUpdate".to_string(),
-            field_type: Some("Date and Time".to_string()),
+            field_type: Some("DateTime".to_string()),
             is_included: true,
             value: Some(json!("2026-12-20T02:00:00.000Z")),
         };
