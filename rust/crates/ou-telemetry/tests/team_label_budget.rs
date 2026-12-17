@@ -5,11 +5,15 @@
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
+use ou_telemetry::auth::BudgetSignal;
+use ou_telemetry::ingest_attribution::settings::{AttributionSettings, OwnerScope};
 use ou_telemetry::team_label_budget::{
     TeamLabelBudgetHooks, NEEDS_A_BUDGET, NEEDS_ONE_TARGET, TARGET_CANNOT_CHANGE,
 };
+use ou_telemetry::ttl_cache::CacheClock;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Instant;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -106,5 +110,103 @@ async fn a_team_budget_is_one_teams_and_within_the_projects() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!((kept - 10.0).abs() < f64::EPSILON, "{kept}");
+    Ok(())
+}
+
+/// A clock that never moves: nothing ingest read is read again for its age.
+#[derive(Debug)]
+struct StoppedClock(Instant);
+
+impl CacheClock for StoppedClock {
+    fn now(&self) -> Instant {
+        self.0
+    }
+}
+
+/// The daily logs budget of each team and label budget ingest counts a batch of `project`
+/// against; none when it counts none.
+async fn logs_budgets(
+    ingest: &AttributionSettings,
+    project: Uuid,
+) -> Option<Vec<(OwnerScope, Uuid, Option<f64>)>> {
+    ingest.project_config(project).await.map(|config| {
+        config
+            .team_label
+            .budgets
+            .iter()
+            .map(|budget| {
+                (
+                    budget.scope,
+                    budget.scope_id,
+                    budget.daily_gb.get(&BudgetSignal::Logs).copied(),
+                )
+            })
+            .collect()
+    })
+}
+
+/// A budget saved, changed or deleted through the service is what the next batch of this
+/// server counts against, as Node's `forgetProject` made it - not what ingest read before it,
+/// which it would otherwise serve for a minute.
+#[tokio::test]
+async fn the_next_batch_counts_against_a_budget_as_it_was_last_saved() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "logsDailyIngestionBudgetInGB")
+           VALUES ($1, 1, 'Acme', 'acme', 10)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Payments', 'payments', 1)"#,
+    )
+    .bind(team)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "TelemetryIngestionTeamLabelBudget",
+        Arc::new(TeamLabelBudgetHooks::new(Some(pool.clone()))),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = ou_db_pg::find_table("TelemetryIngestionTeamLabelBudget").ok_or("the table")?;
+    let root = InteractionProps::root();
+    let ingest = AttributionSettings::new(pool.clone(), Arc::new(StoppedClock(Instant::now())));
+    // Ingest has read the project: it has no budget of a team's.
+    assert_eq!(logs_budgets(&ingest, project).await, None);
+
+    let mut data = serde_json::Map::new();
+    data.insert("projectId".to_string(), json!(project));
+    data.insert("teamId".to_string(), json!(team));
+    data.insert("logsDailyIngestionBudgetInGB".to_string(), json!(5));
+    let created = service.create(table, data, &root, Vec::new()).await?;
+    let id = Uuid::parse_str(created.record["_id"].as_str().unwrap_or_default())?;
+    assert_eq!(
+        logs_budgets(&ingest, project).await,
+        Some(vec![(OwnerScope::Team, team, Some(5.0))])
+    );
+
+    let mut edit = serde_json::Map::new();
+    edit.insert("logsDailyIngestionBudgetInGB".to_string(), json!(8));
+    assert_eq!(
+        service.update_one_by_id(table, id, edit, None, &root).await,
+        Ok(1)
+    );
+    assert_eq!(
+        logs_budgets(&ingest, project).await,
+        Some(vec![(OwnerScope::Team, team, Some(8.0))])
+    );
+
+    service.delete_one_by_id(table, id, false, &root).await?;
+    assert_eq!(logs_budgets(&ingest, project).await, None);
     Ok(())
 }
