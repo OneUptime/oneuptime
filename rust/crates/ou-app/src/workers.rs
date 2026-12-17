@@ -54,7 +54,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
-    MetricDefinition, MetricRowsWriter, MetricWriteError,
+    ClickHouseMetricRowsWriter, MetricCatalog,
 };
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
@@ -473,7 +473,7 @@ pub async fn start_with_auth(
     );
     register_data_observability_executors(
         &mut executors,
-        pool.clone(),
+        &deps,
         composition.datastores.clickhouse.clone(),
         server_products.clone(),
     );
@@ -791,32 +791,6 @@ pub async fn shutting_down(gate: StartupGate) {
 }
 
 #[derive(Debug, Clone)]
-struct ClickHouseMetricRowsWriter {
-    clickhouse: ClickHouseClient,
-}
-
-#[async_trait]
-impl MetricRowsWriter for ClickHouseMetricRowsWriter {
-    async fn insert_rows(&self, rows: &[serde_json::Value]) -> Result<(), MetricWriteError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut buf = Vec::with_capacity(rows.len() * 192);
-        for row in rows {
-            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        self.clickhouse
-            .insert_json_each_row_bytes("MetricItemV3", &buf)
-            .await
-            .map_err(|e| MetricWriteError(e.to_string()))
-    }
-
-    async fn index_metrics(&self, _project_id: uuid::Uuid, _metrics: &[MetricDefinition]) {}
-}
-
-#[derive(Debug, Clone)]
 struct DataObservabilityCheckExecutor {
     pool: PgPool,
     writer: ClickHouseMetricRowsWriter,
@@ -875,13 +849,21 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
 
 fn register_data_observability_executors(
     executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
+    deps: &ExecutorDeps,
     clickhouse: ClickHouseClient,
     server_products: ServerProducts,
 ) {
+    // The checks' metric names are listed in each project's metric catalog, as Node's are.
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(DataObservabilityCheckExecutor {
-        pool,
-        writer: ClickHouseMetricRowsWriter { clickhouse },
+        pool: deps.pool.clone(),
+        writer: ClickHouseMetricRowsWriter::new(
+            clickhouse,
+            Some(MetricCatalog {
+                pool: deps.pool.clone(),
+                service: Arc::clone(&deps.service),
+                valkey: deps.valkey.clone(),
+            }),
+        ),
         server_products,
     });
     for job in [

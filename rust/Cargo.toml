@@ -35,6 +35,7 @@ members = [
     "crates/ou-sandbox",
     "crates/ou-workflow",
     "crates/ou-kubectl-policy",
+    "crates/ou-database-agent",
     "crates/ou-runbook",
     "crates/ou-ai",
     "crates/ou-mcp",
@@ -177,6 +178,7 @@ ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.8.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
 ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
+ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
 ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.8.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
