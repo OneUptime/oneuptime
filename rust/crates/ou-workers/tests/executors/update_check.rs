@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::update_available::UpdateSource as _;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -22,6 +23,7 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_workers::execution::JobDeadline;
 use ou_workers::update_check::job::read_stored_update_check;
+use ou_workers::update_check::HealthUpdates;
 use ou_workers::update_check::{
     build_update_status, ReleaseChannel, UpdateStatusInput, UPDATE_CHECK_JOB_NAME,
 };
@@ -482,6 +484,35 @@ async fn a_self_hosted_server_hears_of_the_new_release_and_tells_its_owners_once
     assert_eq!(status["recommendedVersion"], json!("18.9.0"));
     assert_eq!(status["advisories"][0]["fixedIn"], json!("18.8.0"));
     assert_eq!(status["breakingChangeCount"], json!(1));
+
+    // And OneUptime Health, from the same record: what lies in between.
+    let health = ou_admin::server_health_evaluator(pool.clone(), &deps.env, false, None, None)
+        .with_update_source(Some(Arc::new(HealthUpdates::new(
+            pool.clone(),
+            &deps.env,
+            false,
+        ))))
+        .evaluate_detailed()
+        .await;
+    let update = health
+        .findings
+        .iter()
+        .find(|finding| finding.id == "update-available")
+        .ok_or("a newer release is a finding")?;
+    assert_eq!(
+        update.sentence,
+        "A published security advisory affects OneUptime 18.7.0, which this server runs. 18.9.0 is out, with 1 breaking change in between. Read them before you update."
+    );
+    assert_eq!(
+        update.details,
+        Some(vec![
+            "18.9.0: Helm: Rename the probe values (#14000)".to_string()
+        ])
+    );
+    // On OneUptime Cloud the update status says nothing lies in between:
+    // the catalogue's words.
+    let cloud = HealthUpdates::new(pool.clone(), &deps.env, true);
+    assert_eq!(cloud.update().await?, None);
 
     // Within 12 hours of an answer nothing is asked, and nobody is emailed
     // twice.
