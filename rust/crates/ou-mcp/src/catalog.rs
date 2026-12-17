@@ -388,7 +388,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "read_code_file",
     "get_change_details",
     "get_ai_investigation",
-    "query_ai_insights",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",
