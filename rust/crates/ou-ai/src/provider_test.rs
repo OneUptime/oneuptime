@@ -45,8 +45,8 @@ pub const LLM_PROVIDER_TEST_UNKNOWN_FAILURE: &str =
 pub const CONNECTION_TEST_TOOL_NAME: &str = "connection_test_ping";
 
 /// `CommonAPI.assertAuthenticatedProjectPrincipal`'s refusals.
-const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
-const NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE: &str =
+pub(crate) const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
+pub(crate) const NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE: &str =
     "You are not authorized to access this project's data.";
 
 /// The product's name in the failure texts (`ProductBrandingText.getProductName`).
@@ -115,7 +115,11 @@ fn llm_provider_update_permissions() -> &'static [&'static str] {
 
 /// Whether `props` holds one of `permissions` in `project_id`, a team's block counted
 /// (`CallerPermission.holdsAnyOf`).
-fn holds_any_of(props: &InteractionProps, project_id: &str, permissions: &[&str]) -> bool {
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    permissions: &[&str],
+) -> bool {
     let Some(access) = props
         .tenant_access(project_id)
         .filter(|access| !access.is_sso_sign_in_awaited)
@@ -198,7 +202,7 @@ pub async fn provider_to_test(
 
 /// What a credential issued for reading only is told when it asks for a change (the update
 /// rule's refusal, `ou_db_pg::rbac`).
-const READ_ONLY_CREDENTIAL_MESSAGE: &str =
+pub(crate) const READ_ONLY_CREDENTIAL_MESSAGE: &str =
     "This credential has read-only access and cannot perform write operations.";
 
 /// One prompt of a test (`TestPrompt`): with the tool or without it, to the Model Name or to the

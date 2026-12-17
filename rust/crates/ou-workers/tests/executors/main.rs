@@ -7,6 +7,7 @@ mod container_host_counts;
 mod domains;
 mod fixtures;
 mod health_record;
+mod kubernetes_cleanup;
 mod llm_budgets;
 mod llm_connections;
 mod recording_rules;
