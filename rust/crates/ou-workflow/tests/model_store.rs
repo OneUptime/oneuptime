@@ -557,6 +557,53 @@ fn a_runs_caller_is_nodes_workflow_principal() {
     assert!(role.is_raised() && !default.is_raised());
 }
 
+/// A run with the default permissions writes nothing a code repository's Runner runs: no
+/// command, no Runner, not even a clear of one. A workflow given more goes on to a person's
+/// checks.
+#[test]
+fn a_default_run_writes_nothing_a_repositorys_runner_runs() {
+    let default = RunAsGrant::default();
+    let owner = RunAsGrant {
+        run_as: RunAsKind::ProjectOwner,
+        ..RunAsGrant::default()
+    };
+    let data = |value: Value| value.as_object().cloned().unwrap_or_default();
+    let refusal = |write: StepWrite, grant: &RunAsGrant, written: &Map<String, Value>| {
+        ou_workflow::principal::runner_work_refusal("CodeRepository", write, grant, written)
+    };
+    assert_eq!(
+        refusal(StepWrite::Create, &default, &data(json!({ "setupCommand": "./install.sh" }))),
+        Some("Workflows that run with the default permissions don't change what the project's Runners run, so this step can't create a code repository's setup, build or test commands or its Runner. To let this workflow do it, choose what it runs as in its Settings: Project Owner, or a custom role that has Edit Runbook or Runbook Admin as well as the repository's own permissions.".to_string())
+    );
+    assert!(refusal(
+        StepWrite::Update,
+        &default,
+        &data(json!({ "runnerId": null }))
+    )
+    .is_some_and(|refused| refused.contains("this step can't change a code repository's")));
+    assert_eq!(
+        refusal(StepWrite::Create, &default, &data(json!({ "name": "api", "testCommand": "" }))),
+        None
+    );
+    assert_eq!(
+        refusal(StepWrite::Update, &default, &data(json!({ "name": "api" }))),
+        None
+    );
+    assert_eq!(
+        refusal(StepWrite::Create, &owner, &data(json!({ "buildCommand": "make" }))),
+        None
+    );
+    assert_eq!(
+        ou_workflow::principal::runner_work_refusal(
+            "Runbook",
+            StepWrite::Create,
+            &default,
+            &data(json!({ "setupCommand": "make" }))
+        ),
+        None
+    );
+}
+
 /// Which writes a run's steps may not make, in Node's words.
 #[test]
 fn a_run_is_refused_the_writes_node_refuses_workflows() {

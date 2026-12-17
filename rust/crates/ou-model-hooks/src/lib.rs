@@ -21,6 +21,8 @@ pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
 pub mod cloud_cost_report;
+pub mod code_repository;
+pub mod column_writers;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
@@ -159,6 +161,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "Runbook",
             Arc::new(runbook::RunbookHooks::new(deps.postgres.clone())),
+        ),
+        (
+            "CodeRepository",
+            Arc::new(code_repository::CodeRepositoryHooks),
         ),
         (
             "BackupSetting",
@@ -359,6 +365,7 @@ mod tests {
             "Dashboard",
             "Form",
             "Runbook",
+            "CodeRepository",
             "BackupSetting",
             "DataAlert",
             "MetricType",

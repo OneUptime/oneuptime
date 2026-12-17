@@ -20,7 +20,7 @@ use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
+    RunnerJobOrigin, RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
     DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -1106,6 +1106,92 @@ async fn pg_runbook_store_encrypts_and_decrypts_webhook_secret_key() -> TestResu
     assert_eq!(
         reloaded.webhook_secret_key.as_deref(),
         Some(rotated.as_str())
+    );
+    Ok(())
+}
+
+/// A step that picks another project's Runner is refused at dispatch, and a Runner of one project
+/// never claims a job of another: a project's steps run only on its own Runners or a global one.
+#[tokio::test]
+async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgRunbookStore::new(pool.clone());
+    let mut projects = Vec::new();
+    for name in ["Runner Owner", "Other Project"] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug) VALUES (1, $1, $2) RETURNING _id"#,
+        )
+        .bind(name)
+        .bind(format!("own-runner-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await?;
+        projects.push(id);
+    }
+    let (owner, other) = (projects[0], projects[1]);
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "canRunRunbooks")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Owner Runner', $3, 'k-owner', FALSE, TRUE)"#,
+    )
+    .bind(runner_id)
+    .bind(owner)
+    .bind(format!("owner-{}", runner_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Dispatch: the other project's step that picks this Runner is refused.
+    let refused = store
+        .resolve_step_runner(other, RunbookStepType::Bash, Some(runner_id))
+        .await?;
+    assert!(
+        matches!(&refused, StepRunnerResolution::Refused(msg) if msg.contains("picked a Runner that is not one of this project's Runners")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store
+            .resolve_step_runner(owner, RunbookStepType::Bash, Some(runner_id))
+            .await?,
+        StepRunnerResolution::Custom(runner_id)
+    );
+
+    // Claim: a job of the other project aimed at this Runner is never handed to it.
+    let job = |job_id: Uuid, project_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId", "targetAgentId",
+                     "origin", "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, 'Runbook', 's1', 'Bash', 'Pending', 'id', '{}'::jsonb, 30000, $4)"#,
+            )
+            .bind(job_id)
+            .bind(project_id)
+            .bind(runner_id)
+            .bind(Utc::now() + ChronoDuration::seconds(300))
+            .execute(&pool)
+            .await
+        }
+    };
+    job(Uuid::new_v4(), other).await?;
+    let claim = || {
+        store.claim_next_runner_job(
+            runner_id,
+            Some(owner),
+            false,
+            &[RunnerJobOrigin::Runbook],
+            &[RunbookStepType::Bash],
+            None,
+            Utc::now(),
+        )
+    };
+    assert!(claim().await?.is_none(), "another project's job is not claimed");
+    let own_job = Uuid::new_v4();
+    job(own_job, owner).await?;
+    assert_eq!(
+        claim().await?.map(|claimed| claimed.job_id),
+        Some(own_job)
     );
     Ok(())
 }
