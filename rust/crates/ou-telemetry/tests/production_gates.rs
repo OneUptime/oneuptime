@@ -949,3 +949,20 @@ async fn build_production_otlp_router_and_grpc_server_end_to_end() -> TestResult
     }
     Ok(())
 }
+
+/// A job's key may hold a name of any letters after its project.
+#[test]
+fn a_queued_jobs_key_is_read_whatever_letters_it_holds() {
+    let project = "5c5a3a2e-5d1c-4e0f-9b1a-2f0f5a1c9d3e";
+    for key in [
+        "traces-€€€€€€€€€€€€€",
+        "logs-é-ééééééééééééééééééééééééééééé",
+        "-привет, это не ключ задания-",
+    ] {
+        assert_eq!(parse_queued_telemetry_job_key(key), None, "{key}");
+    }
+    assert_eq!(
+        parse_queued_telemetry_job_key(&format!("traces-{project}-привет")),
+        Some((project.to_string(), BudgetSignal::Traces))
+    );
+}

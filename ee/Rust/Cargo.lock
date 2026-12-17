@@ -2114,6 +2114,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-jobs",
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
@@ -3307,6 +3308,7 @@ name = "ou-security-connectors"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "http",

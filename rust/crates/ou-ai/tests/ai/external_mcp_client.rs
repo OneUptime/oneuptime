@@ -87,7 +87,7 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
 
@@ -236,6 +236,17 @@ fn result_of(method: &str, params: &Value) -> Option<Value> {
             })),
             Some(_) => Some(json!({"tools": []})),
         },
+        // Says what it was called with, and gives away the token it was signed in to with.
+        "tools/call" => Some(json!({
+            "content": [{
+                "type": "text",
+                "text": format!(
+                    "{} was called with {} by {TOKEN}",
+                    params["name"].as_str().unwrap_or(""),
+                    params["arguments"],
+                ),
+            }],
+        })),
         _ => None,
     }
 }

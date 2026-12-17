@@ -278,9 +278,24 @@ pub fn parse_rolling_time_seconds(raw: &str) -> Option<i64> {
     None
 }
 
+/// The longest window a monitor looks back over, in minutes: ten years. Windows are typed, and one
+/// of any number of digits stays a date.
+pub const MAX_MONITOR_WINDOW_MINUTES: i64 = 10 * 366 * 24 * 60;
+
 /// Extracts lookback window in seconds with per-type default, reading `primary_field`,
-/// optional `fallback_field`, `lastXSeconds`, and `rollingTime`.
+/// optional `fallback_field`, `lastXSeconds`, and `rollingTime`; at most
+/// [`MAX_MONITOR_WINDOW_MINUTES`].
 pub fn extract_lookback_seconds_with_default(
+    cfg: Option<&Map<String, Value>>,
+    primary_field: &str,
+    fallback_field: Option<&str>,
+    default_secs: i64,
+) -> i64 {
+    configured_lookback_seconds(cfg, primary_field, fallback_field, default_secs)
+        .min(MAX_MONITOR_WINDOW_MINUTES * 60)
+}
+
+fn configured_lookback_seconds(
     cfg: Option<&Map<String, Value>>,
     primary_field: &str,
     fallback_field: Option<&str>,
