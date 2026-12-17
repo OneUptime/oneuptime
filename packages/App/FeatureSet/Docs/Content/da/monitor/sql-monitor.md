@@ -157,7 +157,15 @@ En værdi over maksimum sænkes til maksimum.
 
 ### Integreret Windows-godkendelse
 
-For Microsoft SQL Server tilbyder **Godkendelse** **Windows Integrated Authentication**, som åbner en betroet forbindelse med sondeprocessens identitet i stedet for et brugernavn og en adgangskode. Sonden i denne udgivelse kan endnu ikke logge på på den måde: et tjek mislykkes med `Windows Integrated Authentication is not available in this probe build`, eller, når sonden ikke har en Kerberos-billet, med `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Indtil den kan, skal du give monitoren et skrivebeskyttet SQL Server-login under **Brugernavn og adgangskode**.
+For Microsoft SQL Server skal du vælge **Windows Integrated Authentication** under **Godkendelse** for at åbne en betroet forbindelse med sondeprocessens identitet. Formularen skjuler så **Brugernavn** og **Adgangskode**, og ingen af dem sendes videre til driveren. Fordi sonden har brug for en identitet, som dit domæne har tillid til, skal du bruge en selvhostet sonde til denne godkendelsestilstand.
+
+Sonden logger på med Kerberos, som kun det officielle sonde-image (`oneuptime/probe`) indeholder. Den har brug for:
+
+1. **En konto** i dit domæne til sonden med et skrivebeskyttet SQL Server-login.
+2. **Kerberos-konfigurationen** for SQL Server-domænet. Montér den i containeren som `/etc/krb5.conf`, eller sæt `KRB5_CONFIG` til dens placering. Sonden skal kunne nå en domænecontroller på port `88`.
+3. **En keytab** for den konto. Montér den i containeren, gør den læsbar for sondeprocessen, som kører som bruger `65532`, og sæt `KRB5_CLIENT_KTNAME` til dens sti. Så henter sonden selv sine Kerberos-billetter og fornyer dem. Hvis du selv vedligeholder en billetcache, skal du i stedet sætte `KRB5CCNAME` til den.
+
+SQL Server skal have et passende service principal name `MSSQLSvc`, urene på sonden og domænecontrolleren skal være synkroniserede, og sonden skal kunne slå SQL Server op og nå den via det værtsnavn, som det service principal name dækker. Giv kun den betroede identitet de databaserettigheder, overvågningsforespørgslen har brug for.
 
 ## Skriv forespørgslen
 
@@ -265,7 +273,7 @@ Databasens certifikat er selvsigneret, eller sonden har ikke tillid til det. Sl�
 :::
 
 :::details Integreret Windows-godkendelse mislykkes
-Sonden i denne udgivelse kan endnu ikke logge på SQL Server med en Windows-konto: se [Integreret Windows-godkendelse](#integreret-windows-godkendelse). Giv monitoren et skrivebeskyttet SQL Server-login under **Brugernavn og adgangskode**.
+Sonden har brug for det officielle sonde-image og en identitet, som dit domæne har tillid til. Fejlen fra tjekket siger, hvorfor Kerberos afviste, for eksempel fordi sonden ikke har en billet, eller fordi domænet ikke har et sådant service principal name. Tjek opsætningen under [Integreret Windows-godkendelse](#integreret-windows-godkendelse).
 :::
 
 ## Næste trin
