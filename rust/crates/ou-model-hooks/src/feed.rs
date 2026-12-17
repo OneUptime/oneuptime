@@ -429,7 +429,7 @@ async fn standing(
     if !is_uuid(&user_id) {
         return Some(Standing::Member);
     }
-    match read_pending_invitee_name(service, &user_id, &project_id).await {
+    match pending_invitee_name(service, &user_id, &project_id).await {
         Ok(Some(name)) => Some(Standing::Invited(invitee_name(name.as_deref()))),
         Ok(None) => Some(Standing::Member),
         Err(error) => {
@@ -445,7 +445,7 @@ async fn standing(
 /// `PendingInviteeProfiles.readWithheldProfilesInProject` of one person: `None` when they are
 /// not only invited to the project; else the name typed with their newest invitation that has
 /// one, trimmed (`Some(None)` when none has one).
-async fn read_pending_invitee_name(
+pub async fn pending_invitee_name(
     service: &PgService,
     user_id: &str,
     project_id: &str,
@@ -495,6 +495,19 @@ async fn read_pending_invitee_name(
         .find(|name| !name.is_empty())
         .map(str::to_string);
     Ok(Some(named))
+}
+
+/// The name and the address of person `user_id`, for [`member_name`] and [`display_name`] to
+/// read; `None` when there is no such person.
+pub async fn user_name_parts(
+    service: &PgService,
+    user_id: &str,
+) -> Result<Option<(Option<String>, Option<String>)>, DbError> {
+    let user = find_by_id(service, "User", user_id, &["name", "email"]).await?;
+    Ok(user.map(|user| {
+        let column = |column: &str| text_of(&user, column).map(str::to_string);
+        (column("name"), column("email"))
+    }))
 }
 
 /// `FeedPersonName.getMarkdown` (`UserService.getUserMarkdownString`): a person as a feed
