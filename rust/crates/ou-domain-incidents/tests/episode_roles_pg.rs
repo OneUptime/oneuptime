@@ -453,7 +453,9 @@ async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestRe
     let recorder = Arc::new(Recorder::default());
     let service = service(&pool, &recorder)?;
     let first = give_role(&service, ADA, RESPONDER).await?;
-    wait_for(&recorder, 2).await;
+    // Ada invited to the episode's channels and to each incident's, and each topic set again.
+    wait_for(&recorder, WorkspaceEventType::IncidentEpisode, 2).await;
+    wait_for(&recorder, WorkspaceEventType::Incident, 4).await;
     recorder.asked.lock().clear();
 
     // An edit of the row's notes, whose request also carries the change a Reassign to Bo would
@@ -465,9 +467,9 @@ async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestRe
         bo(),
     );
     update_by.misc_data_props = obj(json!({
-        "__incidentEpisodeRoleChange": {
+        "__incidentRoleChange": {
             "memberId": first,
-            "episodeId": EPISODE,
+            "recordId": EPISODE,
             "projectId": PROJECT,
             "fromUserId": ADA,
             "toUserId": BO,
