@@ -188,6 +188,10 @@ pub const EVENT_PROBE_OWNER_ADDED: &str =
 pub const EVENT_AI_AGENT_OWNER_ADDED: &str =
     "Send notification when I am added as a owner to the AI agent";
 pub const EVENT_SLO_OWNER_ADDED: &str = "Send notification when I am added as a owner to the SLO";
+/// Exact `UserNotificationSetting.eventType` string for SLO status change owner notifications
+/// (`NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION`).
+pub const EVENT_SLO_OWNER_STATUS_CHANGE: &str =
+    "Send SLO status change notification when I am the owner of the SLO";
 pub const EVENT_DATA_ASSET_OWNER_ADDED: &str =
     "Send notification when I am added as an owner of a table";
 pub const EVENT_DATA_PIPELINE_OWNER_ADDED: &str =
