@@ -28,8 +28,8 @@ use crate::status_pages_forms::{
 use crate::unserved::{refusing, Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
 use crate::{
-    assert_authenticated_project_principal, extract_principal, ip_allowlist_allows,
-    limit_password_attempts, limit_public_dashboard, PlatformError, RequestHeaders,
+    assert_authenticated_project_principal, ip_allowlist_allows, limit_password_attempts,
+    limit_public_dashboard, PlatformError, RequestHeaders,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};

@@ -2636,7 +2636,7 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
     )
     .with_http_protocol(context.config.http_protocol.clone())
     .with_calendar_limits(OnCallCalendarFeedRateLimit::new(
-        Arc::new(CacheRateLimitStore::new(context.datastores.cache_backend())),
+        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
         OnCallCalendarFeedRateLimitConfig::from_env(env),
     ));
     if let Some(module) = context.edition.module() {

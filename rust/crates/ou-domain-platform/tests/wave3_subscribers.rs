@@ -870,8 +870,8 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
             ..SubscriberMessageLimitConfig::default()
         },
     );
-    let mut platform = platform
-        .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
+    let mut platform =
+        platform.with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
     platform.subscriber_message_limits = limits;
     let router = common::router(Arc::new(platform));
     let page_of = |pages: &mut Vec<String>| {
@@ -905,7 +905,7 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
             let headers = [("x-forwarded-for", from.as_str())];
             let answer = send_json(&router, Method::POST, &path, &headers, &contact).await?;
             let body = answer.json()?;
-            Ok::<_, Box<dyn std::error::Error>>((answer.status, body["message"].clone()))
+            TestResult::Ok((answer.status, body["message"].clone()))
         }
     };
     let ada = json!({ "subscriberEmail": "ada@example.com" });

@@ -773,9 +773,10 @@ impl SubscriberContact {
             Self::Slack { url, .. } => {
                 is_same_url(existing.slack_incoming_webhook_url.as_deref(), url)
             }
-            Self::Teams { url, .. } => {
-                is_same_url(existing.microsoft_teams_incoming_webhook_url.as_deref(), url)
-            }
+            Self::Teams { url, .. } => is_same_url(
+                existing.microsoft_teams_incoming_webhook_url.as_deref(),
+                url,
+            ),
             Self::Webhook(w) => is_same_url(existing.subscriber_webhook.as_deref(), w),
         }
     }
@@ -1326,7 +1327,7 @@ pub(crate) async fn subscribe(
                 ));
             }
         }
-        SubscriberContact::Webhook(url) => {
+        SubscriberContact::Webhook(_) => {
             if !policy.enable_webhook_subscribers {
                 return Err(PlatformError::BadData(
                     "Webhook subscribers are not enabled for this status page.".to_string(),
