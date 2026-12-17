@@ -10,11 +10,11 @@
 //!    event's name and what it is about (`event.name` = `interface.down`,
 //!    `network.interface.name` = `Gi0/1`).
 //!
-//! It also reads who the message says it is from - a host name, a serial number, a MAC address
-//! - for matching it to a network device. Nothing here fails a message: a line no parser knows
-//! comes back with no attributes and is stored as it always was. Everything is bounded: parsers
-//! and rules read at most [`MAX_VENDOR_TEXT_LENGTH`] units, key=value and CEF pairs have the
-//! ceilings of their own readers.
+//! It also reads who the message says it is from (a host name, a serial number, a MAC address)
+//! for matching it to a network device. Nothing here fails a message: a line no parser knows
+//! comes back with no attributes and is stored as it always was. Everything is bounded:
+//! parsers and rules read at most [`crate::syslog::vendor::MAX_VENDOR_TEXT_LENGTH`] units, and
+//! key=value and CEF pairs have the ceilings of their own readers.
 
 use crate::attribute::{
     NetworkEventAttribute as A, MAX_NETWORK_EVENT_MESSAGE_LENGTH, NETWORK_EVENT_DOMAIN,
@@ -26,7 +26,7 @@ use crate::syslog::cef::{cef_severity_to_syslog_severity, find_cef_start, parse_
 use crate::syslog::key_value::MAX_KEY_VALUE_INPUT_LENGTH;
 use crate::syslog::vendor::{
     is_vendor_of_parser, match_event_rule, SyslogDeviceIdentity, SyslogParseContext,
-    SyslogParseInput, SyslogParserId, SyslogVendorParser, MAX_VENDOR_TEXT_LENGTH,
+    SyslogParseInput, SyslogParserId, SyslogVendorParser,
 };
 use crate::text::{js_prefix, js_trim};
 use serde_json::{Map, Value};
@@ -272,6 +272,3 @@ pub fn normalize(
     result.identity = identity;
     result
 }
-
-/// How much of a message's text the vendor parsers read, for callers that cut it themselves.
-pub const MAX_NORMALIZED_TEXT_LENGTH: usize = MAX_VENDOR_TEXT_LENGTH;
