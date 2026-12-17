@@ -352,6 +352,7 @@ impl SsrfPolicy {
 pub struct PinnedDnsResolver {
     expected_host: String,
     pinned_addrs: Arc<Vec<SocketAddr>>,
+    finds_a_proxy: bool,
 }
 
 impl PinnedDnsResolver {
@@ -361,7 +362,17 @@ impl PinnedDnsResolver {
         Self {
             expected_host: expected_host.into().to_ascii_lowercase(),
             pinned_addrs: Arc::new(addrs),
+            finds_a_proxy: false,
         }
+    }
+
+    /// The same, for a client that goes through the outbound proxy the environment names: any
+    /// other name it is asked for is that proxy's, which the operator chose and no check is
+    /// about, and is looked up as usual.
+    #[must_use]
+    pub fn finding_a_proxy(mut self) -> Self {
+        self.finds_a_proxy = true;
+        self
     }
 }
 
@@ -370,7 +381,15 @@ impl Resolve for PinnedDnsResolver {
         let requested = name.as_str().to_ascii_lowercase();
         let expected = self.expected_host.clone();
         let addrs = Arc::clone(&self.pinned_addrs);
+        let finds_a_proxy = self.finds_a_proxy;
         Box::pin(async move {
+            if requested != expected && finds_a_proxy {
+                let found: Vec<SocketAddr> = tokio::net::lookup_host((requested.as_str(), 0))
+                    .await
+                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
+                    .collect();
+                return Ok(Box::new(found.into_iter()) as Addrs);
+            }
             if requested != expected {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,

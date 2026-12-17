@@ -96,6 +96,23 @@ pub struct FixPullRequestRequest {
     pub title: String,
     /// Its description, held to [`MAX_PULL_REQUEST_BODY_LENGTH`].
     pub body: String,
+    /// How the worker's build and test of the change went, when it says so in a word this
+    /// server knows ([`read_verification_status`]).
+    pub runner_verification_status: Option<String>,
+    /// What that verification says.
+    pub runner_verification_summary: Option<String>,
+}
+
+/// The words a worker's build and test of a change can end in (`FixVerificationStatus`).
+pub const VERIFICATION_STATUSES: [&str; 3] = ["Passed", "Failed", "Skipped"];
+
+/// A verification status a worker sent, when this server knows it: the column is a typed
+/// word, and the worker may be older or newer than this server.
+pub fn read_verification_status(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|status| VERIFICATION_STATUSES.contains(status))
+        .map(ToString::to_string)
 }
 
 impl FixPullRequestRequest {
@@ -134,6 +151,13 @@ impl FixPullRequestRequest {
             base_ref_name,
             title: title.chars().take(MAX_PULL_REQUEST_TITLE_LENGTH).collect(),
             body: truncate_body(body),
+            runner_verification_status: read_verification_status(
+                data.get("runnerVerificationStatus"),
+            ),
+            runner_verification_summary: data
+                .get("runnerVerificationSummary")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
         })
     }
 }
@@ -211,19 +235,76 @@ pub fn host_not_served_message(kind: CodeRepositoryType) -> String {
 pub struct CodeHosts {
     db: Arc<PgService>,
     transport: Arc<dyn CodeHostTransport>,
+    /// Whether the server keeps out private addresses (`DataSourceEgressGuard
+    /// .shouldBlockPrivateAddresses`): a global Runner reaches a private network only where
+    /// the server does.
+    blocks_private_addresses: bool,
+    /// The release this server runs (`APP_VERSION`), which a Runner too old for a
+    /// repository is told to update to.
+    server_version: Option<String>,
 }
 
 impl CodeHosts {
     /// Reads connections with `db`, reaches their servers through `transport`.
     pub fn new(db: Arc<PgService>, transport: Arc<dyn CodeHostTransport>) -> Self {
-        Self { db, transport }
+        Self {
+            db,
+            transport,
+            blocks_private_addresses: false,
+            server_version: None,
+        }
     }
 
     /// What the server reaches them with in production: the egress guard, which keeps out
     /// private addresses where `block_private` (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, and
     /// always on OneUptime Cloud).
     pub fn guarded(db: Arc<PgService>, block_private: bool) -> Self {
-        Self::new(db, Arc::new(GuardedTransport::new(block_private)))
+        let mut code_hosts = Self::new(db, Arc::new(GuardedTransport::new(block_private)));
+        code_hosts.blocks_private_addresses = block_private;
+        code_hosts
+    }
+
+    /// Says the server keeps out private addresses, as [`Self::guarded`] does - for a test
+    /// that reaches its own servers through another transport.
+    pub fn with_private_addresses_blocked(mut self, blocks: bool) -> Self {
+        self.blocks_private_addresses = blocks;
+        self
+    }
+
+    /// The release this server runs (`APP_VERSION`), named to a Runner too old for a
+    /// repository.
+    pub fn with_server_version(mut self, version: Option<String>) -> Self {
+        self.server_version = version.filter(|version| !version.is_empty());
+        self
+    }
+
+    /// The database the connections are read from.
+    pub(crate) fn db(&self) -> &Arc<PgService> {
+        &self.db
+    }
+
+    /// The transport every request to a Git server goes through.
+    pub(crate) fn transport(&self) -> &Arc<dyn CodeHostTransport> {
+        &self.transport
+    }
+
+    /// Whether the server keeps out private addresses.
+    pub(crate) fn blocks_private_addresses(&self) -> bool {
+        self.blocks_private_addresses
+    }
+
+    /// The release this server runs, when known.
+    pub(crate) fn server_version(&self) -> Option<&str> {
+        self.server_version.as_deref()
+    }
+
+    /// The short-lived GitLab tokens code fixes push with, made and revoked through these
+    /// connections (`CodeRepositoryMintedTokens`).
+    pub fn minted_tokens(&self) -> ou_code_host::minted_tokens::MintedTokens {
+        ou_code_host::minted_tokens::MintedTokens::new(
+            Arc::clone(&self.db),
+            Arc::clone(&self.transport),
+        )
     }
 
     /// The server of repository `repository_id`, through its connection - or none while it
@@ -445,6 +526,8 @@ mod tests {
                 "baseBranch": "main",
                 "title": "  Fix the checkout  ",
                 "description": "Guards a null cart.",
+                "runnerVerificationStatus": "Passed",
+                "runnerVerificationSummary": "Build and tests passed.",
             }))
             .ok(),
             Some(FixPullRequestRequest {
@@ -453,7 +536,22 @@ mod tests {
                 base_ref_name: "main".to_string(),
                 title: "Fix the checkout".to_string(),
                 body: "Guards a null cart.".to_string(),
+                runner_verification_status: Some("Passed".to_string()),
+                runner_verification_summary: Some("Build and tests passed.".to_string()),
             })
+        );
+        // A word this server does not know is left out, not refused.
+        assert_eq!(
+            request(json!({
+                "codeRepositoryId": repository,
+                "headRefName": "oneuptime/fix-0f8fad5b",
+                "baseRefName": "main",
+                "title": "Fix",
+                "runnerVerificationStatus": "Flaky",
+            }))
+            .ok()
+            .and_then(|request| request.runner_verification_status),
+            None
         );
         assert_eq!(
             refusal(request(json!({ "codeRepositoryId": "repo-1" }))),

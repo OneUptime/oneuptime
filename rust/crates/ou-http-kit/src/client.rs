@@ -194,6 +194,24 @@ impl PinnedRequest<'_> {
         self.tls_options = tls_options;
         self
     }
+    /// Sends it as [`send_pinned_request`] does, through the outbound proxy the
+    /// environment names where there is one, and keeps why it failed, as
+    /// [`PinnedRequestError`] tells it.
+    pub async fn send(
+        self,
+        policy: &SsrfPolicy,
+        retry: &RetryConfig,
+    ) -> Result<BoundedResponse, PinnedRequestError> {
+        send_pinned(
+            policy,
+            retry,
+            self,
+            Route::OutboundProxy,
+            Tls::Checked(TrustRoots::of_process().store()),
+        )
+        .await
+    }
+
     /// Sends it as [`send_pinned_request_direct`] does, never through a proxy,
     /// checking the certificate of an HTTPS server as `certificate_check`
     /// says, against this process's roots (see [`TrustRoots::of_process`]),
@@ -453,8 +471,11 @@ async fn send_pinned(
         }
         if let Some(ips) = pinned_ips {
             if !ips.is_empty() {
-                builder =
-                    builder.dns_resolver(Arc::new(PinnedDnsResolver::new(dial_host.clone(), ips)));
+                let pinned = PinnedDnsResolver::new(dial_host.clone(), ips);
+                builder = builder.dns_resolver(Arc::new(match route {
+                    Route::Direct => pinned,
+                    Route::OutboundProxy => pinned.finding_a_proxy(),
+                }));
             }
         }
         builder

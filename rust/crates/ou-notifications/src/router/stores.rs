@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
+use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -1898,6 +1899,9 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
     }
 
+    /// Written as Node's `recordProviderReport` writes it, through the records' service, whose
+    /// hooks tell the record's feed of a page that could not be delivered or a call not
+    /// answered, the step's channel list and the run's chat message.
     async fn record_on_call_timeline_provider_report(
         &self,
         timeline_id: &str,
@@ -1907,25 +1911,14 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Ok(uuid) = parse_uuid(timeline_id) else {
             return Ok(false);
         };
-        let res = sqlx::query(
-            r#"
-            UPDATE "UserOnCallLogTimeline"
-            SET "status" = $2,
-                "statusMessage" = $3,
-                "updatedAt" = NOW()
-            WHERE "_id" = $1
-              AND "deletedAt" IS NULL
-              AND COALESCE("isAcknowledged", FALSE) = FALSE
-              AND COALESCE("status", '') IN ('Sending', 'Sent', 'Calling')
-            "#,
+        record_provider_report(
+            &self.service,
+            uuid,
+            status,
+            status_message,
+            &PROVIDER_REPORT_MOVES_ON_FROM,
         )
-        .bind(uuid)
-        .bind(status)
-        .bind(clip_text(status_message, 500))
-        .execute(&self.pool)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(res.rows_affected() > 0)
     }
 
     async fn is_on_call_timeline_acknowledged(&self, timeline_id: &str) -> Result<bool, DbError> {

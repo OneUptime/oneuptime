@@ -127,13 +127,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Asking the project's members to connect their accounts is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-ask-to-connect/:workspaceType",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event/attack-campaigns",
@@ -840,13 +833,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules, owners or overrides changed.",
     },
     NotPortedHook {
-        table: "OnCallDutyPolicyExecutionLogTimeline",
-        when: &[When::Create, When::Update, When::Read],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Wrote a feed entry on the incident, alert or episode for each paging step: paged, acknowledged, passed on or failed.",
-    },
-    NotPortedHook {
         table: "OnCallDutyPolicyUserOverride",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::NotRun,
@@ -1082,7 +1068,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Wrote feed lines for failed, unanswered or repeated notifications, kept the step's channel list, refreshed the chat message and re-checked undelivered levels.",
+        missing: "Looked again at a level once one of its notifications was reported undelivered, and moved its run on at once when none of the level's pages could reach anybody; an answer an alternative provider's keypad or a custom channel's button writes straight to the table redraws neither the run's chat message nor the step's channel list.",
     },
     NotPortedHook {
         table: "UserSession",

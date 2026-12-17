@@ -66,16 +66,23 @@ describe("the monitor status history's length", () => {
     }
   });
 
-  test("the longest SLO window is a full leap year (366 days) and the Rust SLO worker evaluates active non-archived SLOs", () => {
+  test("the longest SLO window is the one the server accepts, a full leap year", () => {
     const repoRoot: string = path.resolve(COMMON, "../..");
-    const worker: string = fs.readFileSync(
-      path.join(repoRoot, "rust/crates/ou-workers/src/executors/monitors.rs"),
+    const hooks: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust/crates/ou-model-hooks/src/resource_defaults.rs",
+      ),
       "utf8",
     );
 
     expect(LONGEST_SLO_WINDOW_IN_DAYS).toBe(366);
-    expect(worker).toContain('"Slo:EvaluateSlos"');
-    expect(worker).toContain('FROM "ServiceLevelObjective"');
+    expect(hooks).toContain(
+      `if !(1..=${LONGEST_SLO_WINDOW_IN_DAYS}).contains(&days) {`,
+    );
+    expect(hooks).toContain(
+      `SLO window must be a whole number of days between 1 and ${LONGEST_SLO_WINDOW_IN_DAYS}.`,
+    );
   });
 
   test("applies on every installation, OneUptime Cloud included; the log lengths only where billing is off", () => {

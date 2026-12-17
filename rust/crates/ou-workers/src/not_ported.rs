@@ -113,11 +113,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
     ),
-    not_run(
-        "AIAgent:RevokeMintedRepositoryTokens",
-        14464,
-        "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
@@ -183,11 +178,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
     ),
-    not_run(
-        "Certificates:NotifyCustomDomainOwners",
-        14509,
-        "Told project owners once per new certificate problem, including failed Let's Encrypt orders and whose fault they were; the job here emailed a generic line to team members every day.",
-    ),
     partial(
         "Cloud:CleanupStaleResources",
         14468,
@@ -237,31 +227,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "CredentialsAtRest:EncryptInPlace",
         14508,
         "Encrypts 7 of the 12 global settings, the keys, Twilio and 3 of 4 SNMP columns; Node also encrypted project credentials, webhook addresses and discovery SNMP, and masked webhook addresses in logs.",
-    ),
-    not_run(
-        "DashboardCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "DashboardCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "DashboardCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the dashboard CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "DashboardCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -443,31 +408,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
     ),
-    not_run(
-        "FormCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of form domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "FormCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "FormCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the form CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "FormCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "FormCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
-    ),
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
@@ -644,11 +584,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "Rum:PublishSessionReplayBudgetMetrics",
-        14517,
-        "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
         14514,
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
@@ -808,40 +743,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
-    not_run(
+    partial(
         "SignInSettingsCleared:SendEmail",
-        14508,
-        "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",
+        14752,
+        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
-    ),
-    not_run(
-        "StatusPageCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of status page domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "StatusPageCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "StatusPageCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it reissues Node-era requests.",
-    ),
-    partial(
-        "StatusPageCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified status page domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
+        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
@@ -852,11 +762,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
-        14517,
-        "Posts the total budget from ClickHouse size guesses under its own metric names; Node posted every budget scope from the ingest gate's counters and told owners.",
     ),
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
@@ -886,7 +791,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
-        "Marks stuck notifications as errors only; Node also wrote the feed entry, refreshed the run's message and escalated early when a whole level went undelivered.",
+        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",

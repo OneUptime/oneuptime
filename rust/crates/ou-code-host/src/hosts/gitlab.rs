@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use super::address::encode_path;
+use super::address::{encode_path, trim_trailing_slashes};
 use super::api::{BackOff, CodeHostApiClient, CodeHostQuery};
 use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
 use super::types::{
     is_commit_sha, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
-    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
-    CodeHostRepositoryPage,
+    CodeHostComment, CodeHostOpenedPullRequest, CodeHostPullRequestDetails,
+    CodeHostPullRequestStatus, CodeHostRepository, CodeHostRepositoryPage,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::pull_request_state::PullRequestState;
@@ -26,6 +26,47 @@ pub const GITLAB_TOKEN_SCOPE_HINT: &str = "The token needs the api and write_rep
 
 /// GitLab's largest page (`GITLAB_PAGE_SIZE`).
 pub const GITLAB_PAGE_SIZE: i64 = 100;
+
+/// The longest description GitLab keeps on a project access token.
+const MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH: usize = 255;
+
+/// A project access token GitLab made (`GitLabProjectAccessToken`). The token itself is
+/// never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GitLabProjectAccessToken {
+    /// GitLab's id for it, which revokes it.
+    pub id: String,
+    /// The token itself: GitLab shows it once, on the answer that made it.
+    pub token: String,
+    /// The date it ends at the start of, as GitLab says it (`YYYY-MM-DD`).
+    pub expires_at: String,
+}
+
+impl std::fmt::Debug for GitLabProjectAccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitLabProjectAccessToken")
+            .field("id", &self.id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a project access token is asked for (`createProjectAccessToken`'s data).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAccessTokenRequest<'a> {
+    /// The project: its id, else its path.
+    pub project: &'a str,
+    /// The token's name, which its bot user is named after.
+    pub name: &'a str,
+    /// What it is for.
+    pub description: &'a str,
+    /// What it may do.
+    pub scopes: &'a [&'a str],
+    /// Its role in the project.
+    pub access_level: i64,
+    /// The date it ends at the start of (`YYYY-MM-DD`).
+    pub expires_at: &'a str,
+}
 
 /// The least role a token's account needs to push a branch: Developer.
 const DEVELOPER_ACCESS_LEVEL: i64 = 30;
@@ -295,6 +336,244 @@ impl GitLabApi {
         })
     }
 
+    /// A merge request, as a command on it is carried out (`getMergeRequest`).
+    pub async fn get_merge_request(
+        &self,
+        project: &str,
+        iid: i64,
+    ) -> Result<CodeHostPullRequestDetails, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/merge_requests/{iid}", project_path(project)),
+                Vec::new(),
+            )
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(read_merge_request)
+            .ok_or_else(|| bad_answer("the merge request"))
+    }
+
+    /// A user's role in the project, their own or one a group gives them, as GitLab's access
+    /// level (`getMemberAccessLevel`): -1 when they are no member, or their membership is
+    /// blocked or not yet accepted.
+    pub async fn get_member_access_level(
+        &self,
+        project: &str,
+        user_id: &str,
+    ) -> Result<i64, CodeHostHttpError> {
+        let Some(user_id) = positive_integer(Some(&Value::String(user_id.to_string()))) else {
+            return Ok(-1);
+        };
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/members/all/{user_id}", project_path(project)),
+                Vec::new(),
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(read_member_access_level(answer.json.as_ref())),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(-1),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The same by username (`getMemberAccessLevelByUsername`), for a payload that names no
+    /// user id: the highest role of an active membership of exactly that username.
+    pub async fn get_member_access_level_by_username(
+        &self,
+        project: &str,
+        username: &str,
+    ) -> Result<i64, CodeHostHttpError> {
+        let wanted = username.trim().to_lowercase();
+        if wanted.is_empty() {
+            return Ok(-1);
+        }
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/members/all", project_path(project)),
+                vec![
+                    ("query", Some(wanted.as_str().into())),
+                    ("per_page", Some(GITLAB_PAGE_SIZE.into())),
+                    ("page", Some(1i64.into())),
+                ],
+            )
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(-1),
+            Err(error) => return Err(error),
+        };
+        let members = match &answer.json {
+            Some(Value::Array(members)) => members.as_slice(),
+            _ => &[],
+        };
+        Ok(members
+            .iter()
+            .filter(|member| read_string(member.get("username")).to_lowercase() == wanted)
+            .map(|member| read_member_access_level(Some(member)))
+            .fold(-1, i64::max))
+    }
+
+    /// A note (comment) on a merge request, written as the token's account
+    /// (`createMergeRequestNote`).
+    pub async fn create_merge_request_note(
+        &self,
+        project: &str,
+        iid: i64,
+        body: &str,
+        merge_request_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Post,
+            &format!("{}/merge_requests/{iid}/notes", project_path(project)),
+            body,
+            merge_request_url,
+        )
+        .await
+    }
+
+    /// A note (comment) on an issue, written as the token's account (`createIssueNote`).
+    pub async fn create_issue_note(
+        &self,
+        project: &str,
+        iid: i64,
+        body: &str,
+        issue_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Post,
+            &format!("{}/issues/{iid}/notes", project_path(project)),
+            body,
+            issue_url,
+        )
+        .await
+    }
+
+    /// A note OneUptime wrote on a merge request, edited in place (`updateMergeRequestNote`).
+    pub async fn update_merge_request_note(
+        &self,
+        project: &str,
+        iid: i64,
+        note_id: i64,
+        body: &str,
+        merge_request_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Put,
+            &format!(
+                "{}/merge_requests/{iid}/notes/{note_id}",
+                project_path(project)
+            ),
+            body,
+            merge_request_url,
+        )
+        .await
+    }
+
+    /// A note OneUptime wrote on an issue, edited in place.
+    pub async fn update_issue_note(
+        &self,
+        project: &str,
+        iid: i64,
+        note_id: i64,
+        body: &str,
+        issue_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Put,
+            &format!("{}/issues/{iid}/notes/{note_id}", project_path(project)),
+            body,
+            issue_url,
+        )
+        .await
+    }
+
+    /// Writes one note, and answers it with its page: GitLab gives none, and it is the
+    /// conversation's, at `#note_<id>` (`readNote`).
+    async fn write_note(
+        &self,
+        method: CodeHostHttpMethod,
+        path: &str,
+        body: &str,
+        conversation_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        let answer = self
+            .client
+            .request(
+                method,
+                path,
+                Vec::new(),
+                Some(&json!({ "body": body })),
+                false,
+            )
+            .await?;
+        let comment_id = positive_integer(answer.json.as_ref().and_then(|note| note.get("id")))
+            .ok_or_else(|| bad_answer("the note it wrote"))?;
+        Ok(CodeHostComment {
+            comment_id,
+            html_url: if conversation_url.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{}#note_{comment_id}",
+                    trim_trailing_slashes(conversation_url)
+                )
+            },
+        })
+    }
+
+    /// A project access token for one code-fix run (`createProjectAccessToken`, issue
+    /// #8912): made with the connection's token, on the one project, for the scopes and role
+    /// asked - the least a Runner needs to push the run's branch - and until the date given,
+    /// at the start of which (midnight UTC) GitLab ends it.
+    ///
+    /// GitLab makes one only for the token of someone with the Maintainer or Owner role in
+    /// the project, and on GitLab.com only on Premium and Ultimate; a group may forbid
+    /// them. It refuses otherwise (403, or 404 where the plan has none), and this answers
+    /// GitLab's refusal, which the caller reads as "GitLab makes none for this repository".
+    pub async fn create_project_access_token(
+        &self,
+        request: &ProjectAccessTokenRequest<'_>,
+    ) -> Result<GitLabProjectAccessToken, CodeHostHttpError> {
+        let description: String = request
+            .description
+            .chars()
+            .take(MAX_ACCESS_TOKEN_DESCRIPTION_LENGTH)
+            .collect();
+        let answer = self
+            .client
+            .post_json(
+                &format!("{}/access_tokens", project_path(request.project)),
+                &json!({
+                    "name": request.name,
+                    "description": description,
+                    "scopes": request.scopes,
+                    "access_level": request.access_level,
+                    "expires_at": request.expires_at,
+                }),
+            )
+            .await?;
+        let made = as_object(answer.json.as_ref(), "the access token it made")?;
+        let id = read_id(made.get("id"));
+        let token = read_string(made.get("token"));
+        if id.is_empty() || token.is_empty() {
+            return Err(bad_answer("the access token it made"));
+        }
+        let expires_at = Some(read_string(made.get("expires_at")))
+            .filter(|date| !date.is_empty())
+            .unwrap_or_else(|| request.expires_at.to_string());
+        Ok(GitLabProjectAccessToken {
+            id,
+            token,
+            expires_at,
+        })
+    }
+
     /// Revokes a project access token OneUptime made: `true` once GitLab revoked it,
     /// `false` when GitLab has no such token any more (`revokeProjectAccessToken`).
     pub async fn revoke_project_access_token(
@@ -382,6 +661,50 @@ impl GitLabApi {
             clone_url,
         })
     }
+}
+
+/// A merge request as the API answers it, or `None` for one that is not
+/// (`readMergeRequest`).
+fn read_merge_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+    let merge_request = raw.as_object()?;
+    let number = positive_integer(merge_request.get("iid"))?;
+    let author = merge_request.get("author").and_then(Value::as_object);
+    let state = read_string(merge_request.get("state"));
+    let source_project = read_id(merge_request.get("source_project_id"));
+    let target_project = read_id(merge_request.get("target_project_id"));
+    let is_true = |key: &str| merge_request.get(key) == Some(&Value::Bool(true));
+    Some(CodeHostPullRequestDetails {
+        number,
+        title: read_string(merge_request.get("title")),
+        is_open: state == "opened" || state == "locked",
+        is_merged: state == "merged",
+        is_draft: is_true("draft") || is_true("work_in_progress"),
+        html_url: read_string(merge_request.get("web_url")),
+        author_login: read_string(author.and_then(|author| author.get("username"))),
+        author_id: read_id(author.and_then(|author| author.get("id"))),
+        head_sha: read_string(merge_request.get("sha")),
+        head_ref_name: read_string(merge_request.get("source_branch")),
+        base_ref_name: read_string(merge_request.get("target_branch")),
+        is_from_fork: source_project.is_empty()
+            || target_project.is_empty()
+            || source_project != target_project,
+    })
+}
+
+/// A membership's access level: -1 for none, or one that is not active.
+fn read_member_access_level(member: Option<&Value>) -> i64 {
+    let state = read_string(member.and_then(|member| member.get("state")));
+    if !state.is_empty() && state != "active" {
+        return -1;
+    }
+    super::types::js_number(member.and_then(|member| member.get("access_level")))
+        .filter(|level| level.is_finite())
+        .map_or(-1, |level| level as i64)
+}
+
+/// Whether a role may push to the project: Developer or more (`canPush`).
+pub fn can_push(access_level: i64) -> bool {
+    access_level >= DEVELOPER_ACCESS_LEVEL
 }
 
 /// The token's role in a project, from its permissions: the higher of its own and its
