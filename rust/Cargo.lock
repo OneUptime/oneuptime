@@ -2283,6 +2283,7 @@ dependencies = [
  "ou-db-pg",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
