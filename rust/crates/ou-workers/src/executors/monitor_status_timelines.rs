@@ -24,7 +24,7 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::{root, table, ExecutorDeps};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 

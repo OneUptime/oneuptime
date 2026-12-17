@@ -1254,6 +1254,10 @@ fn register_model_hooks_inner(
         status_locks,
         deps.dashboard_url.clone(),
     )?;
+    // After the mark that its monitoring was turned off or on: what still pauses it speaks last.
+    if let Some(pool) = &deps.postgres {
+        ou_domain_incidents::hooks::register_monitor_pause_hooks(registry, pool)?;
+    }
     registry.register_additional(
         "Project",
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),

@@ -81,6 +81,11 @@ fn build_service(pool: &PgPool, deps: &IncidentsHookDeps) -> TestResult<PgServic
     let base_deps = ModelHookDeps::default().with_postgres(pool.clone());
     register_base_model_hooks(&mut hooks, &base_deps)?;
     register_model_hooks(&mut hooks, deps)?;
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        &mut hooks,
+        Arc::new(LocalCacheBackend::new(1_000)),
+        ou_model_hooks::DashboardUrl::new(false, "localhost"),
+    )?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {

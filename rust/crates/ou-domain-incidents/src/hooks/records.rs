@@ -1015,14 +1015,13 @@ impl ModelHooks for RecordHooks {
             if self.record == Record::Incident {
                 let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
                 let declared_at = created.get("declaredAt").and_then(moment_of);
-                let declared_by = follow_on_props(&create_by.props);
                 let applied = apply_monitors_on_incident_create(
                     ctx.service,
                     pool,
                     proj_uuid,
                     rec_uuid,
                     declared_at,
-                    &declared_by,
+                    &create_by.props,
                 );
                 or_logged(
                     applied.await,
@@ -4579,6 +4578,10 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
                 .await?;
         }
 
+        let state_before = held
+            .as_ref()
+            .and_then(|carried| carried.before.as_ref())
+            .and_then(|before| Uuid::parse_str(&id_of(before, "scheduledMaintenanceStateId")).ok());
         let side_effects = if let Some(carried) = held {
             carried.lock.release().await;
             carried.side_effects
@@ -4598,17 +4601,21 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         .await;
 
         if is_current {
-            if let (Some(ref pool), Ok(proj_uuid), Ok(maint_uuid), Ok(state_uuid)) = (
+            if let (Some(ref pool), Ok(proj_uuid), Ok(event_id), Ok(state_id), Ok(timeline_id)) = (
                 &self.postgres,
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&maint_id),
                 Uuid::parse_str(&state_id),
+                Uuid::parse_str(&id_of(&created, "_id")),
             ) {
-                let moved_by = follow_on_props(&on_create.create_by.props);
-                lifecycle::run_maintenance_state_change_follow_ups(
-                    ctx, pool, proj_uuid, maint_uuid, state_uuid, &moved_by,
-                )
-                .await;
+                let moved = lifecycle::MaintenanceMove {
+                    event_id,
+                    state_id,
+                    state_before,
+                    timeline_id,
+                };
+                lifecycle::run_maintenance_state_change_follow_ups(ctx, pool, proj_uuid, moved)
+                    .await;
             }
         }
         if had_before && !project_id.is_empty() && !maint_id.is_empty() {
@@ -4657,7 +4664,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
 
 /// Node's `StateChangeFollowOn.getEventWriteProps`: OneUptime's own write, made for whoever
 /// changed the state and named as they are.
-fn follow_on_props(by: &InteractionProps) -> InteractionProps {
+pub(crate) fn follow_on_props(by: &InteractionProps) -> InteractionProps {
     let mut props = InteractionProps::root();
     props.user_id.clone_from(&by.user_id);
     props.user_type = by.user_type;

@@ -22,7 +22,16 @@
 //! incident or event makes are filed and posted together, so a channel hears once of every
 //! monitor it would have heard of.
 
-use crate::rules::{load_maintenance_states, load_state_definitions};
+mod edits;
+
+pub(crate) use edits::{
+    apply_event_edit, apply_incident_edit, read_event, read_incident, EventHold, IncidentHold,
+    MonitorEdit,
+};
+
+use crate::hooks::follow_on_props;
+use crate::maintenance_phase::{is_holding_after, EventPhase};
+use crate::rules::{load_maintenance_states, load_state_definitions, OrderedStateRow};
 use crate::state::{is_resolved_among, DomainError};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::EnvSource;
@@ -30,13 +39,14 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
+use ou_schema_ir::PgTableDescriptor;
 use ou_workers::executors::monitor_status_follow_up::{
     queue_follow_up_together, FOLLOWED_UP_TOGETHER, MARKS_MONITORING,
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 };
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
 use uuid::Uuid;
@@ -201,8 +211,11 @@ struct MonitorPauses<'a> {
     dashboard_url: DashboardUrl,
     /// The project's incident states that are not resolved.
     open_incident_states: Vec<Uuid>,
-    /// The project's maintenance states an event is in progress in.
-    in_progress_states: Vec<Uuid>,
+    /// The project's maintenance states, top first.
+    maintenance_states: Vec<OrderedStateRow>,
+    /// Whether each event in a state of the project's own holds its monitors, once its
+    /// timeline was replayed.
+    replayed: HashMap<Uuid, bool>,
     /// Whether the status changes made are followed up together.
     is_many: bool,
     /// The status changes made, as (monitor, status change), in their order.
@@ -222,37 +235,21 @@ impl<'a> MonitorPauses<'a> {
             .filter(|state| !is_resolved_among(&incident_states, &state.id))
             .filter_map(|state| Uuid::parse_str(&state.id).ok())
             .collect();
-        let states = load_maintenance_states(pool, project_id).await?;
-        let ongoing = states.iter().find(|s| s.is_ongoing).map(|s| s.order);
-        let ended = states
-            .iter()
-            .find(|s| s.is_ended || s.is_resolved)
-            .map(|s| s.order);
-        let in_progress_states = states
-            .iter()
-            .filter(|s| !(s.is_ended || s.is_resolved))
-            .filter(|s| {
-                s.is_ongoing
-                    || ongoing.is_some_and(|ongoing| {
-                        s.order >= ongoing && ended.is_none_or(|ended| s.order < ended)
-                    })
-            })
-            .map(|s| s.id)
-            .collect();
         Ok(Self {
             service,
             pool,
             project_id,
             dashboard_url: process_dashboard_url(),
             open_incident_states,
-            in_progress_states,
+            maintenance_states: load_maintenance_states(pool, project_id).await?,
+            replayed: HashMap::new(),
             is_many: monitors > 1,
             made: Vec::new(),
         })
     }
 
     /// How a monitor stands (`readPause`): none for one that is gone.
-    async fn read(&self, monitor_id: Uuid) -> Result<Option<PauseState>, DomainError> {
+    async fn read(&mut self, monitor_id: Uuid) -> Result<Option<PauseState>, DomainError> {
         let failed = |e| pg_failed("monitor_pause.read", e);
         let monitor = sqlx::query(
             r#"SELECT "currentMonitorStatusId",
@@ -324,10 +321,22 @@ impl<'a> MonitorPauses<'a> {
             .map_err(|e| pg_failed("monitor_pause.incident", e))
     }
 
-    /// The maintenance events in progress that hold the monitor (`findEventsHoldingMonitor`).
-    async fn events_holding(&self, monitor_id: Uuid) -> Result<Vec<Holder>, DomainError> {
+    /// The maintenance events that hold the monitor now (`findEventsHoldingMonitor`): those
+    /// ongoing, and those in a state of the project's own whose timeline puts them in
+    /// progress.
+    async fn events_holding(&mut self, monitor_id: Uuid) -> Result<Vec<Holder>, DomainError> {
+        let may_hold: Vec<Uuid> = self
+            .maintenance_states
+            .iter()
+            .filter(|state| {
+                EventPhase::by_flags(state).is_none_or(|phase| phase == EventPhase::InProgress)
+            })
+            .map(|state| state.id)
+            .collect();
+        let failed = |e| pg_failed("monitor_pause.events", e);
         let rows = sqlx::query(
             r#"SELECT e."_id", e."changeMonitorStatusToId",
+                      e."currentScheduledMaintenanceStateId" AS "stateId",
                       COALESCE(NULLIF(e."scheduledMaintenanceNumberWithPrefix", ''),
                                '#' || e."scheduledMaintenanceNumber"::text, 'an event') AS "name"
                FROM "ScheduledMaintenanceMonitor" em
@@ -340,14 +349,44 @@ impl<'a> MonitorPauses<'a> {
         )
         .bind(monitor_id)
         .bind(self.project_id)
-        .bind(&self.in_progress_states)
+        .bind(&may_hold)
         .fetch_all(self.pool)
         .await
-        .map_err(|e| pg_failed("monitor_pause.events", e))?;
-        rows.iter()
-            .map(holder_of)
-            .collect::<Result<_, _>>()
-            .map_err(|e| pg_failed("monitor_pause.event", e))
+        .map_err(failed)?;
+        let mut holding = Vec::new();
+        for row in &rows {
+            let event = holder_of(row).map_err(failed)?;
+            let state: Uuid = row.try_get("stateId").map_err(failed)?;
+            if self.is_holding(event.id, state).await? {
+                holding.push(event);
+            }
+        }
+        Ok(holding)
+    }
+
+    /// Whether an event in `state` holds its monitors (`isScheduledMaintenanceHoldingMonitors`).
+    async fn is_holding(&mut self, event_id: Uuid, state: Uuid) -> Result<bool, DomainError> {
+        let by_flags = self
+            .maintenance_states
+            .iter()
+            .find(|listed| listed.id == state)
+            .and_then(EventPhase::by_flags);
+        if let Some(phase) = by_flags {
+            return Ok(phase == EventPhase::InProgress);
+        }
+        if let Some(&is_holding) = self.replayed.get(&event_id) {
+            return Ok(is_holding);
+        }
+        let is_holding = is_event_holding(
+            self.pool,
+            self.project_id,
+            event_id,
+            None,
+            &self.maintenance_states,
+        )
+        .await?;
+        self.replayed.insert(event_id, is_holding);
+        Ok(is_holding)
     }
 
     /// The places of these statuses in the project's list.
@@ -376,48 +415,46 @@ impl<'a> MonitorPauses<'a> {
 
     /// Pauses the monitor, or resumes it, as its incidents say now (`syncPause`), and says how
     /// it stands. Written only when it changes; a monitor that resumes is due a check now.
-    async fn sync_pause(&self, monitor_id: Uuid) -> Result<Option<PauseState>, DomainError> {
+    async fn sync_pause(&mut self, monitor_id: Uuid) -> Result<Option<PauseState>, DomainError> {
         let Some(mut state) = self.read(monitor_id).await? else {
             return Ok(None);
         };
         let is_paused = state.is_paused_by_incident();
         if is_paused != state.is_marked_paused {
-            self.mark(
-                monitor_id,
-                "disableActiveMonitoringBecauseOfManualIncident",
-                is_paused,
-            )
-            .await?;
+            self.mark_paused(&[monitor_id], PauseFlag::Incident, is_paused)
+                .await?;
             state.is_marked_paused = is_paused;
         }
         Ok(Some(state))
     }
 
-    async fn mark(
+    /// Writes the flag the probes and ingest read of these monitors, in one write. Those it
+    /// lifts a pause from are due a check now (`makeDueNowForMonitors`).
+    async fn mark_paused(
         &self,
-        monitor_id: Uuid,
-        column: &str,
+        monitor_ids: &[Uuid],
+        flag: PauseFlag,
         is_paused: bool,
     ) -> Result<(), DomainError> {
+        let column = flag.column();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "Monitor"
                SET "{column}" = $3, "updatedAt" = NOW(), "version" = "version" + 1
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#
         )))
-        .bind(monitor_id)
+        .bind(monitor_ids)
         .bind(self.project_id)
         .bind(is_paused)
         .execute(self.pool)
         .await
         .map_err(|e| pg_failed("monitor_pause.mark", e))?;
         if !is_paused {
-            // A pause lifted: its probes are due now (`makeDueNowForMonitors`).
             sqlx::query(
                 r#"UPDATE "MonitorProbe" SET "nextPingAt" = NOW()
-                   WHERE "monitorId" = $1 AND "isEnabled" = TRUE AND "deletedAt" IS NULL
+                   WHERE "monitorId" = ANY($1) AND "isEnabled" = TRUE AND "deletedAt" IS NULL
                      AND "nextPingAt" > NOW()"#,
             )
-            .bind(monitor_id)
+            .bind(monitor_ids)
             .execute(self.pool)
             .await
             .map_err(|e| pg_failed("monitor_pause.due_now", e))?;
@@ -425,91 +462,168 @@ impl<'a> MonitorPauses<'a> {
         Ok(())
     }
 
-    /// Creates a status event of a monitor, as OneUptime for whoever led to it. False when the
-    /// monitor is in that status already, or - logged - when it could not be created: the
-    /// monitor then keeps its status.
+    /// The status a monitor is in now (`getCurrentStatusIdsOfMonitors`): its one status event
+    /// that has not ended. None when it has none, or several.
+    async fn current_status(&self, monitor_id: Uuid) -> Result<Option<Uuid>, DomainError> {
+        let open: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "monitorStatusId" FROM "MonitorStatusTimeline"
+               WHERE "monitorId" = $1 AND "projectId" = $2 AND "endsAt" IS NULL
+                 AND "deletedAt" IS NULL
+               LIMIT 2"#,
+        )
+        .bind(monitor_id)
+        .bind(self.project_id)
+        .fetch_all(self.pool)
+        .await
+        .map_err(|e| pg_failed("monitor_pause.current_status", e))?;
+        Ok(match open.as_slice() {
+            [status] => Some(*status),
+            _ => None,
+        })
+    }
+
+    /// Changes a monitor's status (`changeMonitorStatus`) with the permissions of whoever led
+    /// to it: one already in the status, or that they may not read, keeps the status it has,
+    /// and so does one whose status lock could not be taken. A caller who may change no
+    /// monitor's status is refused.
     async fn change_status(
         &mut self,
         monitor_id: Uuid,
         status_id: Uuid,
         change: &StatusChange,
         by: &InteractionProps,
-    ) -> bool {
-        let Some(table) = find_table("MonitorStatusTimeline") else {
-            return false;
-        };
-        let mut data = Map::new();
-        for (key, value) in [
-            ("projectId", json!(self.project_id.to_string())),
-            ("monitorId", json!(monitor_id.to_string())),
-            ("monitorStatusId", json!(status_id.to_string())),
-        ] {
-            data.insert(key.to_string(), value);
+    ) -> Result<(), DomainError> {
+        if self.current_status(monitor_id).await? == Some(status_id) {
+            return Ok(());
         }
-        if let Some(cause) = &change.cause {
-            data.insert("rootCause".to_string(), json!(cause));
+        let timeline = timeline_table()?;
+        let mut event = self.status_event(monitor_id, status_id, change);
+        if !by.is_root {
+            let may = self
+                .service
+                .check_caller_may_create(timeline, event.clone(), by)
+                .await;
+            match may {
+                Ok(()) => {}
+                Err(DbError::BadData(reason)) => {
+                    tracing::warn!(
+                        project_id = %self.project_id,
+                        %reason,
+                        "changeMonitorStatus: monitor {monitor_id} keeps its status: the caller of this change may not read it."
+                    );
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
-        if let Some(at) = change.starts_at {
-            let at = at.to_rfc3339_opts(SecondsFormat::Millis, true);
-            data.insert("startsAt".to_string(), json!(at));
-        }
+        // The evidence of the change is OneUptime's to give, whoever led to it.
         if let Some(log) = &change.log {
-            data.insert("statusChangeLog".to_string(), log.clone());
+            event.insert("statusChangeLog".to_string(), log.clone());
         }
-        let mut create_by = CreateBy::new(data, by.clone());
-        if let Some((is_off, paused_by)) = change.marks {
-            create_by.misc_data_props.insert(
-                MARKS_MONITORING.to_string(),
-                json!({ "isOff": is_off, "pausedBy": paused_by }),
-            );
-        } else if self.is_many {
+        let mut create_by = CreateBy::new(event, follow_on_props(by));
+        if self.is_many {
             create_by
                 .misc_data_props
                 .insert(FOLLOWED_UP_TOGETHER.to_string(), json!(true));
         }
+        if let Some(id) = self.create(monitor_id, create_by).await? {
+            self.made.push((monitor_id, id));
+        }
+        Ok(())
+    }
+
+    /// Marks a monitor's time from here as left out of uptime, or counted again, in the status
+    /// it is in (`recordMonitoringSwitch`).
+    async fn mark_time(
+        &self,
+        monitor_id: Uuid,
+        status_id: Uuid,
+        cause: String,
+        is_left_out: bool,
+        paused_by: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let change = StatusChange {
+            cause: Some(cause),
+            ..StatusChange::default()
+        };
+        let event = self.status_event(monitor_id, status_id, &change);
+        let mut create_by = CreateBy::new(event, InteractionProps::root());
+        create_by.misc_data_props.insert(
+            MARKS_MONITORING.to_string(),
+            json!({ "isOff": is_left_out, "pausedBy": paused_by }),
+        );
+        self.create(monitor_id, create_by).await.map(|_| ())
+    }
+
+    /// A status event of a monitor, with what a person may say of it.
+    fn status_event(
+        &self,
+        monitor_id: Uuid,
+        status_id: Uuid,
+        change: &StatusChange,
+    ) -> Map<String, Value> {
+        let starts_at = change
+            .starts_at
+            .map(|at| json!(at.to_rfc3339_opts(SecondsFormat::Millis, true)));
+        [
+            ("projectId", Some(json!(self.project_id.to_string()))),
+            ("monitorId", Some(json!(monitor_id.to_string()))),
+            ("monitorStatusId", Some(json!(status_id.to_string()))),
+            ("rootCause", change.cause.as_ref().map(|cause| json!(cause))),
+            ("startsAt", starts_at),
+        ]
+        .into_iter()
+        .filter_map(|(column, value)| Some((column.to_string(), value?)))
+        .collect()
+    }
+
+    /// Creates a status event (`createStatusTimelineWithRetry`), waiting for the monitor's lock
+    /// a few times. None when the monitor is in that status already, or its lock could not be
+    /// taken: it then keeps the status it has.
+    async fn create(
+        &self,
+        monitor_id: Uuid,
+        create_by: CreateBy,
+    ) -> Result<Option<Uuid>, DomainError> {
+        let timeline = timeline_table()?;
         for attempt in 1..=LOCK_ATTEMPTS {
-            match self.service.create_with(table, create_by.clone()).await {
+            match self.service.create_with(timeline, create_by.clone()).await {
                 Ok(created) => {
-                    let id = created
+                    return Ok(created
                         .record
                         .get("_id")
                         .and_then(Value::as_str)
-                        .and_then(|id| Uuid::parse_str(id).ok());
-                    if let (Some(id), None) = (id, change.marks) {
-                        self.made.push((monitor_id, id));
-                    }
-                    return true;
+                        .and_then(|id| Uuid::parse_str(id).ok()));
                 }
                 Err(DbError::BadData(message))
                     if message == MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE =>
                 {
-                    return false;
+                    return Ok(None);
                 }
                 Err(DbError::Database(message))
-                    if message == MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE
-                        && attempt < LOCK_ATTEMPTS =>
+                    if message == MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE =>
                 {
                     tracing::warn!(
                         project_id = %self.project_id,
-                        "changeMonitorStatus: could not acquire the status timeline lock for monitor {monitor_id} (attempt {attempt} of {LOCK_ATTEMPTS}); retrying."
+                        "changeMonitorStatus: could not acquire the status timeline lock for monitor {monitor_id} (attempt {attempt} of {LOCK_ATTEMPTS})."
                     );
-                    tokio::time::sleep(LOCK_RETRY_DELAY).await;
+                    if attempt < LOCK_ATTEMPTS {
+                        tokio::time::sleep(LOCK_RETRY_DELAY).await;
+                    }
                 }
-                Err(error) => {
-                    tracing::error!(
-                        project_id = %self.project_id,
-                        error = %error,
-                        "changeMonitorStatus: monitor {monitor_id} keeps its current status"
-                    );
-                    return false;
-                }
+                Err(error) => return Err(error.into()),
             }
         }
-        false
+        tracing::error!(
+            project_id = %self.project_id,
+            "changeMonitorStatus: skipping the status change of monitor {monitor_id}. The monitor keeps its current status."
+        );
+        Ok(None)
     }
 
     /// Puts each monitor in an incident's or an event's status, but those something else
-    /// holds in a more severe one (`getMonitorsTakingStatus`, then `changeMonitorStatus`).
+    /// holds in a more severe one (`getMonitorsTakingStatus`, then `changeMonitorStatus`). An
+    /// error a monitor's own change does not absorb stops those after it.
     async fn put_in_status(
         &mut self,
         monitor_ids: &[Uuid],
@@ -517,7 +631,7 @@ impl<'a> MonitorPauses<'a> {
         writer: Writer,
         change: &StatusChange,
         by: &InteractionProps,
-    ) {
+    ) -> Result<(), DomainError> {
         for &monitor_id in monitor_ids {
             let is_taking = match self.is_taking(monitor_id, status_id, writer).await {
                 Ok(is_taking) => is_taking,
@@ -531,13 +645,37 @@ impl<'a> MonitorPauses<'a> {
                 }
             };
             if is_taking {
-                self.change_status(monitor_id, status_id, change, by).await;
+                self.change_status(monitor_id, status_id, change, by)
+                    .await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Puts monitors in a maintenance event's status (`changeAttachedMonitorStates`). A failure
+    /// is logged: the change that led here is saved already.
+    async fn put_in_event_status(&mut self, monitor_ids: &[Uuid], event_id: Uuid, status: Uuid) {
+        let change = StatusChange {
+            cause: Some(format!("Changed because of maintenance event: {event_id}")),
+            ..StatusChange::default()
+        };
+        let writer = Writer::MaintenanceEvent(event_id);
+        let root = InteractionProps::root();
+        if let Err(error) = self
+            .put_in_status(monitor_ids, status, writer, &change, &root)
+            .await
+        {
+            tracing::error!(
+                project_id = %self.project_id,
+                scheduled_maintenance_id = %event_id,
+                error = %error,
+                "Could not change the monitors of scheduled maintenance {event_id} to the status it puts them in; the change itself is saved."
+            );
         }
     }
 
     async fn is_taking(
-        &self,
+        &mut self,
         monitor_id: Uuid,
         status_id: Uuid,
         writer: Writer,
@@ -558,15 +696,14 @@ impl<'a> MonitorPauses<'a> {
     /// (`putInHeldStatus`). Whether anything holds it in one.
     async fn put_in_held_status(
         &mut self,
-        state: &mut PauseState,
+        state: &PauseState,
         starts_at: Option<DateTime<Utc>>,
     ) -> Result<bool, DomainError> {
         let places = self.places(&state.status_ids()).await?;
         let Some(held) = held_status(state, &places) else {
             return Ok(false);
         };
-        let status_id = held.status_id;
-        if state.current_status_id != Some(status_id) {
+        if state.current_status_id != Some(held.status_id) {
             let change = StatusChange {
                 cause: Some(self.held_cause(&held)),
                 starts_at,
@@ -574,12 +711,11 @@ impl<'a> MonitorPauses<'a> {
             };
             self.change_status(
                 state.monitor_id,
-                status_id,
+                held.status_id,
                 &change,
                 &InteractionProps::root(),
             )
-            .await;
-            state.current_status_id = Some(status_id);
+            .await?;
         }
         Ok(true)
     }
@@ -651,7 +787,7 @@ impl<'a> MonitorPauses<'a> {
     /// Marks on the monitor's status timeline whether its time counts from here (`markUptime`):
     /// nothing while its latest status event says so already, nor while its monitoring is
     /// turned off by hand, whose own marks speak for it.
-    async fn mark_uptime(&mut self, state: &PauseState) -> Result<(), DomainError> {
+    async fn mark_uptime(&self, state: &PauseState) -> Result<(), DomainError> {
         if state.is_switched_off {
             return Ok(());
         }
@@ -670,37 +806,20 @@ impl<'a> MonitorPauses<'a> {
         let Some((status_id, was_left_out, was_paused_by)) = latest else {
             return Ok(());
         };
-        if was_left_out.unwrap_or(false) == is_left_out
-            && (!is_left_out || was_paused_by.as_deref() == paused_by)
-        {
+        let says_so = was_left_out.unwrap_or(false) == is_left_out
+            && (!is_left_out || was_paused_by.as_deref() == paused_by);
+        if says_so {
             return Ok(());
         }
-        let change = StatusChange {
-            cause: Some(self.uptime_cause(state, is_left_out)),
-            marks: Some((is_left_out, paused_by)),
-            ..StatusChange::default()
-        };
-        self.change_status(
-            state.monitor_id,
-            status_id,
-            &change,
-            &InteractionProps::root(),
-        )
-        .await;
-        Ok(())
+        let cause = self.uptime_cause(state, is_left_out);
+        self.mark_time(state.monitor_id, status_id, cause, is_left_out, paused_by)
+            .await
     }
 
     /// Why the monitor's time is left out from here, or counted again (`getUptimeRootCause`).
     fn uptime_cause(&self, state: &PauseState, is_left_out: bool) -> String {
-        let all = |holders: &'_ [Holder], is_incident| {
+        let all = |holders: &[Holder], is_incident: bool| {
             self.links(&holders.iter().collect::<Vec<_>>(), is_incident)
-        };
-        let setting = |holders: &'_ [Holder], is_incident| {
-            let setting: Vec<&Holder> = holders
-                .iter()
-                .filter(|holder| holder.status_id.is_some())
-                .collect();
-            (!setting.is_empty()).then(|| self.links(&setting, is_incident))
         };
         if is_left_out {
             let incidents = all(&state.incidents, true);
@@ -734,12 +853,19 @@ impl<'a> MonitorPauses<'a> {
             }
             .into_string();
         }
+        let that_set_one = |holders: &[Holder], is_incident: bool| {
+            let that_set_one: Vec<&Holder> = holders
+                .iter()
+                .filter(|holder| holder.status_id.is_some())
+                .collect();
+            (!that_set_one.is_empty()).then(|| self.links(&that_set_one, is_incident))
+        };
         const COUNTED: &str =
             "puts this monitor in its status, so uptime, status pages and SLOs count the monitor's time again from here.";
-        if let Some(incidents) = setting(&state.incidents, true) {
+        if let Some(incidents) = that_set_one(&state.incidents, true) {
             return format!("{} {COUNTED}", incidents.as_str());
         }
-        if let Some(events) = setting(&state.events, false) {
+        if let Some(events) = that_set_one(&state.events, false) {
             return format!("Scheduled maintenance ({}) {COUNTED}", events.as_str());
         }
         "Monitoring resumed. Uptime, status pages and SLOs count the monitor's time again from here."
@@ -762,8 +888,8 @@ impl<'a> MonitorPauses<'a> {
     }
 
     async fn sync_one(&mut self, monitor_id: Uuid) -> Result<(), DomainError> {
-        if let Some(mut state) = self.sync_pause(monitor_id).await? {
-            self.put_in_held_status(&mut state, None).await?;
+        if let Some(state) = self.sync_pause(monitor_id).await? {
+            self.put_in_held_status(&state, None).await?;
             self.mark_uptime(&state).await?;
         }
         Ok(())
@@ -778,40 +904,34 @@ impl<'a> MonitorPauses<'a> {
         operational: Option<Uuid>,
         let_go: LetGo,
     ) -> Result<(), DomainError> {
-        let events = self.events_holding(monitor_id).await?;
-        let Some(state) = self.read(monitor_id).await? else {
-            return Ok(());
+        let is_in_maintenance = match let_go {
+            LetGo::Incident { .. } => false,
+            LetGo::MaintenanceEvent => !self.events_holding(monitor_id).await?.is_empty(),
         };
-        if state.is_in_maintenance && events.is_empty() {
-            self.mark(
-                monitor_id,
-                "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
-                false,
-            )
-            .await?;
+        if let_go == LetGo::MaintenanceEvent && !is_in_maintenance {
+            self.mark_paused(&[monitor_id], PauseFlag::Maintenance, false)
+                .await?;
         }
-        let Some(mut state) = self.sync_pause(monitor_id).await? else {
+        let Some(state) = self.sync_pause(monitor_id).await? else {
             return Ok(());
         };
         let starts_at = match let_go {
             LetGo::Incident { starts_at } => starts_at,
             LetGo::MaintenanceEvent => None,
         };
-        if !self.put_in_held_status(&mut state, starts_at).await? {
-            let keeps_its_status = match let_go {
+        let keeps_its_status = self.put_in_held_status(&state, starts_at).await?
+            || match let_go {
                 LetGo::Incident { .. } => self.has_open_incident(monitor_id).await?,
-                LetGo::MaintenanceEvent => !events.is_empty(),
+                LetGo::MaintenanceEvent => is_in_maintenance,
             };
-            if let (false, Some(operational)) = (keeps_its_status, operational) {
-                if state.current_status_id != Some(operational) {
-                    let change = StatusChange {
-                        starts_at,
-                        ..StatusChange::default()
-                    };
-                    self.change_status(monitor_id, operational, &change, &InteractionProps::root())
-                        .await;
-                }
-            }
+        if let (false, Some(operational)) = (keeps_its_status, operational) {
+            let change = StatusChange {
+                starts_at,
+                ..StatusChange::default()
+            };
+            let root = InteractionProps::root();
+            self.change_status(monitor_id, operational, &change, &root)
+                .await?;
         }
         self.mark_uptime(&state).await
     }
@@ -856,6 +976,52 @@ impl<'a> MonitorPauses<'a> {
     }
 }
 
+/// A flag of a monitor's that stops its checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PauseFlag {
+    /// An incident declared by hand pauses it.
+    Incident,
+    /// A maintenance event in progress does.
+    Maintenance,
+}
+
+impl PauseFlag {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Incident => "disableActiveMonitoringBecauseOfManualIncident",
+            Self::Maintenance => "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+        }
+    }
+}
+
+fn timeline_table() -> Result<&'static PgTableDescriptor, DomainError> {
+    find_table("MonitorStatusTimeline")
+        .ok_or_else(|| DomainError::Internal("There is no MonitorStatusTimeline table.".into()))
+}
+
+/// Whether an event's timeline says it holds its monitors, leaving out the entry `but`.
+pub(crate) async fn is_event_holding(
+    pool: &PgPool,
+    project_id: Uuid,
+    event_id: Uuid,
+    but: Option<Uuid>,
+    states: &[OrderedStateRow],
+) -> Result<bool, DomainError> {
+    let timeline: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "scheduledMaintenanceStateId" FROM "ScheduledMaintenanceStateTimeline"
+           WHERE "scheduledMaintenanceId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+             AND ($3::uuid IS NULL OR "_id" <> $3)
+           ORDER BY "startsAt" ASC"#,
+    )
+    .bind(event_id)
+    .bind(project_id)
+    .bind(but)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("monitor_pause.event_timeline", e))?;
+    Ok(is_holding_after(states, &timeline))
+}
+
 /// What lets go of monitors: resolved or ended, deleted, or no longer listing them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetGo {
@@ -877,8 +1043,6 @@ struct StatusChange {
     starts_at: Option<DateTime<Utc>>,
     /// The check that caused it.
     log: Option<Value>,
-    /// For one that only marks the monitor's time: whether it is left out, and what paused it.
-    marks: Option<(bool, Option<&'static str>)>,
 }
 
 fn holder_of(row: &sqlx::postgres::PgRow) -> Result<Holder, sqlx::Error> {
@@ -929,9 +1093,9 @@ fn each_once(monitor_ids: Vec<Uuid>) -> Vec<Uuid> {
         .collect()
 }
 
-/// What a new incident does to its monitors: puts them in its status, and - declared by hand -
-/// pauses them (`handleMonitorStatusChangeAsync`, `disableActiveMonitoringIfManualIncident`).
-/// `by` is who declared it.
+/// What a new incident does to its monitors: puts them in its status, with the permissions of
+/// whoever declared it (`by`), and - declared by hand - pauses them
+/// (`handleMonitorStatusChangeAsync`, `disableActiveMonitoringIfManualIncident`).
 pub async fn apply_monitors_on_incident_create(
     service: &PgService,
     pool: &PgPool,
@@ -985,17 +1149,19 @@ pub async fn apply_monitors_on_incident_create(
             })),
             starts_at: declared_at,
             log: row.try_get("createdStateLog").map_err(failed)?,
-            marks: None,
         };
-        pauses
-            .put_in_status(
-                &monitor_ids,
-                status,
-                Writer::Incident(incident_id),
-                &change,
-                by,
-            )
-            .await;
+        let writer = Writer::Incident(incident_id);
+        if let Err(error) = pauses
+            .put_in_status(&monitor_ids, status, writer, &change, by)
+            .await
+        {
+            tracing::error!(
+                %project_id,
+                %incident_id,
+                error = %error,
+                "Monitor status change failed in IncidentService.onCreateSuccess"
+            );
+        }
     }
     if !row.try_get::<bool, _>("isAuto").map_err(failed)? {
         pauses.sync(&monitor_ids).await;
@@ -1042,15 +1208,27 @@ pub async fn release_monitors_on_incident_resolve(
     give_monitors_back(service, pool, project_id, &monitor_ids, let_go).await
 }
 
-/// What a maintenance event that starts does to its monitors: pauses them, puts them in its
-/// status, and works out what their time counts as (`disableActiveMonitoringForMonitors`,
-/// `changeAttachedMonitorStates`).
+/// What a maintenance event that starts does to its monitors ([`hold_monitors_in_maintenance`]).
 pub async fn pause_monitors_on_maintenance_start(
     service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     event_id: Uuid,
-    by: &InteractionProps,
+) -> Result<(), DomainError> {
+    let monitor_ids = maintenance_monitors(pool, event_id).await?;
+    hold_monitors_in_maintenance(service, pool, project_id, event_id, &monitor_ids).await
+}
+
+/// Holds monitors of an event in progress - all of them when it starts, those an edit puts on
+/// it later: pauses them in one write, puts them in its status as it is now, and works out what
+/// their time counts as (`disableActiveMonitoringForMonitors`, `changeAttachedMonitorStates`,
+/// `markUptimeOfMonitors`). OneUptime's own writes, whoever started it.
+pub async fn hold_monitors_in_maintenance(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    event_id: Uuid,
+    monitor_ids: &[Uuid],
 ) -> Result<(), DomainError> {
     let status: Option<Option<Uuid>> = sqlx::query_scalar(
         r#"SELECT "changeMonitorStatusToId"
@@ -1061,45 +1239,20 @@ pub async fn pause_monitors_on_maintenance_start(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| pg_failed("maint_start.read", e))?;
-    let Some(status) = status else {
+    .map_err(|e| pg_failed("maintenance.status", e))?;
+    let Some(status) = status.filter(|_| !monitor_ids.is_empty()) else {
         return Ok(());
     };
-    let monitor_ids = maintenance_monitors(pool, event_id).await?;
-    if monitor_ids.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = TRUE,
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
-           WHERE "projectId" = $1
-             AND "_id" = ANY($2)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&monitor_ids)
-    .execute(pool)
-    .await
-    .map_err(|e| pg_failed("maint_start.pause_monitors", e))?;
     let mut pauses = MonitorPauses::new(service, pool, project_id, monitor_ids.len()).await?;
+    pauses
+        .mark_paused(monitor_ids, PauseFlag::Maintenance, true)
+        .await?;
     if let Some(status) = status {
-        let change = StatusChange {
-            cause: Some(format!("Changed because of maintenance event: {event_id}")),
-            ..StatusChange::default()
-        };
         pauses
-            .put_in_status(
-                &monitor_ids,
-                status,
-                Writer::MaintenanceEvent(event_id),
-                &change,
-                by,
-            )
+            .put_in_event_status(monitor_ids, event_id, status)
             .await;
     }
-    pauses.sync(&monitor_ids).await;
+    pauses.sync(monitor_ids).await;
     pauses.follow_up().await;
     Ok(())
 }
@@ -1139,6 +1292,10 @@ async fn maintenance_monitors(pool: &PgPool, event_id: Uuid) -> Result<Vec<Uuid>
 /// Gives back the monitors an incident or an event lets go of - resolved, ended, deleted, or
 /// the monitors taken off it - each to what still holds it, or to operational. One that fails
 /// is logged and the rest go on: a monitor left paused is never checked again.
+///
+/// Of an event's, only those maintenance pauses: one that let go of them before - ended, then
+/// completed or deleted - or never held them - deleted before it started - would put a monitor
+/// that went down since back to operational.
 pub async fn give_monitors_back(
     service: &PgService,
     pool: &PgPool,
@@ -1146,10 +1303,14 @@ pub async fn give_monitors_back(
     monitor_ids: &[Uuid],
     let_go: LetGo,
 ) -> Result<(), DomainError> {
+    let mut monitor_ids = each_once(monitor_ids.to_vec());
+    if let_go == LetGo::MaintenanceEvent {
+        let paused = paused_for_maintenance(pool, project_id, &monitor_ids).await?;
+        monitor_ids.retain(|monitor| paused.contains(monitor));
+    }
     if monitor_ids.is_empty() {
         return Ok(());
     }
-    let monitor_ids = each_once(monitor_ids.to_vec());
     let mut pauses = MonitorPauses::new(service, pool, project_id, monitor_ids.len()).await?;
     let operational = operational_status(pool, project_id).await?;
     for &monitor_id in &monitor_ids {
@@ -1161,6 +1322,44 @@ pub async fn give_monitors_back(
             );
         }
     }
+    pauses.follow_up().await;
+    Ok(())
+}
+
+/// Of these monitors, those maintenance pauses.
+async fn paused_for_maintenance(
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, DomainError> {
+    let column = PauseFlag::Maintenance.column();
+    let paused: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "Monitor"
+           WHERE "_id" = ANY($1) AND "projectId" = $2 AND "{column}" = TRUE
+             AND "deletedAt" IS NULL"#
+    )))
+    .bind(monitor_ids)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("maintenance.paused", e))?;
+    Ok(paused.into_iter().collect())
+}
+
+/// Works monitors out again, as what pauses each says now ([`MonitorPauses::sync`]): for a
+/// change to one of them, or to what pauses them.
+pub async fn sync_monitors(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_ids: &[Uuid],
+) -> Result<(), DomainError> {
+    let monitor_ids = each_once(monitor_ids.to_vec());
+    if monitor_ids.is_empty() {
+        return Ok(());
+    }
+    let mut pauses = MonitorPauses::new(service, pool, project_id, monitor_ids.len()).await?;
+    pauses.sync(&monitor_ids).await;
     pauses.follow_up().await;
     Ok(())
 }

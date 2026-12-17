@@ -63,6 +63,11 @@ fn build_service(pool: &PgPool) -> TestResult<PgService> {
         .with_postgres(pool.clone())
         .with_encryption_secret("wave4-test-secret");
     register_model_hooks(&mut hooks, &inc_deps)?;
+    ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
+        &mut hooks,
+        Arc::new(LocalCacheBackend::new(1_000)),
+        ou_model_hooks::DashboardUrl::new(false, "localhost"),
+    )?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {

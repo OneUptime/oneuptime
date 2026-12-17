@@ -12,6 +12,7 @@ use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceSaidOfMany,
 };
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{FnJobHandler, WorkerJobContext};
@@ -19,7 +20,9 @@ use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
     NoopBootMigrationHooks,
 };
-use ou_workers::executors::monitor_status_follow_up::{follow_up_job, queue_key, LOOK_AGAIN_AFTER};
+use ou_workers::executors::monitor_status_follow_up::{
+    follow_up_job, follow_up_together_job, queue_key, LOOK_AGAIN_AFTER,
+};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -34,10 +37,11 @@ use uuid::Uuid;
 
 const JOB: &str = "MonitorStatusTimeline:FollowUpStatusChanges";
 
-/// The messages posted to records' channels.
+/// The messages posted to records' channels, one at a time and together.
 #[derive(Debug, Default)]
 struct Channels {
     posted: Mutex<Vec<WorkspaceMessage>>,
+    posted_together: Mutex<Vec<Vec<WorkspaceMessageOfMany>>>,
 }
 
 #[async_trait]
@@ -70,7 +74,9 @@ impl WorkspaceMessaging for Channels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+        self.posted_together.lock().push(messages.to_vec());
+    }
 
     async fn invite_users(
         &self,
@@ -542,5 +548,67 @@ async fn a_monitors_status_changes_are_followed_up_in_the_order_they_were_made()
         .await?;
     worker.process_next_job(QueueName::Worker).await?;
     assert_eq!(said(), ["Checkout up", "API down", "API up", "API up"]);
+    Ok(())
+}
+
+/// The status changes one change made to many monitors are each filed in their monitor's feed,
+/// and posted in one go, each with what a message about several says of it: a channel of all
+/// three hears of them once, and one of two of them of those two.
+#[tokio::test]
+async fn status_changes_made_together_are_each_filed_and_posted_in_one_go() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seeded = seed(&pool).await?;
+    let web = seed_monitor(&pool, seeded.project, "Web", seeded.offline).await?;
+    let gone = seed_monitor(&pool, seeded.project, "Gone", seeded.offline).await?;
+    let mut made = Vec::new();
+    for monitor in [seeded.monitor, web, gone] {
+        let by = Some(seeded.user);
+        let change =
+            status_change_of(&pool, &seeded, monitor, seeded.offline, by, Utc::now()).await?;
+        made.push((monitor, change));
+    }
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE _id = $1"#)
+        .bind(gone)
+        .execute(&pool)
+        .await?;
+    let channels = Arc::new(Channels::default());
+    let deps = deps_posting_to(&pool, &channels);
+
+    assert!(follow_up_together_job(seeded.project, &[]).is_none());
+    let job = follow_up_together_job(seeded.project, &made).ok_or("no job for three")?;
+    let result = run(&deps, job.payload["data"].clone()).await?;
+    assert_eq!(result.records_processed, 2, "{}", result.summary);
+
+    let filed: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "monitorId" FROM "MonitorFeed" ORDER BY "createdAt""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(filed.len(), 2);
+    assert!(filed.contains(&seeded.monitor) && filed.contains(&web));
+
+    assert!(channels.posted.lock().is_empty(), "none is said on its own");
+    let together = channels.posted_together.lock().clone();
+    assert_eq!(together.len(), 1);
+    let about: Vec<&str> = together[0]
+        .iter()
+        .map(|said| said.message.record.id.as_str())
+        .collect();
+    assert_eq!(about, [seeded.monitor.to_string(), web.to_string()]);
+    let both: Vec<&WorkspaceSaidOfMany> = together[0].iter().map(|said| &said.of_many).collect();
+    assert_eq!(
+        WorkspaceSaidOfMany::markdown_of(&both),
+        format!(
+            "🔴 Changed the State of **2 Monitors** to **Offline**:\n\
+             - [API \\*prod\\*](https://app.example.com/dashboard/{project}/monitors/{})\n\
+             - [Web](https://app.example.com/dashboard/{project}/monitors/{web})",
+            seeded.monitor,
+            project = seeded.project,
+        )
+    );
+    for said in &together[0] {
+        assert_eq!(said.say_together_as, seeded.offline.to_string());
+        assert_eq!(said.message.author_user_id, Some(seeded.user.to_string()));
+    }
     Ok(())
 }
