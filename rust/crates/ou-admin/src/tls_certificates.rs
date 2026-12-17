@@ -41,6 +41,7 @@ use tokio_rustls::TlsConnector;
 use x509_parser::extensions::GeneralName;
 use x509_parser::x509::AttributeTypeAndValue;
 
+use crate::certificate_order_failures::CertificateOrderFailureCause;
 use crate::certificates::is_internal_record_domain;
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
 use crate::ingress_certificates::strip_port;
@@ -69,22 +70,6 @@ pub const ORDER_FAILURE_KEY_PREFIX: &str = "CustomDomainCertificateOrderFailure-
 /// The lifetime lead times are made for: Let's Encrypt's
 /// (`LEAD_TIME_LIFETIME_IN_DAYS`).
 pub const LEAD_TIME_LIFETIME_DAYS: i64 = 90;
-/// What OneUptime reads in a failed order, as it keeps it
-/// (`CertificateOrderFailureCause`): a record naming another is read as
-/// naming none.
-pub const CERTIFICATE_ORDER_FAILURE_CAUSES: [&str; 11] = [
-    "dns",
-    "cname-removed",
-    "caa",
-    "rejected-name",
-    "name-rate-limit",
-    "account-rate-limit",
-    "connection",
-    "incorrect-response",
-    "self-check",
-    "lets-encrypt-unreachable",
-    "other",
-];
 
 const DAY_IN_MS: i64 = 24 * 60 * 60 * 1000;
 /// Node's reasons for a certificate that is fine but for its dates or name
@@ -715,11 +700,12 @@ pub fn parse_certificate_order_failure(raw: &str) -> Option<CertificateOrderFail
     }
     .filter(|failures| failures.is_finite() && *failures > 0.0)
     .unwrap_or(1.0);
+    // A record naming a cause this version does not know is read as naming none.
     let cause = json
         .get("cause")
         .and_then(Value::as_str)
-        .filter(|cause| CERTIFICATE_ORDER_FAILURE_CAUSES.contains(cause))
-        .map(str::to_string);
+        .and_then(CertificateOrderFailureCause::read)
+        .map(|cause| cause.as_str().to_string());
     Some(CertificateOrderFailure {
         error,
         cause,
