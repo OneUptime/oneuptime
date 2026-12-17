@@ -558,7 +558,6 @@ fn failed(error: sqlx::Error) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_release_takes_code_fixes_from_14_0_94_on() {
