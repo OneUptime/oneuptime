@@ -45,12 +45,14 @@ use crate::fire_drill::{
     read_object_id, MonitorWhoIsToldContext, WhoIsToldResult,
     ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE, ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
 };
+use crate::hooks::user_overrides;
 use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
 use crate::link_pages::{
     handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
 };
 use crate::live_notifications::parse_calendar_read_error;
 use crate::page_links::PAGE_LINK_TOKEN_PARAM;
+use crate::readiness::{self, PersonReadiness, ReadinessSummary, Status as ReadinessStatus};
 use crate::schedule_layers_save::{
     parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
 };
@@ -64,9 +66,8 @@ use crate::state::{
     authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
     DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
     OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderKeepCard, PagingLadderSaveStep,
-    PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
-    StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord, UserReadinessProfile,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    PagingLadderStep, ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser,
+    TeamRecord, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
@@ -84,7 +85,7 @@ use ou_db_pg::{DatabaseRequestType, InteractionProps, PermissionScope, PlanType}
 use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
@@ -1630,6 +1631,14 @@ async fn override_add_access(
         }
     }
 
+    if let Some(service) = state.record_service() {
+        let access = user_overrides::add_access(&service, &asked_ids, &props).await?;
+        return Ok(json_no_cache(&json!({
+            "global": access.global,
+            "onCallDutyPolicyIds": access.policy_ids,
+        })));
+    }
+
     let can_add_for_others = holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
     let global = holds_global_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
 
@@ -1683,8 +1692,9 @@ async fn override_add_access(
 }
 
 /// `POST /on-call-duty-policy-user-override/:id/end-now`: ends an override under way at the
-/// server's own now, as `OnCallDutyPolicyUserOverrideService.endNow` does, and answers
-/// `{_id, endsAt}`.
+/// server's own now, as `OnCallDutyPolicyUserOverrideService.endNow` does - an edit of its end
+/// by the caller, with the permission, the rules and what is told of any edit of one - and
+/// answers `{_id, endsAt}`.
 async fn override_end_now(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
@@ -1696,6 +1706,14 @@ async fn override_end_now(
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
     let override_id = parse_uuid(&id, "Invalid override ID.")?;
+    if let (Some(service), Ok(id)) = (state.record_service(), Uuid::parse_str(&override_id)) {
+        let ends_at =
+            user_overrides::end_override_now(&service, id, &props, state.clock.now()).await?;
+        return Ok(json_no_cache(&json!({
+            "_id": override_id,
+            "endsAt": ends_at,
+        })));
+    }
 
     let mut ov = state
         .oncall_store
@@ -1706,16 +1724,13 @@ async fn override_end_now(
                 && holds_any_permission(&props, &project_id, OVERRIDE_READ_PERMS)
         })
         .ok_or_else(|| {
-            DomainError::NotFound(
-                "This user override was not found. It may have been deleted: read the overrides again."
-                    .to_string(),
-            )
+            DomainError::NotFound(user_overrides::USER_OVERRIDE_NOT_FOUND_MESSAGE.to_string())
         })?;
 
     let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
     if !holds_any_permission(&props, &project_id, OVERRIDE_UPDATE_PERMS) {
         return Err(DomainError::NotAuthorized(
-            "You do not have permission to end this override.".to_string(),
+            user_overrides::END_OVERRIDE_REFUSAL.to_string(),
         ));
     }
     ov.record.ends_at = ends_at;
@@ -1730,7 +1745,7 @@ async fn override_end_now(
 /// (`UserOverrideEdit.getEndNow`): the start of the current minute, as a picker holds it -
 /// or now itself for one that started within this minute. One that has ended, has not
 /// started, or ends within this minute anyway is refused (`getEndNowRefusal`).
-fn end_now(
+pub(crate) fn end_now(
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     now: DateTime<Utc>,
@@ -2064,162 +2079,8 @@ async fn post_mark_seen(
 }
 
 // ============================================================================
-// 6. OnCallReadinessAPI
-// ============================================================================
-//
-// Not yet Node's answers: `OnCallReadinessAPI` answers paged summaries (`limit`, `skip`,
-// whole-scope counts, the most broken first) and sends setup reminders to a list of
-// `userIds`, answering each person's result - one reminded in the last day is skipped, not
-// refused. These routes answer one person, or every person in one page sorted by id, and
-// remind one person at most once an hour: a port left to do.
-
-// ============================================================================
 // 6. OnCallReadinessAPI (`OnCallReadinessService` + `OnCallSetupReminderService`)
 // ============================================================================
-
-/// Wire team entry on a `UserReadinessWire` (`ReadinessTeam`).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ReadinessTeamWire {
-    #[serde(rename = "_id")]
-    id: String,
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    created_at: Option<DateTime<Utc>>,
-}
-
-/// Full Dashboard `UserReadinessWire` shape (`ReadinessTypes.ts:412-455`).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UserReadinessWire {
-    user_id: String,
-    user_name: String,
-    user_email: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user_profile_picture_id: Option<String>,
-    status: &'static str,
-    methods: Vec<ReadinessMethodRecord>,
-    coverage: Vec<ReadinessCoverageCellRecord>,
-    reasons: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    is_missing_phone_method: Option<bool>,
-    reached_via: Vec<&'static str>,
-    teams: Vec<ReadinessTeamWire>,
-}
-
-/// Whole-scope readiness summary before paging (`ReadinessSummary`).
-#[derive(Debug, Clone)]
-struct ReadinessSummaryData {
-    project_id: String,
-    on_call_duty_policy_id: Option<String>,
-    ready_count: usize,
-    partially_ready_count: usize,
-    not_reachable_count: usize,
-    is_fallback_enabled: bool,
-    is_truncated: bool,
-    users: Vec<UserReadinessWire>,
-}
-
-fn readiness_status_rank(status: &str) -> u8 {
-    match status {
-        "NotReachable" => 0,
-        "PartiallyReady" => 1,
-        _ => 2,
-    }
-}
-
-fn is_phone_method_type(method_type: &str) -> bool {
-    matches!(method_type, "SMS" | "Call" | "WhatsApp")
-}
-
-fn build_user_readiness_wire(
-    profile: &UserReadinessProfile,
-    settings: ProjectReadinessSettings,
-    reached_via: Vec<&'static str>,
-    teams: Vec<ReadinessTeamWire>,
-) -> UserReadinessWire {
-    let usable_count = profile
-        .methods
-        .iter()
-        .filter(|m| (m.is_verified || m.is_usable_unverified) && !m.is_undelivered)
-        .count();
-    let undelivered: Vec<&ReadinessMethodRecord> = profile
-        .methods
-        .iter()
-        .filter(|m| m.is_undelivered)
-        .collect();
-    let missing_coverage_count = profile
-        .coverage
-        .iter()
-        .filter(|c| !c.has_rule && !c.is_opt_out)
-        .count();
-
-    let status: &'static str = if usable_count == 0 {
-        "NotReachable"
-    } else if !undelivered.is_empty() || missing_coverage_count > 0 {
-        "PartiallyReady"
-    } else {
-        "Ready"
-    };
-
-    let mut reasons: Vec<String> = Vec::new();
-    if usable_count == 0 {
-        if profile.methods.is_empty() {
-            reasons.push("No notification methods configured.".to_string());
-        } else if !undelivered.is_empty() {
-            reasons.push(
-                "No working notification methods: recent pages to configured methods were not delivered."
-                    .to_string(),
-            );
-        } else {
-            reasons.push("No verified notification methods.".to_string());
-        }
-    }
-    for m in &undelivered {
-        reasons.push(format!(
-            "Recent pages to {} ({}) were not delivered.",
-            m.method_type, m.masked_identifier
-        ));
-    }
-    if usable_count > 0 && missing_coverage_count > 0 {
-        if settings.is_fallback_enabled {
-            reasons.push(format!(
-                "Missing notification rules for {missing_coverage_count} severity combination(s); pages will use fallback."
-            ));
-        } else {
-            reasons.push(format!(
-                "Missing notification rules for {missing_coverage_count} severity combination(s), and fallback is disabled."
-            ));
-        }
-    }
-
-    let has_verified_phone = profile
-        .methods
-        .iter()
-        .any(|m| is_phone_method_type(&m.method_type) && (m.is_verified || m.is_usable_unverified));
-    let is_missing_phone_method =
-        (settings.require_phone_method_for_on_call && !has_verified_phone).then_some(true);
-    if is_missing_phone_method == Some(true) {
-        reasons.push(
-            "No verified phone notification method (SMS, Call, or WhatsApp) configured."
-                .to_string(),
-        );
-    }
-
-    UserReadinessWire {
-        user_id: profile.user_id.clone(),
-        user_name: profile.user_name.clone(),
-        user_email: profile.user_email.clone(),
-        user_profile_picture_id: profile.user_profile_picture_id.clone(),
-        status,
-        methods: profile.methods.clone(),
-        coverage: profile.coverage.clone(),
-        reasons,
-        is_missing_phone_method,
-        reached_via,
-        teams,
-    }
-}
 
 fn parse_readiness_refresh(q: &HashMap<String, String>) -> bool {
     q.get("refresh")
@@ -2257,164 +2118,28 @@ fn parse_readiness_page_params(q: &HashMap<String, String>) -> Result<(usize, us
     Ok((limit, skip))
 }
 
-fn serialize_readiness_page(summary: &ReadinessSummaryData, limit: usize, skip: usize) -> Value {
-    let total_count = summary.users.len();
-    let page_users: Vec<&UserReadinessWire> = summary.users.iter().skip(skip).take(limit).collect();
-    let has_more = skip + page_users.len() < total_count;
-    let mut obj = serde_json::Map::new();
-    obj.insert("projectId".to_string(), json!(summary.project_id));
-    if let Some(ref pid) = summary.on_call_duty_policy_id {
-        obj.insert("onCallDutyPolicyId".to_string(), json!(pid));
-    }
-    obj.insert("readyCount".to_string(), json!(summary.ready_count));
-    obj.insert(
-        "partiallyReadyCount".to_string(),
-        json!(summary.partially_ready_count),
-    );
-    obj.insert(
-        "notReachableCount".to_string(),
-        json!(summary.not_reachable_count),
-    );
-    obj.insert(
-        "isFallbackEnabled".to_string(),
-        json!(summary.is_fallback_enabled),
-    );
-    obj.insert("isTruncated".to_string(), json!(summary.is_truncated));
-    obj.insert("totalCount".to_string(), json!(total_count));
-    obj.insert("limit".to_string(), json!(limit));
-    obj.insert("skip".to_string(), json!(skip));
-    obj.insert("hasMore".to_string(), json!(has_more));
-    obj.insert("users".to_string(), json!(page_users));
-    Value::Object(obj)
-}
-
-/// Resolves responder reach sources (`Direct`, `Team`, `Schedule`, `Override`) and routing teams
-/// across a set of policies (one policy or all policies in a project).
-async fn collect_responder_sources(
-    state: &IncidentsDomainState,
-    project_id: &str,
-    policy_ids: &[String],
-) -> Result<
-    (
-        BTreeMap<String, BTreeSet<&'static str>>,
-        HashMap<String, Vec<ReadinessTeamWire>>,
-    ),
-    DomainError,
-> {
-    let mut sources: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
-    let mut teams_by_user: HashMap<String, BTreeMap<String, ReadinessTeamWire>> = HashMap::new();
-    let mut teams_cache: HashMap<String, Option<TeamRecord>> = HashMap::new();
-    let mut schedules_cache: HashMap<String, Option<OnCallScheduleRecord>> = HashMap::new();
-
-    for policy_id in policy_ids {
-        let rules = state.oncall_store.list_escalation_rules(policy_id).await?;
-        for rule in rules {
-            for uid in rule.user_ids {
-                sources
-                    .entry(uid.to_lowercase())
-                    .or_default()
-                    .insert("Direct");
-            }
-            for tid in rule.team_ids {
-                let tid_l = tid.to_lowercase();
-                if !teams_cache.contains_key(&tid_l) {
-                    let loaded = state.oncall_store.get_team(&tid_l).await?;
-                    teams_cache.insert(tid_l.clone(), loaded);
-                }
-                if let Some(Some(team)) = teams_cache.get(&tid_l) {
-                    let wire = ReadinessTeamWire {
-                        id: team.id.clone(),
-                        name: team.name.clone(),
-                        created_at: Some(team.created_at),
-                    };
-                    for uid in &team.member_user_ids {
-                        let ul = uid.to_lowercase();
-                        sources.entry(ul.clone()).or_default().insert("Team");
-                        teams_by_user
-                            .entry(ul)
-                            .or_default()
-                            .insert(team.id.to_lowercase(), wire.clone());
-                    }
-                }
-            }
-            for sid in rule
-                .schedule_ids
-                .into_iter()
-                .chain(rule.next_in_rotation_schedule_ids)
-            {
-                let sid_l = sid.to_lowercase();
-                if !schedules_cache.contains_key(&sid_l) {
-                    let loaded = state.oncall_store.get_schedule(&sid_l).await?;
-                    schedules_cache.insert(sid_l.clone(), loaded);
-                }
-                if let Some(Some(sched)) = schedules_cache.get(&sid_l) {
-                    for layer in &sched.layers {
-                        for lu in &layer.layer_users {
-                            sources
-                                .entry(lu.user_id.to_lowercase())
-                                .or_default()
-                                .insert("Schedule");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Active / upcoming overrides that route pages to a responder for these policies.
-    let now = state.clock.now();
-    let policy_set: HashSet<String> = policy_ids.iter().map(|p| p.to_lowercase()).collect();
-    for ov in state.oncall_store.list_overrides(project_id).await? {
-        if ov.record.ends_at <= now {
-            continue;
-        }
-        let matches_scope = ov
-            .record
-            .on_call_duty_policy_id
-            .as_deref()
-            .is_none_or(|p| policy_set.is_empty() || policy_set.contains(&p.to_lowercase()));
-        if matches_scope {
-            if let Some(ref to_uid) = ov.record.route_alerts_to_user_id {
-                sources
-                    .entry(to_uid.to_lowercase())
-                    .or_default()
-                    .insert("Override");
-            }
-        }
-    }
-
-    let ordered_teams: HashMap<String, Vec<ReadinessTeamWire>> = teams_by_user
-        .into_iter()
-        .map(|(uid, map)| {
-            let mut list: Vec<ReadinessTeamWire> = map.into_values().collect();
-            list.sort_by(|a, b| {
-                a.name
-                    .to_lowercase()
-                    .cmp(&b.name.to_lowercase())
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            (uid, list)
-        })
-        .collect();
-
-    Ok((sources, ordered_teams))
-}
-
-fn ordered_reached_via(set: Option<&BTreeSet<&'static str>>) -> Vec<&'static str> {
-    const ORDER: [&str; 4] = ["Direct", "Team", "Schedule", "Override"];
-    let Some(s) = set else {
-        return Vec::new();
-    };
-    ORDER.iter().copied().filter(|k| s.contains(k)).collect()
-}
-
-fn sort_readiness_users(users: &mut [UserReadinessWire]) {
-    users.sort_by(|a, b| {
-        readiness_status_rank(a.status)
-            .cmp(&readiness_status_rank(b.status))
-            .then_with(|| a.user_name.to_lowercase().cmp(&b.user_name.to_lowercase()))
-            .then_with(|| a.user_id.cmp(&b.user_id))
+/// One page of a summary: the whole scope's counts, and the people `limit` and `skip` ask for.
+fn serialize_readiness_page(summary: &ReadinessSummary, limit: usize, skip: usize) -> Value {
+    let total_count = summary.people.len();
+    let users: Vec<&PersonReadiness> = summary.people.iter().skip(skip).take(limit).collect();
+    let mut page = json!({
+        "projectId": summary.project_id,
+        "readyCount": summary.count(ReadinessStatus::Ready),
+        "partiallyReadyCount": summary.count(ReadinessStatus::PartiallyReady),
+        "notReachableCount": summary.count(ReadinessStatus::NotReachable),
+        "isFallbackEnabled": summary.is_fallback_enabled,
+        // Every read behind it reaches the end of its table.
+        "isTruncated": false,
+        "totalCount": total_count,
+        "limit": limit,
+        "skip": skip,
+        "hasMore": skip + users.len() < total_count,
+        "users": users,
     });
+    if let Some(policy_id) = &summary.on_call_duty_policy_id {
+        page["onCallDutyPolicyId"] = json!(policy_id);
+    }
+    page
 }
 
 fn get_cached_readiness(
@@ -2476,44 +2201,8 @@ async fn readiness_policy(
         }
     }
 
-    let settings = state
-        .oncall_store
-        .get_project_readiness_settings(&project_id)
-        .await?;
-    let (sources, teams_by_user) =
-        collect_responder_sources(&state, &project_id, std::slice::from_ref(&pol.id)).await?;
-
-    let mut users = Vec::new();
-    for (uid, src_set) in &sources {
-        if let Some(prof) = state
-            .oncall_store
-            .get_user_readiness(&project_id, uid)
-            .await?
-        {
-            let teams = teams_by_user.get(uid).cloned().unwrap_or_default();
-            users.push(build_user_readiness_wire(
-                &prof,
-                settings,
-                ordered_reached_via(Some(src_set)),
-                teams,
-            ));
-        }
-    }
-    sort_readiness_users(&mut users);
-
-    let summary = ReadinessSummaryData {
-        project_id: project_id.clone(),
-        on_call_duty_policy_id: Some(pol.id),
-        ready_count: users.iter().filter(|u| u.status == "Ready").count(),
-        partially_ready_count: users
-            .iter()
-            .filter(|u| u.status == "PartiallyReady")
-            .count(),
-        not_reachable_count: users.iter().filter(|u| u.status == "NotReachable").count(),
-        is_fallback_enabled: settings.is_fallback_enabled,
-        is_truncated: false,
-        users,
-    };
+    let store = state.oncall_store.as_ref();
+    let summary = readiness::summary(store, &project_id, Some(&pol.id), now).await?;
     let page = serialize_readiness_page(&summary, limit, skip);
     put_cached_readiness(&state, cache_key, now, page.clone());
     Ok(json_no_cache(&page))
@@ -2540,44 +2229,8 @@ async fn readiness_project(
         }
     }
 
-    let settings = state
-        .oncall_store
-        .get_project_readiness_settings(&project_id)
-        .await?;
-    let policies = state.oncall_store.list_policies(&project_id).await?;
-    let policy_ids: Vec<String> = policies.into_iter().map(|p| p.id).collect();
-    let (sources, teams_by_user) =
-        collect_responder_sources(&state, &project_id, &policy_ids).await?;
-
-    let profiles = state.oncall_store.list_user_readiness(&project_id).await?;
-    let mut users: Vec<UserReadinessWire> = profiles
-        .iter()
-        .map(|prof| {
-            let uid_l = prof.user_id.to_lowercase();
-            let teams = teams_by_user.get(&uid_l).cloned().unwrap_or_default();
-            build_user_readiness_wire(
-                prof,
-                settings,
-                ordered_reached_via(sources.get(&uid_l)),
-                teams,
-            )
-        })
-        .collect();
-    sort_readiness_users(&mut users);
-
-    let summary = ReadinessSummaryData {
-        project_id: project_id.clone(),
-        on_call_duty_policy_id: None,
-        ready_count: users.iter().filter(|u| u.status == "Ready").count(),
-        partially_ready_count: users
-            .iter()
-            .filter(|u| u.status == "PartiallyReady")
-            .count(),
-        not_reachable_count: users.iter().filter(|u| u.status == "NotReachable").count(),
-        is_fallback_enabled: settings.is_fallback_enabled,
-        is_truncated: false,
-        users,
-    };
+    let store = state.oncall_store.as_ref();
+    let summary = readiness::summary(store, &project_id, None, now).await?;
     let page = serialize_readiness_page(&summary, limit, skip);
     put_cached_readiness(&state, cache_key, now, page.clone());
     Ok(json_no_cache(&page))
@@ -2605,28 +2258,11 @@ async fn readiness_user(
         }
     }
 
-    let prof = state
-        .oncall_store
-        .get_user_readiness(&project_id, &uid)
+    let store = state.oncall_store.as_ref();
+    let person = readiness::of_member(store, &project_id, &uid, now)
         .await?
-        .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
-    let settings = state
-        .oncall_store
-        .get_project_readiness_settings(&project_id)
-        .await?;
-    let policies = state.oncall_store.list_policies(&project_id).await?;
-    let policy_ids: Vec<String> = policies.into_iter().map(|p| p.id).collect();
-    let (sources, teams_by_user) =
-        collect_responder_sources(&state, &project_id, &policy_ids).await?;
-    let uid_l = prof.user_id.to_lowercase();
-    let teams = teams_by_user.get(&uid_l).cloned().unwrap_or_default();
-    let wire = build_user_readiness_wire(
-        &prof,
-        settings,
-        ordered_reached_via(sources.get(&uid_l)),
-        teams,
-    );
-    let val = json!(wire);
+        .ok_or_else(|| DomainError::BadData("User is not a member of this project".to_string()))?;
+    let val = json!(person);
     put_cached_readiness(&state, cache_key, now, val.clone());
     Ok(json_no_cache(&val))
 }
