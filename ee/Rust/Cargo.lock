@@ -2665,6 +2665,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-core",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-jobs",
