@@ -116,6 +116,46 @@ pub fn js_parse_int(text: &str) -> Option<f64> {
     digits.parse::<f64>().ok().map(|value| sign * value)
 }
 
+/// JavaScript's `Number.parseFloat(text)`: leading white space skipped, then the longest
+/// decimal the text starts with (`12.5 GB` is `12.5`); `None` when it starts with none, or
+/// with one no number holds.
+pub fn js_parse_float(text: &str) -> Option<f64> {
+    let text = crate::pipelines::trim_js(text);
+    let bytes = text.as_bytes();
+    let digits_from = |from: usize| {
+        bytes
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+    let sign = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let whole = digits_from(sign);
+    let mut end = sign + whole;
+    let mut fraction = 0;
+    if bytes.get(end) == Some(&b'.') {
+        fraction = digits_from(end + 1);
+        if whole + fraction > 0 {
+            end += 1 + fraction;
+        }
+    }
+    if whole + fraction == 0 {
+        return None;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let signed = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let exponent = digits_from(end + 1 + signed);
+        if exponent > 0 {
+            end += 1 + signed + exponent;
+        }
+    }
+    text.get(..end)?
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
 /// JavaScript's `String(number)`: `NaN`, `Infinity`, an integer without a fraction,
 /// and the shortest digits that read back as the same number, in exponent form
 /// below `1e-6` and from `1e21`.
@@ -257,6 +297,23 @@ mod tests {
         assert!(js_number("1_000").is_nan());
         assert!(js_number("e5").is_nan());
         assert!(js_number(".").is_nan());
+    }
+
+    #[test]
+    fn parses_floats_as_parse_float_does() {
+        assert_eq!(js_parse_float("8192"), Some(8192.0));
+        assert_eq!(js_parse_float(" 12.5 GB"), Some(12.5));
+        assert_eq!(js_parse_float("-.5"), Some(-0.5));
+        assert_eq!(js_parse_float("5."), Some(5.0));
+        assert_eq!(js_parse_float("1e3x"), Some(1000.0));
+        assert_eq!(js_parse_float("1e"), Some(1.0));
+        assert_eq!(js_parse_float("2e-2"), Some(0.02));
+        assert_eq!(js_parse_float(""), None);
+        assert_eq!(js_parse_float("."), None);
+        assert_eq!(js_parse_float("-"), None);
+        assert_eq!(js_parse_float("abc"), None);
+        assert_eq!(js_parse_float("Infinity"), None);
+        assert_eq!(js_parse_float("1e999"), None);
     }
 
     #[test]

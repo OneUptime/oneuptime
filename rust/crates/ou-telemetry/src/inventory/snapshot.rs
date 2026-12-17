@@ -112,11 +112,7 @@ pub fn for_each_reading(
             .as_ref()
             .map_or("", |scope| scope.name.as_str());
         for metric in &scope_metrics.metrics {
-            let points: &[NumberDataPoint] = match &metric.data {
-                OtlpMetricData::Gauge(points) => points,
-                OtlpMetricData::Sum { data_points, .. } => data_points,
-                _ => continue,
-            };
+            let points = metric.data.number_points();
             if points.is_empty() {
                 continue;
             }

@@ -129,6 +129,15 @@ pub const XCP_NG_POOL: HeartbeatTarget = HeartbeatTarget {
     describe: "xcp-ng pool",
 };
 
+/// `OpenStackCloudService.updateLastSeen`'s row.
+pub const OPENSTACK_CLOUD: HeartbeatTarget = HeartbeatTarget {
+    table: "OpenStackCloud",
+    cache_namespace: "openstack-cloud-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "openstack cloud",
+};
+
 /// `StorageArrayService.updateLastSeen`'s row.
 pub const STORAGE_ARRAY: HeartbeatTarget = HeartbeatTarget {
     table: "StorageArray",

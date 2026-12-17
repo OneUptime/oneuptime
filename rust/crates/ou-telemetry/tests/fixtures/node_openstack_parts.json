@@ -1,0 +1,4683 @@
+{
+ "observedAt": "2026-12-10T09:07:42.123Z",
+ "readings": [
+  {
+   "metric": "openstack_identity_up",
+   "value": 1,
+   "labels": {
+    "refresh_cycle_minutes": "30"
+   }
+  },
+  {
+   "metric": "openstack_nova_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "refresh_cycle_minutes": "2.5 min"
+   }
+  },
+  {
+   "metric": "openstack_placement_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_neutron_up",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "refresh_cycle_minutes": "x"
+   }
+  },
+  {
+   "metric": "openstack_cinder_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "vouches_for_rows": "false",
+    "refresh_cycle_minutes": "5"
+   }
+  },
+  {
+   "metric": "openstack_glance_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_cloudkitty_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_ironic_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_heat_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_container_infra_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_sharev2_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_designate_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_gnocchi_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_object_store_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_barbican_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_trove_up",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_service": "compute"
+   }
+  },
+  {
+   "metric": "scrape_duration_seconds",
+   "value": 4.25,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_service": "compute"
+   }
+  },
+  {
+   "metric": "scrape_samples_scraped",
+   "value": 12,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_service": "compute"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_service": "image"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_service": "dns"
+   }
+  },
+  {
+   "metric": "scrape_duration_seconds",
+   "value": 1.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_service": "dns"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack_service": "rating"
+   }
+  },
+  {
+   "metric": "scrape_samples_scraped",
+   "value": 0,
+   "labels": {
+    "openstack_service": "rating"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "job": "node"
+   }
+  },
+  {
+   "metric": "openstack_object_store_recon_servers",
+   "value": 3,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_object_store_recon_servers_not_answering",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_object_store_recon_rings_differing",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_object_store_recon_oldest_replication_seconds",
+   "value": 12.5,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_object_store_recon_servers",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionTwo"
+   }
+  },
+  {
+   "metric": "openstack_barbican_secrets",
+   "value": 5,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_barbican_orders",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_barbican_containers",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_gnocchi_status_measures_to_process",
+   "value": 4,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_gnocchi_status_metric_having_measures_to_process",
+   "value": 2,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_gnocchi_status_metricd_processors",
+   "value": 8,
+   "labels": {
+    "openstack.region.name": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_nova_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1.lab.example",
+    "service": "nova-compute",
+    "zone": "nova",
+    "adminState": "enabled",
+    "id": "7"
+   }
+  },
+  {
+   "metric": "openstack_nova_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2",
+    "service": "nova-compute",
+    "zone": "nova",
+    "adminState": "disabled",
+    "disabledReason": "upgrade",
+    "forced_down": "true",
+    "uuid": "u-2"
+   }
+  },
+  {
+   "metric": "openstack_nova_agent_state",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute3",
+    "service": "nova-compute",
+    "zone": "nova",
+    "adminState": "enabled",
+    "forced_down": "false"
+   }
+  },
+  {
+   "metric": "openstack_nova_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "nova-scheduler",
+    "zone": "internal",
+    "adminState": "enabled"
+   }
+  },
+  {
+   "metric": "openstack_neutron_agent_state",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "net1",
+    "service": "neutron-dhcp-agent",
+    "availability_zone": "nova",
+    "adminState": "up",
+    "id": "agent-b",
+    "dhcp_network_count": "12"
+   }
+  },
+  {
+   "metric": "openstack_neutron_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "net1",
+    "service": "neutron-dhcp-agent",
+    "availability_zone": "nova",
+    "adminState": "up",
+    "id": "agent-a"
+   }
+  },
+  {
+   "metric": "openstack_neutron_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "net2",
+    "service": "neutron-l3-agent",
+    "id": "agent-c"
+   }
+  },
+  {
+   "metric": "openstack_heat_agent_state",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "heat-engine",
+    "id": "e-1",
+    "state": "stopped"
+   }
+  },
+  {
+   "metric": "openstack_cinder_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "cinder-volume",
+    "zone": "nova"
+   }
+  },
+  {
+   "metric": "openstack_container_infra_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "magnum-conductor"
+   }
+  },
+  {
+   "metric": "openstack_ironic_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "ironic-conductor"
+   }
+  },
+  {
+   "metric": "openstack_sharev2_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "manila-share"
+   }
+  },
+  {
+   "metric": "openstack_designate_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1",
+    "service": "central"
+   }
+  },
+  {
+   "metric": "openstack_nova_agent_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "ctl1"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_total",
+   "value": 16,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_reserved",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_allocation_ratio",
+   "value": 4,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_usage",
+   "value": 20,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_total",
+   "value": 65536,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "MEMORY_MB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_reserved",
+   "value": 512,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "MEMORY_MB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_allocation_ratio",
+   "value": 1.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "MEMORY_MB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_usage",
+   "value": 4096,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "MEMORY_MB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_total",
+   "value": 1000,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "DISK_GB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_reserved",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "DISK_GB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_allocation_ratio",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "DISK_GB"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_usage",
+   "value": 80,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "resourcetype": "DISK_GB"
+   }
+  },
+  {
+   "metric": "openstack_nova_running_vms",
+   "value": 3,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "availability_zone": "az1",
+    "aggregates": "ssd,gpu"
+   }
+  },
+  {
+   "metric": "openstack_nova_vcpus_used",
+   "value": 20,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute1",
+    "aggregates": "ssd,gpu"
+   }
+  },
+  {
+   "metric": "openstack_nova_vcpus_available",
+   "value": 16,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2"
+   }
+  },
+  {
+   "metric": "openstack_nova_vcpus_used",
+   "value": 2,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2"
+   }
+  },
+  {
+   "metric": "openstack_nova_memory_available_bytes",
+   "value": 68719476736,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2"
+   }
+  },
+  {
+   "metric": "openstack_nova_memory_used_bytes",
+   "value": 1073741824,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2"
+   }
+  },
+  {
+   "metric": "openstack_nova_local_storage_available_bytes",
+   "value": 107374182400,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2"
+   }
+  },
+  {
+   "metric": "openstack_nova_local_storage_used_bytes",
+   "value": 5368709120.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute2"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_total",
+   "value": 8,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute4",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_usage",
+   "value": 4,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute4",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_nova_vcpus_available",
+   "value": 8,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "compute5"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_total",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "0a1b2c3d-0000-4000-8000-000000000009",
+    "resourcetype": "CUSTOM_BAREMETAL"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_reserved",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "0a1b2c3d-0000-4000-8000-000000000009",
+    "resourcetype": "CUSTOM_BAREMETAL"
+   }
+  },
+  {
+   "metric": "openstack_nova_vcpus_available",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "0a1b2c3d-0000-4000-8000-000000000009"
+   }
+  },
+  {
+   "metric": "openstack_nova_running_vms",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "0a1b2c3d-0000-4000-8000-000000000009"
+   }
+  },
+  {
+   "metric": "openstack_nova_vcpus_available",
+   "value": 4,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "0a1b2c3d-0000-4000-8000-000000000010"
+   }
+  },
+  {
+   "metric": "openstack_placement_resource_total",
+   "value": 4,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "hostname": "0a1b2c3d-0000-4000-8000-000000000010",
+    "resourcetype": "VCPU"
+   }
+  },
+  {
+   "metric": "openstack_nova_server_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "uuid": "0a1b2c3d-0000-4000-8000-000000000001",
+    "id": "ignored",
+    "name": "web-1",
+    "status": "ACTIVE",
+    "tenant_id": "p1",
+    "user_id": "u1",
+    "address_ipv4": "10.0.0.5",
+    "hypervisor_hostname": "compute1.lab.example",
+    "availability_zone": "az1",
+    "flavor_id": "f1",
+    "instance_libvirt": "instance-00000001",
+    "team": "web",
+    "instance": "exporter:9180",
+    "openstack_region": "RegionOne"
+   }
+  },
+  {
+   "metric": "openstack_nova_server_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000002",
+    "name": "db-1",
+    "status": "ERROR",
+    "tenant_id": "p1",
+    "updated_at": "2026-12-10T09:00:00Z",
+    "fault_message": "No valid host was found.",
+    "image_id": "img-1",
+    "network_names": "[\"private\",\"db\"]"
+   }
+  },
+  {
+   "metric": "openstack_nova_server_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000003",
+    "name": " ",
+    "status": "BUILD",
+    "updated_at": "2026-12-10T09:00:00Z",
+    "task_state": "spawning",
+    "network_names": "private"
+   }
+  },
+  {
+   "metric": "openstack_nova_flavor",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "f1",
+    "name": "m1.small",
+    "vcpus": "2",
+    "ram": "4096",
+    "disk": "20",
+    "is_public": "true",
+    "placement_resources": "{\"VCPU\":2}",
+    "placement_required": "HW_CPU_X86_AVX",
+    "is_disabled": "true"
+   }
+  },
+  {
+   "metric": "openstack_nova_flavor",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "f2",
+    "name": "m1.none",
+    "vcpus": "",
+    "is_public": "False"
+   }
+  },
+  {
+   "metric": "openstack_placement_flavor_fits",
+   "value": 12,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "flavor_id": "f1",
+    "flavor": "m1.small",
+    "scope": "region",
+    "asked_at": "2026-12-10T09:05:00Z",
+    "hosts_with_room": "3",
+    "is_capped": "true"
+   }
+  },
+  {
+   "metric": "openstack_placement_flavor_fits",
+   "value": 7,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "flavor_id": "f1",
+    "scope": "zone",
+    "scope_name": "az1"
+   }
+  },
+  {
+   "metric": "openstack_placement_flavor_fits",
+   "value": 5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "flavor_id": "f1",
+    "scope": "aggregate",
+    "scope_name": "ssd"
+   }
+  },
+  {
+   "metric": "openstack_placement_flavor_fits",
+   "value": 5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "flavor_id": "f2",
+    "scope": "zone",
+    "scope_name": "az1"
+   }
+  },
+  {
+   "metric": "openstack_cinder_volume_gb",
+   "value": 50,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "v1",
+    "name": "data",
+    "status": "in-use",
+    "tenant_id": "p1",
+    "availability_zone": "nova",
+    "volume_type": "ssd",
+    "server_id": "0a1b2c3d-0000-4000-8000-000000000001",
+    "bootable": "true",
+    "pool": "ctl1@ceph#volumes"
+   }
+  },
+  {
+   "metric": "openstack_cinder_volume_gb",
+   "value": 1.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "v2",
+    "status": "error",
+    "updated_at": "2026-12-10T08:00:00Z",
+    "bootable": "maybe"
+   }
+  },
+  {
+   "metric": "openstack_cinder_snapshot_gb",
+   "value": 50,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "s1",
+    "name": "snap",
+    "status": "available",
+    "tenant_id": "p1",
+    "volume_id": "v1",
+    "created_at": "2026-12-01T00:00:00Z"
+   }
+  },
+  {
+   "metric": "openstack_cinder_backup_gb",
+   "value": 50,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "b1",
+    "name": "nightly",
+    "status": "error",
+    "tenant_id": "p1",
+    "volume_id": "v1",
+    "is_incremental": "true",
+    "availability_zone": "nova"
+   }
+  },
+  {
+   "metric": "openstack_cinder_pool_capacity_total_gb",
+   "value": 1000,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "name": "ctl1@ceph#volumes",
+    "volume_backend_name": "ceph",
+    "vendor_name": "Open Source",
+    "storage_protocol": "ceph",
+    "ceph_fsid": "fs-1",
+    "ceph_pool": "volumes"
+   }
+  },
+  {
+   "metric": "openstack_cinder_pool_capacity_free_gb",
+   "value": 400.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "name": "ctl1@ceph#volumes",
+    "volume_backend_name": "ceph"
+   }
+  },
+  {
+   "metric": "openstack_cinder_pool_capacity_free_gb",
+   "value": 10,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "name": "lvm"
+   }
+  },
+  {
+   "metric": "openstack_glance_image_bytes",
+   "value": 2147483648,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "img-1",
+    "name": "ubuntu",
+    "tenant_id": "p0",
+    "image_type": "base"
+   }
+  },
+  {
+   "metric": "openstack_glance_image_created_at",
+   "value": 1765000000,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "img-1",
+    "name": "ubuntu",
+    "status": "active",
+    "visibility": "public",
+    "hidden": "False",
+    "protected": "True"
+   }
+  },
+  {
+   "metric": "openstack_neutron_network",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "n1",
+    "name": "private",
+    "status": "ACTIVE",
+    "tenant_id": "p1",
+    "is_external": "false",
+    "is_shared": "true",
+    "provider_network_type": "vxlan",
+    "mtu": "1450",
+    "dhcp_agent_ids": "agent-a,agent-b,agen…"
+   }
+  },
+  {
+   "metric": "openstack_neutron_network",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "n2",
+    "name": "public",
+    "status": "ACTIVE",
+    "is_external": "true",
+    "provider_physical_network": "physnet1"
+   }
+  },
+  {
+   "metric": "openstack_neutron_network_ip_availabilities_total",
+   "value": 253,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "network_id": "n1",
+    "network_name": "private",
+    "subnet_name": "v4",
+    "cidr": "10.0.0.0/24",
+    "ip_version": "4",
+    "project_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_neutron_network_ip_availabilities_used",
+   "value": 250,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "network_id": "n1",
+    "network_name": "private",
+    "subnet_name": "v4",
+    "cidr": "10.0.0.0/24",
+    "ip_version": "4"
+   }
+  },
+  {
+   "metric": "openstack_neutron_network_ip_availabilities_total",
+   "value": 18446744073709552000,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "network_id": "n1",
+    "subnet_name": "v6",
+    "cidr": "fd00::/64",
+    "ip_version": "6"
+   }
+  },
+  {
+   "metric": "openstack_neutron_network_ip_availabilities_used",
+   "value": 3,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "network_id": "n3",
+    "network_name": "only6",
+    "cidr": "fd01::/64",
+    "ip_version": "6"
+   }
+  },
+  {
+   "metric": "openstack_neutron_subnet",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "sn1",
+    "name": "v4",
+    "tenant_id": "p1",
+    "network_id": "n1",
+    "cidr": "10.0.0.0/24",
+    "gateway_ip": "10.0.0.1",
+    "enable_dhcp": "true"
+   }
+  },
+  {
+   "metric": "openstack_neutron_router",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "r1",
+    "name": "edge",
+    "status": "ACTIVE",
+    "project_id": "p1",
+    "admin_state_up": "true",
+    "external_network_id": "n2"
+   }
+  },
+  {
+   "metric": "openstack_neutron_l3_agent_of_router",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "router_id": "r1",
+    "l3_agent_id": "agent-c",
+    "agent_host": "net2",
+    "agent_alive": "true",
+    "agent_admin_up": "true",
+    "ha_state": "active"
+   }
+  },
+  {
+   "metric": "openstack_neutron_l3_agent_of_router",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "router_id": "r1",
+    "l3_agent_id": "agent-d",
+    "agent_host": "net3",
+    "agent_alive": "false",
+    "agent_admin_up": "true"
+   }
+  },
+  {
+   "metric": "openstack_neutron_router",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "r2",
+    "name": "spare",
+    "status": "DOWN",
+    "admin_state_up": "false"
+   }
+  },
+  {
+   "metric": "openstack_neutron_floating_ip",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "fip1",
+    "floating_ip_address": "203.0.113.9",
+    "status": "ACTIVE",
+    "project_id": "p1",
+    "router_id": "r1",
+    "floating_network_id": "n2"
+   }
+  },
+  {
+   "metric": "openstack_neutron_floating_ip",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "fip2",
+    "floating_ip_address": "203.0.113.10",
+    "status": "DOWN"
+   }
+  },
+  {
+   "metric": "openstack_identity_project_info",
+   "value": 1,
+   "labels": {
+    "id": "p1",
+    "name": "shop",
+    "enabled": "true",
+    "domain_id": "default",
+    "description": "The shop",
+    "tags": "prod"
+   }
+  },
+  {
+   "metric": "openstack_identity_project_info",
+   "value": 1,
+   "labels": {
+    "id": "d1",
+    "name": "Default",
+    "is_domain": "true",
+    "enabled": "true"
+   }
+  },
+  {
+   "metric": "openstack_identity_project_info",
+   "value": 1,
+   "labels": {
+    "id": "p2",
+    "name": "old",
+    "enabled": "false",
+    "parent_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_identity_domain_info",
+   "value": 1,
+   "labels": {
+    "id": "default",
+    "name": "Default",
+    "enabled": "true"
+   }
+  },
+  {
+   "metric": "openstack_nova_limits_instances_used",
+   "value": 3,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant": "shop",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_nova_limits_instances_max",
+   "value": 10,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant": "shop",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_nova_limits_vcpus_used",
+   "value": 6,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_nova_limits_vcpus_max",
+   "value": -1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_nova_limits_memory_used",
+   "value": -1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_nova_limits_memory_max",
+   "value": 51200,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_cinder_limits_volume_used_gb",
+   "value": 51.5,
+   "labels": {
+    "tenant_id": "p3",
+    "tenant": "new"
+   }
+  },
+  {
+   "metric": "openstack_cinder_limits_volume_max_gb",
+   "value": 1000,
+   "labels": {
+    "tenant_id": "p3",
+    "tenant": "new"
+   }
+  },
+  {
+   "metric": "openstack_neutron_quota_network",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1",
+    "type": "used"
+   }
+  },
+  {
+   "metric": "openstack_neutron_quota_network",
+   "value": 100,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1",
+    "type": "limit"
+   }
+  },
+  {
+   "metric": "openstack_neutron_quota_port",
+   "value": 9,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1",
+    "type": "reserved"
+   }
+  },
+  {
+   "metric": "openstack_neutron_quota_floatingip",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "tenant_id": "p1",
+    "type": "used"
+   }
+  },
+  {
+   "metric": "openstack_cloudkitty_rated",
+   "value": 12.75,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "project_id": "p1",
+    "period": "2026-12"
+   }
+  },
+  {
+   "metric": "openstack_cloudkitty_rated",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "project_id": "p2",
+    "period": "2026-12"
+   }
+  },
+  {
+   "metric": "openstack_heat_stack_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "st1",
+    "name": "web",
+    "status": "CREATE_COMPLETE",
+    "project_id": "p1",
+    "resources_read": "true",
+    "owned_instance_ids": "0a1b2c3d-0000-4000-8000-000000000001,0a1b2c3d-0000-4000-8000-000000000002",
+    "owned_instance_count": "2",
+    "owned_volume_count": "0"
+   }
+  },
+  {
+   "metric": "openstack_heat_stack_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "st2",
+    "name": "nested",
+    "status": "CREATE_FAILED",
+    "status_reason": "Quota exceeded",
+    "parent_id": "st1",
+    "owned_instance_count": "1"
+   }
+  },
+  {
+   "metric": "openstack_container_infra_cluster_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "uuid": "mc1",
+    "name": "k8s",
+    "status": "CREATE_COMPLETE",
+    "stack_id": "st1",
+    "node_count": "3",
+    "master_count": "1",
+    "health_status": "HEALTHY",
+    "cluster_template_id": "ct",
+    "coe_version": "v1.31.1",
+    "api_address": "https://203.0.113.20:6443"
+   }
+  },
+  {
+   "metric": "openstack_sharev2_share_gb",
+   "value": 100,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "sh1",
+    "name": "files",
+    "status": "available",
+    "project_id": "p1",
+    "share_proto": "NFS",
+    "share_type_name": "default",
+    "host": "ctl1@generic#pool"
+   }
+  },
+  {
+   "metric": "openstack_sharev2_share_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "sh2",
+    "name": "broken",
+    "status": "error",
+    "project_id": "p1",
+    "share_type": "t-1",
+    "access_rules_status": "error"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_loadbalancer_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "lb1",
+    "name": "front",
+    "provisioning_status": "ACTIVE",
+    "operating_status": "DEGRADED",
+    "provider": "amphora",
+    "vip_address": "10.0.0.9",
+    "project_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_pool_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "pool1",
+    "name": "web",
+    "provisioning_status": "ACTIVE",
+    "operating_status": "ONLINE",
+    "protocol": "HTTP",
+    "lb_algorithm": "ROUND_ROBIN",
+    "loadbalancers": "lb1, lb2,,",
+    "project_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_amphora_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "amp1",
+    "status": "ALLOCATED",
+    "role": "MASTER",
+    "compute_id": "c-1",
+    "loadbalancer_id": "lb1",
+    "cert_expiration": "2027-01-01T00:00:00",
+    "ha_ip": "10.0.0.9",
+    "lb_network_ip": "192.0.2.5"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_amphora_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "amp2",
+    "status": "READY"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_listener_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "li1",
+    "name": "https",
+    "provisioning_status": "ACTIVE",
+    "operating_status": "ONLINE",
+    "protocol": "TERMINATED_HTTPS",
+    "protocol_port": "443",
+    "loadbalancer_id": "lb1",
+    "default_pool_id": "pool1",
+    "project_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_member_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "m1",
+    "name": "web-1",
+    "provisioning_status": "ACTIVE",
+    "operating_status": "ERROR",
+    "pool_id": "pool1",
+    "address": "10.0.0.5",
+    "protocol_port": "8080",
+    "weight": "1",
+    "backup": "false"
+   }
+  },
+  {
+   "metric": "openstack_loadbalancer_member_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "m2",
+    "provisioning_status": "ERROR",
+    "protocol_port": "http",
+    "weight": "heavy"
+   }
+  },
+  {
+   "metric": "openstack_object_store_bytes",
+   "value": 1234,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "container_name": "logs",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_object_store_objects",
+   "value": 7,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "container_name": "logs",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_object_store_objects",
+   "value": 1,
+   "labels": {
+    "container_name": "backups"
+   }
+  },
+  {
+   "metric": "openstack_trove_instance_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "t1",
+    "name": "orders",
+    "status": "ACTIVE",
+    "tenant_id": "p1",
+    "datastore_type": "mysql",
+    "datastore_version": "8.4",
+    "health_status": "healthy"
+   }
+  },
+  {
+   "metric": "openstack_trove_instance_volume_size_gb",
+   "value": 10,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "t1",
+    "name": "orders",
+    "status": "ACTIVE",
+    "tenant_id": "p1",
+    "datastore_type": "mysql",
+    "health_status": "healthy"
+   }
+  },
+  {
+   "metric": "openstack_trove_instance_volume_used_gb",
+   "value": 2.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "t1",
+    "name": "orders",
+    "status": "ACTIVE"
+   }
+  },
+  {
+   "metric": "openstack_designate_zone_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "z1",
+    "name": "example.com.",
+    "status": "PENDING",
+    "tenant_id": "p1",
+    "type": "PRIMARY",
+    "action": "UPDATE"
+   }
+  },
+  {
+   "metric": "openstack_designate_recordsets",
+   "value": 14,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "zone_id": "z1",
+    "zone_name": "example.com.",
+    "tenant_id": "p1"
+   }
+  },
+  {
+   "metric": "openstack_designate_recordsets_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "rs1",
+    "name": "www.example.com.",
+    "status": "ERROR",
+    "type": "A",
+    "zone_id": "z1",
+    "zone_name": "example.com."
+   }
+  },
+  {
+   "metric": "openstack_designate_recordsets_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "rs2",
+    "name": "ok.example.com.",
+    "status": "ACTIVE",
+    "type": "A",
+    "zone_id": "z1"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000020",
+    "name": "metal-1",
+    "provision_state": "active",
+    "power_state": "power on",
+    "maintenance": "false",
+    "resource_class": "baremetal",
+    "retired": "false",
+    "driver": "redfish",
+    "instance_uuid": "0a1b2c3d-0000-4000-8000-000000000001",
+    "conductor": "ctl1"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000021",
+    "name": "metal-2",
+    "provision_state": "clean failed",
+    "power_state": "power off",
+    "maintenance": "true",
+    "maintenance_reason": "bad disk",
+    "owner": "p1",
+    "driver": "ipmi"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000022",
+    "provision_state": "deploy failed",
+    "driver": "ipmi",
+    "last_error": "Timed out",
+    "retired": "true",
+    "retired_reason": "old"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000023",
+    "provision_state": "available"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node_provision_updated_at",
+   "value": 1765000000,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000020",
+    "provision_state": "active"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node_updated_at",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000020",
+    "provision_state": "active"
+   }
+  },
+  {
+   "metric": "openstack_ironic_node_updated_at",
+   "value": 1765000100.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000021",
+    "provision_state": "clean failed"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_identity_info",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1",
+    "rabbitmq_node": "rabbit@ctl1",
+    "rabbitmq_cluster": "lab"
+   }
+  },
+  {
+   "metric": "rabbitmq_process_open_fds",
+   "value": 120,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_process_max_fds",
+   "value": 1024,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_connections",
+   "value": 40,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_queues",
+   "value": 100,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_consumers",
+   "value": 90,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_queue_messages_ready",
+   "value": 2,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_queue_messages_unacked",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_alarms_memory_used_watermark",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_alarms_free_disk_space_watermark",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "rabbitmq_alarms_file_descriptor_limit",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "erlang_vm_dist_node_state",
+   "value": 3,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1",
+    "peer": "rabbit@ctl2"
+   }
+  },
+  {
+   "metric": "erlang_vm_dist_node_state",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "rabbitmq",
+    "openstack_exporter_host": "ctl1",
+    "peer": "rabbit@ctl3"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_up",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl2"
+   }
+  },
+  {
+   "metric": "mysql_global_status_wsrep_cluster_size",
+   "value": 3,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_status_wsrep_local_state",
+   "value": 4,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_status_threads_connected",
+   "value": 80,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_variables_max_connections",
+   "value": 4096,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_slow_queries_increase",
+   "value": 2.5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_status_wsrep_cluster_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_status_wsrep_ready",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_status_wsrep_connected",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_variables_wsrep_desync",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "mysql_global_variables_wsrep_on",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "mariadb",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "memcached_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "memcached",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "memcached_current_connections",
+   "value": 12,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "memcached",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "memcached_items_evicted_increase",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "memcached",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "memcached_commands_increase",
+   "value": 5,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "memcached",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "memcached_commands_increase",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "memcached",
+    "openstack_exporter_host": "ctl2"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "haproxy_backend_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1",
+    "proxy": "nova_api",
+    "state": "DOWN"
+   }
+  },
+  {
+   "metric": "haproxy_backend_status",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1",
+    "proxy": "keystone",
+    "state": "DOWN"
+   }
+  },
+  {
+   "metric": "haproxy_backend_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1",
+    "proxy": "keystone",
+    "state": "UP"
+   }
+  },
+  {
+   "metric": "haproxy_server_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1",
+    "proxy": "nova_api",
+    "server": "ctl2",
+    "state": "DOWN"
+   }
+  },
+  {
+   "metric": "haproxy_server_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1",
+    "proxy": "nova_api",
+    "state": "DOWN"
+   }
+  },
+  {
+   "metric": "haproxy_backend_http_responses_increase",
+   "value": 30,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "haproxy",
+    "openstack_exporter_host": "ctl1",
+    "proxy": "nova_api",
+    "code": "5xx"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "ovs_memory_rules_total",
+   "value": 40,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "ovs_build_info",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "ovs_bridge_port_count",
+   "value": 21,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "ovnc_encap_ip",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "ovnc_rconn_queued",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "ovn_northd_status",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "ovn_raft_cluster_leader",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "ctl1",
+    "database": "OVN_Northbound"
+   }
+  },
+  {
+   "metric": "ovn_raft_cluster_leader",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "network",
+    "openstack_exporter_host": "ctl1",
+    "database": "OVN_Southbound"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "libvirt",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "libvirt_up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "libvirt",
+    "openstack_exporter_host": "compute1"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 0,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "libvirt",
+    "openstack_exporter_host": "compute2"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "libvirt"
+   }
+  },
+  {
+   "metric": "up",
+   "value": 1,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "openstack_dependency": "etcd",
+    "openstack_exporter_host": "ctl1"
+   }
+  },
+  {
+   "metric": "openstack_nova_server_local_gb",
+   "value": 20,
+   "labels": {
+    "openstack.region.name": "RegionOne",
+    "id": "0a1b2c3d-0000-4000-8000-000000000001"
+   }
+  },
+  {
+   "metric": "node_cpu_seconds_total",
+   "value": 20,
+   "labels": {
+    "cpu": "0"
+   }
+  }
+ ],
+ "parts": [
+  {
+   "kind": "Amphora",
+   "externalId": "amp1",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "ALLOCATED",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "role": "MASTER",
+    "computeId": "c-1",
+    "loadBalancerId": "lb1",
+    "certExpiresAt": "2027-01-01T00:00:00",
+    "haIp": "10.0.0.9",
+    "managementIp": "192.0.2.5"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Amphora",
+   "externalId": "amp2",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "READY",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "loadBalancerId": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/baremetal",
+   "name": "baremetal",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/compute",
+   "name": "compute",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": 2.5,
+    "vouchedAt": "2026-12-10T09:07:42.123Z",
+    "scrapeFailed": false,
+    "collectionSeconds": 4.25
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/container-infra",
+   "name": "container-infra",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/database",
+   "name": "database",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/dns",
+   "name": "dns",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/gnocchi",
+   "name": "gnocchi",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z",
+    "measuresToProcess": 4,
+    "metricsWithMeasures": 2,
+    "metricdProcessors": 8
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/image",
+   "name": "image",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z",
+    "scrapeFailed": true
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/key-manager",
+   "name": "key-manager",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z",
+    "secretCount": 5,
+    "orderCount": 1,
+    "containerCount": 0
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/load-balancer",
+   "name": "load-balancer",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/network",
+   "name": "network",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/object-store",
+   "name": "object-store",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z",
+    "reconServers": 3,
+    "reconServersNotAnswering": 1,
+    "reconRingsDiffering": 0,
+    "reconOldestReplicationSeconds": 12.5
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/orchestration",
+   "name": "orchestration",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/placement",
+   "name": "placement",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/rating",
+   "name": "rating",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/sharev2",
+   "name": "sharev2",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": null,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionOne/volume",
+   "name": "volume",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {},
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "RegionTwo/object-store",
+   "name": "object-store",
+   "regionName": "RegionTwo",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "reconServers": 0,
+    "reconServersNotAnswering": null,
+    "reconRingsDiffering": null,
+    "reconOldestReplicationSeconds": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Api",
+   "externalId": "default/identity",
+   "name": "identity",
+   "regionName": null,
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "refreshCycleMinutes": 30,
+    "vouchedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Backup",
+   "externalId": "b1",
+   "name": "nightly",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "error",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 53687091200,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "volumeId": "v1",
+    "isIncremental": true
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "BareMetalNode",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000020",
+   "name": "metal-1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "active",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "in service",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "powerState": "power on",
+    "resourceClass": "baremetal",
+    "isRetired": false,
+    "retiredReason": null,
+    "driver": "redfish",
+    "instanceId": "0a1b2c3d-0000-4000-8000-000000000001",
+    "fault": null,
+    "targetProvisionState": null,
+    "targetPowerState": null,
+    "lessee": null,
+    "conductor": "ctl1",
+    "conductorGroup": null,
+    "lastError": null,
+    "lastErrorReadAt": null,
+    "provisionUpdatedAt": "2025-12-06T05:46:40.000Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "BareMetalNode",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000021",
+   "name": "metal-2",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "clean failed",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "maintenance",
+   "disabledReason": "bad disk",
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "powerState": "power off",
+    "resourceClass": null,
+    "isRetired": false,
+    "retiredReason": null,
+    "driver": "ipmi",
+    "instanceId": null,
+    "fault": null,
+    "targetProvisionState": null,
+    "targetPowerState": null,
+    "lessee": null,
+    "conductor": null,
+    "conductorGroup": null,
+    "nodeUpdatedAt": "2025-12-06T05:48:20.500Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "BareMetalNode",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000022",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "deploy failed",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "in service",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "powerState": null,
+    "resourceClass": null,
+    "isRetired": true,
+    "retiredReason": "old",
+    "driver": "ipmi",
+    "instanceId": null,
+    "fault": null,
+    "targetProvisionState": null,
+    "targetPowerState": null,
+    "lessee": null,
+    "conductor": null,
+    "conductorGroup": null,
+    "lastError": "Timed out",
+    "lastErrorReadAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "BareMetalNode",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000023",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "available",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "in service",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "powerState": null,
+    "resourceClass": null,
+    "isRetired": false,
+    "retiredReason": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ContainerCluster",
+   "externalId": "mc1",
+   "name": "k8s",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "CREATE_COMPLETE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "stackId": "st1",
+    "nodeCount": 3,
+    "masterCount": 1,
+    "statusReason": null,
+    "healthStatus": "HEALTHY",
+    "clusterTemplateId": "ct",
+    "clusterTemplateName": null,
+    "coeVersion": "v1.31.1",
+    "apiAddress": "https://203.0.113.20:6443"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/haproxy/ctl1",
+   "name": "ctl1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "haproxy",
+    "scrapeFailed": false,
+    "backendDown/nova_api": "2026-12-10T09:07:42.123Z",
+    "backendDown/keystone": null,
+    "serverDown/nova_api/ctl2": "2026-12-10T09:07:42.123Z",
+    "backendResponses/nova_api/5xx": 30
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/libvirt/compute1",
+   "name": "compute1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "libvirt",
+    "scrapeFailed": false
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/libvirt/compute2",
+   "name": "compute2",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "libvirt",
+    "scrapeFailed": true
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/mariadb/ctl1",
+   "name": "ctl1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "mariadb",
+    "scrapeFailed": false,
+    "clusterSize": 3,
+    "localState": 4,
+    "threadsConnected": 80,
+    "maxConnections": 4096,
+    "slowQueries": 2.5,
+    "clusterPrimary": true,
+    "ready": true,
+    "connected": true,
+    "desynced": false,
+    "galeraOn": true
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/mariadb/ctl2",
+   "name": "ctl2",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "mariadb"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/memcached/ctl1",
+   "name": "ctl1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "memcached",
+    "currentConnections": 12,
+    "evictions": 0,
+    "askedAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/memcached/ctl2",
+   "name": "ctl2",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "memcached"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/network/compute1",
+   "name": "compute1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "network",
+    "scrapeFailed": false,
+    "ovsSeenAt": "2026-12-10T09:07:42.123Z",
+    "ovsDatabaseSeenAt": "2026-12-10T09:07:42.123Z",
+    "bridgePorts": 21,
+    "ovnChassisSeenAt": "2026-12-10T09:07:42.123Z",
+    "ovnControllerSeenAt": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/network/ctl1",
+   "name": "ctl1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "network",
+    "northdActive": true,
+    "raftMember/OVN_Northbound": "2026-12-10T09:07:42.123Z",
+    "raftLeader/OVN_Northbound": "2026-12-10T09:07:42.123Z",
+    "raftMember/OVN_Southbound": "2026-12-10T09:07:42.123Z",
+    "raftLeader/OVN_Southbound": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ControlPlane",
+   "externalId": "RegionOne/rabbitmq/ctl1",
+   "name": "ctl1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "dependency": "rabbitmq",
+    "scrapeFailed": false,
+    "node": "rabbit@ctl1",
+    "cluster": "lab",
+    "openFileDescriptors": 120,
+    "maxFileDescriptors": 1024,
+    "connections": 40,
+    "queues": 100,
+    "consumers": 90,
+    "messagesReady": 2,
+    "messagesUnacknowledged": 0,
+    "memoryAlarm": false,
+    "diskAlarm": true,
+    "fileDescriptorAlarm": false,
+    "linkDown/rabbit@ctl2": null,
+    "linkDown/rabbit@ctl3": "2026-12-10T09:07:42.123Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "DatabaseInstance",
+   "externalId": "t1",
+   "name": "orders",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 10737418240,
+   "diskAllocatedBytes": 2684354560,
+   "instanceCount": null,
+   "facts": {
+    "datastoreType": "mysql",
+    "datastoreVersion": "8.4",
+    "healthStatus": null,
+    "faultMessage": null,
+    "taskDescription": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "DnsRecordset",
+   "externalId": "rs1",
+   "name": "www.example.com.",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "ERROR",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "recordType": "A",
+    "zoneId": "z1",
+    "zoneName": "example.com."
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "DnsZone",
+   "externalId": "z1",
+   "name": "example.com.",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "PENDING",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "zoneType": "PRIMARY",
+    "action": "UPDATE",
+    "recordsetCount": 14
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Domain",
+   "externalId": "default",
+   "name": "Default",
+   "regionName": null,
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "enabled",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {},
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Flavor",
+   "externalId": "RegionOne/f1",
+   "name": "m1.small",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": 2,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": 4294967296,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 21474836480,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "isPublic": true,
+    "placementResources": "{\"VCPU\":2}",
+    "placementRequired": "HW_CPU_X86_AVX",
+    "placementForbidden": null,
+    "isDisabled": true,
+    "placementAnswer": {
+     "byZone": {
+      "az1": 7
+     },
+     "byAggregate": {
+      "ssd": 5
+     },
+     "fits": 12,
+     "askedAt": "2026-12-10T09:05:00Z",
+     "hostsWithRoom": 3,
+     "isCapped": true
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Flavor",
+   "externalId": "RegionOne/f2",
+   "name": "m1.none",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "isPublic": false
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "FloatingIp",
+   "externalId": "fip1",
+   "name": "203.0.113.9",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "routerId": "r1",
+    "floatingNetworkId": "n2"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "FloatingIp",
+   "externalId": "fip2",
+   "name": "203.0.113.10",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "DOWN",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "routerId": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Hypervisor",
+   "externalId": "RegionOne/0a1b2c3d-0000-4000-8000-000000000010",
+   "name": "0a1b2c3d-0000-4000-8000-000000000010",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": "0a1b2c3d-0000-4000-8000-000000000010",
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "aggregates": null,
+    "inventory:VCPU:total": 4,
+    "inventory:VCPU:seen": 499137,
+    "resourceTotals": {
+     "VCPU": 4
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Hypervisor",
+   "externalId": "RegionOne/compute1",
+   "name": "compute1",
+   "regionName": "RegionOne",
+   "availabilityZone": "az1",
+   "hypervisorName": "compute1",
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "enabled",
+   "disabledReason": null,
+   "vcpuCapacity": 64,
+   "vcpuAllocated": 20,
+   "memoryCapacityBytes": 102273908736,
+   "memoryAllocatedBytes": 4294967296,
+   "diskCapacityBytes": 1073741824000,
+   "diskAllocatedBytes": 85899345920,
+   "instanceCount": 3,
+   "facts": {
+    "aggregates": "ssd,gpu",
+    "inventory:VCPU:total": 16,
+    "inventory:VCPU:reserved": 0,
+    "inventory:VCPU:ratio": 4,
+    "inventory:VCPU:used": 20,
+    "inventory:VCPU:seen": 499137,
+    "inventory:MEMORY_MB:total": 65536,
+    "inventory:MEMORY_MB:reserved": 512,
+    "inventory:MEMORY_MB:ratio": 1.5,
+    "inventory:MEMORY_MB:used": 4096,
+    "inventory:MEMORY_MB:seen": 499137,
+    "inventory:DISK_GB:total": 1000,
+    "inventory:DISK_GB:reserved": 0,
+    "inventory:DISK_GB:ratio": 1,
+    "inventory:DISK_GB:used": 80,
+    "inventory:DISK_GB:seen": 499137,
+    "allocationRatios": {
+     "VCPU": 4,
+     "MEMORY_MB": 1.5,
+     "DISK_GB": 1
+    },
+    "resourceTotals": {
+     "VCPU": 16,
+     "MEMORY_MB": 65536,
+     "DISK_GB": 1000
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Hypervisor",
+   "externalId": "RegionOne/compute2",
+   "name": "compute2",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": "compute2",
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "disabled",
+   "disabledReason": "upgrade",
+   "vcpuCapacity": 16,
+   "vcpuAllocated": 2,
+   "memoryCapacityBytes": 68719476736,
+   "memoryAllocatedBytes": 1073741824,
+   "diskCapacityBytes": 107374182400,
+   "diskAllocatedBytes": 5368709120.5,
+   "instanceCount": null,
+   "facts": {
+    "aggregates": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Hypervisor",
+   "externalId": "RegionOne/compute4",
+   "name": "compute4",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": "compute4",
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": 4,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "inventory:VCPU:total": 8,
+    "inventory:VCPU:used": 4,
+    "inventory:VCPU:seen": 499137,
+    "resourceTotals": {
+     "VCPU": 8
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Hypervisor",
+   "externalId": "RegionOne/compute5",
+   "name": "compute5",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": "compute5",
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "aggregates": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Image",
+   "externalId": "img-1",
+   "name": "ubuntu",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p0",
+   "status": "active",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 2147483648,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "imageType": "base",
+    "visibility": "public",
+    "isHidden": false,
+    "isProtected": true,
+    "createdAtSeconds": 1765000000
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Instance",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000001",
+   "name": "web-1",
+   "regionName": "RegionOne",
+   "availabilityZone": "az1",
+   "hypervisorName": "compute1.lab.example",
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "flavorId": "f1",
+    "userId": "u1",
+    "addressIpv4": "10.0.0.5",
+    "libvirtName": "instance-00000001",
+    "labels": {
+     "team": "web"
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Instance",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000002",
+   "name": "db-1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ERROR",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "updatedAt": "2026-12-10T09:00:00Z",
+    "taskState": null,
+    "faultMessage": "No valid host was found.",
+    "imageId": "img-1",
+    "addressIpv4": null,
+    "addressIpv6": null,
+    "networkNames": [
+     "private",
+     "db"
+    ],
+    "labels": {}
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Instance",
+   "externalId": "0a1b2c3d-0000-4000-8000-000000000003",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "BUILD",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "updatedAt": "2026-12-10T09:00:00Z",
+    "taskState": "spawning",
+    "faultMessage": null,
+    "imageId": null,
+    "addressIpv4": null,
+    "addressIpv6": null,
+    "networkNames": null,
+    "labels": {}
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Listener",
+   "externalId": "li1",
+   "name": "https",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "operatingStatus": "ONLINE",
+    "protocol": "TERMINATED_HTTPS",
+    "protocolPort": 443,
+    "loadBalancerId": "lb1",
+    "defaultPoolId": "pool1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "LoadBalancer",
+   "externalId": "lb1",
+   "name": "front",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "operatingStatus": "DEGRADED",
+    "provider": "amphora",
+    "vipAddress": "10.0.0.9"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "LoadBalancerMember",
+   "externalId": "m1",
+   "name": "web-1",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "operatingStatus": "ERROR",
+    "poolId": "pool1",
+    "address": "10.0.0.5",
+    "protocolPort": 8080,
+    "weight": 1,
+    "isBackup": false
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "LoadBalancerMember",
+   "externalId": "m2",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "ERROR",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "weight": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "LoadBalancerPool",
+   "externalId": "pool1",
+   "name": "web",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "operatingStatus": "ONLINE",
+    "protocol": "HTTP",
+    "algorithm": "ROUND_ROBIN",
+    "loadBalancerIds": [
+     "lb1",
+     "lb2"
+    ]
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Network",
+   "externalId": "n1",
+   "name": "private",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "isExternal": false,
+    "isShared": true,
+    "networkType": "vxlan",
+    "mtu": 1450,
+    "dhcpAgentIds": [
+     "agent-a",
+     "agent-b"
+    ],
+    "ipsBySubnet": {
+     "v4": {
+      "total": 253,
+      "cidr": "10.0.0.0/24",
+      "ipVersion": "4",
+      "used": 250
+     },
+     "v6": {
+      "total": 18446744073709552000,
+      "cidr": "fd00::/64",
+      "ipVersion": "6"
+     }
+    },
+    "ipsTotal": 253,
+    "ipsUsed": 250
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Network",
+   "externalId": "n2",
+   "name": "public",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "isExternal": true,
+    "physicalNetwork": "physnet1",
+    "dhcpAgentIds": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Network",
+   "externalId": "n3",
+   "name": "only6",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "ipsBySubnet": {
+     "fd01::/64": {
+      "used": 3,
+      "cidr": "fd01::/64",
+      "ipVersion": "6"
+     }
+    },
+    "ipsTotal": 0,
+    "ipsUsed": 3
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ObjectContainer",
+   "externalId": "RegionOne/p1/logs",
+   "name": "logs",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": 1234,
+   "instanceCount": null,
+   "facts": {
+    "objectCount": 7
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "ObjectContainer",
+   "externalId": "default/backups",
+   "name": "backups",
+   "regionName": null,
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "objectCount": 1
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "PlacementProvider",
+   "externalId": "RegionOne/0a1b2c3d-0000-4000-8000-000000000009",
+   "name": "0a1b2c3d-0000-4000-8000-000000000009",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "inventory:CUSTOM_BAREMETAL:total": 1,
+    "inventory:CUSTOM_BAREMETAL:reserved": 0,
+    "inventory:CUSTOM_BAREMETAL:seen": 499137
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Project",
+   "externalId": "p1",
+   "name": "shop",
+   "regionName": null,
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "enabled",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "domainId": "default",
+    "description": "The shop",
+    "tags": "prod",
+    "rated:RegionOne": {
+     "2026-12": {
+      "total": 12.75,
+      "readAt": "2026-12-10T09:07:42.123Z"
+     }
+    },
+    "quota:instances:RegionOne": {
+     "used": 3,
+     "limit": 10,
+     "observedAt": "2026-12-10T09:07:42.123Z"
+    },
+    "quota:cores:RegionOne": {
+     "used": 6,
+     "limit": -1,
+     "observedAt": "2026-12-10T09:07:42.123Z"
+    },
+    "quota:networks:RegionOne": {
+     "used": 1,
+     "limit": 100,
+     "observedAt": "2026-12-10T09:07:42.123Z"
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Project",
+   "externalId": "p2",
+   "name": "old",
+   "regionName": null,
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p2",
+   "status": "disabled",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "parentId": "p1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Project",
+   "externalId": "p3",
+   "name": "new",
+   "regionName": null,
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p3",
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "quota:gigabytes:default": {
+     "used": 51.5,
+     "limit": 1000,
+     "observedAt": "2026-12-10T09:07:42.123Z"
+    }
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Router",
+   "externalId": "r1",
+   "name": "edge",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "ACTIVE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "up",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "externalNetworkId": "n2",
+    "l3Agents": {
+     "agent-c": {
+      "host": "net2",
+      "isAlive": true,
+      "isAdminUp": true,
+      "haState": "active"
+     },
+     "agent-d": {
+      "host": "net3",
+      "isAlive": false,
+      "isAdminUp": true,
+      "haState": null
+     }
+    },
+    "l3AgentsReportedAt": "2026-12-10T09:05:00.000Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Router",
+   "externalId": "r2",
+   "name": "spare",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "DOWN",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "down",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "externalNetworkId": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/baremetal/ctl1/ironic-conductor",
+   "name": "ironic-conductor",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "baremetal",
+    "host": "ctl1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/compute/compute1.lab.example/nova-compute",
+   "name": "nova-compute",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": "compute1.lab.example",
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "enabled",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "forcedDown": null,
+    "family": "compute",
+    "host": "compute1.lab.example",
+    "agentId": "7"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/compute/compute2/nova-compute",
+   "name": "nova-compute",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": "compute2",
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "disabled",
+   "disabledReason": "upgrade",
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "forcedDown": true,
+    "family": "compute",
+    "host": "compute2",
+    "agentId": "u-2"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/compute/compute3/nova-compute",
+   "name": "nova-compute",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": "compute3",
+   "openStackProjectId": null,
+   "status": "down",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "enabled",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "forcedDown": false,
+    "family": "compute",
+    "host": "compute3"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/compute/ctl1/nova-scheduler",
+   "name": "nova-scheduler",
+   "regionName": "RegionOne",
+   "availabilityZone": "internal",
+   "hypervisorName": "ctl1",
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "enabled",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "forcedDown": null,
+    "family": "compute",
+    "host": "ctl1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/container-infra/ctl1/magnum-conductor",
+   "name": "magnum-conductor",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "container-infra",
+    "host": "ctl1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/dns/ctl1/central",
+   "name": "central",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "dns",
+    "host": "ctl1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/network/net1/neutron-dhcp-agent",
+   "name": "neutron-dhcp-agent",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": "up",
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "network",
+    "host": "net1",
+    "agentId": "agent-a",
+    "dhcpNetworkCount": null,
+    "staleAgentIds": [
+     "agent-b"
+    ]
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/network/net2/neutron-l3-agent",
+   "name": "neutron-l3-agent",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "network",
+    "host": "net2",
+    "agentId": "agent-c",
+    "staleAgentIds": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/orchestration/ctl1/heat-engine",
+   "name": "heat-engine",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "stopped",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "orchestration",
+    "host": "ctl1",
+    "agentId": "e-1",
+    "staleAgentIds": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/sharev2/ctl1/manila-share",
+   "name": "manila-share",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "sharev2",
+    "host": "ctl1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Service",
+   "externalId": "RegionOne/volume/ctl1/cinder-volume",
+   "name": "cinder-volume",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "up",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "family": "volume",
+    "host": "ctl1"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Share",
+   "externalId": "sh1",
+   "name": "files",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "available",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 107374182400,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "shareProtocol": "NFS",
+    "shareType": "default",
+    "accessRulesStatus": null,
+    "backendHost": "ctl1@generic#pool"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Share",
+   "externalId": "sh2",
+   "name": "broken",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "error",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "shareType": "t-1",
+    "accessRulesStatus": "error",
+    "backendHost": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Snapshot",
+   "externalId": "s1",
+   "name": "snap",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "available",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 53687091200,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "volumeId": "v1",
+    "createdAt": "2026-12-01T00:00:00Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Stack",
+   "externalId": "st1",
+   "name": "web",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "CREATE_COMPLETE",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "statusReason": null,
+    "parentStackId": null,
+    "ownedInstanceIds": [
+     "0a1b2c3d-0000-4000-8000-000000000001",
+     "0a1b2c3d-0000-4000-8000-000000000002"
+    ],
+    "ownedInstanceCount": 2,
+    "ownedVolumeIds": [],
+    "ownedVolumeCount": 0
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Stack",
+   "externalId": "st2",
+   "name": "nested",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "CREATE_FAILED",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "statusReason": "Quota exceeded",
+    "parentStackId": "st1",
+    "ownedInstanceIds": null,
+    "ownedInstanceCount": null,
+    "ownedVolumeIds": null,
+    "ownedVolumeCount": null
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "StoragePool",
+   "externalId": "RegionOne/ctl1@ceph#volumes",
+   "name": "ctl1@ceph#volumes",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 1073741824000,
+   "diskAllocatedBytes": 643708223488,
+   "instanceCount": null,
+   "facts": {
+    "backend": "ceph",
+    "vendor": "Open Source",
+    "storageProtocol": "ceph",
+    "cephFsid": "fs-1",
+    "cephPool": "volumes",
+    "freeBytes": 430033600512
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "StoragePool",
+   "externalId": "RegionOne/lvm",
+   "name": "lvm",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "freeBytes": 10737418240
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Subnet",
+   "externalId": "sn1",
+   "name": "v4",
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": null,
+   "statusObservedAt": null,
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": null,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "networkId": "n1",
+    "cidr": "10.0.0.0/24",
+    "gatewayIp": "10.0.0.1",
+    "enableDhcp": true
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Volume",
+   "externalId": "v1",
+   "name": "data",
+   "regionName": "RegionOne",
+   "availabilityZone": "nova",
+   "hypervisorName": null,
+   "openStackProjectId": "p1",
+   "status": "in-use",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 53687091200,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "volumeType": "ssd",
+    "attachedToInstance": "0a1b2c3d-0000-4000-8000-000000000001",
+    "pool": "ctl1@ceph#volumes",
+    "isBootable": true
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "kind": "Volume",
+   "externalId": "v2",
+   "name": null,
+   "regionName": "RegionOne",
+   "availabilityZone": null,
+   "hypervisorName": null,
+   "openStackProjectId": null,
+   "status": "error",
+   "statusObservedAt": "2026-12-10T09:07:42.123Z",
+   "adminState": null,
+   "disabledReason": null,
+   "vcpuCapacity": null,
+   "vcpuAllocated": null,
+   "memoryCapacityBytes": null,
+   "memoryAllocatedBytes": null,
+   "diskCapacityBytes": 1610612736,
+   "diskAllocatedBytes": null,
+   "instanceCount": null,
+   "facts": {
+    "attachedToInstance": null,
+    "pool": null,
+    "imageId": null,
+    "updatedAt": "2026-12-10T08:00:00Z"
+   },
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  }
+ ],
+ "scrapes": [
+  {
+   "service": "dns",
+   "regionName": "RegionOne",
+   "answered": false,
+   "samples": null,
+   "seconds": 1.5,
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  },
+  {
+   "service": "rating",
+   "regionName": null,
+   "answered": true,
+   "samples": 0,
+   "seconds": null,
+   "observedAt": "2026-12-10T09:07:42.123Z"
+  }
+ ],
+ "hostsToReconcile": [
+  "0a1b2c3d-0000-4000-8000-000000000010",
+  "compute3",
+  "compute4",
+  "compute5"
+ ],
+ "hostsWithPartReadings": [
+  "0a1b2c3d-0000-4000-8000-000000000010",
+  "compute4"
+ ],
+ "routersWithoutAgents": [
+  {
+   "externalId": "r2",
+   "agentsReportedBefore": "2026-12-10T08:57:42.123Z"
+  }
+ ],
+ "joinsContainerClusterProjects": true
+}

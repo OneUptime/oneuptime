@@ -20,6 +20,7 @@ use crate::billing_admission::PgBillingProjectAdmission;
 use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
 use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
+use crate::inventory::openstack::store::OPENSTACK_INVENTORY_STALE_MINUTES_ENV;
 use crate::inventory::snapshot_throttle::{
     self, throttle_ms_from_setting, DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
     INGEST_SNAPSHOT_THROTTLE_ENV,
@@ -83,6 +84,10 @@ pub struct ProductionOtlpConfig {
     /// How long the inventories' metric mirrors leave a row whose identity did not
     /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
     pub snapshot_throttle_ms: u64,
+    /// After how many minutes unseen the clean-up takes a part of an OpenStack cloud away, as
+    /// `OPENSTACK_INVENTORY_STALE_MINUTES` says: one that has not changed is written that much
+    /// more often.
+    pub openstack_stale_minutes: Option<String>,
     /// Where the dashboard is, for the links of the lines an ingest writes in a record's
     /// feed (`HTTP_PROTOCOL`, `HOST`).
     pub dashboard_url: DashboardUrl,
@@ -127,6 +132,7 @@ impl ProductionOtlpConfig {
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+            openstack_stale_minutes: None,
             dashboard_url: DashboardUrl::default(),
         }
     }
@@ -137,6 +143,9 @@ impl ProductionOtlpConfig {
     pub fn apply_env(&mut self, env: &EnvSource) {
         self.dashboard_url = DashboardUrl::from_env(env);
         self.snapshot_throttle_ms = throttle_ms_from_setting(env.get(INGEST_SNAPSHOT_THROTTLE_ENV));
+        self.openstack_stale_minutes = env
+            .get(OPENSTACK_INVENTORY_STALE_MINUTES_ENV)
+            .map(str::to_string);
         let dir = env
             .get_non_empty("TELEMETRY_WAL_DIR")
             .map(std::path::PathBuf::from)
@@ -294,6 +303,7 @@ pub fn build_production_otlp_router(
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
     snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
     crate::inventory::heartbeat::configure(config.valkey.clone());
+    crate::inventory::openstack::store::configure(config.openstack_stale_minutes.as_deref());
 
     let service = Arc::new(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),
