@@ -18,7 +18,7 @@
 //!    deduplication, partial recovery, and final recovery back to default status.
 
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::KeysInterface;
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
@@ -43,6 +43,7 @@ use ou_monitor::lock_renewal::{
 };
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
 use ou_monitor::probe_agreement::probe_verdict_cache_key;
+use ou_monitor::probe_behind::{update_probes_behind, LateWork, ProbeBehind};
 use ou_monitor::records::{MonitorRecords, RecordKind};
 use ou_monitor::telemetry_monitor::{
     register_telemetry_monitor_evaluation, telemetry_evaluation_job, ProbeStatusMonitorEvaluator,
@@ -51,7 +52,8 @@ use ou_monitor::telemetry_monitor::{
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
+    CronRunReport, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
+    NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -355,11 +357,17 @@ async fn seed_probe_row(
     behind: bool,
 ) -> Result<Uuid, sqlx::Error> {
     let probe_id = Uuid::new_v4();
-    let late_since = behind.then(Utc::now);
+    // Behind as `Probe:UpdateBehind` keeps it: checks found late at readings a few
+    // minutes apart, the latest a minute ago.
+    let now = Utc::now();
+    let late_since = behind.then(|| now - ChronoDuration::minutes(5));
+    let last_late_at = behind.then(|| now - ChronoDuration::minutes(1));
+    let last_late_due_at = behind.then(|| now - ChronoDuration::minutes(10));
     sqlx::query(
         r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion",
-               "projectId", "connectionStatus", "checksLateSince")
-           VALUES ($1, 1, $2, $3, $4, '1.0.0', $5, $6, $7)"#,
+               "projectId", "connectionStatus", "checksLateSince", "checksLastLateAt",
+               "checksLastLateDueAt")
+           VALUES ($1, 1, $2, $3, $4, '1.0.0', $5, $6, $7, $8, $9)"#,
     )
     .bind(probe_id)
     .bind(format!("key-{probe_id}"))
@@ -368,6 +376,8 @@ async fn seed_probe_row(
     .bind(project_id)
     .bind(connection_status)
     .bind(late_since)
+    .bind(last_late_at)
+    .bind(last_late_due_at)
     .execute(pool)
     .await?;
     Ok(probe_id)
@@ -1089,7 +1099,7 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
     );
 
     // --- Probe Status Monitor ---
-    let _disc_probe = seed_probe_row(
+    let disc_probe = seed_probe_row(
         &pool,
         seeded.project_id,
         "OfflineProbe",
@@ -1097,7 +1107,7 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
         false,
     )
     .await?;
-    let _late_probe =
+    let late_probe =
         seed_probe_row(&pool, seeded.project_id, "SlowProbe", "connected", true).await?;
     let pstat_steps = single_criteria_steps(
         "step-ps",
@@ -1107,7 +1117,10 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
             { "checkOn": "Disconnected Probes", "filterType": "Greater Than Or Equal To", "value": 1 },
             { "checkOn": "Probes Behind", "filterType": "Greater Than Or Equal To", "value": 1 }
         ]),
-        None,
+        Some((
+            "probeStatusMonitor",
+            json!({ "probeIds": [disc_probe.to_string(), late_probe.to_string()] }),
+        )),
     );
     let pstat_id = seed_monitor(
         &pool,
@@ -1119,9 +1132,10 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
         true,
     )
     .await?;
-    let ps_eval = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator)
+    let ps_evals = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator)
         .evaluate_monitor(pstat_id, now)
         .await?;
+    let ps_eval = ps_evals.first().ok_or("the step is judged")?;
     assert_eq!(
         ps_eval.status_changed_to.as_deref(),
         Some(seeded.offline_status_id.to_string().as_str())
@@ -1919,9 +1933,9 @@ async fn probe_status_monitor_enforces_tenant_isolation_for_scoped_probe_ids() -
 
     let ps_eval = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator);
     let cross_result = ps_eval.evaluate_monitor(cross_mon_id, now).await?;
-    assert_eq!(
-        cross_result.status_changed_to, None,
-        "Project A must not observe Project B's private probe status"
+    assert!(
+        cross_result.is_empty(),
+        "Project A must not observe Project B's private probe status: a step naming no probe it can see is not judged"
     );
 
     // A global probe (isGlobalProbe = true) remains observable by Project A.
@@ -1960,12 +1974,269 @@ async fn probe_status_monitor_enforces_tenant_isolation_for_scoped_probe_ids() -
     )
     .await?;
     let global_result = ps_eval.evaluate_monitor(global_mon_id, now).await?;
+    let global_result = global_result
+        .first()
+        .ok_or("the global probe's step is judged")?;
     assert_eq!(
         global_result.status_changed_to.as_deref(),
         Some(project_a.offline_status_id.to_string().as_str()),
         "Project A should still observe global probes"
     );
 
+    Ok(())
+}
+
+// ============================================================================
+// Probe:UpdateBehind and Probe Status monitors judged step by step (#14514)
+// ============================================================================
+
+/// What a probe keeps of how late its work is, as Postgres holds it.
+async fn probe_lateness(pool: &PgPool, probe_id: Uuid) -> Result<ProbeBehind, sqlx::Error> {
+    let row = sqlx::query(
+        r#"SELECT "checksLateSince", "checksLastLateAt", "checksLastLateDueAt",
+                  "devicePollsLateSince", "devicePollsLastLateAt", "devicePollsLastLateDueAt"
+           FROM "Probe" WHERE "_id" = $1"#,
+    )
+    .bind(probe_id)
+    .fetch_one(pool)
+    .await?;
+    ProbeBehind::from_row(&row)
+}
+
+async fn probe_updated_at(pool: &PgPool, probe_id: Uuid) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "updatedAt" FROM "Probe" WHERE "_id" = $1"#)
+        .bind(probe_id)
+        .fetch_one(pool)
+        .await
+}
+
+async fn set_next_check(
+    pool: &PgPool,
+    probe_id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "nextPingAt" = $1 WHERE "probeId" = $2"#)
+        .bind(at)
+        .bind(probe_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn current_status(
+    store: &Arc<InMemoryCoreStore>,
+    monitor_id: Uuid,
+) -> Result<String, Box<dyn Error + Send + Sync>> {
+    Ok(store
+        .get_monitor(&monitor_id.to_string())
+        .await?
+        .ok_or("the monitor is kept")?
+        .current_monitor_status_id)
+}
+
+/// A Probe Status monitor's step: the probes it names, and one criteria that turns the
+/// monitor Offline when `check_on` is one or more.
+fn probe_status_step(
+    seeded: &SeededProject,
+    id: &str,
+    probe_ids: &[Uuid],
+    check_on: &str,
+) -> Value {
+    json!({
+        "_type": "MonitorStep",
+        "value": {
+            "id": id,
+            "probeStatusMonitor": {
+                "probeIds": probe_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            },
+            "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                            "id": format!("crit-{id}"),
+                            "name": "Probe down",
+                            "filterCondition": "All",
+                            "filters": [{
+                                "checkOn": check_on,
+                                "filterType": "Greater Than Or Equal To",
+                                "value": 1
+                            }],
+                            "changeMonitorStatus": true,
+                            "monitorStatusId": seeded.offline_status_id.to_string(),
+                            "createIncidents": false,
+                            "incidents": [],
+                            "createAlerts": false,
+                            "alerts": [],
+                        },
+                    }],
+                },
+            },
+        },
+    })
+}
+
+/// `Probe:UpdateBehind` (#9488, #9501): a connected probe whose oldest check waits more
+/// than a minute past its time is late at one reading and behind at the next, a minute
+/// on. Its lateness is kept on the probe, without `updatedAt`, and the Probe Status
+/// monitor watching it is judged as soon as it falls behind; when it has been on time
+/// for two minutes its lateness is cleared and its watchers are judged again. A probe on
+/// time keeps nothing, and one that is not connected has what it kept cleared.
+#[tokio::test]
+async fn probe_update_behind_keeps_lateness_and_judges_watchers_when_a_probe_falls_behind(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let t0 = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
+
+    let checked = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        "Website",
+        single_criteria_steps("step-web", "crit-web", &seeded, json!([]), None),
+        None,
+        true,
+    )
+    .await?;
+    let slow = seed_probe_row(&pool, seeded.project_id, "Slow", "connected", false).await?;
+    let quick = seed_probe_row(&pool, seeded.project_id, "Quick", "connected", false).await?;
+    let gone = seed_probe_row(&pool, seeded.project_id, "Gone", "disconnected", true).await?;
+    for probe in [slow, quick] {
+        attach_probe(&pool, seeded.project_id, checked, probe, true).await?;
+    }
+    set_next_check(&pool, slow, t0 - ChronoDuration::minutes(10)).await?;
+    set_next_check(&pool, quick, t0 - ChronoDuration::seconds(10)).await?;
+    let watcher = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::PROBE_STATUS,
+        json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "defaultMonitorStatusId": seeded.online_status_id.to_string(),
+                "monitorStepsInstanceArray": [
+                    probe_status_step(&seeded, "step-slow", &[slow], "Probes Behind"),
+                ],
+            },
+        }),
+        None,
+        true,
+    )
+    .await?;
+    let watchers = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator);
+    let updated_at = probe_updated_at(&pool, slow).await?;
+    let report = CronRunReport::new();
+
+    // The first reading finds the slow probe's check late: not behind yet.
+    let first = update_probes_behind(&pool, &watchers, t0, &report).await?;
+    assert_eq!(first.read, 2);
+    assert_eq!(first.flipped, 0);
+    let late = probe_lateness(&pool, slow).await?;
+    assert_eq!(
+        late.checks,
+        LateWork {
+            late_since: Some(t0),
+            last_late_at: Some(t0),
+            last_late_due_at: Some(t0 - ChronoDuration::minutes(10)),
+        }
+    );
+    assert!(!late.is_behind());
+    assert_eq!(probe_lateness(&pool, quick).await?, ProbeBehind::default());
+    assert_eq!(probe_lateness(&pool, gone).await?, ProbeBehind::default());
+    assert_eq!(
+        current_status(&store, watcher).await?,
+        seeded.online_status_id.to_string()
+    );
+    // The quick probe takes its check, as a probe that keeps up does: its next is ahead.
+    set_next_check(&pool, quick, t0 + ChronoDuration::hours(1)).await?;
+
+    // A minute on, still late: behind, and the watcher is judged at once.
+    let t1 = t0 + ChronoDuration::seconds(60);
+    let second = update_probes_behind(&pool, &watchers, t1, &report).await?;
+    assert_eq!(second.flipped, 1);
+    let behind = probe_lateness(&pool, slow).await?;
+    assert_eq!(behind.behind_since(), Some(t0));
+    assert_eq!(behind.checks.last_late_at, Some(t1));
+    assert_eq!(
+        current_status(&store, watcher).await?,
+        seeded.offline_status_id.to_string()
+    );
+    assert_eq!(probe_updated_at(&pool, slow).await?, updated_at);
+
+    // Caught up: on time for a minute it is still behind; for two, cleared and judged.
+    set_next_check(&pool, slow, t1 + ChronoDuration::hours(1)).await?;
+    let third =
+        update_probes_behind(&pool, &watchers, t1 + ChronoDuration::seconds(61), &report).await?;
+    assert_eq!(third.flipped, 0);
+    assert_eq!(probe_lateness(&pool, slow).await?, behind);
+    let fourth =
+        update_probes_behind(&pool, &watchers, t1 + ChronoDuration::seconds(121), &report).await?;
+    assert_eq!(fourth.flipped, 1);
+    assert_eq!(probe_lateness(&pool, slow).await?, ProbeBehind::default());
+    assert!(report.into_failure().is_none());
+    Ok(())
+}
+
+/// A Probe Status monitor is judged step by step, each step on the probes it names: a
+/// step watching a connected probe does not hold back the next, watching one that is
+/// disconnected, and a step naming no probe is not judged at all.
+#[tokio::test]
+async fn a_probe_status_monitor_judges_each_step_on_its_own_probes() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let now = Utc::now();
+    let up = seed_probe_row(&pool, seeded.project_id, "Up", "connected", false).await?;
+    let down = seed_probe_row(&pool, seeded.project_id, "Down", "disconnected", false).await?;
+    let monitor = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::PROBE_STATUS,
+        json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "defaultMonitorStatusId": seeded.online_status_id.to_string(),
+                "monitorStepsInstanceArray": [
+                    probe_status_step(&seeded, "step-up", &[up], "Disconnected Probes"),
+                    probe_status_step(&seeded, "step-none", &[], "Disconnected Probes"),
+                    probe_status_step(&seeded, "step-down", &[down], "Disconnected Probes"),
+                ],
+            },
+        }),
+        None,
+        true,
+    )
+    .await?;
+
+    let evaluations = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator)
+        .evaluate_monitor(monitor, now)
+        .await?;
+    assert_eq!(
+        evaluations.len(),
+        2,
+        "the step naming no probe is not judged"
+    );
+    assert_eq!(
+        evaluations
+            .last()
+            .and_then(|evaluation| evaluation.criteria_met_id.as_deref()),
+        Some("crit-step-down")
+    );
+    assert_eq!(
+        current_status(&store, monitor).await?,
+        seeded.offline_status_id.to_string()
+    );
     Ok(())
 }
 

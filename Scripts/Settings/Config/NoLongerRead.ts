@@ -569,4 +569,16 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
       helm: ["externalValkey.ipFamily", "valkey.ipFamily"],
     },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["268435456"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["1610612736"],
+    },
   ];
