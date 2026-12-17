@@ -562,7 +562,8 @@ impl ProbeIngestState {
         let limiter = Arc::new(limiter);
         observe_scheduling_lanes(&limiter);
         self.scheduling_limiter = limiter;
-        self
+        // The scheduling view reads this limiter's lanes, whichever was given first.
+        self.observing_scheduling_lanes()
     }
 
     /// Answers a probe's autoscaler from `counts` while this server is too busy to count.
