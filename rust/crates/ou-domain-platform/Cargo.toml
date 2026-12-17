@@ -42,6 +42,7 @@ ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-tz.workspace = true
@@ -70,6 +71,7 @@ yaml-rust2.workspace = true
 ou-cache.workspace = true
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
+ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

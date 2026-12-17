@@ -1,11 +1,12 @@
 //! Where the money goes (`Types/Cloud/CloudCostBreakdowns` and
 //! `CloudCostBreakdownAnswer`): a period's spend by service, Region,
-//! account, resource, App Platforms environment or app, or a tag's value,
-//! with the period before beside it - what `POST /cloud-cost/breakdown` and
+//! account, resource, App Platforms environment or app, a tag's value or a
+//! cost view's groups, with the period before beside it - what `POST /cloud-cost/breakdown` and
 //! `oneuptime cloud-cost breakdown` answer, and what a scheduled report
 //! compares.
 
 use super::accounts::{accounts_currency, read_cost_accounts, CostAccount};
+use super::allocation::{Allocation, AllocationReader, AllocationRequest, Extras};
 use super::csv::{breakdown_csv, comparison_csv, CsvContext, FileName};
 use super::days::{
     breakdown_period_window, day_text, previous_window, to_window, BreakdownPeriod, CostWindow,
@@ -279,12 +280,7 @@ pub fn compare(current: Breakdown, previous: Breakdown) -> Comparison {
             }),
         }
     }
-    shares.sort_by(|a, b| {
-        b.amount
-            .total_cmp(&a.amount)
-            .then_with(|| b.previous_amount.total_cmp(&a.previous_amount))
-            .then_with(|| locale_compare(&a.key, &b.key))
-    });
+    shares.sort_by(compare_shares);
     Comparison {
         shares,
         rest,
@@ -468,15 +464,58 @@ pub async fn read_breakdown(
                 total: round_cost(assigned.total),
             })
         }
-        _ => Err(AnalyticsApiError::BadData(
-            GROUP_BREAKDOWN_NOT_SERVED.to_string(),
-        )),
+        // A cost view's groups are read through its allocation ([`group_comparison`]).
+        _ => Err(AnalyticsApiError::Internal(format!(
+            "costs have no column to break them down by {} by",
+            dimension.as_str()
+        ))),
     }
 }
 
-/// What a breakdown by a cost view's groups answers: it reads the view's
-/// allocation, which this server does not port yet.
-pub const GROUP_BREAKDOWN_NOT_SERVED: &str = "A breakdown by cost group is not served by this OneUptime server yet. Break the spend down by service, region, account, resource, environment, app or tag.";
+/// A cost view's allocation as a breakdown by its groups
+/// (`toCloudCostGroupComparison`): what each is charged in both periods -
+/// its share of shared groups included, so a shared group that split all
+/// its costs away is left out - and what no group takes.
+pub fn group_comparison(allocation: &Allocation) -> Comparison {
+    let is_shown = |amount: f64, previous: f64| {
+        amount.abs() >= CLOUD_COST_SHARE_MIN || previous.abs() >= CLOUD_COST_SHARE_MIN
+    };
+    let mut shares: Vec<ComparedShare> = allocation
+        .groups
+        .iter()
+        .map(|group| ComparedShare {
+            key: group.id.clone(),
+            amount: group.total,
+            previous_amount: group.previous_total.unwrap_or(0.0),
+        })
+        .filter(|share| is_shown(share.amount, share.previous_amount))
+        .collect();
+    shares.sort_by(compare_shares);
+    let unallocated = ComparedRest {
+        kind: RestKind::NotInGroup,
+        amount: allocation.unallocated.total,
+        previous_amount: allocation.unallocated.previous_total.unwrap_or(0.0),
+    };
+    Comparison {
+        shares,
+        rest: if is_shown(unallocated.amount, unallocated.previous_amount) {
+            vec![unallocated]
+        } else {
+            Vec::new()
+        },
+        total: allocation.total,
+        previous_total: allocation.previous_total.unwrap_or(0.0),
+    }
+}
+
+/// The order a comparison lists its shares in: the costliest now first,
+/// then the costliest before, by key on a tie.
+fn compare_shares(a: &ComparedShare, b: &ComparedShare) -> std::cmp::Ordering {
+    b.amount
+        .total_cmp(&a.amount)
+        .then_with(|| b.previous_amount.total_cmp(&a.previous_amount))
+        .then_with(|| locale_compare(&a.key, &b.key))
+}
 
 /// A breakdown of a window and of the window before, as one
 /// (`readCloudCostBreakdownComparison`).
@@ -520,7 +559,7 @@ pub struct BreakdownRequest {
 }
 
 /// A value the body holds: absent and null alike are nothing.
-fn field<'a>(body: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+pub fn field<'a>(body: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
     body.get(name).filter(|value| !value.is_null())
 }
 
@@ -532,7 +571,8 @@ fn body_text(value: &Value) -> String {
     }
 }
 
-fn read_id(value: &Value, name: &str) -> Result<String, AnalyticsApiError> {
+/// An ID a body sends: text, or an object holding it (`readId`).
+pub fn read_id(value: &Value, name: &str) -> Result<String, AnalyticsApiError> {
     let text = match value {
         Value::Object(object) if object.contains_key("_id") => {
             object.get("_id").map(body_text).unwrap_or_default()
@@ -775,6 +815,8 @@ pub struct BreakdownAnswer {
     pub tag_key: Option<String>,
     /// The cost view, for a breakdown by group.
     pub view_id: Option<String>,
+    /// Its name.
+    pub view_name: Option<String>,
     /// Its currency.
     pub currency: String,
     /// Its basis.
@@ -804,7 +846,7 @@ pub fn require_pool(pool: Option<&PgPool>) -> Result<&PgPool, AnalyticsApiError>
 }
 
 /// The three-letter code a currency is written as.
-fn is_currency_code(currency: &str) -> bool {
+pub fn is_currency_code(currency: &str) -> bool {
     currency.len() == 3 && currency.chars().all(|c| c.is_ascii_uppercase())
 }
 
@@ -817,11 +859,6 @@ pub async fn answer_breakdown(
     request: &BreakdownRequest,
     now: DateTime<Utc>,
 ) -> Result<BreakdownAnswer, AnalyticsApiError> {
-    if request.by == Dimension::Group {
-        return Err(AnalyticsApiError::BadData(
-            GROUP_BREAKDOWN_NOT_SERVED.to_string(),
-        ));
-    }
     let basis = match request.basis {
         Some(basis) => basis,
         None => project_cost_basis(require_pool(source.pool)?, source.project_id).await?,
@@ -862,7 +899,38 @@ pub async fn answer_breakdown(
         None
     };
 
-    let comparison = if request.compare_with_previous {
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut view_name = None;
+    let comparison = if let (Dimension::Group, Some(view_id)) = (request.by, &request.view_id) {
+        let project_id = Uuid::parse_str(source.project_id)
+            .map_err(|_| AnalyticsApiError::BadData("Project ID is required".to_string()))?;
+        let reader = AllocationReader::new(
+            source.reader.client(),
+            require_pool(source.pool)?,
+            source.props,
+            project_id,
+        );
+        // Each group's figures and the unallocated total: never the tops a view's page lists.
+        let allocation = reader
+            .read(
+                view_id,
+                &AllocationRequest {
+                    currency: Some(currency.clone()),
+                    basis: Some(basis),
+                    cloud_account_ids: request.cloud_account_ids.clone().unwrap_or_default(),
+                    compare_with_previous: request.compare_with_previous,
+                    extras: Extras::NONE,
+                    ..AllocationRequest::of(window, now)
+                },
+            )
+            .await?;
+        for group in &allocation.groups {
+            names.insert(group.id.clone(), group.name.clone());
+        }
+        let comparison = group_comparison(&allocation);
+        view_name = Some(allocation.view_name).filter(|name| !name.is_empty());
+        comparison
+    } else if request.compare_with_previous {
         read_comparison(
             &source.reader,
             &scope,
@@ -886,7 +954,6 @@ pub async fn answer_breakdown(
         )
     };
 
-    let mut names: HashMap<String, String> = HashMap::new();
     match request.by {
         Dimension::CloudAccountId => {
             for account in &accounts {
@@ -920,6 +987,7 @@ pub async fn answer_breakdown(
         by: request.by,
         tag_key: request.tag_key.clone(),
         view_id: request.view_id.clone(),
+        view_name,
         currency,
         basis,
         start,
@@ -965,6 +1033,9 @@ impl BreakdownAnswer {
         }
         if let Some(view_id) = &self.view_id {
             answer.insert("cloudCostViewId".to_string(), json!(view_id));
+        }
+        if let Some(view_name) = &self.view_name {
+            answer.insert("viewName".to_string(), json!(view_name));
         }
         answer.insert("currency".to_string(), json!(self.currency));
         answer.insert("basis".to_string(), json!(self.basis.as_str()));
@@ -1074,6 +1145,7 @@ impl BreakdownAnswer {
             what: "cloud-costs",
             dimension: Some(self.by),
             tag_key: self.tag_key.as_deref(),
+            view_name: self.view_name.as_deref(),
             basis: Some(self.basis.as_str()),
             start: Some(&self.start),
             last_day: Some(&self.last_day),

@@ -728,20 +728,31 @@ async fn telegram_workspace_and_webhook_channels_are_nodes_rows(pool: &PgPool) -
         assert!(store.get_testable_channel(kind, row).await?.is_none());
     }
     // A webhook's address reads as nothing without the secret it was
-    // encrypted with, and so does one that was never encrypted.
-    for (reader, row) in [
-        (PgCoreStore::new(pool.clone()), WEBHOOK),
+    // encrypted with, and one stored before its column was kept encrypted
+    // reads as it is, whatever the secret.
+    for (reader, row, address) in [
+        (PgCoreStore::new(pool.clone()), WEBHOOK, ""),
         (
             PgCoreStore::new(pool.clone()).with_encryption_secret("another secret"),
             WEBHOOK,
+            "",
         ),
-        (store.clone(), PLAIN_WEBHOOK),
+        (
+            PgCoreStore::new(pool.clone()),
+            PLAIN_WEBHOOK,
+            "https://hooks.acme.test/plain",
+        ),
+        (
+            store.clone(),
+            PLAIN_WEBHOOK,
+            "https://hooks.acme.test/plain",
+        ),
     ] {
         let channel = reader
             .get_testable_channel("webhook", row)
             .await?
             .ok_or("the webhook is not read")?;
-        assert_eq!(channel.target, "", "{row}");
+        assert_eq!(channel.target, address, "{row}");
     }
     // While the secret is rotated, an address encrypted with either the
     // current secret or the previous one is read with the one that wrote

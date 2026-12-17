@@ -4,6 +4,7 @@
 //! caller may - the routes, and the scheduled reports each reader gets.
 
 pub mod accounts;
+pub mod allocation;
 pub mod breakdown;
 pub mod csv;
 pub mod days;
@@ -13,4 +14,6 @@ pub mod numbers;
 pub mod platforms;
 pub mod reader;
 pub mod routes;
+pub mod rules;
 pub mod summary;
+pub mod view_routes;
