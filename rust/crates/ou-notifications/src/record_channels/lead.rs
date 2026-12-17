@@ -148,7 +148,10 @@ pub(crate) fn lead_with_author(author: &str, markdown: &str) -> String {
 /// The names workspaces gave for the accounts people connected, with when each was read; none for
 /// an account the workspace had no name for.
 #[derive(Clone, Default)]
-pub(crate) struct Names(Arc<Mutex<HashMap<String, (Instant, Option<String>)>>>);
+pub(crate) struct Names(Arc<Mutex<HashMap<String, ReadName>>>);
+
+/// When a workspace was asked for an account's name, and what it said: none when it had none.
+type ReadName = (Instant, Option<String>);
 
 impl Names {
     fn get(&self, key: &str) -> Option<Option<String>> {
