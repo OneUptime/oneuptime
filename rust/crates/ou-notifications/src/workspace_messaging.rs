@@ -32,6 +32,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
+use crate::rules::{does_condition_value_match, ConditionType, ConditionValue};
 use crate::slack::{
     build_slack_blocks, sanitize_slack_channel_name, SlackBlockInput, SlackButton, SlackClient,
 };
@@ -266,6 +267,71 @@ impl LiveWorkspaceMessaging {
                 })
             })
             .collect()
+    }
+
+    /// What the SLO a message is about holds for its rules' conditions, read as it is now
+    /// (`getValuesBasedOnNotificationFor` of an SLO): its name, itself, its labels and - when
+    /// a rule asks - its owners, and what moved as the message says. `None` for an SLO that
+    /// is not there, of which nothing is posted, as Node refuses it.
+    async fn load_slo_condition_values(
+        &self,
+        record: &WorkspaceRecord,
+        rules: &[LoadedWorkspaceRule],
+    ) -> Option<SloConditionValues> {
+        let id = Uuid::try_parse(&record.id).ok()?;
+        let project_id = Uuid::try_parse(&record.project_id).ok()?;
+        let name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "ServiceLevelObjective"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+        let label_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT sl."labelId" FROM "ServiceLevelObjectiveLabel" sl
+               JOIN "Label" l ON l."_id" = sl."labelId" AND l."deletedAt" IS NULL
+               WHERE sl."serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let asks_owners = rules.iter().any(|loaded| {
+            loaded
+                .rule
+                .get("filters")
+                .and_then(Value::as_array)
+                .is_some_and(|filters| {
+                    filters
+                        .iter()
+                        .any(|f| f.get("checkOn").and_then(Value::as_str) == Some("SLO Owner"))
+                })
+        });
+        let owner_ids: Vec<Uuid> = if asks_owners {
+            sqlx::query_scalar(
+                r#"SELECT "userId" FROM "ServiceLevelObjectiveOwnerUser"
+                   WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL
+                   UNION ALL
+                   SELECT "teamId" FROM "ServiceLevelObjectiveOwnerTeam"
+                   WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Some(SloConditionValues {
+            name: name.unwrap_or_default(),
+            slo_ids: vec![record.id.clone()],
+            label_ids: label_ids.iter().map(Uuid::to_string).collect(),
+            owner_ids: owner_ids.iter().map(Uuid::to_string).collect(),
+            policy_changes: record.slo_changes.policy_changes.clone(),
+            status_change: record.slo_changes.status_change.iter().cloned().collect(),
+        })
     }
 
     /// Loads a lightweight snapshot of the target record from Postgres for rule matching,
@@ -1960,6 +2026,161 @@ fn message_destinations_wanting(
     destinations
 }
 
+/// `NotificationRuleConditionCheckOn.SloErrorBudgetPolicyChange`.
+const SLO_POLICY_CHANGE_CHECK_ON: &str = "Error Budget Policy Change";
+/// `NotificationRuleConditionCheckOn.SloStatusChange`.
+const SLO_STATUS_CHANGE_CHECK_ON: &str = "SLO Status Change";
+
+/// What an SLO a message is about holds for its rules' conditions (`getRecordValues` of an
+/// SLO, and its owners): its name, itself, its labels and its owners as they are now, and
+/// what moved, as the evaluation that committed it says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SloConditionValues {
+    name: String,
+    slo_ids: Vec<String>,
+    label_ids: Vec<String>,
+    owner_ids: Vec<String>,
+    policy_changes: Vec<String>,
+    status_change: Vec<String>,
+}
+
+impl SloConditionValues {
+    /// What the SLO holds for the condition on `check_on`; `None` for a field an SLO does
+    /// not have, on which no condition matches.
+    fn get(&self, check_on: &str) -> Option<ConditionValue> {
+        let list = |values: &[String]| Some(ConditionValue::List(values.to_vec()));
+        match check_on {
+            "SLO Name" => Some(ConditionValue::Text(self.name.clone())),
+            "SLOs" => list(&self.slo_ids),
+            "SLO Labels" => list(&self.label_ids),
+            "SLO Owner" => list(&self.owner_ids),
+            SLO_POLICY_CHANGE_CHECK_ON => list(&self.policy_changes),
+            SLO_STATUS_CHANGE_CHECK_ON => list(&self.status_change),
+            _ => None,
+        }
+    }
+}
+
+/// A condition with nothing in it (`isEmptyCondition`): no value, an empty list, or blank
+/// text.
+fn is_empty_condition(filter: &Value) -> bool {
+    match filter.get("value") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(values)) => values.is_empty(),
+        Some(Value::String(text)) => text.trim().is_empty(),
+        Some(Value::Bool(flag)) => !flag,
+        Some(Value::Number(number)) => number.as_f64() == Some(0.0),
+        Some(Value::Object(_)) => false,
+    }
+}
+
+/// A condition type as Node writes it (`ConditionType`).
+fn parse_condition_type(value: &str) -> Option<ConditionType> {
+    Some(match value {
+        "Equal To" => ConditionType::EqualTo,
+        "Not Equal To" => ConditionType::NotEqualTo,
+        "Greater Than" => ConditionType::GreaterThan,
+        "Less Than" => ConditionType::LessThan,
+        "Greater Than Or Equal To" => ConditionType::GreaterThanOrEqualTo,
+        "Less Than Or Equal To" => ConditionType::LessThanOrEqualTo,
+        "Contains" => ConditionType::Contains,
+        "Contains Any" => ConditionType::ContainsAny,
+        "Not Contains" => ConditionType::NotContains,
+        "Starts With" => ConditionType::StartsWith,
+        "Ends With" => ConditionType::EndsWith,
+        "Is Empty" => ConditionType::IsEmpty,
+        "Is Not Empty" => ConditionType::IsNotEmpty,
+        "True" => ConditionType::True,
+        "False" => ConditionType::False,
+        "Contains All" => ConditionType::ContainsAll,
+        _ => return None,
+    })
+}
+
+/// A condition's value as it was saved: one text, or a list of texts.
+fn filter_value(filter: &Value) -> Option<ConditionValue> {
+    match filter.get("value")? {
+        Value::String(text) => Some(ConditionValue::Text(text.clone())),
+        Value::Array(values) => Some(ConditionValue::List(
+            values
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a rule posts the SLO change a message is (`SloRuleChanges.getRuleForKind`, then
+/// `WorkspaceNotificationRuleUtil.isRuleMatching`): a rule with no change condition posts
+/// the error budget policy's changes, one with an SLO Status Change condition posts status
+/// changes (and the policy's only with an Error Budget Policy Change condition too), and the
+/// other kind's condition is left out of the match.
+fn slo_rule_matches(rule: &Value, values: &SloConditionValues, is_status_change: bool) -> bool {
+    let filters: Vec<&Value> = rule
+        .get("filters")
+        .and_then(Value::as_array)
+        .map(|filters| filters.iter().collect())
+        .unwrap_or_default();
+    let picks = |check_on: &str| {
+        filters.iter().any(|filter| {
+            filter.get("checkOn").and_then(Value::as_str) == Some(check_on)
+                && !is_empty_condition(filter)
+        })
+    };
+    let picks_status = picks(SLO_STATUS_CHANGE_CHECK_ON);
+    let picks_policy = picks(SLO_POLICY_CHANGE_CHECK_ON);
+    let posts = if is_status_change {
+        picks_status
+    } else {
+        !picks_status || picks_policy
+    };
+    if !posts {
+        return false;
+    }
+    let other_kind = if is_status_change {
+        SLO_POLICY_CHANGE_CHECK_ON
+    } else {
+        SLO_STATUS_CHANGE_CHECK_ON
+    };
+    let filters: Vec<&Value> = filters
+        .into_iter()
+        .filter(|filter| filter.get("checkOn").and_then(Value::as_str) != Some(other_kind))
+        .collect();
+    if filters.is_empty() {
+        return true;
+    }
+    let match_all = match rule.get("filterCondition").and_then(Value::as_str) {
+        Some("All") => true,
+        Some("Any") => false,
+        _ => return false,
+    };
+    for filter in filters {
+        let Some(condition) = filter
+            .get("conditionType")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        let check_on = filter.get("checkOn").and_then(Value::as_str).unwrap_or("");
+        let matched = parse_condition_type(condition).is_some_and(|condition| {
+            does_condition_value_match(
+                values.get(check_on).as_ref(),
+                condition,
+                filter_value(filter).as_ref(),
+            )
+        });
+        if match_all && !matched {
+            return false;
+        }
+        if !match_all && matched {
+            return true;
+        }
+    }
+    match_all
+}
+
 fn rule_matches_snapshot(rule: &Value, snap: Option<&RecordSnapshot>) -> bool {
     let Some(filters) = rule.get("filters").and_then(Value::as_array) else {
         return true;
@@ -2262,6 +2483,27 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         let rules = self
             .load_rules(&message.record.project_id, message.record.event_type)
             .await;
+        // An SLO's message is one kind of change - of its error budget policy, or of its
+        // status - and its rules are matched against the SLO as it is now and that change,
+        // each with the conditions that pick its kind (`SloRuleChanges`). An SLO has no
+        // channels of its own, and nothing is posted of one that is not there.
+        let (rules, snap) =
+            if message.record.event_type == WorkspaceEventType::ServiceLevelObjective {
+                let Some(values) = self
+                    .load_slo_condition_values(&message.record, &rules)
+                    .await
+                else {
+                    return Vec::new();
+                };
+                let is_status_change = message.record.slo_changes.status_change.is_some();
+                let matching: Vec<LoadedWorkspaceRule> = rules
+                    .into_iter()
+                    .filter(|loaded| slo_rule_matches(&loaded.rule, &values, is_status_change))
+                    .collect();
+                (matching, None)
+            } else {
+                (rules, snap)
+            };
 
         let wants_created_card = message
             .blocks
@@ -3470,4 +3712,123 @@ pub async fn sync_microsoft_teams_reaction_notes(
         }
     }
     created_notes
+}
+
+#[cfg(test)]
+mod slo_rule_tests {
+    use super::*;
+
+    fn values() -> SloConditionValues {
+        SloConditionValues {
+            name: "Checkout availability".to_owned(),
+            slo_ids: vec!["slo-1".to_owned()],
+            label_ids: vec!["label-1".to_owned()],
+            owner_ids: vec!["user-1".to_owned()],
+            policy_changes: vec!["Entered a more severe tier".to_owned()],
+            status_change: Vec::new(),
+        }
+    }
+
+    fn status_values(change: &str) -> SloConditionValues {
+        SloConditionValues {
+            policy_changes: Vec::new(),
+            status_change: vec![change.to_owned()],
+            ..values()
+        }
+    }
+
+    #[test]
+    fn a_rule_without_a_change_condition_posts_policy_changes_only() {
+        let rule = json!({ "filterCondition": "All", "filters": [] });
+        assert!(slo_rule_matches(&rule, &values(), false));
+        assert!(!slo_rule_matches(
+            &rule,
+            &status_values("Budget exhausted"),
+            true
+        ));
+    }
+
+    #[test]
+    fn a_status_change_condition_picks_status_changes() {
+        let rule = json!({
+            "filterCondition": "All",
+            "filters": [
+                { "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Budget exhausted"] },
+                { "checkOn": "SLO Name", "conditionType": "Contains", "value": "Checkout" }
+            ]
+        });
+        assert!(slo_rule_matches(
+            &rule,
+            &status_values("Budget exhausted"),
+            true
+        ));
+        assert!(!slo_rule_matches(
+            &rule,
+            &status_values("Became At Risk"),
+            true
+        ));
+        // It posts no policy change without an Error Budget Policy Change condition.
+        assert!(!slo_rule_matches(&rule, &values(), false));
+    }
+
+    #[test]
+    fn a_rule_picking_both_matches_each_kind_without_the_other_kinds_condition() {
+        let rule = json!({
+            "filterCondition": "All",
+            "filters": [
+                { "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Healthy again"] },
+                { "checkOn": "Error Budget Policy Change", "conditionType": "Contains Any", "value": ["Entered a more severe tier"] }
+            ]
+        });
+        assert!(slo_rule_matches(&rule, &values(), false));
+        assert!(slo_rule_matches(
+            &rule,
+            &status_values("Healthy again"),
+            true
+        ));
+    }
+
+    #[test]
+    fn labels_names_ids_and_owners_are_matched() {
+        let rule = |check_on: &str, condition: &str, value: Value| {
+            json!({
+                "filterCondition": "Any",
+                "filters": [{ "checkOn": check_on, "conditionType": condition, "value": value }]
+            })
+        };
+        assert!(slo_rule_matches(
+            &rule("SLO Labels", "Contains Any", json!(["label-1"])),
+            &values(),
+            false
+        ));
+        assert!(!slo_rule_matches(
+            &rule("SLO Labels", "Contains Any", json!(["label-2"])),
+            &values(),
+            false
+        ));
+        assert!(slo_rule_matches(
+            &rule("SLOs", "Contains Any", json!(["slo-1"])),
+            &values(),
+            false
+        ));
+        assert!(slo_rule_matches(
+            &rule("SLO Owner", "Contains Any", json!(["user-1"])),
+            &values(),
+            false
+        ));
+        assert!(slo_rule_matches(
+            &rule("SLO Name", "Starts With", json!("Checkout")),
+            &values(),
+            false
+        ));
+        // A field an SLO does not have matches nothing.
+        assert!(!slo_rule_matches(
+            &rule("Incident Title", "Contains", json!("x")),
+            &values(),
+            false
+        ));
+        // A rule saved without a filter condition matches nothing it filters.
+        let no_condition = json!({ "filters": [{ "checkOn": "SLOs", "conditionType": "Contains Any", "value": ["slo-1"] }] });
+        assert!(!slo_rule_matches(&no_condition, &values(), false));
+    }
 }

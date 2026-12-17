@@ -311,6 +311,65 @@ async fn increment_by_with_expiry_handles_deltas_and_rejects_non_integers() -> T
     Ok(())
 }
 
+/// Node's `GlobalCache.incrementIfBelow`: a count that stops at its limit, where a refused
+/// call adds nothing, in a window the first increment starts and nothing moves.
+#[tokio::test]
+async fn increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    let ttl = Duration::from_millis(150);
+
+    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, Some(1));
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, Some(2));
+    // At the limit: refused, and the count stays where it was.
+    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, None);
+    assert_eq!(cache.get("budget").await?.as_deref(), Some("2"));
+    // A higher limit, on the same counter, still counts on from it.
+    assert_eq!(cache.increment_if_below("budget", 3, ttl).await?, Some(3));
+
+    // The window started with the first increment: past it, the count starts again.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(cache.get("budget").await?, None);
+    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, Some(1));
+
+    // A limit of none refuses the first call too, and makes no key.
+    assert_eq!(cache.increment_if_below("none", 0, ttl).await?, None);
+    assert_eq!(cache.get("none").await?, None);
+
+    // A value that is no count is refused and left as it is.
+    cache
+        .set("not-a-count", "hello".to_string(), Duration::from_secs(10))
+        .await?;
+    assert!(cache
+        .increment_if_below("not-a-count", 5, ttl)
+        .await
+        .is_err());
+    assert_eq!(cache.get("not-a-count").await?.as_deref(), Some("hello"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_increment_if_below_never_passes_its_limit() -> TestResult {
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let ttl = Duration::from_secs(10);
+    let tasks: Vec<_> = (0..16)
+        .map(|_| {
+            let cache = Arc::clone(&cache);
+            tokio::spawn(async move { cache.increment_if_below("shared", 5, ttl).await })
+        })
+        .collect();
+    let mut taken = Vec::new();
+    for task in tasks {
+        if let Some(count) = task.await?? {
+            taken.push(count);
+        }
+    }
+    taken.sort_unstable();
+    assert_eq!(taken, vec![1, 2, 3, 4, 5]);
+    assert_eq!(cache.get("shared").await?.as_deref(), Some("5"));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_increment_with_expiry_counts_every_call() -> TestResult {
     let cache = Arc::new(LocalCacheBackend::new(100));
