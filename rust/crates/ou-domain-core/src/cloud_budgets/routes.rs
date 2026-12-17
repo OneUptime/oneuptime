@@ -6,8 +6,8 @@
 //!   full months before them, the forecast of the months ahead and what cost the most
 //!   (`CloudBudgetPageResult`). A budget's page reads it.
 //! - `POST /cloud-budget/forecast`: a scope's forecast - every account, one account, a cost
-//!   group or a filter of services, Regions and tags - this month and up to 24 months ahead, how it was made, and
-//!   a what-if (`CloudCostForecastResult`). The Forecast page reads it.
+//!   group or a filter of services, Regions and tags - this month and up to 24 months ahead,
+//!   how it was made, and a what-if (`CloudCostForecastResult`). The Forecast page reads it.
 //!
 //! Either may be a cost group's: what it is charged, its share of shared costs included.
 //! Someone who may not read costs is refused by the costs' own read scope, in its words.
@@ -107,10 +107,6 @@ pub fn routes(state: Arc<BudgetRoutesState>) -> Router {
 
 fn iso_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn internal(error: impl std::fmt::Display) -> DomainError {
-    DomainError::Internal(error.to_string())
 }
 
 /// `readProps`: who asks - a principal of the project, or a master admin naming one - and the
