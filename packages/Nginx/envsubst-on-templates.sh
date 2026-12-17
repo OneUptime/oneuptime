@@ -323,6 +323,17 @@ auto_envsubst() {
       sed -i '/# BEGIN proxy-protocol-realip/,/# END proxy-protocol-realip/d' "$tmpfile"
     fi
 
+    # Custom-domain HTTP isolation and primary localhost/ingress alias guard
+    # (#14866): active whenever HOST names a real host (HOST_SERVER_NAME is
+    # non-empty). Stripped when HOST is localhost, ingress, or unset so stock
+    # self-hosted installs reached via localhost or a LAN IP keep working
+    # unchanged. HTTPS custom domains (7850, StatusPageCerts) always isolate
+    # control-plane routes regardless of HOST.
+    if [ -z "${HOST_SERVER_NAME}" ]; then
+      sed -i '/# BEGIN primary-internal-host-guard/,/# END primary-internal-host-guard/d' "$tmpfile"
+      sed -i '/# BEGIN custom-domain-http-guard/,/# END custom-domain-http-guard/d' "$tmpfile"
+    fi
+
     echo "$ME: Running envsubst on $template to $output_path"
     envsubst "$defined_envs" < "$tmpfile" > "$output_path"
     rm -f "$tmpfile"
