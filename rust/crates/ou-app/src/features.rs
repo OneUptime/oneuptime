@@ -1359,6 +1359,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Some(jobs) => state.with_scheduled_jobs(jobs),
         None => state,
     };
+    // What the update check stored, for what lies between this release and a newer one.
+    let state = state.with_update_source(Arc::new(ou_workers::update_check::HealthUpdates::new(
+        context.datastores.postgres.clone(),
+        context.env,
+        crate::billing_enabled(context.env),
+    )));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
