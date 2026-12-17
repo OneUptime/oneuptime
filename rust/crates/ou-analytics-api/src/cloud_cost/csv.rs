@@ -8,7 +8,8 @@
 //! with an apostrophe instead. A figure is a figure: a credit's -60 is no
 //! formula.
 
-use super::breakdown::{ComparedRest, ComparedShare, Dimension, Rest, Share};
+use super::allocation::Allocation;
+use super::breakdown::{ComparedRest, ComparedShare, Dimension, Rest, RestKind, Share};
 use super::numbers::{js_number_text, js_round};
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
@@ -235,6 +236,64 @@ pub fn comparison_csv(
     to_csv(&rows)
 }
 
+/// What a cost view's groups are charged as a CSV (`toCloudCostAllocationCsv`): one row per
+/// group, with what each total is made of, then what no group takes.
+pub fn allocation_csv(allocation: &Allocation) -> String {
+    let header = [
+        "group",
+        "group_id",
+        "period_start",
+        "currency",
+        "cost_basis",
+        "total",
+        "cloud",
+        "line_items",
+        "shared_in",
+        "shared_out",
+    ];
+    let mut rows: Vec<Vec<Cell>> = vec![header.into_iter().map(Cell::from).collect()];
+    let mut row = |name: &str, id: &str, figures: [f64; 5]| {
+        let mut cells: Vec<Cell> = [
+            name,
+            id,
+            &allocation.start,
+            &allocation.currency,
+            &allocation.basis,
+        ]
+        .into_iter()
+        .map(Cell::from)
+        .collect();
+        cells.extend(figures.map(Cell::Number));
+        rows.push(cells);
+    };
+    for group in &allocation.groups {
+        row(
+            &group.name,
+            &group.id,
+            [
+                group.total,
+                group.cloud,
+                group.line_items,
+                group.shared_in,
+                group.shared_out,
+            ],
+        );
+    }
+    let unallocated = &allocation.unallocated;
+    row(
+        RestKind::NotInGroup.csv_name(),
+        "",
+        [
+            unallocated.total,
+            unallocated.cloud,
+            unallocated.line_items,
+            0.0,
+            0.0,
+        ],
+    );
+    to_csv(&rows)
+}
+
 /// A part of a file name: letters, digits and dashes, at most 40 of them
 /// (`toCloudCostFileNamePart`).
 pub fn file_name_part(value: &str) -> String {
@@ -320,7 +379,6 @@ impl FileName<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_cost::breakdown::RestKind;
 
     #[test]
     fn every_field_is_quoted_and_no_text_runs_as_a_formula() {
