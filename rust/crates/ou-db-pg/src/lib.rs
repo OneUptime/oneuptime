@@ -9,6 +9,7 @@ pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
 pub mod list_order;
@@ -51,9 +52,9 @@ pub use hooks::{
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
-    has_owners, leaves_reads_alone, narrows_records, owned_records_condition, owned_through,
-    tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough,
-    OWNED_THROUGH,
+    has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
+    owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,
+    TableOwnedThrough, OWNED_THROUGH,
 };
 pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{
