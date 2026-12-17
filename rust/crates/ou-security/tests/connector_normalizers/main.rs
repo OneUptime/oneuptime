@@ -2,5 +2,6 @@
 //! (`packages/Common/Tests/Utils/SecurityEvent/Connectors`): the same records, and what Node made
 //! of them.
 
+mod crowdstrike_falcon;
 mod okta;
 mod support;
