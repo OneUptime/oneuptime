@@ -1066,6 +1066,71 @@ async fn the_renewal_run_renews_its_own_due_certificates_and_keeps_or_removes_on
     Ok(())
 }
 
+#[tokio::test]
+async fn a_renewal_run_takes_the_certificates_closest_to_expiring_up_to_its_kinds_cap() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool, targets(TARGET)).await?;
+    let now = Utc::now();
+    let ordered = Flags {
+        verified: true,
+        ordered: true,
+        provisioned: true,
+        custom: false,
+    };
+    // Twelve of each kind due: `<kind>0` expires first, and two of them have expired already.
+    let kinds = [
+        (CustomDomainKind::StatusPage, "page"),
+        (CustomDomainKind::Dashboard, "board"),
+        (CustomDomainKind::Form, "form"),
+    ];
+    for (kind, prefix) in kinds {
+        for index in 0..12_i64 {
+            let name = format!("{prefix}{index}.acme.test");
+            let id = world.add_domain(kind, &name, ordered, now).await?;
+            world.reaches(kind, &name, id);
+            let expires_at = now + Duration::days(index - 1) - Duration::hours(1);
+            store_certificate(
+                &world.pool,
+                &name,
+                expires_at - Duration::days(90),
+                expires_at,
+            )
+            .await?;
+        }
+    }
+    let names = |prefix: &str, indexes: std::ops::RangeInclusive<i64>| -> Vec<String> {
+        indexes
+            .map(|index| format!("{prefix}{index}.acme.test"))
+            .collect()
+    };
+    let ordered_of = |prefix: &str| -> Vec<String> {
+        let mut ordered: Vec<String> = world
+            .ca
+            .ordered()
+            .into_iter()
+            .filter(|name| name.starts_with(prefix))
+            .collect();
+        ordered.sort_by_key(|name| (name.len(), name.clone()));
+        ordered
+    };
+
+    // Status pages: ten a run, the ten that still serve before the two that have expired.
+    world
+        .run(CustomDomainKind::StatusPage, CertificateStep::RenewCerts)
+        .await?;
+    assert_eq!(ordered_of("page"), names("page", 2..=11));
+    // Dashboards and forms: five a run, the five closest to expiring.
+    for (kind, prefix) in [
+        (CustomDomainKind::Dashboard, "board"),
+        (CustomDomainKind::Form, "form"),
+    ] {
+        world.run(kind, CertificateStep::RenewCerts).await?;
+        assert_eq!(ordered_of(prefix), names(prefix, 2..=6));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------
 // Switched off
 // ---------------------------------------------------------------------------------------

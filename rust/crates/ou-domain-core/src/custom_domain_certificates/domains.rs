@@ -43,7 +43,8 @@ pub const DOMAIN_CHECK_CONCURRENCY: usize = 10;
 pub const KEYSET_BATCH_SIZE: i64 = 1_000;
 /// How often the sweeps run (their crons' `EVERY_FIFTEEN_MINUTE`).
 pub const CNAME_CHECK_RUN_INTERVAL_IN_MINUTES: u32 = 15;
-/// A renewal run renews at most this many certificates (`RENEW_MAX_PER_RUN`)...
+/// A renewal run renews at most this many certificates (`RENEW_MAX_PER_RUN`), a dashboards' or
+/// a forms' one fewer ([`renew_max_per_run`])...
 pub const RENEW_MAX_PER_RUN: usize = 10;
 /// ...at most this many at a time (`RENEW_CONCURRENCY`).
 pub const RENEW_CONCURRENCY: usize = 5;
@@ -123,6 +124,16 @@ pub const fn sweep_budget(kind: CustomDomainKind) -> &'static str {
         CustomDomainKind::StatusPage => "StatusPageDomainSweeps",
         CustomDomainKind::Dashboard => "DashboardDomainSweeps",
         CustomDomainKind::Form => "FormDomainSweeps",
+    }
+}
+
+/// How many certificates one renewal run of the kind renews (`renewCertsWhichAreExpiringSoon`'s
+/// `maxPerRun`): the status pages', the larger fleet, [`RENEW_MAX_PER_RUN`]; a dashboards' or a
+/// forms' no more than their sweeps may order ([`ORDER_MAX_PER_RUN`]).
+pub const fn renew_max_per_run(kind: CustomDomainKind) -> usize {
+    match kind {
+        CustomDomainKind::StatusPage => RENEW_MAX_PER_RUN,
+        CustomDomainKind::Dashboard | CustomDomainKind::Form => ORDER_MAX_PER_RUN,
     }
 }
 
@@ -993,7 +1004,7 @@ impl Domains<'_> {
     }
 
     /// `StatusPageCerts:RenewCerts` and its twins: renews this kind's certificates that are due,
-    /// at most [`RENEW_MAX_PER_RUN`] per run, [`RENEW_CONCURRENCY`] at a time
+    /// at most [`renew_max_per_run`] per run, [`RENEW_CONCURRENCY`] at a time
     /// (`renewCertsWhichAreExpiringSoon`, `GreenlockUtil.renewAllCertsWhichAreExpiringSoon`):
     /// every due certificate is read, ownership is settled before the cap, the ones closest to
     /// expiring come first, and the ones that have expired already take turns behind them; a
@@ -1042,9 +1053,9 @@ impl Domains<'_> {
         let (still_valid, expired): (Vec<StoredCertificate>, Vec<StoredCertificate>) = renewable
             .into_iter()
             .partition(|certificate| certificate.expires_at > now);
-        let mut batch: Vec<StoredCertificate> =
-            still_valid.into_iter().take(RENEW_MAX_PER_RUN).collect();
-        let room = RENEW_MAX_PER_RUN.saturating_sub(batch.len());
+        let max_per_run = renew_max_per_run(self.kind);
+        let mut batch: Vec<StoredCertificate> = still_valid.into_iter().take(max_per_run).collect();
+        let room = max_per_run.saturating_sub(batch.len());
         batch.extend(pick_for_this_run(
             expired,
             room,
