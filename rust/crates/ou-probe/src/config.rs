@@ -474,7 +474,7 @@ impl ProbeConfig {
             None,
             &mut warnings,
         ))
-        .unwrap_or(crate::monitors::revocation_cache::DEFAULT_CRL_CACHE_MAX_MB);
+        .unwrap_or(crate::monitors::revocation::cache::DEFAULT_CRL_CACHE_MAX_MB);
 
         let parsed_host_ips =
             read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());

@@ -596,7 +596,7 @@ pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult<T = ()> = Result<T, BoxError>;
 
 /// Runs the `openssl` CLI with `args`.
-fn openssl(args: &[&str]) -> TestResult {
+pub(crate) fn openssl(args: &[&str]) -> TestResult {
     let out = std::process::Command::new("openssl").args(args).output()?;
     let failure = format!(
         "openssl {} failed: {}",
