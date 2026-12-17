@@ -11,6 +11,7 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::DbError;
+use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -21,10 +22,6 @@ use super::present::js_trim;
 /// How long after its last heartbeat a Runner counts as online
 /// (`RUNNER_ALIVE_WINDOW_IN_MINUTES`); an AI agent counts the same five minutes.
 const ALIVE_WINDOW_MINUTES: i64 = 5;
-
-/// The name every Runner the Kubernetes agent chart registers starts with
-/// (`KUBERNETES_AGENT_RUNNER_NAME_PREFIX`, and the `/` after it).
-const KUBERNETES_AGENT_NAME_PREFIX: &str = "kubernetes-agent/";
 
 /// The release from which a global Runner takes AI code fixes
 /// (`GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION`): 14.0.94.
@@ -467,32 +464,6 @@ impl ProjectRunner {
     }
 }
 
-/// `RunnerService.isKubernetesAgentRunnerRow`: the Runner the Kubernetes agent chart
-/// registered, by its name or by the posture it reports (in a cluster it names). It runs
-/// kubectl for its cluster only, never a repository's work.
-pub(crate) fn is_kubernetes_agent_runner_row(
-    name: Option<&str>,
-    host_info: Option<&Value>,
-) -> bool {
-    let by_name = name.is_some_and(|name| {
-        js_trim(name)
-            .to_lowercase()
-            .starts_with(KUBERNETES_AGENT_NAME_PREFIX)
-    });
-    let posture = host_info
-        .and_then(Value::as_object)
-        .and_then(|host| host.get("kubernetes"))
-        .and_then(Value::as_object);
-    let by_posture = posture.is_some_and(|posture| {
-        posture.get("inCluster") == Some(&Value::Bool(true))
-            && posture
-                .get("clusterIdentifier")
-                .and_then(Value::as_str)
-                .is_some_and(|cluster| !js_trim(cluster).is_empty())
-    });
-    by_name || by_posture
-}
-
 /// `doesRunnerTakeCodeFixes` for an online global Runner: not when OneUptime turned code
 /// fixes off for it, as its host says when it says, else from 14.0.94 on.
 fn does_global_runner_take_code_fixes(
@@ -587,7 +558,6 @@ fn failed(error: sqlx::Error) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_release_takes_code_fixes_from_14_0_94_on() {
@@ -645,32 +615,5 @@ mod tests {
             alive
         ));
         assert!(does_global_runner_take_code_fixes(None, None, None, None));
-    }
-
-    #[test]
-    fn the_kubernetes_agent_runner_is_told_by_its_name_or_its_posture() {
-        assert!(is_kubernetes_agent_runner_row(
-            Some(" Kubernetes-Agent/prod "),
-            None
-        ));
-        assert!(!is_kubernetes_agent_runner_row(
-            Some("kubernetes-agent"),
-            None
-        ));
-        assert!(!is_kubernetes_agent_runner_row(Some("my-runner"), None));
-        let in_cluster = json!({"kubernetes": {"inCluster": true, "clusterIdentifier": "prod"}});
-        assert!(is_kubernetes_agent_runner_row(
-            Some("my-runner"),
-            Some(&in_cluster)
-        ));
-        let blank = json!({"kubernetes": {"inCluster": true, "clusterIdentifier": "  "}});
-        assert!(!is_kubernetes_agent_runner_row(None, Some(&blank)));
-        let outside = json!({"kubernetes": {"inCluster": false, "clusterIdentifier": "prod"}});
-        assert!(!is_kubernetes_agent_runner_row(None, Some(&outside)));
-        let older_markers = json!({"agentPosture": {}, "kind": "kubernetes-agent"});
-        assert!(!is_kubernetes_agent_runner_row(
-            Some("oneuptime-k8s-ai-agent:x"),
-            Some(&older_markers)
-        ));
     }
 }

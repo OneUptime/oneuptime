@@ -811,7 +811,7 @@ pub struct WhatsAppClient {
     pub base_url: String,
     /// When a message that never reached Meta is sent again (Node `WhatsAppService.ts`).
     pub never_reached_retry: NeverReachedRetry,
-    client: Client,
+    pub(crate) client: Client,
 }
 
 impl Default for WhatsAppClient {
@@ -2191,7 +2191,7 @@ fn asctime_date(text: &str) -> Option<i64> {
 /// milliseconds since the epoch, or `None` for any other text. Its day name is not
 /// checked against its date. `now` is what an RFC 850 date's two-digit year is read
 /// against.
-fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
+pub(crate) fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
     imf_fixdate(text)
         .or_else(|| rfc_850_date(text, now))
         .or_else(|| asctime_date(text))

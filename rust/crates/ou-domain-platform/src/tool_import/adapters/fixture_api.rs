@@ -285,6 +285,7 @@ pub fn context(api: &Arc<FixtureApi>, now_ms: i64) -> (ReadContext, Arc<Recordin
             deadline_at_ms: now_ms + TEST_READ_BUDGET_MS,
             request_timeout_ms: 0,
             progress: None,
+            imported_subscriber_ids: None,
         },
         pacer,
     )
