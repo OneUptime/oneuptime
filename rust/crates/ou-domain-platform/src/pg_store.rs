@@ -16,7 +16,7 @@ use crate::state::{
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
     StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
     StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, ToolImportRunRecord, UnsubscribedSubscriberOutcome,
+    StoredFile, UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -1229,26 +1229,6 @@ impl PlatformStore for PgPlatformStore {
 
     async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
         self.pg_delete_short_link(short_id).await
-    }
-
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        self.pg_list_tool_import_runs(project_id, limit).await
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>> {
-        self.pg_get_tool_import_run(project_id, run_id).await
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
-        self.pg_upsert_tool_import_run(record).await
     }
 
     async fn topology_service_map(

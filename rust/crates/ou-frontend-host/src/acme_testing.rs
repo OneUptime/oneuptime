@@ -20,6 +20,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
+use ou_http_kit::trusting_process_roots;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -53,7 +54,9 @@ pub fn executor_proving_with(
             eab_kid: None,
             eab_hmac_key: None,
         },
-        reqwest::Client::new(),
+        trusting_process_roots(reqwest::Client::builder())
+            .build()
+            .unwrap_or_default(),
         AcmeChallengeStore::new(),
         dns_provider,
     )
