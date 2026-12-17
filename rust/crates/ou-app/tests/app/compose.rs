@@ -937,6 +937,51 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     Ok(())
 }
 
+/// A server left with the ENCRYPTION_SECRET the repository ships, outside
+/// development, has something to fix: OneUptime Health finds
+/// `shipped-encryption-secret`, and `/status/health` says it is degraded, as
+/// Node's did. Its probe key is its own, so the secret alone does it.
+#[tokio::test]
+async fn a_server_with_the_shipped_encryption_secret_answers_degraded() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let files = image()?;
+    let host = "oneuptime.example.com";
+    let env = services.env(&[
+        ("HOST", host),
+        ("ONEUPTIME_SECRET", CLUSTER),
+        ("ENCRYPTION_SECRET", "please-change-this-to-random-value"),
+        ("REGISTER_PROBE_KEY", PROBE_KEY),
+    ]);
+    let server = compose(&env, files.path(), Vec::new()).await?;
+    let router = &server.router;
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            if let Ok(ready) = get(router, "/status/ready", &[]).await {
+                if ready.status == 200 {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    let health = get(router, "/status/health", &[]).await?;
+    assert_eq!(health.status, 503, "{}", health.body);
+    assert_eq!(health.json()?, json!({"status": "degraded"}));
+    let found = fixes_found(router, host).await?;
+    assert!(
+        found.iter().any(|id| id == "shipped-encryption-secret"),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|id| id == "shipped-probe-key"),
+        "{found:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     let Some(services) = Services::start().await? else {
