@@ -3487,7 +3487,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A dedicated Valkey for the queues and the payloads queued jobs read, with persistence on by default; rendered as <release>-valkey-queue. Unset keys take the cache Valkey's settings.",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so the chart runs no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "enabled": {
                             "type": [
@@ -7146,7 +7146,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A separate Valkey/Redis of your own for the queues and the payloads queued jobs read (VALKEY_QUEUE_*).",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "host": {
                             "type": [
@@ -12345,7 +12345,7 @@
         },
         "highAvailability": {
             "type": "boolean",
-            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",
