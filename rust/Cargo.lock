@@ -3652,6 +3652,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-notifications",
+ "ou-telemetry",
  "ou-testkit",
  "ou-workers",
  "serde_json",
