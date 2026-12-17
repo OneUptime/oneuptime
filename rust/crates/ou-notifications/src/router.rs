@@ -211,6 +211,14 @@ pub struct NotificationRouterState {
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
+    /// The installation's token signing key (`TokenSigningKey.get`), which a playbook step's
+    /// approval buttons are signed under (a key derived from it for them alone). Without it no
+    /// press of them is read.
+    pub token_signing_key: Option<String>,
+    /// What decides a press of a playbook step's Approve, Approve Some… or Reject: the Security
+    /// product's own decision, as the member who pressed. Without it a press is answered that it
+    /// could not be checked.
+    pub playbook_approvals: Option<Arc<dyn crate::playbook_approval::PlaybookApprovalPresses>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
@@ -239,6 +247,8 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field("has_token_signing_key", &self.token_signing_key.is_some())
+            .field("has_playbook_approvals", &self.playbook_approvals.is_some())
             .finish()
     }
 }
@@ -312,6 +322,8 @@ impl Default for NotificationRouterState {
             teams_client: None,
             teams_bot_token: None,
             bot_verifier: None,
+            token_signing_key: None,
+            playbook_approvals: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],

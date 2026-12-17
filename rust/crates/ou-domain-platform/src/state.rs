@@ -4243,6 +4243,9 @@ pub struct PlatformDomainState {
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
+    /// Where a decided playbook step's approval messages are drawn again, in Slack and Microsoft
+    /// Teams; `None` where no server composed it, whose copies then stay as they were.
+    pub workspace_messaging: Option<Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4319,6 +4322,7 @@ impl PlatformDomainState {
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
             security_connections: None,
+            workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
         }
@@ -4443,6 +4447,22 @@ impl PlatformDomainState {
     pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
         self.security_connections = Some(Arc::new(connections));
         self
+    }
+
+    /// Draws a decided playbook step's approval messages again through `messaging`.
+    pub fn with_workspace_messaging(
+        mut self,
+        messaging: Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>,
+    ) -> Self {
+        self.workspace_messaging = Some(messaging);
+        self
+    }
+
+    /// Where a decided playbook step's approval messages are drawn again, if anywhere.
+    pub fn workspace_messaging(
+        &self,
+    ) -> Option<&Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>> {
+        self.workspace_messaging.as_ref()
     }
 
     /// Reads when OneUptime was not receiving data through `coverage` (a

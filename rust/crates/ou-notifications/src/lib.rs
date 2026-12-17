@@ -24,6 +24,7 @@ pub mod messaging_push;
 pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
+pub mod playbook_approval;
 pub mod push_support;
 pub mod router;
 pub mod rules;

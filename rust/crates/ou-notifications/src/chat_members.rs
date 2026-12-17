@@ -340,6 +340,8 @@ pub enum ChatRecordKind {
     AlertEpisode,
     /// A scheduled maintenance event.
     ScheduledMaintenance,
+    /// A security case.
+    SecurityCase,
 }
 
 impl ChatRecordKind {
@@ -351,6 +353,7 @@ impl ChatRecordKind {
             Self::IncidentEpisode => "IncidentEpisode",
             Self::AlertEpisode => "AlertEpisode",
             Self::ScheduledMaintenance => "ScheduledMaintenance",
+            Self::SecurityCase => "SecurityCase",
         }
     }
 
@@ -362,6 +365,7 @@ impl ChatRecordKind {
             Self::IncidentEpisode => "incident episode",
             Self::AlertEpisode => "alert episode",
             Self::ScheduledMaintenance => "scheduled maintenance event",
+            Self::SecurityCase => "security case",
         }
     }
 
@@ -373,6 +377,7 @@ impl ChatRecordKind {
             Self::IncidentEpisode => "incidentEpisodeId",
             Self::AlertEpisode => "alertEpisodeId",
             Self::ScheduledMaintenance => "scheduledMaintenanceId",
+            Self::SecurityCase => "securityCaseId",
         }
     }
 
@@ -395,6 +400,9 @@ impl ChatRecordKind {
             Self::ScheduledMaintenance => {
                 r#"SELECT "projectId" FROM "ScheduledMaintenance" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
+            Self::SecurityCase => {
+                r#"SELECT "projectId" FROM "SecurityCase" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            }
         }
     }
 
@@ -409,7 +417,7 @@ impl ChatRecordKind {
             Self::AlertEpisode => {
                 Some(r#"SELECT "isPrivate" FROM "AlertEpisode" WHERE "_id" = $1"#)
             }
-            Self::ScheduledMaintenance => None,
+            Self::ScheduledMaintenance | Self::SecurityCase => None,
         }
     }
 }

@@ -46,6 +46,7 @@ use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
+use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
 use ou_telemetry::validation::{
@@ -1360,6 +1361,9 @@ pub struct AppDatabase {
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
     project_llm: ProjectLlmRelay,
+    /// The key a playbook step's approval buttons are signed under, once the installation's token
+    /// signing key is loaded.
+    approval_signing_key: ApprovalSigningKey,
 }
 
 impl AppDatabase {
@@ -1524,11 +1528,13 @@ impl AppDatabase {
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
         let public_base_url = format!("{http_protocol}://{host}");
+        let approval_signing_key = ApprovalSigningKey::default();
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
             public_base_url,
-        );
+        )
+        .with_approval_signing_key(approval_signing_key.clone());
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
         Ok(Self {
             config,
@@ -1541,6 +1547,7 @@ impl AppDatabase {
             billing_provider: billing_relay,
             workspace_messaging,
             project_llm,
+            approval_signing_key,
         })
     }
 
@@ -1600,6 +1607,12 @@ impl AppDatabase {
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
         self.project_llm.set(llm);
+    }
+
+    /// Signs a playbook step's approval buttons, in the messages the workspace engine posts, under
+    /// the installation's token signing key (`TokenSigningKey.get`), now that it is loaded.
+    pub fn set_approval_signing_key(&self, token_signing_key: &str) {
+        self.approval_signing_key.set(token_signing_key);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

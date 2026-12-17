@@ -1,0 +1,838 @@
+//! A playbook step that waits for approval, decided (`SecurityPlaybookRunDecision.decide`): the
+//! Dashboard's Approve and Reject, and a press of them in Slack or Microsoft Teams
+//! (`WorkspaceSecurityPlaybookApprovalActions.press`), make the same decision.
+//!
+//! The decision is one compare-and-set from Waiting for Approval on the run's status and its step
+//! results, so two decisions at once decide once - the second is told the first's - and an undo
+//! written while the run waited is never written over. It is recorded on the step (who, when,
+//! the targets kept), on the case's timeline with where it was made, and an approval queues the
+//! run. Every copy of the step's approval message then says who decided
+//! ([`WorkspaceMessaging::refresh_playbook_approvals`]).
+//!
+//! A press from chat ([`PlatformPlaybookApprovalPresses`]) is decided only when everything about
+//! it holds, as Node held it: the member may change playbook runs and read the case, the step
+//! still waits on what the message showed (its id and the digest of what it proposed), and
+//! approving takes somebody other than whoever started the run. Everything else is answered
+//! with what to do instead.
+//!
+//! Not here: the audit log's entry of the change and OneUptime AI's second look at a case whose
+//! step it asked about (`SecurityCaseResponseNudge.lookNow`).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{SecondsFormat, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
+use ou_db_pg::{DatabaseRequestType, PgService};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::feed::member_name;
+use ou_notifications::chat_members::{read_as_member, ChatRecordKind, ChatRefusal};
+use ou_notifications::playbook_approval::{
+    action_of, read_run_approval, target_field, ApprovalAnswer, ApprovalPress, ApproveSomeForm,
+    FormTarget, PlaybookApprovalPresses, PressOutcome, RunApproval, Standing, StoredRun, REJECT,
+    SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
+};
+use ou_notifications::workspace_message_time;
+use ou_workers::queues::QueueName;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::caller::principal_of;
+use crate::security_data::SELF_APPROVAL_REFUSED_MESSAGE;
+use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
+use crate::PlatformError;
+
+/// `RUN_NOT_FOUND_MESSAGE`.
+pub const RUN_NOT_FOUND_MESSAGE: &str = "Playbook run not found.";
+/// What deciding on a run that does not wait is refused with.
+pub const NOT_WAITING_MESSAGE: &str =
+    "This run is not waiting for an approval: somebody may have decided already.";
+/// `APPROVAL_CHANGED_MESSAGE`: a decision asked about another step, or other targets, than the
+/// run waits on now.
+pub const APPROVAL_CHANGED_MESSAGE: &str = "This step changed after you were asked about it, so nothing was decided. Refresh to see it as it is now.";
+/// The compare-and-set lost: somebody decided first.
+pub const DECIDED_A_MOMENT_AGO_MESSAGE: &str =
+    "Somebody decided on this step a moment ago. Refresh to see what they chose.";
+const STEP_MISSING_MESSAGE: &str = "The step waiting for approval is missing.";
+const KEEP_AT_LEAST_ONE_MESSAGE: &str =
+    "Keep at least one target to approve the step, or reject it.";
+/// What a member who may not decide is told, before anything of the approval
+/// (`WorkspaceSecurityPlaybookApprovalActions.authorize`).
+const MAY_NOT_DECIDE: &str = "It takes a role that can run security playbooks: Project Owner, Project Admin, Security Admin, Security Member, or a role that can edit playbook runs.";
+
+const WAITING_FOR_APPROVAL: &str = "Waiting for Approval";
+const PROPOSED: &str = "Proposed";
+const LEFT_OUT: &str = "Left Out";
+const GREEN_500: &str = "#22c55e";
+const RED_500: &str = "#ef4444";
+
+/// One decision on the step a run waits on.
+#[derive(Debug, Clone)]
+pub struct StepDecision<'a> {
+    pub project_id: Uuid,
+    pub run_id: Uuid,
+    /// Who decides.
+    pub user_id: Uuid,
+    pub approved: bool,
+    /// Why, as they wrote it; empty for none.
+    pub comment: &'a str,
+    /// Approved: the targets kept. Every target the step proposes when `None`.
+    pub targets: Option<&'a [String]>,
+    /// What the decision was asked about - a chat's message: the step's id and the digest of what
+    /// it proposed. A run that waits on another step, or on other targets, is decided on by
+    /// nobody from it.
+    pub expected: Option<(&'a str, &'a str)>,
+    /// Where it was decided, when not in OneUptime: "Slack", "Microsoft Teams".
+    pub from: Option<&'a str>,
+}
+
+/// What a decision came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepDecided {
+    /// The run's status now: Queued, or Cancelled.
+    pub status: &'static str,
+    /// The targets the step acts on.
+    pub kept: Vec<String>,
+}
+
+fn internal(error: sqlx::Error) -> PlatformError {
+    PlatformError::Internal(error.to_string())
+}
+
+/// A list stored as JSON, or as the JSON text of one.
+fn stored_list(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items.clone(),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text.trim()) {
+            Ok(Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+fn text_of<'v>(value: &'v Value, key: &str) -> Option<&'v str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// A target's key, as an approver's kept values are read against it (`securityEntityKey`).
+fn target_key(target: &Value) -> String {
+    text_of(target, "value")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+}
+
+/// The values of the targets in `state`.
+fn values_in(targets: Option<&Vec<Value>>, state: &str) -> Vec<String> {
+    targets
+        .into_iter()
+        .flatten()
+        .filter(|target| text_of(target, "state") == Some(state))
+        .filter_map(|target| text_of(target, "value").map(str::to_owned))
+        .collect()
+}
+
+/// The step's targets as the approver left them (`keepTargets`): a proposed target not kept is
+/// Left Out. An approver only leaves targets out - one the step did not propose is refused - and
+/// keeps at least one.
+fn keep_targets(
+    targets: Option<&Vec<Value>>,
+    kept: Option<&[String]>,
+) -> Result<Option<Vec<Value>>, PlatformError> {
+    let (Some(targets), Some(kept)) = (targets, kept) else {
+        return Ok(targets.cloned());
+    };
+    let proposed: Vec<&Value> = targets
+        .iter()
+        .filter(|target| text_of(target, "state") == Some(PROPOSED))
+        .collect();
+    if proposed.is_empty() {
+        return Ok(Some(targets.clone()));
+    }
+    let mut wanted: Vec<String> = Vec::new();
+    for value in kept {
+        let value = value.trim().to_lowercase();
+        if !value.is_empty() && !wanted.contains(&value) {
+            wanted.push(value);
+        }
+    }
+    for value in &wanted {
+        if !proposed.iter().any(|target| target_key(target) == *value) {
+            return Err(PlatformError::BadData(format!(
+                "\"{value}\" is not one of this step's targets. An approver can leave targets out, never add one."
+            )));
+        }
+    }
+    if wanted.is_empty() {
+        return Err(PlatformError::BadData(KEEP_AT_LEAST_ONE_MESSAGE.to_owned()));
+    }
+    Ok(Some(
+        targets
+            .iter()
+            .map(|target| {
+                let mut target = target.clone();
+                if text_of(&target, "state") == Some(PROPOSED)
+                    && !wanted.contains(&target_key(&target))
+                {
+                    if let Some(object) = target.as_object_mut() {
+                        object.insert("state".to_owned(), json!(LEFT_OUT));
+                    }
+                }
+                target
+            })
+            .collect(),
+    ))
+}
+
+/// Entity values as code, one after another (`valueList`).
+fn value_list(values: &[String]) -> MarkdownText {
+    let codes: Vec<MarkdownText> = values.iter().map(|value| FeedMarkdown::code(value)).collect();
+    let args: Vec<MarkdownArg<'_>> = codes.iter().map(MarkdownArg::from).collect();
+    FeedMarkdown::join(&args, ", ")
+}
+
+/// The line a decision writes on the case's timeline (`approvalDecidedMarkdown`).
+fn approval_decided_markdown(
+    playbook_name: &str,
+    step_number: usize,
+    step_title: &str,
+    approved: bool,
+    kept: &[String],
+    left_out: &[String],
+    from: Option<&str>,
+) -> String {
+    let number = step_number.to_string();
+    let from = from
+        .map(|from| FeedMarkdown::builder().lit(", from ").text(from).build())
+        .unwrap_or_default();
+    if !approved {
+        return FeedMarkdown::builder()
+            .lit("👎 Rejected step ")
+            .text(&number)
+            .lit(" (")
+            .text(step_title)
+            .lit(") of playbook **")
+            .text(playbook_name)
+            .lit("**")
+            .markdown(&from)
+            .lit(", which ends the run.")
+            .build()
+            .to_string();
+    }
+    let for_targets = if kept.is_empty() {
+        MarkdownText::default()
+    } else {
+        let list = value_list(kept);
+        FeedMarkdown::builder().lit(" for ").markdown(&list).build()
+    };
+    let leaving_out = if left_out.is_empty() {
+        MarkdownText::default()
+    } else {
+        let list = value_list(left_out);
+        FeedMarkdown::builder()
+            .lit(", leaving out ")
+            .markdown(&list)
+            .build()
+    };
+    FeedMarkdown::builder()
+        .lit("👍 Approved step ")
+        .text(&number)
+        .lit(" (")
+        .text(step_title)
+        .lit(") of playbook **")
+        .text(playbook_name)
+        .lit("**")
+        .markdown(&for_targets)
+        .markdown(&leaving_out)
+        .markdown(&from)
+        .lit(".")
+        .build()
+        .to_string()
+}
+
+/// Decides the step the run waits on (`SecurityPlaybookRunDecision.decide`), on PostgreSQL. The
+/// caller has checked who decides: a member who may change playbook runs. Refused with
+/// [`PlatformError::NotFound`] for a run that is not there and [`PlatformError::BadData`], in the
+/// Dashboard's words, for one that cannot be decided so.
+pub async fn decide_step(
+    pool: &PgPool,
+    messaging: Option<&Arc<dyn WorkspaceMessaging>>,
+    decision: &StepDecision<'_>,
+) -> Result<StepDecided, PlatformError> {
+    let row = sqlx::query(
+        r#"SELECT "status", "steps", "stepResults", "currentStepIndex"::bigint AS "current",
+                  "triggeredByUserId", "securityCaseId", "playbookName"
+           FROM "SecurityPlaybookRun"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(decision.run_id)
+    .bind(decision.project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()))?;
+
+    let status: Option<String> = row.try_get("status").map_err(internal)?;
+    if status.as_deref() != Some(WAITING_FOR_APPROVAL) {
+        return Err(PlatformError::BadData(NOT_WAITING_MESSAGE.to_owned()));
+    }
+    let started_by: Option<Uuid> = row.try_get("triggeredByUserId").map_err(internal)?;
+    if decision.approved && started_by == Some(decision.user_id) {
+        return Err(PlatformError::BadData(
+            SELF_APPROVAL_REFUSED_MESSAGE.to_owned(),
+        ));
+    }
+    let steps_value: Option<Value> = row.try_get("steps").map_err(internal)?;
+    let stored_results: Option<Value> = row.try_get("stepResults").map_err(internal)?;
+    let current: Option<i64> = row.try_get("current").map_err(internal)?;
+    let steps = stored_list(steps_value.as_ref());
+    let index = usize::try_from(current.unwrap_or(0).max(0)).unwrap_or(0);
+    let Some(step) = steps.get(index) else {
+        return Err(PlatformError::BadData(STEP_MISSING_MESSAGE.to_owned()));
+    };
+    let Some(step_id) = text_of(step, "id") else {
+        return Err(PlatformError::BadData(STEP_MISSING_MESSAGE.to_owned()));
+    };
+    let action = text_of(step, "action").unwrap_or_default();
+
+    // One result per step, in step order, each matched to its step by id (`readStepResults`).
+    let stored = stored_list(stored_results.as_ref());
+    let mut results: Vec<Value> = steps
+        .iter()
+        .map(|each| {
+            let id = text_of(each, "id").unwrap_or_default();
+            stored
+                .iter()
+                .find(|result| text_of(result, "stepId") == Some(id))
+                .cloned()
+                .unwrap_or_else(|| {
+                    json!({
+                        "stepId": id,
+                        "action": text_of(each, "action").unwrap_or_default(),
+                        "status": "Pending"
+                    })
+                })
+        })
+        .collect();
+    let Some(result) = results.get(index).cloned() else {
+        return Err(PlatformError::BadData(STEP_MISSING_MESSAGE.to_owned()));
+    };
+    let targets: Option<Vec<Value>> = result.get("targets").and_then(Value::as_array).cloned();
+
+    if let Some((expected_step, expected_digest)) = decision.expected {
+        let digest = ou_notifications::playbook_approval::targets_digest(
+            action,
+            step.pointer("/config/connectionId"),
+            targets.as_deref().unwrap_or_default(),
+        );
+        if step_id != expected_step || digest != expected_digest {
+            return Err(PlatformError::BadData(APPROVAL_CHANGED_MESSAGE.to_owned()));
+        }
+    }
+
+    let targets = if decision.approved {
+        keep_targets(targets.as_ref(), decision.targets)?
+    } else {
+        targets
+    };
+    let kept = values_in(targets.as_ref(), PROPOSED);
+    let left_out = values_in(targets.as_ref(), LEFT_OUT);
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let mut decided = match result {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    };
+    decided.insert(
+        "status".to_owned(),
+        json!(if decision.approved { "Pending" } else { "Rejected" }),
+    );
+    if !decision.approved {
+        decided.insert("completedAt".to_owned(), json!(now));
+    }
+    if let Some(targets) = &targets {
+        decided.insert("targets".to_owned(), json!(targets));
+    }
+    let mut approval = Map::new();
+    approval.insert(
+        "decision".to_owned(),
+        json!(if decision.approved { "Approved" } else { "Rejected" }),
+    );
+    approval.insert(
+        "decidedByUserId".to_owned(),
+        json!(decision.user_id.to_string()),
+    );
+    approval.insert("decidedAt".to_owned(), json!(now));
+    if !decision.comment.is_empty() {
+        approval.insert("comment".to_owned(), json!(decision.comment));
+    }
+    if decision.approved && targets.is_some() {
+        approval.insert("targets".to_owned(), json!(kept));
+    }
+    decided.insert("approval".to_owned(), Value::Object(approval));
+    if let Some(slot) = results.get_mut(index) {
+        *slot = Value::Object(decided);
+    }
+    let new_status = if decision.approved {
+        "Queued"
+    } else {
+        "Cancelled"
+    };
+
+    // The step results are part of the compare: an undo written while the run waited is never
+    // written over with the copy read here.
+    let swapped = sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun"
+           SET "status" = $1,
+               "stepResults" = $2,
+               "completedAt" = CASE WHEN $3 THEN NOW() ELSE "completedAt" END,
+               "version" = COALESCE("version", 0) + 1,
+               "updatedAt" = NOW()
+           WHERE "_id" = $4 AND "projectId" = $5 AND "deletedAt" IS NULL
+             AND "status" = 'Waiting for Approval'
+             AND "stepResults" IS NOT DISTINCT FROM $6"#,
+    )
+    .bind(new_status)
+    .bind(Value::Array(results))
+    .bind(!decision.approved)
+    .bind(decision.run_id)
+    .bind(decision.project_id)
+    .bind(stored_results)
+    .execute(pool)
+    .await
+    .map_err(internal)?
+    .rows_affected()
+        == 1;
+    if !swapped {
+        return Err(PlatformError::BadData(
+            DECIDED_A_MOMENT_AGO_MESSAGE.to_owned(),
+        ));
+    }
+
+    let case_id: Option<Uuid> = row.try_get("securityCaseId").map_err(internal)?;
+    let playbook_name: Option<String> = row.try_get("playbookName").map_err(internal)?;
+    if let Some(case_id) = case_id {
+        let line = approval_decided_markdown(
+            playbook_name.as_deref().unwrap_or_default(),
+            index + 1,
+            action,
+            decision.approved,
+            if targets.is_some() { &kept } else { &[] },
+            if targets.is_some() { &left_out } else { &[] },
+            decision.from,
+        );
+        let more = (!decision.comment.is_empty())
+            .then(|| FeedMarkdown::multiline_text(decision.comment).to_string());
+        if let Err(error) = sqlx::query(
+            r#"INSERT INTO "SecurityCaseFeed" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
+                   "feedInfoInMarkdown", "moreInformationInMarkdown", "securityCaseFeedEventType",
+                   "displayColor", "postedAt", "userId", "createdByUserId", "createdByActorType"
+               )
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'ApprovalDecided', $6, NOW(), $7, $7,
+                       'User')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(decision.project_id)
+        .bind(case_id)
+        .bind(&line)
+        .bind(more)
+        .bind(if decision.approved { GREEN_500 } else { RED_500 })
+        .bind(decision.user_id)
+        .execute(pool)
+        .await
+        {
+            tracing::error!(run_id = %decision.run_id, error = %error, "SecurityPlaybookRunDecision: the decision could not be written on the case's timeline");
+        }
+    }
+
+    if decision.approved {
+        let mut job = EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({
+                "jobName": RUN_PLAYBOOK_JOB_NAME,
+                "isScheduledRun": false,
+                "dueAt": Utc::now().to_rfc3339(),
+                "data": { "projectId": decision.project_id.to_string(), "runId": decision.run_id.to_string() },
+            }),
+        );
+        job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
+        job.idempotency_key = Some(format!("security-playbook-run-{}", decision.run_id));
+        // The recovery sweep queues it again within a couple of minutes.
+        if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
+            tracing::error!(run_id = %decision.run_id, error = %error, "SecurityPlaybookRunDecision: the approved run could not be queued");
+        }
+    }
+
+    // Every copy of the step's approval message says who decided and what came of it, wherever
+    // it was decided.
+    if let Some(messaging) = messaging {
+        let messaging = Arc::clone(messaging);
+        let (project_id, run_id) = (
+            decision.project_id.to_string(),
+            decision.run_id.to_string(),
+        );
+        tokio::spawn(async move {
+            messaging
+                .refresh_playbook_approvals(&project_id, &run_id)
+                .await;
+        });
+    }
+
+    Ok(StepDecided {
+        status: new_status,
+        kept,
+    })
+}
+
+/// Reads the approval of the step a press is about, as the run stands now.
+async fn read_approval(
+    pool: &PgPool,
+    project_id: Uuid,
+    run_id: Uuid,
+    step_index: u32,
+) -> Result<Option<RunApproval>, sqlx::Error> {
+    let Some(row) = sqlx::query(
+        r#"SELECT "securityCaseId", "status", "steps", "stepResults", "triggeredByUserId",
+                  "playbookName"
+           FROM "SecurityPlaybookRun"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let status: Option<String> = row.try_get("status")?;
+    let steps: Option<Value> = row.try_get("steps")?;
+    let results: Option<Value> = row.try_get("stepResults")?;
+    let playbook_name: Option<String> = row.try_get("playbookName")?;
+    let null = Value::Null;
+    let approval = read_run_approval(
+        &StoredRun {
+            project_id,
+            run_id,
+            security_case_id: row.try_get("securityCaseId")?,
+            status: status.as_deref().unwrap_or_default(),
+            steps: steps.as_ref().unwrap_or(&null),
+            step_results: results.as_ref().unwrap_or(&null),
+            started_by: row.try_get("triggeredByUserId")?,
+            playbook_name: playbook_name.as_deref().unwrap_or_default(),
+        },
+        step_index,
+    );
+    // A case that is gone: nothing to decide on.
+    if let Some(approval) = &approval {
+        let case: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "SecurityCase"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(approval.round.security_case_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+        if case.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(approval)
+}
+
+/// The presses of a playbook step's approval buttons in Slack and Microsoft Teams, decided by
+/// the run's own decision ([`decide_step`]) as the member who pressed.
+#[derive(Clone)]
+pub struct PlatformPlaybookApprovalPresses {
+    pool: PgPool,
+    service: Arc<PgService>,
+    messaging: Option<Arc<dyn WorkspaceMessaging>>,
+}
+
+impl std::fmt::Debug for PlatformPlaybookApprovalPresses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformPlaybookApprovalPresses")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PlatformPlaybookApprovalPresses {
+    /// Presses decided on `pool`, the case read through `service` - the hooked service, which
+    /// holds a read to the member's permissions, labels and blocks.
+    pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
+        Self {
+            pool,
+            service,
+            messaging: None,
+        }
+    }
+
+    /// Draws every copy of a decided step's message again through `messaging`.
+    pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
+        self.messaging = Some(messaging);
+        self
+    }
+
+    /// How a message names whoever decided, and when, in UTC.
+    async fn decided(
+        &self,
+        decided_by: Option<Uuid>,
+        decided_at: Option<chrono::DateTime<Utc>>,
+    ) -> (String, String) {
+        let mut person = String::new();
+        if let Some(user_id) = decided_by {
+            if let Ok(Some(row)) = sqlx::query(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+            {
+                let name: Option<String> = row.try_get("name").ok().flatten();
+                let email: Option<String> = row.try_get("email").ok().flatten();
+                person = member_name(name.as_deref(), email.as_deref());
+            }
+        }
+        let time = workspace_message_time::to_plain_text(
+            &workspace_message_time::time(decided_at.unwrap_or_else(Utc::now)).to_string(),
+        );
+        (person, time)
+    }
+
+    /// What a press that came too late is told: who decided, or that the run stopped waiting
+    /// (`getLateKind`).
+    async fn late(&self, standing: &Standing) -> ApprovalAnswer {
+        match standing {
+            Standing::Approved {
+                decided_by,
+                decided_at,
+                ..
+            } => {
+                let (person, time) = self.decided(*decided_by, *decided_at).await;
+                ApprovalAnswer::AlreadyApproved { person, time }
+            }
+            Standing::Rejected {
+                decided_by,
+                decided_at,
+            } => {
+                let (person, time) = self.decided(*decided_by, *decided_at).await;
+                ApprovalAnswer::AlreadyRejected { person, time }
+            }
+            _ => ApprovalAnswer::NoLongerWaiting,
+        }
+    }
+}
+
+#[async_trait]
+impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
+    async fn press(&self, press: ApprovalPress<'_>) -> PressOutcome {
+        let refused = |answer: ApprovalAnswer| PressOutcome::Refused(answer.text());
+        let round = press.round;
+        let member = press.member;
+        let read = match read_approval(&self.pool, round.project_id, round.run_id, round.step_index)
+            .await
+        {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::error!(run_id = %round.run_id, error = %error, "A chat press on a playbook step could not be read");
+                return refused(ApprovalAnswer::CouldNotCheck);
+            }
+        };
+        // The run, its step or its case is gone: nothing to decide on.
+        let Some(read) = read.filter(|read| read.round.security_case_id == round.security_case_id)
+        else {
+            return refused(ApprovalAnswer::NoLongerWaiting);
+        };
+        let action = action_of(press.action_id);
+
+        // Who may press, before anything about the approval is told them: the run's update
+        // permission, as the Dashboard's Approve asks, and a read of the case itself.
+        let may_change_runs = member.props.is_master_admin
+            || principal_of(&member.props).is_some_and(|principal| {
+                principal.may("SecurityPlaybookRun", DatabaseRequestType::Update)
+            });
+        if !may_change_runs {
+            return PressOutcome::Refused(format!(
+                "You do not have permission to {action}. {MAY_NOT_DECIDE}"
+            ));
+        }
+        if let Err(refusal) = read_as_member(
+            &self.service,
+            &self.pool,
+            member,
+            ChatRecordKind::SecurityCase,
+            read.round.security_case_id,
+            &[],
+            action,
+        )
+        .await
+        {
+            return match refusal {
+                ChatRefusal::Said(text) => PressOutcome::Refused(text),
+                ChatRefusal::NotConnected => refused(ApprovalAnswer::CouldNotCheck),
+            };
+        }
+
+        // Somebody got there first, or the run stopped waiting.
+        if read.standing != Standing::Waiting {
+            return refused(self.late(&read.standing).await);
+        }
+        // Still waiting - but not on what the message showed.
+        if read.round.step_id != round.step_id || read.round.targets_digest != round.targets_digest
+        {
+            return refused(ApprovalAnswer::Changed);
+        }
+        let is_reject = press.action_id == REJECT;
+        // A run a person started is approved by somebody else.
+        if !is_reject && read.started_by == Some(member.user_id) {
+            return refused(ApprovalAnswer::StartedTheRun);
+        }
+        let proposed: Vec<String> = read.proposed().into_iter().map(str::to_owned).collect();
+        if press.action_id == VIEW_APPROVE_SOME {
+            return PressOutcome::ShowForm(ApproveSomeForm {
+                round: read.round.clone(),
+                action: FeedMarkdown::builder()
+                    .lit("**")
+                    .text(&read.action)
+                    .lit("**")
+                    .build()
+                    .to_string(),
+                targets: proposed
+                    .iter()
+                    .map(|value| FormTarget {
+                        label: value.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+            });
+        }
+        // The boxes left ticked, of the targets the step proposes now - the ones the form
+        // listed, which its digest just held to.
+        let kept: Option<Vec<String>> = (press.action_id == SUBMIT_APPROVE_SOME).then(|| {
+            proposed
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| press.ticked.contains(&target_field(*index)))
+                .map(|(_, value)| value.clone())
+                .collect()
+        });
+        if kept.as_ref().is_some_and(Vec::is_empty) {
+            return refused(ApprovalAnswer::KeepAtLeastOne);
+        }
+
+        let decision = decide_step(
+            &self.pool,
+            self.messaging.as_ref(),
+            &StepDecision {
+                project_id: round.project_id,
+                run_id: round.run_id,
+                user_id: member.user_id,
+                approved: !is_reject,
+                comment: "",
+                targets: kept.as_deref(),
+                expected: Some((&round.step_id, &round.targets_digest)),
+                from: Some(press.pressed_in.display_name()),
+            },
+        )
+        .await;
+        match decision {
+            Ok(_) => PressOutcome::Decided(
+                if is_reject {
+                    ApprovalAnswer::Rejected
+                } else {
+                    ApprovalAnswer::Approved
+                }
+                .text(),
+            ),
+            Err(PlatformError::NotFound(_)) => refused(ApprovalAnswer::NoLongerWaiting),
+            Err(PlatformError::BadData(message)) if message == APPROVAL_CHANGED_MESSAGE => {
+                refused(ApprovalAnswer::Changed)
+            }
+            Err(PlatformError::BadData(message)) => {
+                // Read again: somebody may have decided a moment before.
+                match read_approval(&self.pool, round.project_id, round.run_id, round.step_index)
+                    .await
+                {
+                    Ok(Some(now)) if now.standing != Standing::Waiting => {
+                        refused(self.late(&now.standing).await)
+                    }
+                    _ => PressOutcome::Refused(message),
+                }
+            }
+            Err(PlatformError::NotAuthorized(message)) => PressOutcome::Refused(message),
+            Err(error) => {
+                tracing::error!(run_id = %round.run_id, error = %error, "Could not decide on a playbook step from a chat");
+                refused(ApprovalAnswer::CouldNotCheck)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn targets() -> Vec<Value> {
+        vec![
+            json!({ "type": "User", "value": "alice@acme.com", "state": "Proposed" }),
+            json!({ "type": "User", "value": "Bob@Acme.com", "state": "Proposed" }),
+            json!({ "type": "User", "value": "ceo@acme.com", "state": "Protected" }),
+        ]
+    }
+
+    #[test]
+    fn an_approver_leaves_targets_out_and_never_adds_one() -> Result<(), PlatformError> {
+        let all = targets();
+        // None named: every target as it is.
+        assert_eq!(keep_targets(Some(&all), None)?, Some(all.clone()));
+        let kept = keep_targets(Some(&all), Some(&[" BOB@acme.com".to_owned()]))?;
+        let states: Vec<Option<&str>> = kept
+            .iter()
+            .flatten()
+            .map(|target| text_of(target, "state"))
+            .collect();
+        assert_eq!(
+            states,
+            vec![Some(LEFT_OUT), Some(PROPOSED), Some("Protected")]
+        );
+        assert_eq!(values_in(kept.as_ref(), PROPOSED), vec!["Bob@Acme.com"]);
+
+        for (named, refusal) in [
+            (
+                vec!["mallory@acme.com".to_owned()],
+                "\"mallory@acme.com\" is not one of this step's targets. An approver can leave targets out, never add one.",
+            ),
+            (vec!["ceo@acme.com".to_owned()], "\"ceo@acme.com\" is not one of this step's targets. An approver can leave targets out, never add one."),
+            (vec![" ".to_owned()], KEEP_AT_LEAST_ONE_MESSAGE),
+            (Vec::new(), KEEP_AT_LEAST_ONE_MESSAGE),
+        ] {
+            match keep_targets(Some(&all), Some(&named)) {
+                Err(PlatformError::BadData(message)) => assert_eq!(message, refusal),
+                other => assert!(other.is_err(), "{named:?}: {other:?}"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_timeline_says_what_was_decided_and_where() {
+        assert_eq!(
+            approval_decided_markdown(
+                "Contain account takeover",
+                2,
+                "Suspend Okta User",
+                true,
+                &["bob@acme.com".to_owned()],
+                &["alice@acme.com".to_owned()],
+                Some("Slack"),
+            ),
+            "👍 Approved step 2 (Suspend Okta User) of playbook **Contain account takeover** for `bob@acme.com`, leaving out `alice@acme.com`, from Slack."
+        );
+        assert_eq!(
+            approval_decided_markdown("Contain", 1, "Block IP", false, &[], &[], None),
+            "👎 Rejected step 1 (Block IP) of playbook **Contain**, which ends the run."
+        );
+    }
+}
