@@ -288,7 +288,7 @@ fn require_id(
 
 /// Text no longer than a step may write.
 fn at_most(text: &str, most: usize, label: &str, what: &str) -> Result<(), DbError> {
-    if js::utf16_len(text) > most {
+    if js::length(text) > most {
         return Err(bad(format!(
             "{label}: {what} is longer than {most} characters."
         )));
@@ -384,7 +384,7 @@ fn certificate_blocks(pem: &str) -> Vec<&str> {
 fn certificate_shape_problem(pem: &str) -> Option<CertificateProblem> {
     if holds_private_key(pem) {
         Some(CertificateProblem::PrivateKey)
-    } else if js::utf16_len(pem) > CA_CERTIFICATE_MAX_LENGTH {
+    } else if js::length(pem) > CA_CERTIFICATE_MAX_LENGTH {
         Some(CertificateProblem::TooLong)
     } else if certificate_blocks(pem).is_empty() {
         Some(CertificateProblem::NotACertificate)
@@ -512,10 +512,7 @@ fn clean_config(
                     tasks.len()
                 )));
             }
-            if tasks
-                .iter()
-                .any(|task| js::utf16_len(task) > TASK_MAX_LENGTH)
-            {
+            if tasks.iter().any(|task| js::length(task) > TASK_MAX_LENGTH) {
                 return Err(bad(format!(
                     "{label}: a task can be at most {TASK_MAX_LENGTH} characters. Keep each to a line."
                 )));
@@ -645,7 +642,7 @@ fn clean_config(
         }
         STOP_RUN => {
             let reason = read_text(raw, "reason");
-            if js::utf16_len(&reason) > STOP_REASON_MAX_LENGTH {
+            if js::length(&reason) > STOP_REASON_MAX_LENGTH {
                 return Err(bad(format!(
                     "{label}: say why it stops in at most {STOP_REASON_MAX_LENGTH} characters."
                 )));
@@ -711,7 +708,7 @@ fn read_one_condition(value: &Value, label: &str) -> Result<Option<StepCondition
     if step_id.is_empty() && is_nothing(outcome) {
         return Ok(None);
     }
-    if step_id.is_empty() || js::utf16_len(&step_id) > MAX_STEP_ID_LENGTH {
+    if step_id.is_empty() || js::length(&step_id) > MAX_STEP_ID_LENGTH {
         return Err(bad(format!(
             "{label}: choose the earlier step it runs after."
         )));
