@@ -16,7 +16,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceUpdateKind,
 };
@@ -135,7 +135,7 @@ impl WorkspaceMessaging for Channels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
 
     async fn invite_users(
         &self,

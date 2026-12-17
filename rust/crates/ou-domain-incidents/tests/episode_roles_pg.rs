@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
     WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
     WorkspaceRecordChannel,
 };
@@ -76,7 +76,7 @@ impl WorkspaceMessaging for Recorder {
     async fn post_message(&self, _m: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
         Vec::new()
     }
-    async fn post_messages_together(&self, _m: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, _m: &WorkspaceMessagesOfMany) {}
     async fn invite_users(
         &self,
         record: &WorkspaceRecord,

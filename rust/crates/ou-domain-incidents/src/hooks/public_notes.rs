@@ -19,20 +19,25 @@
 //! - Refuses creating/updating a `PublicNoteApprovalStep` without at least one approver user or
 //!   team, and refuses deleting the last step of an enabled approval policy.
 
-use super::feeds::{extract_relation_ids, write_feed_entry, FeedRecordKind};
+use super::feeds::extract_relation_ids;
 use super::{
     columns, find_rows, id_of, is_set, now_text, object, project_of, refuse, IncidentsHookDeps,
 };
 use async_trait::async_trait;
 use ou_db_pg::relation_id::read as read_id;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, YELLOW_500};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::feed::YELLOW_500;
+use ou_model_hooks::note_entries::NoteTable;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// The columns OneUptime alone writes as a public note is approved
 /// (`PUBLIC_NOTE_APPROVAL_COLUMNS`).
@@ -76,10 +81,11 @@ const SUBSCRIBERS_SKIPPED_ON_NOTE_MESSAGE: &str =
 /// Registers public note and public note approval step hooks.
 pub(super) fn register(
     registry: &mut PgHookRegistry,
-    _deps: &IncidentsHookDeps,
+    deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
     for spec in PUBLIC_NOTE_SPECS {
-        registry.register_additional(spec.table, Arc::new(PublicNoteHooks { spec }))?;
+        let feeds = deps.feeds();
+        registry.register_additional(spec.table, Arc::new(PublicNoteHooks { spec, feeds }))?;
     }
     registry.register_additional(
         "PublicNoteApprovalStep",
@@ -97,7 +103,7 @@ struct PublicNoteSpec {
     parent_notify_column: &'static str,
     private_refusal: Option<&'static str>,
     approval_switch_column: &'static str,
-    feed_kind: FeedRecordKind,
+    record_type: WorkspaceEventType,
 }
 
 const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
@@ -109,7 +115,7 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
         private_refusal: Some(PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE),
         approval_switch_column: "requireApprovalForIncidentPublicNotes",
-        feed_kind: FeedRecordKind::Incident,
+        record_type: WorkspaceEventType::Incident,
     },
     PublicNoteSpec {
         table: "IncidentEpisodePublicNote",
@@ -119,7 +125,7 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
         private_refusal: Some(PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE),
         approval_switch_column: "requireApprovalForIncidentPublicNotes",
-        feed_kind: FeedRecordKind::IncidentEpisode,
+        record_type: WorkspaceEventType::IncidentEpisode,
     },
     PublicNoteSpec {
         table: "ScheduledMaintenancePublicNote",
@@ -129,12 +135,13 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
         parent_notify_column: "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
         private_refusal: None,
         approval_switch_column: "requireApprovalForScheduledMaintenancePublicNotes",
-        feed_kind: FeedRecordKind::ScheduledMaintenance,
+        record_type: WorkspaceEventType::ScheduledMaintenance,
     },
 ];
 
 struct PublicNoteHooks {
     spec: PublicNoteSpec,
+    feeds: RecordFeeds,
 }
 
 #[derive(Debug)]
@@ -391,45 +398,44 @@ impl ModelHooks for PublicNoteHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let project_id = id_of(&created, "projectId");
-        let parent_id = id_of(&created, self.spec.parent_column);
-        if project_id.is_empty() || parent_id.is_empty() {
+        let props = &on_create.create_by.props;
+        if created.get("isPublished") != Some(&Value::Bool(false)) {
+            if let Some(of) = NoteTable::named(self.spec.table) {
+                self.feeds
+                    .tell_note_posted(ctx.service, of, &created, &[], props)
+                    .await;
+            }
             return Ok(created);
         }
-        let is_published = created.get("isPublished") != Some(&Value::Bool(false));
-        let note_text = created
-            .get("note")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        if is_published {
-            write_feed_entry(
-                ctx.service,
-                self.spec.feed_kind,
-                &project_id,
-                &parent_id,
-                "PublicNote",
-                "A public note was posted.",
-                note_text,
-                Some(BLUE_500.to_string()),
-                &on_create.create_by.props,
-            )
-            .await;
-        } else {
-            write_feed_entry(
-                ctx.service,
-                self.spec.feed_kind,
-                &project_id,
-                &parent_id,
-                "PublicNoteApproval",
-                "A public note was submitted for approval.",
-                note_text,
-                Some(YELLOW_500.to_string()),
-                &on_create.create_by.props,
-            )
-            .await;
-        }
+        // Its channels hear of it once it is published.
+        let record = WorkspaceRecord::new(
+            id_of(&created, "projectId"),
+            self.spec.record_type,
+            id_of(&created, self.spec.parent_column),
+        );
+        let name = self.feeds.name(ctx.service, &record).await?.markdown();
+        let note = FeedMarkdown::as_markdown(
+            created
+                .get("note")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default(),
+        );
+        let said = FeedMarkdown::template(
+            &[
+                "📝 sent a **public note** on ",
+                " for approval. It is published once it is approved.\n\n",
+                "",
+            ],
+            &[MarkdownArg::Markdown(&name), MarkdownArg::Markdown(&note)],
+        );
+        let entry = RecordEntry::new("PublicNoteApproval", said.into_string())
+            .color(YELLOW_500)
+            .made_by(
+                created.get("createdByUserId").and_then(Value::as_str),
+                props,
+            );
+        self.feeds.write(ctx.service, &record, entry).await;
         Ok(created)
     }
 
@@ -650,6 +656,27 @@ impl ModelHooks for PublicNoteHooks {
             }),
         );
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// An edit that was held for approval wrote no note: its text waits beside the published one.
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let update_by = &on_update.update_by;
+        let Some(of) =
+            NoteTable::named(self.spec.table).filter(|_| is_set(&update_by.data, "note"))
+        else {
+            return Ok(());
+        };
+        for &note_id in updated_ids {
+            self.feeds
+                .tell_note_updated(ctx.service, of, note_id, &[], &update_by.props)
+                .await;
+        }
+        Ok(())
     }
 
     async fn on_update_permitted(

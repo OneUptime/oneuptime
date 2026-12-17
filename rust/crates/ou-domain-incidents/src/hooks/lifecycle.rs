@@ -4,6 +4,7 @@
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
 
 use super::feeds::{self, FeedRecordKind};
+use super::moved_together::{self, MovedRecord};
 use super::records::add_owners;
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, moment_of, now_text, object, project_of,
@@ -334,6 +335,8 @@ pub(crate) async fn apply_state_change_side_effects(
 /// 3. Marks open `IncidentSla` records responded and/or resolved.
 /// 4. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
 /// 5. Refreshes `nextReminderNotificationAt`.
+///
+/// Answers with the linked alerts that moved along, whose channels are still to be told.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_incident_state_change_follow_ups(
     ctx: HookContext<'_>,
@@ -344,21 +347,22 @@ pub(crate) async fn run_incident_state_change_follow_ups(
     starts_at: DateTime<Utc>,
     had_before: bool,
     actor_user_id: Option<&str>,
-) {
+) -> Vec<MovedRecord> {
     let states = match load_state_definitions(pool, "IncidentState", project_id).await {
         Ok(s) => s,
         Err(err) => {
             tracing::error!(project_id = %project_id, error = %err, "Failed loading IncidentState list in state follow-up");
-            return;
+            return Vec::new();
         }
     };
+    let mut moved = Vec::new();
     let state_str = new_state_id.to_string();
     let is_resolved = is_resolved_among(&states, &state_str);
     let is_acknowledged = is_acknowledged_among(&states, &state_str);
 
     // 1. Cascade to linked alerts when incident moves to acknowledged or resolved.
     if is_resolved || is_acknowledged {
-        if let Err(err) = cascade_incident_state_to_linked_alerts(
+        let cascade = cascade_incident_state_to_linked_alerts(
             ctx,
             pool,
             project_id,
@@ -366,9 +370,10 @@ pub(crate) async fn run_incident_state_change_follow_ups(
             is_acknowledged,
             is_resolved,
             starts_at,
-        )
-        .await
-        {
+        );
+        let (cascaded, alerts) = moved_together::take_along(moved_together::ALERTS, cascade).await;
+        moved = alerts;
+        if let Err(err) = cascaded {
             tracing::error!(
                 project_id = %project_id,
                 incident_id = %incident_id,
@@ -438,6 +443,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
             "Failed refreshing incident reminder schedule on state change"
         );
     }
+    moved
 }
 
 /// Runs all post-lock follow-ups when an `Alert`'s current state changes:
@@ -493,7 +499,8 @@ pub(crate) async fn run_alert_state_change_follow_ups(
 }
 
 /// Cascades an `IncidentEpisode` or `AlertEpisode` state change down to all member
-/// incidents/alerts whose current state order is strictly earlier than the episode's target state.
+/// incidents/alerts whose current state order is strictly earlier than the episode's target state:
+/// the records that moved, whose channels are still to be told.
 pub(crate) async fn cascade_episode_state_to_members(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -502,7 +509,7 @@ pub(crate) async fn cascade_episode_state_to_members(
     episode_id: Uuid,
     target_state_id: Uuid,
     starts_at: DateTime<Utc>,
-) {
+) -> Vec<MovedRecord> {
     let (
         state_table,
         member_table,
@@ -540,7 +547,7 @@ pub(crate) async fn cascade_episode_state_to_members(
         Ok(s) => s,
         Err(err) => {
             tracing::error!(project_id = %project_id, error = %err, "Failed loading states for episode cascade");
-            return;
+            return Vec::new();
         }
     };
     let target_str = target_state_id.to_string();
@@ -549,7 +556,7 @@ pub(crate) async fn cascade_episode_state_to_members(
         .find(|s| s.id.eq_ignore_ascii_case(&target_str))
         .and_then(|s| s.order)
     else {
-        return;
+        return Vec::new();
     };
 
     let members: Vec<(Uuid, Uuid)> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -573,52 +580,61 @@ pub(crate) async fn cascade_episode_state_to_members(
                 error = %err,
                 "Failed loading episode members for state cascade"
             );
-            return;
+            return Vec::new();
         }
     };
 
     let Ok(tl_tbl) = table(tl_table) else {
-        return;
+        return Vec::new();
     };
     let root = InteractionProps::root();
     let starts_iso = starts_at.to_rfc3339();
 
-    for (rec_id, current_state_id) in members {
-        if current_state_id == target_state_id {
-            continue;
+    let kinds = if is_incident {
+        moved_together::OF_INCIDENT_EPISODE
+    } else {
+        moved_together::ALERTS
+    };
+    let move_all = async {
+        for (rec_id, current_state_id) in members {
+            if current_state_id == target_state_id {
+                continue;
+            }
+            let cur_str = current_state_id.to_string();
+            let cur_order = states
+                .iter()
+                .find(|s| s.id.eq_ignore_ascii_case(&cur_str))
+                .and_then(|s| s.order);
+            if cur_order.is_some_and(|ord| ord >= target_order) {
+                continue;
+            }
+            let mut row = object([
+                ("projectId", json!(project_id.to_string())),
+                (rec_col, json!(rec_id.to_string())),
+                (tl_state_col, json!(target_state_id.to_string())),
+                ("startsAt", json!(&starts_iso)),
+                ("rootCause", json!(STATE_CHANGED_BY_EPISODE)),
+                ("isOwnerNotified", json!(false)),
+            ]);
+            if is_incident {
+                row.insert(
+                    "shouldStatusPageSubscribersBeNotified".to_string(),
+                    json!(false),
+                );
+                row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
+            }
+            if let Err(err) = ctx.service.create(tl_tbl, row, &root, Vec::new()).await {
+                tracing::error!(
+                    episode_id = %episode_id,
+                    record_id = %rec_id,
+                    error = %err,
+                    "Failed cascading episode state to member record"
+                );
+            }
         }
-        let cur_str = current_state_id.to_string();
-        let cur_order = states
-            .iter()
-            .find(|s| s.id.eq_ignore_ascii_case(&cur_str))
-            .and_then(|s| s.order);
-        if cur_order.is_some_and(|ord| ord >= target_order) {
-            continue;
-        }
-        let mut row = object([
-            ("projectId", json!(project_id.to_string())),
-            (rec_col, json!(rec_id.to_string())),
-            (tl_state_col, json!(target_state_id.to_string())),
-            ("startsAt", json!(&starts_iso)),
-            ("rootCause", json!(STATE_CHANGED_BY_EPISODE)),
-            ("isOwnerNotified", json!(false)),
-        ]);
-        if is_incident {
-            row.insert(
-                "shouldStatusPageSubscribersBeNotified".to_string(),
-                json!(false),
-            );
-            row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
-        }
-        if let Err(err) = ctx.service.create(tl_tbl, row, &root, Vec::new()).await {
-            tracing::error!(
-                episode_id = %episode_id,
-                record_id = %rec_id,
-                error = %err,
-                "Failed cascading episode state to member record"
-            );
-        }
-    }
+    };
+    let ((), moved) = moved_together::take_along(kinds, move_all).await;
+    moved
 }
 
 /// Runs all post-lock follow-ups when a `ScheduledMaintenance` event changes its current state:

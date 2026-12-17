@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging,
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
     WorkspaceUpdateKind,
 };
@@ -2774,10 +2774,10 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         .await
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         let mut grouped: BTreeMap<(String, String, Option<String>), Vec<&WorkspaceMessage>> =
             BTreeMap::new();
-        for item in messages {
+        for item in &messages.messages {
             let key = (
                 item.message.record.project_id.clone(),
                 item.say_together_as.clone(),
