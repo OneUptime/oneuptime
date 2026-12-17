@@ -13,7 +13,7 @@
 //!   erasure (`RumSessionErasureRequest`) is `ou-telemetry-jobs`' (`rum::erasure`),
 //!   tested there.
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use ou_db_ch::{
@@ -485,7 +485,7 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
     // Verify SLI (~95.83% = 23/24), Budget Exhausted, deploymentsAllowed = false, and Alerts opened!
     let slo_row = sqlx::query(
         r#"SELECT "currentSliPercentage"::float8 AS sli, "sloStatus", "deploymentsAllowed",
-                  "currentErrorBudgetPolicyTierId"
+                  "currentErrorBudgetPolicyTierId", "lastEvaluatedAt", "nextEvaluationAt"
            FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
     )
     .bind(uptime_slo_id)
@@ -502,6 +502,10 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
         slo_row.try_get::<Option<Uuid>, _>("currentErrorBudgetPolicyTierId")?,
         Some(tier_id)
     );
+    // Evaluated again in 5 minutes, as the Dashboard says ("Runs every 5 minutes").
+    let evaluated_at: DateTime<Utc> = slo_row.try_get("lastEvaluatedAt")?;
+    let next_at: DateTime<Utc> = slo_row.try_get("nextEvaluationAt")?;
+    assert_eq!(next_at - evaluated_at, Duration::minutes(5));
 
     let burn_fp = format!("slo:{uptime_slo_id}:burn-rule:{rule_id}");
     let open_burn_alerts: i64 = sqlx::query_scalar(
