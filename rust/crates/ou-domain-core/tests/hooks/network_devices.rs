@@ -5,7 +5,7 @@ use crate::api::{id_of, message_of, Api, Res};
 use axum::http::StatusCode;
 use ou_domain_core::network_rules::register_network_rule_hooks;
 use ou_testkit::or_skip;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
