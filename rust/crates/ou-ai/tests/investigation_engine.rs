@@ -1,0 +1,473 @@
+//! An AI investigation from its queued run to its posted report (#14462), on PostgreSQL: what
+//! the model is told, the run's activity as it happens, what is posted and what the card reads
+//! of it - and that a run taken from its attempt posts nothing.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+use ou_ai::{
+    execute_queued_ai_run, LLMToolCall, MessageRole, PgAiRunLimitsReader, QueuedRunServices,
+    StopReason, AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
+    AI_INVESTIGATION_TLDR_FEATURE,
+};
+use ou_db_pg::DbError;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Failure = Box<dyn std::error::Error>;
+
+/// The scripted report: cites one result it was given and one it was not, and closes with the
+/// impact's numbers.
+const REPORT: &str = "**Summary** — Checkout is down: its connection pool is exhausted [C1].\n\n**Impact**\n- **Users:** 1240 failed requests in 10 minutes [C1].\n\n**Most likely root cause** — A leak in the pool [C1][C9].\n\n**Ruled out**\n- **DNS:** every probe resolves the name.\n\n**Suggested next steps** — Restart checkout.\n\n```impact-numbers\n{\"users\": {\"count\": 1240, \"counted\": \"requests\"}}\n```";
+const TLDR: &str = "Checkout is down because its connection pool is exhausted.";
+
+/// One scripted reply of the investigation's model.
+#[derive(Debug, Clone)]
+enum Reply {
+    /// Calls a tool with these arguments.
+    Tool(&'static str, Value),
+    /// Writes the report.
+    Report,
+    /// Takes the run from its attempt, then calls a tool: what the stale sweep does to a slow
+    /// attempt.
+    LoseTheRun,
+}
+
+/// The project's AI service, recording every call.
+#[derive(Debug)]
+struct ScriptedProjectLlm {
+    pool: PgPool,
+    seen: Mutex<Vec<AiLogRequest>>,
+    script: Mutex<VecDeque<Reply>>,
+}
+
+impl ScriptedProjectLlm {
+    fn new(pool: &PgPool, script: Vec<Reply>) -> Arc<Self> {
+        Arc::new(Self {
+            pool: pool.clone(),
+            seen: Mutex::default(),
+            script: Mutex::new(script.into()),
+        })
+    }
+
+    fn calls_of(&self, feature: &str) -> Vec<AiLogRequest> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|request| request.feature == feature)
+            .cloned()
+            .collect()
+    }
+}
+
+#[async_trait]
+impl ProjectLlm for ScriptedProjectLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.seen.lock().push(request.clone());
+        let reply = match request.feature.as_str() {
+            AI_INVESTIGATION_TLDR_FEATURE => (TLDR.to_string(), None),
+            AI_CONFIDENCE_CLASSIFICATION_FEATURE => ("NO_CODE_FIX".to_string(), None),
+            _ => {
+                let next = self.script.lock().pop_front().unwrap_or(Reply::Report);
+                if matches!(next, Reply::LoseTheRun) {
+                    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Queued' WHERE "_id" = $1"#)
+                        .bind(request.ai_run_id)
+                        .execute(&self.pool)
+                        .await
+                        .map_err(|error| DbError::Database(error.to_string()))?;
+                }
+                let call = |name: &str, arguments: Value| {
+                    vec![LLMToolCall {
+                        id: format!("call-{name}"),
+                        name: name.to_string(),
+                        arguments: arguments.as_object().cloned().unwrap_or_else(Map::new),
+                        arguments_parse_error: None,
+                    }]
+                };
+                match next {
+                    Reply::Report => (REPORT.to_string(), None),
+                    Reply::Tool(name, arguments) => (String::new(), Some(call(name, arguments))),
+                    Reply::LoseTheRun => (String::new(), Some(call("query_monitors", json!({})))),
+                }
+            }
+        };
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.total_tokens = 120;
+        log.completion_tokens = 20;
+        log.model_name = Some("project-model".to_string());
+        Ok(AiLogResponse {
+            content: reply.0,
+            stop_reason: Some(if reply.1.is_some() {
+                StopReason::ToolUse
+            } else {
+                StopReason::Stop
+            }),
+            tool_calls: reply.1,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: log,
+        })
+    }
+}
+
+struct Fixture {
+    pool: PgPool,
+    project: Uuid,
+    incident: Uuid,
+    run: Uuid,
+}
+
+async fn id_of(
+    pool: &PgPool,
+    sql: &'static str,
+    project: Uuid,
+    text: &str,
+) -> Result<Uuid, Failure> {
+    Ok(sqlx::query_scalar(sql)
+        .bind(project)
+        .bind(text)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn fixture(pool: PgPool) -> Result<Fixture, Failure> {
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug, "enableAi", "aiContext")
+           VALUES (1, 'Shop', $1, TRUE, 'Payments run on pg-main.') RETURNING "_id""#,
+    )
+    .bind(format!("engine-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    let state = id_of(
+        &pool,
+        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState")
+           VALUES (1, $1, 'Investigating', $2, '#ef4444', 1, TRUE) RETURNING "_id""#,
+        project,
+        "investigating",
+    )
+    .await?;
+    let severity = id_of(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Sev1', $2, '#ef4444', 1) RETURNING "_id""#,
+        project,
+        "sev1",
+    )
+    .await?;
+    let mut incidents = Vec::new();
+    for (title, is_private) in [
+        ("Checkout API down", true),
+        ("Search is slow", false),
+        ("Payroll leak", true),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Incident" (version, "projectId", title, slug, description, "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+               VALUES (1, $1, $2, $3, '5xx from eu-west-1', $4, $5, $6) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(title)
+        .bind(format!("incident-{}", Uuid::new_v4().simple()))
+        .bind(state)
+        .bind(severity)
+        .bind(is_private)
+        .fetch_one(&pool)
+        .await?;
+        incidents.push(id);
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentInternalNote" (version, "projectId", "incidentId", note) VALUES (1, $1, $2, 'Started after the 10:00 deploy.')"#,
+    )
+    .bind(project)
+    .bind(incidents[0])
+    .execute(&pool)
+    .await?;
+    let run: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId", "startedAt")
+           VALUES (1, $1, 'Investigation', 'Running', $2, now()) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(incidents[0])
+    .fetch_one(&pool)
+    .await?;
+    Ok(Fixture {
+        pool,
+        project,
+        incident: incidents[0],
+        run,
+    })
+}
+
+impl Fixture {
+    async fn investigate(&self, llm: &Arc<ScriptedProjectLlm>) -> Result<(), String> {
+        let services = QueuedRunServices {
+            pool: self.pool.clone(),
+            clickhouse: None,
+            project_llm: Arc::clone(llm) as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
+            external_mcp: None,
+        };
+        execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
+            .await
+            .map(|_| ())
+    }
+
+    async fn posted(&self) -> Result<Vec<String>, Failure> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+                WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'RootCause'"#,
+        )
+        .bind(self.incident)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let llm = ScriptedProjectLlm::new(
+        &f.pool,
+        vec![Reply::Tool("query_incidents", json!({})), Reply::Report],
+    );
+    f.investigate(&llm).await?;
+
+    // Its activity, one row a step.
+    let events = sqlx::query(
+        r#"SELECT "eventType", "citationId", "resultSummary" FROM "AIRunEvent"
+            WHERE "aiRunId" = $1 ORDER BY "sequence""#,
+    )
+    .bind(f.run)
+    .fetch_all(&f.pool)
+    .await?;
+    let types = events
+        .iter()
+        .map(|event| event.try_get::<String, _>("eventType"))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        types,
+        [
+            "RunStarted",
+            "ProgressLog",
+            "LlmCallStarted",
+            "LlmCallCompleted",
+            "ToolCallStarted",
+            "ToolCallCompleted",
+            "LlmCallStarted",
+            "LlmCallCompleted",
+            "InvestigationImpact",
+            "RunCompleted",
+        ]
+    );
+    let summary_of = |index: usize| -> Result<Value, sqlx::Error> {
+        Ok(events[index]
+            .try_get::<Option<Value>, _>("resultSummary")?
+            .unwrap_or_default())
+    };
+    assert_eq!(
+        summary_of(1)?["aiContext"]["parts"][0]["text"],
+        json!("Payments run on pg-main.")
+    );
+    assert_eq!(
+        events[5]
+            .try_get::<Option<String>, _>("citationId")?
+            .as_deref(),
+        Some("C1")
+    );
+    assert_eq!(
+        summary_of(8)?["impactNumbers"],
+        json!({ "users": { "count": 1240, "counted": "requests" } })
+    );
+
+    // What the model was told, and what its tool showed it: not the other private incident,
+    // for everyone who may read this one reads the report.
+    let calls = llm.calls_of(AI_INCIDENT_INVESTIGATION_FEATURE);
+    assert_eq!(calls.len(), 2);
+    let system = &calls[0].messages[0].content;
+    for part in [
+        "Payments run on pg-main.",
+        "You are OneUptime AI, OneUptime's autonomous AI Site Reliability Engineer.",
+        "**Ruled out** — the other likely causes you checked",
+        "READ-ONLY in this run",
+    ] {
+        assert!(system.contains(part), "no {part:?} in {system}");
+    }
+    let question = &calls[0].messages[1].content;
+    for part in [
+        "A new signal has just been declared",
+        "Title: Checkout API down",
+        "Description: 5xx from eu-west-1\nSeverity: Sev1\nCurrent state: Investigating",
+        "Recent internal notes:\n- Started after the 10:00 deploy.",
+    ] {
+        assert!(question.contains(part), "no {part:?} in {question}");
+    }
+    let shown = calls[1]
+        .messages
+        .iter()
+        .find(|message| message.role == MessageRole::Tool)
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(shown.contains("citation=\"C1\""), "{shown}");
+    assert!(shown.contains("Checkout API down"), "{shown}");
+    assert!(shown.contains("Search is slow"), "{shown}");
+    assert!(!shown.contains("Payroll leak"), "{shown}");
+
+    // The report, without the numbers' block or the source nothing read, on the timeline and as
+    // an internal note no owner is told of twice.
+    let posted = f.posted().await?;
+    assert_eq!(posted.len(), 1);
+    let report = &posted[0];
+    assert!(
+        report.contains("its connection pool is exhausted [C1]."),
+        "{report}"
+    );
+    assert!(report.contains("A leak in the pool [C1]."), "{report}");
+    assert!(!report.contains("[C9]"), "{report}");
+    assert!(!report.contains("impact-numbers"), "{report}");
+    assert!(report.contains("**[C1]**"), "{report}");
+    let notes: Vec<(String, bool)> = sqlx::query_as(
+        r#"SELECT note, "isOwnerNotified" FROM "IncidentInternalNote" WHERE "incidentId" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(f.incident)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1], (report.clone(), true));
+
+    let run = sqlx::query(
+        r#"SELECT status, "analysisTldr", "modelName", "llmCallCount", "toolCallCount" FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(f.run)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(run.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(
+        run.try_get::<Option<String>, _>("analysisTldr")?.as_deref(),
+        Some(TLDR)
+    );
+    assert_eq!(run.try_get::<Option<i32>, _>("llmCallCount")?, Some(2));
+    assert_eq!(run.try_get::<Option<i32>, _>("toolCallCount")?, Some(1));
+    // The TL;DR and the confidence are asked about the finished report, as data.
+    for feature in [
+        AI_INVESTIGATION_TLDR_FEATURE,
+        AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    ] {
+        let calls = llm.calls_of(feature);
+        assert_eq!(calls.len(), 1, "{feature}");
+        assert_eq!(calls[0].incident_id, Some(f.incident));
+        assert_eq!(calls[0].ai_run_id, Some(f.run));
+        assert!(!calls[0].store_content_previews);
+        assert!(calls[0].messages[1]
+            .content
+            .starts_with("{\"analysisMarkdown\":"));
+        assert!(!calls[0].messages[1].content.contains("impact-numbers"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_that_lost_its_run_posts_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let llm = ScriptedProjectLlm::new(&f.pool, vec![Reply::LoseTheRun, Reply::Report]);
+    assert!(f.investigate(&llm).await.is_err());
+    assert_eq!(f.posted().await?, Vec::<String>::new());
+    let status: String = sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(f.run)
+        .fetch_one(&f.pool)
+        .await?;
+    // Still the queue's, for the next attempt, whose activity is numbered apart.
+    assert_eq!(status, "Queued");
+    sqlx::query(r#"UPDATE "AIRun" SET status = 'Running' WHERE "_id" = $1"#)
+        .bind(f.run)
+        .execute(&f.pool)
+        .await?;
+    let again = ScriptedProjectLlm::new(&f.pool, vec![Reply::Report]);
+    f.investigate(&again).await?;
+    assert_eq!(f.posted().await?.len(), 1);
+    let starts: Vec<i32> = sqlx::query_scalar(
+        r#"SELECT "sequence" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'RunStarted' ORDER BY "sequence""#,
+    )
+    .bind(f.run)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(starts, [0, 1_000_000]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kubectl_command_is_answered_with_what_it_printed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let cluster = id_of(
+        &f.pool,
+        r#"INSERT INTO "KubernetesCluster" (version, "projectId", name, slug, "clusterIdentifier") VALUES (1, $1, 'prod', $2, $2) RETURNING "_id""#,
+        f.project,
+        "prod",
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt")
+           VALUES (1, $1, $2, 'connected', now())"#,
+    )
+    .bind(f.project)
+    .bind(cluster)
+    .execute(&f.pool)
+    .await?;
+    // The cluster's agent, taking the command and reporting what it printed.
+    let agent = f.pool.clone();
+    let agent = tokio::spawn(async move {
+        loop {
+            let taken = sqlx::query(
+                r#"UPDATE "RunnerJob" SET status = 'Succeeded', output = E'checkout-1   0/1   CrashLoopBackOff\n', "exitCode" = 0, "claimedAt" = now(), "completedAt" = now()
+                    WHERE status = 'Pending' AND "stepType" = 'Kubectl'"#,
+            )
+            .execute(&agent)
+            .await;
+            if taken.is_ok_and(|done| done.rows_affected() > 0) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    let llm = ScriptedProjectLlm::new(
+        &f.pool,
+        vec![
+            Reply::Tool(
+                "run_kubectl",
+                json!({ "clusterId": cluster.to_string(), "command": "kubectl get pods", "rationale": "See the pods" }),
+            ),
+            Reply::Report,
+        ],
+    );
+    f.investigate(&llm).await?;
+    agent.await?;
+    let calls = llm.calls_of(AI_INCIDENT_INVESTIGATION_FEATURE);
+    assert!(
+        calls[0].messages[0].content.contains("use run_kubectl"),
+        "the run is not told it can run commands"
+    );
+    let shown = calls[1]
+        .messages
+        .iter()
+        .find(|message| message.role == MessageRole::Tool)
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(
+        shown.contains("$ kubectl get pods\ncheckout-1   0/1   CrashLoopBackOff"),
+        "{shown}"
+    );
+    assert!(f.posted().await?[0].contains("1 kubectl command run on your Kubernetes clusters"));
+    Ok(())
+}

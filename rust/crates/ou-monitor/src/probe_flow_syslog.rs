@@ -35,7 +35,10 @@ pub fn format_ch_datetime(dt: DateTime<Utc>) -> String {
 
 /// Formats a ClickHouse `retentionDate` (`now + max(days, 1)`).
 pub fn format_ch_retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
-    format_ch_datetime(now + ChronoDuration::days(retention_days.max(1)))
+    format_ch_datetime(ou_tz::later(
+        now,
+        ChronoDuration::try_days(retention_days.max(1)),
+    ))
 }
 
 fn is_non_public_ip(ip_str: &str) -> bool {

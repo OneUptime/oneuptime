@@ -16,9 +16,8 @@ use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
     classify_marketplace_license, constant_time_secret_eq, is_two_factor_required_for_sign_in,
     marketplace_claim_key, run_self_hosted_usage_job, sign_vercel_webhook_payload,
-    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState,
-    MarketplaceAdapter, MarketplaceError, MarketplacePurchaseResolver,
-    MarketplaceSubscriptionStatus, MarketplaceTokenRefusal, PendingMarketplaceClaim,
+    verify_vercel_webhook_signature, CloudMarketplaceKind, CloudMarketplaceState, MarketplaceError,
+    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PendingMarketplaceClaim,
     ResolvedMarketplacePurchase, SelfHostedMarketplaceConfig, SelfHostedMarketplaceSetup,
     SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore,
     SelfHostedUsageTransport, StoredSelfHostedBilling, MARKETPLACE_CLAIM_COOKIE,
@@ -49,9 +48,7 @@ impl MarketplacePurchaseResolver for EveryTokenResolves {
         _marketplace: CloudMarketplaceKind,
         token: &str,
     ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
-        Ok(ResolvedMarketplacePurchase {
-            external_subscription_id: token.to_string(),
-        })
+        Ok(ResolvedMarketplacePurchase::new(token.to_string()))
     }
 }
 
@@ -1140,48 +1137,12 @@ async fn aws_and_google_buyers_land_with_the_form_their_browser_posts() -> TestR
 // The rest of the marketplace surface
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
-struct Adapter(CloudMarketplaceKind);
-
-#[async_trait::async_trait]
-impl MarketplaceAdapter for Adapter {
-    fn marketplace(&self) -> CloudMarketplaceKind {
-        self.0
-    }
-    fn is_configured(&self) -> bool {
-        true
-    }
-    async fn activate(&self, _: &str) -> Result<(), MarketplaceError> {
-        Ok(())
-    }
-    async fn report_usage(
-        &self,
-        _: &str,
-        _: &str,
-        _: u64,
-        _: DateTime<Utc>,
-    ) -> Result<String, MarketplaceError> {
-        Ok(String::new())
-    }
-    async fn sync_status(
-        &self,
-        external_id: &str,
-    ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError> {
-        Ok(MarketplaceSubscriptionStatus {
-            marketplace: self.0,
-            external_id: external_id.to_string(),
-            status: "active".to_string(),
-            plan_id: None,
-        })
-    }
-}
-
 #[test]
-fn an_adapter_files_once_an_hour_where_its_marketplace_does() {
-    assert!(Adapter(CloudMarketplaceKind::Aws).keeps_one_report_per_hour());
-    assert!(Adapter(CloudMarketplaceKind::Azure).keeps_one_report_per_hour());
-    assert!(!Adapter(CloudMarketplaceKind::GoogleCloud).keeps_one_report_per_hour());
-    assert!(!Adapter(CloudMarketplaceKind::Vercel).keeps_one_report_per_hour());
+fn a_marketplace_files_once_an_hour_where_it_keeps_one_report_an_hour() {
+    assert!(CloudMarketplaceKind::Aws.keeps_one_report_per_hour());
+    assert!(CloudMarketplaceKind::Azure.keeps_one_report_per_hour());
+    assert!(!CloudMarketplaceKind::GoogleCloud.keeps_one_report_per_hour());
+    assert!(!CloudMarketplaceKind::Vercel.keeps_one_report_per_hour());
 }
 
 #[test]
