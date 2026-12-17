@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
@@ -42,7 +43,8 @@ use ou_db_pg::{
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -254,6 +256,16 @@ impl BillingProvider for BillingProviderRelay {
 
     async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
         self.provider()?.has_payment_methods(customer_id).await
+    }
+
+    async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        self.provider()?
+            .metered_billing_start(customer_id, now)
+            .await
     }
 
     async fn set_default_payment_method(
@@ -1213,6 +1225,7 @@ pub fn register_model_hooks(
         workflow,
         ProjectBillingConfig::default(),
         (keys::DEFAULT_ENCRYPTION_SECRET, None),
+        MonitorPlanCheck::off(),
         &HookRelays::default(),
     )
 }
@@ -1235,11 +1248,13 @@ fn register_model_hooks_inner(
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
     (encryption_secret, previous_encryption_secret): (&str, Option<String>),
+    monitor_plans: MonitorPlanCheck,
     relays: &HookRelays,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
+        .with_workspace_messaging(deps.workspace_messaging.clone())
         .with_previous_encryption_secret(previous_encryption_secret)
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
@@ -1257,7 +1272,8 @@ fn register_model_hooks_inner(
         deps.access_changes.clone(),
         project_billing,
     )?;
-    register_network_hooks(registry)?;
+    // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
+    register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
     // Network rules, hidden map nodes and site status history; infrastructure tables.
     ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
     ou_domain_core::infra_hooks::register_infra_hooks(registry)?;
@@ -1387,7 +1403,11 @@ impl AppDatabase {
         datastores: &Datastores,
         module: Option<&Arc<dyn EnterpriseModule>>,
     ) -> Result<Self, HookRegistryError> {
-        let deps = model_hook_deps(env, datastores);
+        // The hooks post to the workspaces through the relay the engine fills once the service
+        // it reads is built, below.
+        let workspace_messaging = WorkspaceMessagingRelay::new();
+        let deps =
+            model_hook_deps(env, datastores).with_workspace_messaging(workspace_messaging.clone());
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -1415,6 +1435,7 @@ impl AppDatabase {
             &workflow,
             project_billing,
             (&encryption_secret, previous_encryption_secret.clone()),
+            MonitorPlanCheck::from_env(env, billing_enabled),
             &relays,
         )?;
         if billing_enabled {
@@ -1506,7 +1527,6 @@ impl AppDatabase {
             PgService::new(executor, config.clone())
                 .with_access_changes(deps.access_changes.clone()),
         );
-        let workspace_messaging = WorkspaceMessagingRelay::new();
         let http_protocol = env
             .get_non_empty("HTTP_PROTOCOL")
             .unwrap_or_else(|| "http".to_string());

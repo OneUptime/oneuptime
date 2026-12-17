@@ -41,11 +41,6 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
-use ou_domain_core::network_parity::{
-    process_auto_import_rules, process_queued_discovery_imports,
-    recompute_due_network_site_rollups, reconcile_network_alert_policies,
-    requeue_recurring_discovery_scans,
-};
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
@@ -2310,7 +2305,7 @@ pub async fn requeue_waiting_workflows_on_boot(
 }
 
 /// Registers Wave 4 live domain job executors overriding base placeholders on
-/// `executors` (network parity sweeps, workspace messaging summaries/groups/reactions,
+/// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
@@ -2318,18 +2313,8 @@ fn register_wave4_executors(
     service: Arc<PgService>,
     env: EnvSource,
 ) {
-    // 1. Network parity jobs (#14429)
-    let network_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(NetworkParityJobExecutor { pool: pool.clone() });
-    for job_name in [
-        "NetworkAlertPolicy:ReconcilePolicies",
-        "NetworkSite:RecomputeDueRollups",
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        "NetworkDeviceDiscovery:RunDiscoveryImports",
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-    ] {
-        executors.register_job(job_name, Arc::clone(&network_executor));
-    }
+    // 1. The network jobs - alert policies, site rollups, discovery - are
+    // `ou_domain_core::infra_jobs`'s.
 
     // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
     let teams_cloud =
@@ -2365,59 +2350,6 @@ fn register_wave4_executors(
     // `crate::custom_domain_certificates`' (#14509).
     let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
     executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
-}
-
-#[derive(Debug, Clone)]
-struct NetworkParityJobExecutor {
-    pool: PgPool,
-}
-
-#[async_trait]
-impl DomainJobExecutor for NetworkParityJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "NetworkAlertPolicy:ReconcilePolicies" => reconcile_network_alert_policies(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkSite:RecomputeDueRollups" => recompute_due_network_site_rollups(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:RunDiscoveryImports" => {
-                process_queued_discovery_imports(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:ProcessAutoImportRules" => {
-                process_auto_import_rules(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected network parity job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
 }
 
 struct WorkspaceMessagingJobExecutor {
