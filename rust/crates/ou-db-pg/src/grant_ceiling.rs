@@ -379,8 +379,7 @@ fn is_row_of_joined_team(
     if caller.is_block_permission || !caller_team.trim().eq_ignore_ascii_case(team.trim()) {
         return false;
     }
-    if caller.scope.unwrap_or(PermissionScope::Labels) != scope.unwrap_or(PermissionScope::Labels)
-    {
+    if caller.scope.unwrap_or(PermissionScope::Labels) != scope.unwrap_or(PermissionScope::Labels) {
         return false;
     }
     let key = |ids: &[String]| {
@@ -439,7 +438,8 @@ pub fn may_give_team_permission(
         .iter()
         .filter(|held| held.permission == permission)
         .any(|held| {
-            covers_grant(held, scope, labels) || is_row_of_joined_team(held, joined_team, scope, labels)
+            covers_grant(held, scope, labels)
+                || is_row_of_joined_team(held, joined_team, scope, labels)
         });
     let target = UserPermission {
         label_ids: labels.iter().map(|id| label_key(id)).collect(),
@@ -939,14 +939,23 @@ pub async fn assert_can_lift_team_blocks(
         return Ok(());
     }
     for block in team_rows(service, team_ids, project_id, true).await? {
-        if may_give_team_permission(props, &block.permission, block.scope, &block.label_ids, None) {
+        if may_give_team_permission(
+            props,
+            &block.permission,
+            block.scope,
+            &block.label_ids,
+            None,
+        ) {
             continue;
         }
         let team = block
             .team_name
             .as_deref()
             .filter(|name| !name.is_empty())
-            .map_or_else(|| "this team".to_string(), |name| format!("the {name} team"));
+            .map_or_else(
+                || "this team".to_string(),
+                |name| format!("the {name} team"),
+            );
         let permission = permission_title_for_sentence(&block.permission);
         return Err(DbError::NotAuthorized(if leaves {
             format!(
@@ -1286,36 +1295,135 @@ mod tests {
     fn a_team_is_given_only_what_its_giver_holds_at_the_same_or_a_broader_scope() {
         let admin = person_holding(vec![UserPermission::allow("ProjectAdmin")]);
         // Project Admin is no grant of Project Owner, nor of what it does not name.
-        assert!(!may_give_team_permission(&admin, "ProjectOwner", None, &[], None));
-        assert!(!may_give_team_permission(&admin, "DeleteProject", None, &[], None));
-        assert!(may_give_team_permission(&admin, "ProjectAdmin", Some(PermissionScope::All), &[], None));
+        assert!(!may_give_team_permission(
+            &admin,
+            "ProjectOwner",
+            None,
+            &[],
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &admin,
+            "DeleteProject",
+            None,
+            &[],
+            None
+        ));
+        assert!(may_give_team_permission(
+            &admin,
+            "ProjectAdmin",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
         assert!(!can_grant_every_permission(&admin));
         let owner = person_holding(vec![UserPermission::allow("ProjectOwner")]);
         assert!(can_grant_every_permission(&owner));
-        assert!(may_give_team_permission(&owner, "DeleteProject", None, &[], None));
+        assert!(may_give_team_permission(
+            &owner,
+            "DeleteProject",
+            None,
+            &[],
+            None
+        ));
         // A label-scoped grant covers a grant of fewer of its labels, scoped to them.
-        let viewer = person_holding(vec![scoped("MonitorViewer", PermissionScope::Labels, &[L1])]);
+        let viewer = person_holding(vec![scoped(
+            "MonitorViewer",
+            PermissionScope::Labels,
+            &[L1],
+        )]);
         let on = |labels: &[&str]| labels.iter().map(|l| (*l).to_string()).collect::<Vec<_>>();
-        assert!(may_give_team_permission(&viewer, "MonitorViewer", Some(PermissionScope::Labels), &on(&[L1]), None));
-        assert!(!may_give_team_permission(&viewer, "MonitorViewer", Some(PermissionScope::Labels), &on(&[L1, L2]), None));
-        assert!(!may_give_team_permission(&viewer, "MonitorViewer", Some(PermissionScope::All), &[], None));
-        assert!(!may_give_team_permission(&viewer, "MonitorViewer", Some(PermissionScope::Owned), &[], None));
+        assert!(may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L1]),
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L1, L2]),
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            None
+        ));
         // Owned covers nothing handed on, but the same row of the team being joined.
-        let owned = member_of(L2, vec![scoped("MonitorViewer", PermissionScope::Owned, &[])]);
-        assert!(!may_give_team_permission(&owned, "MonitorViewer", Some(PermissionScope::Owned), &[], None));
-        assert!(may_give_team_permission(&owned, "MonitorViewer", Some(PermissionScope::Owned), &[], Some(L2)));
-        assert!(!may_give_team_permission(&owned, "MonitorViewer", Some(PermissionScope::Owned), &[], Some(L1)));
+        let owned = member_of(
+            L2,
+            vec![scoped("MonitorViewer", PermissionScope::Owned, &[])],
+        );
+        assert!(!may_give_team_permission(
+            &owned,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            None
+        ));
+        assert!(may_give_team_permission(
+            &owned,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            Some(L2)
+        ));
+        assert!(!may_give_team_permission(
+            &owned,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            Some(L1)
+        ));
         // A block reaches a grant over the whole project, and a labelled grant of its labels.
         let blocked = person_holding(vec![
             UserPermission::allow("MonitorViewer"),
             UserPermission::block("MonitorViewer").with_labels([L2]),
         ]);
-        assert!(!may_give_team_permission(&blocked, "MonitorViewer", Some(PermissionScope::All), &[], None));
-        assert!(!may_give_team_permission(&blocked, "MonitorViewer", Some(PermissionScope::Labels), &on(&[L2]), None));
-        assert!(may_give_team_permission(&blocked, "MonitorViewer", Some(PermissionScope::Labels), &on(&[L1]), None));
+        assert!(!may_give_team_permission(
+            &blocked,
+            "MonitorViewer",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &blocked,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L2]),
+            None
+        ));
+        assert!(may_give_team_permission(
+            &blocked,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L1]),
+            None
+        ));
         // OneUptime and a master admin hand on anything.
-        assert!(may_give_team_permission(&InteractionProps::root(), "ProjectOwner", None, &[], None));
-        assert!(can_grant_every_permission(&InteractionProps::master_admin(None::<String>)));
+        assert!(may_give_team_permission(
+            &InteractionProps::root(),
+            "ProjectOwner",
+            None,
+            &[],
+            None
+        ));
+        assert!(can_grant_every_permission(&InteractionProps::master_admin(
+            None::<String>
+        )));
         assert_eq!(
             assert_can_grant_team_permission(&admin, "ProjectOwner", None, &[], None),
             Err(DbError::NotAuthorized(

@@ -657,11 +657,15 @@ async fn role_name_of(
     role_id: &str,
     project_id: &str,
 ) -> Result<String, DbError> {
-    let roles = ou_db_pg::find_table("CustomRole")
-        .ok_or_else(|| DbError::Database("The CustomRole table is not in the schema.".to_string()))?;
+    let roles = ou_db_pg::find_table("CustomRole").ok_or_else(|| {
+        DbError::Database("The CustomRole table is not in the schema.".to_string())
+    })?;
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(role_id.to_string()));
-    query.insert("projectId".to_string(), Value::String(project_id.to_string()));
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     select.insert("name".to_string(), Value::Bool(true));
@@ -700,9 +704,18 @@ async fn assert_not_in_role_already(
     except_id: Option<&str>,
 ) -> Result<(), DbError> {
     let mut query = Map::new();
-    query.insert("customRoleId".to_string(), Value::String(role_id.to_string()));
-    query.insert("projectId".to_string(), Value::String(project_id.to_string()));
-    query.insert("permission".to_string(), Value::String(permission.to_string()));
+    query.insert(
+        "customRoleId".to_string(),
+        Value::String(role_id.to_string()),
+    );
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert(
+        "permission".to_string(),
+        Value::String(permission.to_string()),
+    );
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     let same = ctx
@@ -727,7 +740,11 @@ async fn assert_not_in_role_already(
         })
     });
     if clash {
-        let role = if role_name.is_empty() { "This role" } else { role_name };
+        let role = if role_name.is_empty() {
+            "This role"
+        } else {
+            role_name
+        };
         return Err(DbError::BadData(
             grant_ceiling::custom_role_duplicate_permission_message(role, permission),
         ));
@@ -799,7 +816,11 @@ impl ModelHooks for CustomRolePermissionHooks {
                 "Custom Role ID is required to add a permission to a custom role.".to_string(),
             )
         })?;
-        relation_id::stamp(&mut create_by.data, &["projectId", "project"], Some(&project_id));
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
         relation_id::stamp(
             &mut create_by.data,
             &["customRoleId", "customRole"],
@@ -878,7 +899,10 @@ impl ModelHooks for CustomRolePermissionHooks {
             ));
         }
         for row in &rows {
-            let project_id = row.get("projectId").and_then(relation_id::read).unwrap_or_default();
+            let project_id = row
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
             grant_ceiling::assert_project_is_tenant(
                 &project_id,
                 &props,
@@ -908,7 +932,10 @@ impl ModelHooks for CustomRolePermissionHooks {
             )?;
             let permission = requested_permission.as_str().unwrap_or_default();
             if requested_permission != stored_permission {
-                let role_id = row.get("customRoleId").and_then(relation_id::read).unwrap_or_default();
+                let role_id = row
+                    .get("customRoleId")
+                    .and_then(relation_id::read)
+                    .unwrap_or_default();
                 let role_name = role_name_of(&ctx, &role_id, &project_id).await?;
                 let except = row.get("_id").and_then(relation_id::read);
                 assert_not_in_role_already(
@@ -1089,8 +1116,8 @@ impl ModelHooks for TeamCustomRoleHooks {
         )?;
         let team_id = relation_id::read_consistent(&create_by.data, &["teamId", "team"], "Team")?
             .ok_or_else(|| {
-                DbError::BadData("Team ID is required to give a custom role to a team.".to_string())
-            })?;
+            DbError::BadData("Team ID is required to give a custom role to a team.".to_string())
+        })?;
         let role_id = relation_id::read_consistent(
             &create_by.data,
             &["customRoleId", "customRole"],
@@ -1101,7 +1128,11 @@ impl ModelHooks for TeamCustomRoleHooks {
                 "Custom Role ID is required to give a custom role to a team.".to_string(),
             )
         })?;
-        relation_id::stamp(&mut create_by.data, &["projectId", "project"], Some(&project_id));
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
         relation_id::stamp(&mut create_by.data, &["teamId", "team"], Some(&team_id));
         relation_id::stamp(
             &mut create_by.data,
@@ -1122,7 +1153,10 @@ impl ModelHooks for TeamCustomRoleHooks {
             .ok_or_else(|| DbError::Database("The Team table is not in the schema.".to_string()))?;
         let mut in_project = Map::new();
         in_project.insert("_id".to_string(), Value::String(team_uuid.to_string()));
-        in_project.insert("projectId".to_string(), Value::String(project_uuid.to_string()));
+        in_project.insert(
+            "projectId".to_string(),
+            Value::String(project_uuid.to_string()),
+        );
         let mut select = Map::new();
         select.insert("_id".to_string(), Value::Bool(true));
         select.insert("isPermissionsEditable".to_string(), Value::Bool(true));
@@ -1210,12 +1244,14 @@ impl ModelHooks for TeamCustomRoleHooks {
             {
                 warn!(error = %err, project_id = %pid, "the team could not be given the custom role's permissions; the role is taken from it again");
                 if let Some(given) = read_uuid_field(&created, "_id") {
-                    sqlx::query(r#"DELETE FROM "TeamCustomRole" WHERE _id = $1 AND "projectId" = $2"#)
-                        .bind(given)
-                        .bind(pid)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| DbError::Database(e.to_string()))?;
+                    sqlx::query(
+                        r#"DELETE FROM "TeamCustomRole" WHERE _id = $1 AND "projectId" = $2"#,
+                    )
+                    .bind(given)
+                    .bind(pid)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
                 }
                 if let Some(team) = read_uuid_field(&created, "teamId") {
                     refresh_team_members(pool, &self.deps.permissions, pid, &[team]).await;
