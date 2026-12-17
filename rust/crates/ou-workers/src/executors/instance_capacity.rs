@@ -45,7 +45,7 @@ pub const INSTANCE_CAPACITY_LEASE_KEY: &str =
 const INSTANCE_CAPACITY_LEASE_TTL: Duration = Duration::from_secs(20 * 60);
 
 /// Dead-man's-switch key matching Node's `OwnCheckRuns.record(OwnCheck.InstanceCapacity)`.
-pub const OWN_CHECK_INSTANCE_CAPACITY_KEY: &str = "own-check-last-run-instance-capacity";
+pub const OWN_CHECK_INSTANCE_CAPACITY_KEY: &str = ou_admin::own_work::INSTANCE_CAPACITY_RUN_KEY;
 const OWN_CHECK_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const READ_TIMEOUT: Duration = Duration::from_secs(10);

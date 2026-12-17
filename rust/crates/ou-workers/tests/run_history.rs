@@ -5,14 +5,23 @@
 
 use chrono::{DateTime, Utc};
 use fred::prelude::{Builder, Client, ClientLike, Config, KeysInterface, LuaInterface};
+use ou_admin::scheduled_jobs::{
+    scheduled_job_findings, scheduled_jobs_answer, ScheduledJobsSource, ScheduledJobsUnread,
+};
+use ou_cache::ValkeyCacheBackend;
+use ou_config::setup::InstallKind;
 use ou_workers::catalog::JobExecutionResult;
+use ou_workers::cron::{CronOptions, FnJobHandler, JobDictionary, WorkerJobHandler};
 use ou_workers::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobRunRecorder};
+use ou_workers::queues::read_worker_queues;
 use ou_workers::run_history::{
     describe_run_error, describe_run_error_with_limit, describe_run_summary, outcome_word,
     RECORDS_SINCE_TTL_SECS, RECORD_TTL_SECS,
 };
+use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::ValkeyRunRecorder;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -421,4 +430,89 @@ fn secrets_are_taken_out_as_node_takes_them_out() {
         "token=[REDAC..."
     );
     assert_eq!(describe_run_error_with_limit(None, 50, "empty"), "empty");
+}
+
+/// What OneUptime Health reads of the scheduled jobs: every job the worker
+/// registers, by the record its runs left - one that keeps failing, one with
+/// no record yet - and the findings and the page made from them.
+#[tokio::test]
+async fn oneuptime_health_reads_the_jobs_the_worker_registers_by_their_records() -> TestResult {
+    let Some((client, _)) = recorder().await? else {
+        return Ok(());
+    };
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let prefix = format!("ou-workers-test:{}:", uuid::Uuid::new_v4());
+    let recorder = ValkeyRunRecorder::new(client.clone()).with_key_prefix(prefix.clone());
+    let dictionary = Arc::new(JobDictionary::new());
+    let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:Job", |_ctx| async { Ok(()) });
+    for (name, schedule) in [("Test:Failing", "* * * * *"), ("Test:New", "0 3 * * *")] {
+        let _ = dictionary.register_cron(
+            name,
+            CronOptions::new(schedule),
+            Arc::clone(&handler),
+            false,
+            &read_worker_queues(None, Some("worker")),
+            false,
+        );
+    }
+    let source = RegisteredJobRecords::new(
+        Arc::clone(&dictionary),
+        Arc::new(ValkeyCacheBackend::connect(&url).await?),
+    )
+    .with_key_prefix(prefix);
+
+    // Three runs that failed, the last a minute ago.
+    let now = Utc::now();
+    for minutes_ago in [3, 2, 1] {
+        let started_at = now - chrono::Duration::minutes(minutes_ago);
+        recorder
+            .write(&ScheduledJobRunRecord {
+                started_at,
+                finished_at: started_at + chrono::Duration::seconds(1),
+                ..run(
+                    "Test:Failing",
+                    ScheduledJobOutcome::Failed,
+                    Some("the database refused"),
+                )?
+            })
+            .await?;
+    }
+    let read = source.read(now).await;
+    let jobs = read.as_ref().map_err(|unread| format!("{unread:?}"))?;
+    assert_eq!(jobs.jobs.len(), 2);
+    assert_eq!(jobs.jobs[0].name, "Test:Failing");
+    assert_eq!(jobs.jobs[0].interval, Some(chrono::Duration::minutes(1)));
+    let record = jobs.jobs[0].record.as_ref().ok_or("its record")?;
+    assert_eq!(record.failures_in_a_row, 3);
+    assert_eq!(record.outcome.as_deref(), Some("failed"));
+    assert_eq!(jobs.jobs[1].record, None);
+    assert!(jobs.records_since <= now);
+
+    let findings = scheduled_job_findings(jobs, &[], now, InstallKind::DockerCompose);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].sentence,
+        "The scheduled job Test:Failing failed its last 3 runs. The last error: the database refused"
+    );
+    let answer = scheduled_jobs_answer(&read, now);
+    assert_eq!(answer["isChecked"], true);
+    assert_eq!(answer["jobs"][0]["state"], "failing");
+    assert_eq!(answer["jobs"][1]["state"], "no-run-yet");
+
+    // A server that registers none does not run the jobs' code.
+    let none = RegisteredJobRecords::new(
+        Arc::new(JobDictionary::new()),
+        Arc::new(ValkeyCacheBackend::connect(&url).await?),
+    );
+    assert_eq!(none.read(now).await, Err(ScheduledJobsUnread::NoJobsHere));
+    forget(
+        &client,
+        vec![
+            recorder.record_key("Test:Failing"),
+            recorder.records_since_key(),
+        ],
+    )
+    .await
 }

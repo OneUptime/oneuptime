@@ -607,6 +607,12 @@ impl Routes {
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
                 composition.say_it_runs();
+                crate::receiving::start(
+                    &composition.config,
+                    &composition.env,
+                    &composition.datastores,
+                    &composition.gate,
+                );
                 Ok(report)
             }
         })
@@ -1338,6 +1344,14 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_pg_installation_health(HealthThresholds::default());
     let state = match context.migrations {
         Some(runner) => state.with_migrations_runner(runner.clone()),
+        None => state,
+    };
+    // The scheduled jobs, where this process runs the background jobs' code.
+    let jobs = context
+        .workers
+        .and_then(|runtime| crate::workers::scheduled_job_records(runtime, context.datastores));
+    let state = match jobs {
+        Some(jobs) => state.with_scheduled_jobs(jobs),
         None => state,
     };
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));

@@ -24,7 +24,7 @@ use crate::{QueueBacklogProvider, WorkerError, WorkerQueueBackend};
 /// The key that says ClickHouse pushes back on the telemetry's inserts
 /// (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
 pub const TELEMETRY_INSERT_BACKPRESSURE_KEY: &str =
-    "oneuptime:telemetry:clickhouse-insert-backpressure";
+    ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 
 /// Whether ClickHouse pushes back on the telemetry's inserts, as
 /// `TelemetryInsertBackpressure.isActive` asks: the key is there. A cache
