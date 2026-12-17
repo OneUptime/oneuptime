@@ -24,6 +24,7 @@ use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::workspace_summaries;
 use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
 use crate::executors::{workspace_reaction_notes, workspace_summaries};
 use async_trait::async_trait;
