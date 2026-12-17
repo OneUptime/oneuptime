@@ -35,6 +35,7 @@ over_each_store!(
     the_admin_page_is_refused_to_anyone_signed_in_who_is_not_a_master_admin,
     feeds_and_llms_txt_answer_only_for_a_page_that_answers,
     a_custom_domain_serves_only_its_own_pages,
+    a_maintenance_calendar_is_counted_per_page_and_address,
 );
 
 /// nginx.conf's `$oneuptime_logged_referer` map is `~*`: a token parameter is redacted whatever
@@ -1692,6 +1693,41 @@ async fn an_apps_built_files_are_served_as_express_static_serves_them() -> TestR
     )
     .await?;
     assert_eq!(nul.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+/// A status page's maintenance calendar is counted per page and address, with the on-call
+/// calendars' limits (`StatusPageMaintenanceCalendarFeed`): 60 requests a minute, then 429 with
+/// when to come back; another page's calendar is counted apart.
+async fn a_maintenance_calendar_is_counted_per_page_and_address(store: Store) -> TestResult {
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
+    };
+    let acme = pages
+        .status_page(Page::titled("acme status", "How acme is doing"))
+        .await?;
+    pages.status_page_domain(&acme, "status.acme.test").await?;
+    let other = pages
+        .status_page(Page::titled("other status", "How other is doing"))
+        .await?;
+    let host = spa_host(primary_config(), pages.resolver().await?, None);
+
+    for request in 1..=60 {
+        let ics = get(&host, "status.acme.test", "/maintenance.ics", &[]).await?;
+        assert_eq!(ics.status(), StatusCode::OK, "request {request}");
+    }
+    let refused = get(&host, "status.acme.test", "/maintenance.ics", &[]).await?;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(header_of(&refused, "retry-after").is_some());
+
+    let elsewhere = get(
+        &host,
+        "oneuptime.test",
+        &format!("/status-page/{other}/maintenance.ics"),
+        &[],
+    )
+    .await?;
+    assert_eq!(elsewhere.status(), StatusCode::OK);
     Ok(())
 }
 
