@@ -461,7 +461,7 @@ fn clean_config(
     };
     let optional_id = |key: &str| {
         let id = read_text(raw, key);
-        is_valid_uuid(&id).then(|| Value::String(id))
+        is_valid_uuid(&id).then_some(Value::String(id))
     };
     match action.action {
         "Assign Case" => {
