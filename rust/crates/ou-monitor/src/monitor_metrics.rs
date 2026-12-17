@@ -1363,7 +1363,7 @@ pub fn serialize_metric_points_ndjson(points: &[MonitorMetricPoint]) -> String {
         if !pt.value.is_finite() {
             continue;
         }
-        let retention = pt.time + ChronoDuration::days(pt.retention_days.max(1));
+        let retention = ou_tz::later(pt.time, ChronoDuration::try_days(pt.retention_days.max(1)));
         let attr_keys: Vec<&String> = pt.attributes.keys().collect();
         let entity_prefix = if pt.primary_entity_type == "NetworkDevice" {
             "network_device"

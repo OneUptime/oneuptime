@@ -1001,6 +1001,20 @@ impl<'a> DirectClient<'a> {
         Ok(list)
     }
 
+    /// Node's `callTool`: one tool called, and what the server answered.
+    pub(crate) async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: JsJson,
+        timeout: Duration,
+    ) -> Result<JsJson, McpError> {
+        let params = JsJson::Object(vec![
+            ("name".to_string(), JsJson::String(name.to_string())),
+            ("arguments".to_string(), arguments),
+        ]);
+        self.request("tools/call", params, timeout).await
+    }
+
     /// Node's `close`: the event stream closed, and a Streamable HTTP session ended with a
     /// DELETE whose answer is not waited for longer than [`CLOSE_TIMEOUT`].
     pub(crate) async fn close(&mut self) {

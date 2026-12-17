@@ -33,6 +33,7 @@ use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
 use ou_ai::{
     evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ClickHouseQueryClient, ProjectLlm,
+    QueuedRunServices,
 };
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
@@ -516,16 +517,25 @@ pub async fn start_with_auth(
     register_queue_consumers(&runtime, &deps);
     register_live_ai_investigation_consumer(
         &runtime,
-        pool.clone(),
-        crate::features::ai_clickhouse_query_client(
-            env,
-            composition.datastores.clickhouse.database(),
-        ),
-        ai_service as Arc<dyn ProjectLlm>,
-        Arc::new(
-            ou_ai::PgAiRunLimitsReader::new(pool.clone())
-                .with_dashboard_url(Some(format!("{}/dashboard", composition.config.base_url()))),
-        ),
+        QueuedRunServices {
+            pool: pool.clone(),
+            clickhouse: crate::features::ai_clickhouse_query_client(
+                env,
+                composition.datastores.clickhouse.database(),
+            ),
+            project_llm: ai_service as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(
+                ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
+                    "{}/dashboard",
+                    composition.config.base_url()
+                ))),
+            ),
+            external_mcp: Some(crate::features::external_mcp_access(
+                env,
+                &composition.datastores,
+                &composition.database,
+            )),
+        },
         Some(server_products),
     );
 
@@ -639,7 +649,14 @@ fn executor_deps_watching(
             Some(Arc::new(composition.datastores.clickhouse.clone())),
             Some(Arc::clone(&cache)),
         )
-        .with_scheduled_jobs(scheduled_jobs),
+        .with_scheduled_jobs(scheduled_jobs)
+        .with_update_source(Some(Arc::new(
+            ou_workers::update_check::HealthUpdates::new(
+                composition.datastores.postgres.clone(),
+                &composition.env,
+                crate::billing_enabled(&composition.env),
+            ),
+        ))),
     );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
@@ -1247,10 +1264,7 @@ impl DomainJobExecutor for SyncPullRequestStatesExecutor {
 /// graceful shutdown hand-back, and `securityCaseId` dispatch (`#14463` Finding 1).
 pub fn register_live_ai_investigation_consumer(
     runtime: &WorkerRuntime,
-    pool: PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    project_llm: Arc<dyn ProjectLlm>,
-    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    services: QueuedRunServices,
     server_products: Option<ServerProducts>,
 ) {
     let ai_timeout = u64::try_from(
@@ -1261,10 +1275,8 @@ pub fn register_live_ai_investigation_consumer(
     )
     .ok();
     let consumer: Arc<dyn WorkerJobHandler> = Arc::new(LiveAiInvestigationConsumer {
-        pool,
-        clickhouse,
-        project_llm,
-        run_limits,
+        pool: services.pool.clone(),
+        services,
         server_products,
         shutdown_begun: runtime.shutdown_begun(),
     });
@@ -1280,11 +1292,9 @@ pub fn register_live_ai_investigation_consumer(
 
 struct LiveAiInvestigationConsumer {
     pool: PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    /// Every model call of a queued run goes through the project's AI service (#14462).
-    project_llm: Arc<dyn ProjectLlm>,
-    /// Each run keeps to its project's limits per run (#14466).
-    run_limits: Arc<dyn ou_ai::AiRunLimitsSource>,
+    /// What a run works with: every model call through the project's AI service (#14462), its
+    /// project's limits per run and its own MCP servers (#14466).
+    services: QueuedRunServices,
     /// The products switched off on this server: a run that works on one waits.
     server_products: Option<ServerProducts>,
     shutdown_begun: watch::Receiver<bool>,
@@ -1293,7 +1303,7 @@ struct LiveAiInvestigationConsumer {
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveAiInvestigationConsumer")
-            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field("has_clickhouse", &self.services.clickhouse.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1411,7 +1421,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             match ou_ai::queued_run_must_wait(
                 &self.pool,
                 self.server_products.as_ref(),
-                self.project_llm.as_ref(),
+                self.services.project_llm.as_ref(),
                 &queued,
             )
             .await
@@ -1494,10 +1504,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 };
                 let interrupted_by_shutdown = tokio::select! {
                     res = execute_queued_ai_run(
-                        &self.pool,
-                        self.clickhouse.clone(),
-                        Arc::clone(&self.project_llm),
-                        Arc::clone(&self.run_limits),
+                        &self.services,
                         Some(rid),
                         security_case_id,
                         project_id_hint,
@@ -1512,16 +1519,9 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 if interrupted_by_shutdown {
                     let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
                 }
-            } else if let Err(err) = execute_queued_ai_run(
-                &self.pool,
-                self.clickhouse.clone(),
-                Arc::clone(&self.project_llm),
-                Arc::clone(&self.run_limits),
-                Some(rid),
-                security_case_id,
-                project_id_hint,
-            )
-            .await
+            } else if let Err(err) =
+                execute_queued_ai_run(&self.services, Some(rid), security_case_id, project_id_hint)
+                    .await
             {
                 tracing::warn!(%rid, error = %err, "AIInvestigation execution failed");
             }
@@ -1546,16 +1546,8 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 );
                 return Ok(());
             }
-            if let Err(err) = execute_queued_ai_run(
-                &self.pool,
-                self.clickhouse.clone(),
-                Arc::clone(&self.project_llm),
-                Arc::clone(&self.run_limits),
-                None,
-                Some(sc_id),
-                project_id_hint,
-            )
-            .await
+            if let Err(err) =
+                execute_queued_ai_run(&self.services, None, Some(sc_id), project_id_hint).await
             {
                 tracing::warn!(%sc_id, error = %err, "SecurityCaseResponse AIInvestigation execution failed");
             }

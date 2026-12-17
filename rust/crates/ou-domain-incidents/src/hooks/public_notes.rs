@@ -45,6 +45,7 @@ const APPROVAL_COLUMNS: [&str; 4] = ["isPublished", "approvalStatus", "approval"
 
 /// Internal key carried on `update_by.misc_data_props` from `on_before_update` to
 /// `on_update_permitted` so server-owned approval columns bypass caller column update checks.
+/// Only this hook writes it: `on_before_update` drops a request's first.
 const PENDING_APPROVAL_UPDATE_KEY: &str = "__ou_public_note_approval_update";
 
 /// Refusal when a caller tries to delete the last step of an enabled approval policy
@@ -444,6 +445,10 @@ impl ModelHooks for PublicNoteHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the columns it writes a stage later: never the request.
+        update_by
+            .misc_data_props
+            .remove(PENDING_APPROVAL_UPDATE_KEY);
         let is_oneuptime = update_by.props.is_root || update_by.props.is_master_admin;
 
         // 1. Refuse non-root callers directly modifying approval columns.

@@ -1274,6 +1274,133 @@ async fn public_note_approval_hooks_and_step_delete_guard_live_pg() -> TestResul
     Ok(())
 }
 
+/// What the comment and public note hooks keep between their stages is theirs alone: a write
+/// whose own misc data carries their keys changes what its data names, and nothing else.
+#[tokio::test]
+async fn comment_and_public_note_hook_state_comes_from_the_hooks_never_the_request_live_pg(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_a, _user_b) = seed_project_and_users(&pool).await?;
+    let states = seed_states(&pool, project_id).await?;
+    let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
+    let service = build_service(&pool, &deps)?;
+    let owner_a = owner_props(user_a, project_id);
+    let project = project_id.to_string();
+    let created_id = |record: &PgRow| -> TestResult<String> {
+        Ok(record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no _id")?
+            .to_string())
+    };
+    let inc_id = created_id(
+        &service
+            .create_with(
+                table("Incident")?,
+                CreateBy::new(
+                    row(json!({
+                        "projectId": &project,
+                        "title": "Checkout down",
+                        "incidentSeverityId": states.inc_sev.to_string(),
+                    })),
+                    owner_a.clone(),
+                ),
+            )
+            .await?
+            .record,
+    )?;
+    let comment_id = created_id(
+        &service
+            .create_with(
+                table("IncidentPostmortemComment")?,
+                CreateBy::new(
+                    row(json!({"projectId": &project, "incidentId": &inc_id, "note": "Disk filled up"})),
+                    owner_a.clone(),
+                ),
+            )
+            .await?
+            .record,
+    )?;
+    let note_id = created_id(
+        &service
+            .create_with(
+                table("IncidentPublicNote")?,
+                CreateBy::new(
+                    row(json!({"projectId": &project, "incidentId": &inc_id, "note": "Investigating"})),
+                    owner_a.clone(),
+                ),
+            )
+            .await?
+            .record,
+    )?;
+
+    // The comment's mentions marked told by OneUptime, as its job does, with the comment hook's
+    // key in the write's misc data: what the comment says, and who resolved it, stay as they were.
+    let mut marked = UpdateBy::new(
+        obj(json!({"_id": &comment_id})),
+        row(json!({"isMentionNotificationPending": false})),
+        InteractionProps::root(),
+    );
+    marked.misc_data_props = obj(json!({
+        "__ou_postmortem_comment_stamps": {"note": "Planted", "resolvedByUserId": user_a.to_string()}
+    }));
+    service
+        .update_by(table("IncidentPostmortemComment")?, marked)
+        .await?;
+    let (said, pending, resolved_by): (String, Option<bool>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "note", "isMentionNotificationPending", "resolvedByUserId" FROM "IncidentPostmortemComment" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&comment_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (said.as_str(), pending, resolved_by),
+        ("Disk filled up", Some(false), None)
+    );
+
+    // The public note's time changed by the project's owner, with the approval hook's key: its
+    // words, its approval and whether it is published stay as they were.
+    let before: (String, Option<String>, Option<bool>) = sqlx::query_as(
+        r#"SELECT "note", "approvalStatus", "isPublished" FROM "IncidentPublicNote" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&note_id)
+    .fetch_one(&pool)
+    .await?;
+    let mut moved = UpdateBy::new(
+        obj(json!({"_id": &note_id})),
+        row(json!({"postedAt": "2030-01-01T00:00:00.000Z"})),
+        owner_a.clone(),
+    );
+    moved.misc_data_props = obj(json!({
+        "__ou_public_note_approval_update": {
+            "columns": {"note": "Planted", "approvalStatus": "Approved", "isPublished": true}
+        }
+    }));
+    assert_eq!(
+        service
+            .update_by(table("IncidentPublicNote")?, moved)
+            .await?,
+        1
+    );
+    let after: (String, Option<String>, Option<bool>) = sqlx::query_as(
+        r#"SELECT "note", "approvalStatus", "isPublished" FROM "IncidentPublicNote" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&note_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after, before);
+    let posted_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "postedAt" FROM "IncidentPublicNote" WHERE "_id" = $1::uuid"#)
+            .bind(&note_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        posted_at.map(|at| at.to_rfc3339()),
+        Some("2030-01-01T00:00:00+00:00".to_string())
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn postmortem_hooks_versions_comments_action_items_live_pg() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
