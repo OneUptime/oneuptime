@@ -1681,16 +1681,23 @@ async fn tool_import_read(
 }
 
 async fn tool_import_upload(
-    State(_state): State<Arc<PlatformDomainState>>,
+    State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, _user_id, _project_id) = assert_authenticated_project_member(&headers)?;
+    let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
     assert_tool_import_allowed(&principal, &body)?;
-    Err(tool_import_error(crate::tool_import::runs::refuse_upload(
-        &body,
-    )))
+    // The file is read before anything is kept, and never stored itself.
+    let now = state.config.now();
+    let (source, snapshot) =
+        crate::tool_import::runs::read_upload(&body, now).map_err(tool_import_error)?;
+    let pool = tool_import_pool(&state)?;
+    let run_id =
+        crate::tool_import::runs::keep_upload(&pool, &project_id, &user_id, source, &snapshot, now)
+            .await
+            .map_err(tool_import_error)?;
+    Ok(Json(json!({ "runId": run_id })))
 }
 
 async fn tool_import_get_run(
