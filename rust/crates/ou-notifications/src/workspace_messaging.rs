@@ -16,10 +16,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+    WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
@@ -37,6 +38,8 @@ use crate::slack::{
     build_slack_blocks, sanitize_slack_channel_name, SlackBlockInput, SlackButton, SlackClient,
 };
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
+use crate::workspace_people::without_mentions;
+use crate::{mattermost_text, workspace_message_time, workspace_people};
 
 /// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
 #[derive(Debug, Clone)]
@@ -1007,7 +1010,7 @@ impl LiveWorkspaceMessaging {
         team_id: Option<&str>,
         is_chat: bool,
         title: &str,
-        markdown: &str,
+        (markdown, mentions): (&str, &[WorkspaceMention]),
         slack_buttons: &[SlackButton],
         teams_buttons: &[TeamsCardButton],
         thread_ts: Option<&str>,
@@ -1024,12 +1027,12 @@ impl LiveWorkspaceMessaging {
                 }
                 let built = build_slack_blocks(&inputs, &HashMap::new(), false);
                 let fallback = if title.trim().is_empty() {
-                    markdown
+                    workspace_message_time::to_plain_text(&without_mentions(markdown, mentions))
                 } else {
-                    title
+                    title.to_owned()
                 };
                 self.slack
-                    .chat_post_message(&auth.auth_token, channel_id, fallback, &built, thread_ts)
+                    .chat_post_message(&auth.auth_token, channel_id, &fallback, &built, thread_ts)
                     .await
                     .ok()
                     .map(|r| r.ts)
@@ -1045,13 +1048,13 @@ impl LiveWorkspaceMessaging {
                     channel_id.to_owned()
                 };
                 self.teams
-                    .send_proactive_card(
+                    .send_proactive_card_mentioning(
                         service_url.as_deref(),
                         &target_conv,
                         &bot_token,
-                        title,
-                        markdown,
+                        (title, markdown),
                         teams_buttons,
+                        mentions,
                     )
                     .await
                     .ok()
@@ -1068,7 +1071,7 @@ impl LiveWorkspaceMessaging {
                 }
                 let mut body = json!({
                     "channel_id": channel_id,
-                    "message": markdown
+                    "message": mattermost_text::message_text(markdown, mentions)
                 });
                 if let Some(root_id) = thread_ts {
                     body["root_id"] = json!(root_id);
@@ -1105,16 +1108,24 @@ impl LiveWorkspaceMessaging {
                 let txn_id = Uuid::new_v4().to_string();
                 let encoded_room =
                     url::form_urlencoded::byte_serialize(channel_id.as_bytes()).collect::<String>();
+                let mut event = json!({
+                    "msgtype": "m.text",
+                    "body": workspace_message_time::to_plain_text(markdown)
+                });
+                if !mentions.is_empty() {
+                    let user_ids: Vec<&str> = mentions
+                        .iter()
+                        .map(|mention| mention.workspace_user_id.as_str())
+                        .collect();
+                    event["m.mentions"] = json!({ "user_ids": user_ids });
+                }
                 let resp = self
                     .http
                     .put(format!(
                         "{homeserver}/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn_id}"
                     ))
                     .bearer_auth(&token)
-                    .json(&json!({
-                        "msgtype": "m.text",
-                        "body": markdown
-                    }))
+                    .json(&event)
                     .send()
                     .await
                     .ok()?;
@@ -1198,7 +1209,7 @@ impl LiveWorkspaceMessaging {
                 self.http
                     .put(format!("{server_url}/api/v4/posts/{message_id}/patch"))
                     .bearer_auth(&token)
-                    .json(&json!({ "message": markdown }))
+                    .json(&json!({ "message": mattermost_text::message_text(markdown, &[]) }))
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
@@ -2462,7 +2473,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         ch.team_id.as_deref(),
                         false,
                         "",
-                        &notice,
+                        (&notice, &[]),
                         &[],
                         &[],
                         None,
@@ -2544,12 +2555,20 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 .find(|(wt, _)| *wt == ws_type)
                 .map(|(_, s)| s.as_str())
                 .unwrap_or(message.markdown.as_str());
+            let mentions = message
+                .mentions_by_workspace_type
+                .iter()
+                .find(|(wt, _)| *wt == ws_type)
+                .map_or(&[][..], |(_, mentions)| mentions.as_slice());
 
             let title_for_post = if wants_created_card {
                 header_title.as_str()
             } else {
                 ""
             };
+            // As a log shows it: whom it mentions by name, its moments in UTC.
+            let logged =
+                workspace_message_time::to_plain_text(&without_mentions(body_md, mentions));
             if let Some(msg_id) = self
                 .post_to_channel(
                     auth,
@@ -2557,7 +2576,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     team_id.as_deref(),
                     is_chat,
                     title_for_post,
-                    body_md,
+                    (body_md, mentions),
                     &slack_buttons,
                     &teams_buttons,
                     None,
@@ -2597,7 +2616,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     &channel_id,
                     channel_name.as_deref(),
                     Some(&msg_id),
-                    body_md,
+                    &logged,
                     "Success",
                     None,
                 )
@@ -2614,7 +2633,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     &channel_id,
                     channel_name.as_deref(),
                     None,
-                    body_md,
+                    &logged,
                     "Error",
                     Some("Failed to deliver workspace message"),
                 )
@@ -2622,6 +2641,43 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             }
         }
         posted
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        let mut workspaces = Vec::new();
+        for auth in self.load_project_workspace_auths(project_id).await {
+            if !workspaces.contains(&auth.workspace_type) {
+                workspaces.push(auth.workspace_type);
+            }
+        }
+        workspaces
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        // Only Slack is asked what it calls somebody, with the project's token.
+        let auth_token = if workspace_type == WorkspaceType::Slack {
+            self.load_project_workspace_auths(project_id)
+                .await
+                .into_iter()
+                .find(|auth| auth.workspace_type == workspace_type)?
+                .auth_token
+        } else {
+            String::new()
+        };
+        workspace_people::account(
+            &self.pool,
+            &self.slack,
+            &auth_token,
+            project_id,
+            user_id,
+            workspace_type,
+        )
+        .await
     }
 
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
@@ -2787,7 +2843,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         ch.team_id.as_deref(),
                         false,
                         "",
-                        markdown,
+                        (markdown, &[]),
                         &[],
                         &[],
                         None,
@@ -3151,7 +3207,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         team_id,
                         false,
                         &title,
-                        &markdown,
+                        (&markdown, &[]),
                         &slack_buttons,
                         &teams_buttons,
                         None,
@@ -3519,7 +3575,17 @@ pub async fn send_workspace_notification_summary(
     let mut delivered = 0usize;
     for ch in &channel_names {
         if engine
-            .post_to_channel(auth, ch, None, false, &name, &markdown, &[], &[], None)
+            .post_to_channel(
+                auth,
+                ch,
+                None,
+                false,
+                &name,
+                (&markdown, &[]),
+                &[],
+                &[],
+                None,
+            )
             .await
             .is_some()
         {
