@@ -673,6 +673,22 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             .await?;
     assert_eq!(verdict.as_deref(), Some("Confirmed"));
 
+    // Reads every incident, and only the monitors with one label.
+    let partly = caller(&pool, &f.resolver, f.project, "Pat", "ReadProjectIncident").await?;
+    f.resolver.set_user_tenant_permissions(
+        partly.user_id.to_string(),
+        f.project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadProjectMonitor")
+                    .with_labels(vec![Uuid::new_v4().to_string()]),
+            ],
+        },
+        vec![],
+    );
+
     // A citation's rows, as InvestigationEvidenceList asks for them.
     let evidence_body = |citation: &str| {
         json!({
@@ -682,6 +698,17 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             "citationId": citation,
         })
     };
+    // Anyone who may read every monitor may load what the monitors' query returned.
+    for reader in [&f.member, &f.owner] {
+        let (status, rows) = post(
+            &app,
+            "/api/ai-investigation/evidence",
+            Some(reader),
+            evidence_body("C1"),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+    }
     let (status, rows) = post(
         &app,
         "/api/ai-investigation/evidence",
@@ -707,9 +734,9 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             r#"citationId must be a citation marker such as "C1"."#,
         ),
         (
-            &f.member,
+            &partly,
             "C1",
-            "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+            "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         ),
     ] {
         let (status, answer) = post(

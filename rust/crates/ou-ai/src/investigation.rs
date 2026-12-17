@@ -17,8 +17,9 @@ use crate::external_mcp::toolkit::{
 };
 use crate::governance::{
     AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
-    AI_SECURITY_CASE_TRIAGE_FEATURE,
+    AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::insight_triage::{insight_summary, keep_triage};
 use crate::investigation_engine::{
     has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
     EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
@@ -207,6 +208,8 @@ pub fn investigation_feature(subject_kind: &str) -> &'static str {
         AI_ALERT_INVESTIGATION_FEATURE
     } else if subject_kind.eq_ignore_ascii_case("security_case") {
         AI_SECURITY_CASE_TRIAGE_FEATURE
+    } else if subject_kind.eq_ignore_ascii_case("insight") {
+        AI_INSIGHT_TRIAGE_FEATURE
     } else {
         AI_INCIDENT_INVESTIGATION_FEATURE
     }
@@ -266,7 +269,7 @@ pub struct InvestigationToRun {
     pub run_id: Uuid,
     /// The project.
     pub project_id: Uuid,
-    /// `"incident"`, `"alert"` or `"security_case"`.
+    /// `"incident"`, `"alert"`, `"security_case"` or `"insight"`.
     pub subject_kind: &'static str,
     /// The incident, alert or security case.
     pub subject_id: Uuid,
@@ -438,9 +441,11 @@ async fn brief(
     activity: &RunActivity,
     mcp: Option<&McpRunToolkit>,
 ) -> Result<Option<Briefing>, String> {
+    let is_triage = run.subject_kind == "insight";
     let mut offered_tools = offered_tools(
         services.clickhouse.is_some(),
-        has_command_targets(&services.pool, run.project_id).await,
+        // Nobody asked for an insight's triage: it runs no command on a cluster or a host.
+        !is_triage && has_command_targets(&services.pool, run.project_id).await,
     );
     let can_run_commands = offered_tools.iter().any(|tool| tool == "run_kubectl");
     if mcp.is_some() {
@@ -454,6 +459,14 @@ async fn brief(
             return Ok(None);
         };
         (SECURITY_CASE_PERSONA, context)
+    } else if is_triage {
+        let context = insight_summary(&services.pool, run.project_id, run.subject_id)
+            .await
+            .map_err(|error| format!("Failed to build insight context: {error}"))?;
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        (INVESTIGATION_PERSONA, context)
     } else {
         let summary = record_summary(
             &services.pool,
@@ -513,6 +526,8 @@ async fn mcp_servers(
         Some(entity) => {
             mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await
         }
+        // An insight's triage uses none: which it may is its AI rules' to say (#14466).
+        None if run.subject_kind == "insight" => return None,
         None => McpServerAllowance::Every,
     };
     McpRunToolkit::for_run(access, run.project_id, &allowance, McpPurpose::Investigation)
@@ -784,6 +799,11 @@ pub async fn run_agentic_investigation(
         "alert" => Some(InvestigationSubject::Alert(subject_id)),
         _ => None,
     };
+    if subject_kind == "insight" {
+        if let Err(error) = keep_triage(pool, subject_id, &report).await {
+            tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
+        }
+    }
     if let Some(subject) = subject {
         post_root_cause_feed(pool, project_id, subject, run_id, &posted, completed_at).await;
         post_internal_note(pool, project_id, subject, &posted).await;
@@ -851,6 +871,18 @@ fn executed(
     }
 }
 
+/// Why a run that was to work out a fix ends at once.
+const FIXES_NOT_WORKED_OUT: &str =
+    "OneUptime AI does not work out fixes by itself on this server yet, so nothing was changed.";
+
+/// Ends a claimed run that cannot be run, for good, with why.
+async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
+    let attempt = Attempt::load(pool, run_id).await;
+    let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
+    attempt.fail(pool, &activity, why, true).await;
+    why.to_string()
+}
+
 /// What the queue's worker runs an investigation with.
 #[derive(Debug, Clone)]
 pub struct QueuedRunServices {
@@ -885,8 +917,8 @@ pub async fn execute_queued_ai_run(
     ) = run_id
     {
         let row = sqlx::query(
-            r#"SELECT "projectId", "llmProviderId",
-                          "triggeredByIncidentId", "triggeredByAlertId", "triggeredBySecurityCaseId"
+            r#"SELECT "projectId", "llmProviderId", "runType", "triggeredByIncidentId",
+                          "triggeredByAlertId", "triggeredBySecurityCaseId", "triggeredByAiInsightId"
                    FROM "AIRun"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -900,18 +932,24 @@ pub async fn execute_queued_ai_run(
         let inc: Option<Uuid> = row.try_get("triggeredByIncidentId").ok().flatten();
         let al: Option<Uuid> = row.try_get("triggeredByAlertId").ok().flatten();
         let sc: Option<Uuid> = row.try_get("triggeredBySecurityCaseId").ok().flatten();
-        let (kind, sid) = if let Some(id) = inc {
+        let insight: Option<Uuid> = row.try_get("triggeredByAiInsightId").ok().flatten();
+        let run_type: Option<String> = row.try_get("runType").ok().flatten();
+        // A run that was to work out a fix is no investigation: it ends saying so, and posts
+        // nothing (#14876).
+        let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
+        let (kind, sid) = if is_fix {
+            return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);
+        } else if let Some(id) = inc {
             ("incident", id)
         } else if let Some(id) = al {
             ("alert", id)
         } else if let Some(id) = sc {
             ("security_case", id)
+        } else if let Some(id) = insight {
+            ("insight", id)
         } else {
-            let msg = "Queued AIRun has no incident, alert, or security case subject.";
-            let attempt = Attempt::load(pool, rid).await;
-            let activity = RunActivity::new(pool.clone(), pid, rid, attempt.first_event);
-            attempt.fail(pool, &activity, msg, true).await;
-            return Err(msg.to_string());
+            let gone = "The run names nothing to investigate: what it was about may be deleted.";
+            return Err(refuse_run(pool, pid, rid, gone).await);
         };
         (rid, pid, kind, sid, pref)
     } else if let Some(sc_id) = security_case_id {

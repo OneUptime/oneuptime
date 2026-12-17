@@ -52,6 +52,7 @@ pub mod governance;
 pub mod hooks;
 pub mod import_query;
 pub mod insight_scan;
+pub mod insight_triage;
 pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
