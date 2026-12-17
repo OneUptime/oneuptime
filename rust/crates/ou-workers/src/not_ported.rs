@@ -639,11 +639,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
     ),
     partial(
-        "TelemetryUsage:PublishTelemetryUsageMetrics",
-        14517,
-        "Posts per-project estimates for logs, traces and metrics; Node posted usage per resource from the ingest counters.",
-    ),
-    partial(
         "ThreatIntel:MatchThreatIntelIndicators",
         14511,
         "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",
