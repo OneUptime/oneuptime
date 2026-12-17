@@ -241,12 +241,36 @@ fn tokenize_filter(query: &str) -> Option<Vec<Tok>> {
     Some(toks)
 }
 
+/// How deep a filter may nest in parentheses and `NOT`s.
+const MAX_FILTER_DEPTH: usize = 128;
+
+/// How many comparisons a filter may chain with `AND` and `OR`.
+const MAX_FILTER_COMPARISONS: usize = 1_000;
+
+/// Reads a filter one level at a time, as it is then evaluated and freed: one nested past
+/// [`MAX_FILTER_DEPTH`] or chained past [`MAX_FILTER_COMPARISONS`] would exhaust the stack, which
+/// ends the process. It is no filter, as where Node's parser throws.
 struct FilterParser {
     toks: Vec<Tok>,
     pos: usize,
+    depth: usize,
+    comparisons: usize,
 }
 
 impl FilterParser {
+    fn nested(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Option<CompiledFilter>,
+    ) -> Option<CompiledFilter> {
+        if self.depth >= MAX_FILTER_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let filter = read(self);
+        self.depth -= 1;
+        filter
+    }
+
     fn next_is(&self, tok: &Tok) -> bool {
         self.toks.get(self.pos) == Some(tok)
     }
@@ -274,7 +298,7 @@ impl FilterParser {
     fn parse_not(&mut self) -> Option<CompiledFilter> {
         if self.next_is(&Tok::Not) {
             self.pos += 1;
-            let inner = self.parse_not()?;
+            let inner = self.nested(Self::parse_not)?;
             return Some(CompiledFilter::Not(Box::new(inner)));
         }
         self.parse_primary()
@@ -285,7 +309,7 @@ impl FilterParser {
     fn parse_primary(&mut self) -> Option<CompiledFilter> {
         if self.next_is(&Tok::LParen) {
             self.pos += 1;
-            let inner = self.parse_or()?;
+            let inner = self.nested(Self::parse_or)?;
             if self.next_is(&Tok::RParen) {
                 self.pos += 1;
             }
@@ -298,6 +322,10 @@ impl FilterParser {
         };
         let (field, operator) = (field.clone(), *operator);
         self.pos += 2;
+        self.comparisons += 1;
+        if self.comparisons > MAX_FILTER_COMPARISONS {
+            return None;
+        }
         let op = match operator {
             FilterOperator::In => FilterOp::In(self.parse_in_values()),
             FilterOperator::Eq => FilterOp::Eq(self.take_value()?),
@@ -386,7 +414,12 @@ pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter 
             CompiledFilter::AlwaysFalse
         };
     }
-    let mut parser = FilterParser { toks, pos: 0 };
+    let mut parser = FilterParser {
+        toks,
+        pos: 0,
+        depth: 0,
+        comparisons: 0,
+    };
     parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
 }
 

@@ -31,6 +31,7 @@ ou-monitor.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
 ou-telemetry.workspace = true
+ou-tz.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true

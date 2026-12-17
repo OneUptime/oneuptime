@@ -13,6 +13,7 @@ use crate::incoming_request::{
     IncomingRequestJobData, INCOMING_REQUEST,
 };
 use crate::incoming_secrets::SecretGate;
+use crate::infra_scoping::MAX_MONITOR_WINDOW_MINUTES;
 use crate::ingest_jobs::{jobs, IngestError, IngestJob};
 use crate::json::truthy;
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
@@ -678,6 +679,7 @@ pub fn shortest_heartbeat_window_minutes(steps: &Value) -> i64 {
                 _ => None,
             };
             if let Some(mins) = parsed.filter(|&m| m > 0) {
+                let mins = mins.min(MAX_MONITOR_WINDOW_MINUTES);
                 shortest = Some(shortest.map_or(mins, |cur| cur.min(mins)));
             }
         }

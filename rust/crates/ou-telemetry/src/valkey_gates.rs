@@ -490,9 +490,8 @@ pub fn parse_queued_telemetry_job_key(key: &str) -> Option<(String, BudgetSignal
     // Find the UUID segment inside `<type>-<8-4-4-4-12>-...`.
     for (idx, _) in key.match_indices('-') {
         let rest = &key[idx + 1..];
-        if rest.len() >= 36 {
-            let candidate = &rest[..36];
-            let after_ok = rest.len() == 36 || rest.as_bytes().get(36) == Some(&b'-');
+        if let Some((candidate, after)) = rest.split_at_checked(36) {
+            let after_ok = after.is_empty() || after.starts_with('-');
             if after_ok && uuid::Uuid::parse_str(candidate).is_ok() {
                 let job_type = &key[..idx];
                 if let Some(signal) = budget_signal_for_job_type(job_type) {

@@ -245,11 +245,7 @@ pub(crate) fn describe_probe_network_failure(
     );
     let detail_raw = error.to_string();
     let detail = detail_raw.trim().trim_end_matches('.');
-    let detail = if detail.len() > 200 {
-        &detail[..200]
-    } else {
-        detail
-    };
+    let detail: String = detail.chars().take(200).collect();
     if is_ipv6 {
         if is_certain && is_cause_ambiguous {
             return Some(format!(

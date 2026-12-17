@@ -50,6 +50,7 @@ use ou_telemetry::auth::{
     MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
 };
 use ou_telemetry::ttl_cache::SystemClock;
+use ou_tz::later;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1564,8 +1565,14 @@ impl SessionReplayChunkStorage {
         };
         let chunk_start_ms = i64::try_from(env.chunk_start_offset_ms).unwrap_or(0);
         let chunk_end_ms = i64::try_from(env.chunk_end_offset_ms).unwrap_or(chunk_start_ms);
-        let chunk_start_dt = session_start_dt + ChronoDuration::milliseconds(chunk_start_ms);
-        let chunk_end_dt = session_start_dt + ChronoDuration::milliseconds(chunk_end_ms);
+        let chunk_start_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(chunk_start_ms),
+        );
+        let chunk_end_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(chunk_end_ms),
+        );
         let retention_days_clamped = retention_days.clamp(1, 365);
         let retention_dt = now + ChronoDuration::days(retention_days_clamped);
         let version = u64::try_from(now_ms.max(1)).unwrap_or(1);
@@ -1877,7 +1884,7 @@ impl SessionReplayChunkStorage {
 
         let start_dt = carry.session_start.unwrap_or(session_start_dt);
         let duration_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
-        let end_dt = start_dt + ChronoDuration::milliseconds(duration_ms);
+        let end_dt = later(start_dt, ChronoDuration::try_milliseconds(duration_ms));
         let mut attributes = Map::new();
         if !carry.capabilities.is_empty() {
             if let Ok(caps_json) = serde_json::to_string(&carry.capabilities) {

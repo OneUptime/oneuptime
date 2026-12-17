@@ -294,7 +294,10 @@ pub async fn age_out_project(
         return Ok(result);
     }
     let started = now();
-    let seen_before = started - Duration::days(i64::from(project.retention_in_days));
+    let seen_before = ou_tz::earlier(
+        started,
+        Duration::try_days(i64::from(project.retention_in_days)),
+    );
     let reporting: Vec<Uuid> = sqlx::query_scalar::<_, Option<String>>(REPORTING_DEVICES)
         .bind(project.project_id)
         .bind(started - age_out_reporting_window())

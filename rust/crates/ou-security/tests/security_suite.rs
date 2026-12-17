@@ -3037,3 +3037,29 @@ async fn an_uncounted_master_password_is_refused_in_nodes_words() -> TestResult 
     }
     Ok(())
 }
+
+/// An event's time is somebody else's text: one with other letters in it is no time.
+#[test]
+fn an_events_time_with_other_letters_in_it_is_no_time() {
+    for text in [
+        "2026-06-10T1é:00:00Z",
+        "2026-06-10T12:0é:00Z",
+        "2026-06-10T12:00:0é",
+        "2026-06-10T12:00:00é",
+        "é026-06-10T12:00:00Z",
+        "2026-06-10 привет, мир",
+        "２０２６-06-10T12:00:00Z",
+    ] {
+        assert_eq!(
+            ou_security::event_normalizer::parse_event_timestamp_ms(Some(&serde_json::json!(text))),
+            None,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        ou_security::event_normalizer::parse_event_timestamp_ms(Some(&serde_json::json!(
+            "2026-06-10T12:00:00.250+01:30"
+        ))),
+        Some(1_781_087_400_250)
+    );
+}

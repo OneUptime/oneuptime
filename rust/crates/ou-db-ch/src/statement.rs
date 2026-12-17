@@ -3,7 +3,7 @@
 //! matching `packages/Common/Server/Utils/AnalyticsDatabase/Statement.ts`.
 
 use crate::ClickHouseError;
-use chrono::{DateTime, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -177,10 +177,15 @@ pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseEr
     if let Some(s) = value.as_str() {
         return parse_datetime_str(s);
     }
-    if let Some(ms) = value.as_i64() {
-        return Utc
-            .timestamp_millis_opt(ms)
+    // Of a year written with four digits, as a text is: a window around a time at the end of the
+    // years chrono holds is no window.
+    let at_ms = |ms: i64| {
+        Utc.timestamp_millis_opt(ms)
             .single()
+            .filter(|at| (0..=9999).contains(&at.year()))
+    };
+    if let Some(ms) = value.as_i64() {
+        return at_ms(ms)
             .ok_or_else(|| ClickHouseError::BadQuery(format!("invalid epoch timestamp: {ms}")));
     }
     // A JSON number is always finite; a float far outside chrono's range
@@ -188,7 +193,7 @@ pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseEr
     if let Some(dt) = value
         .as_f64()
         .filter(|f| f.is_finite())
-        .and_then(|f| Utc.timestamp_millis_opt(f.round() as i64).single())
+        .and_then(|f| at_ms(f.round() as i64))
     {
         return Ok(dt);
     }
@@ -827,6 +832,31 @@ mod tests {
         assert_eq!(
             as_url_query_value("a b.c*d-e_f'~!\u{e9}"),
             "a+b.c*d-e_f%27%7E%21%C3%A9"
+        );
+    }
+
+    /// A time given as a number of milliseconds is one a text could give, so a window can be put
+    /// around it.
+    #[test]
+    fn a_time_in_milliseconds_is_of_a_year_with_four_digits() {
+        use super::parse_datetime_value;
+        use serde_json::json;
+
+        for ms in [
+            json!(i64::MIN),
+            json!(i64::MAX),
+            json!(-8_334_601_228_800_000i64),
+            json!(8_210_266_876_799_999i64),
+            json!(1e300),
+        ] {
+            assert!(parse_datetime_value(&ms).is_err(), "{ms}");
+        }
+        assert_eq!(
+            parse_datetime_value(&json!(1_797_500_000_000i64))
+                .ok()
+                .map(|at| at.to_rfc3339())
+                .as_deref(),
+            Some("2026-12-17T09:33:20+00:00")
         );
     }
 }

@@ -3094,3 +3094,48 @@ fn a_trace_rule_reads_what_its_scope_says_as_nodes_trace_engine_does() {
     );
     assert_eq!(span.links[0]["attributes"]["password"], SCRUB_REDACTED_TEXT);
 }
+
+/// A filter is read, evaluated and freed one level at a time: one nested or chained past what a
+/// person writes matches nothing, as one that cannot be read.
+#[test]
+fn a_filter_nested_too_deeply_matches_nothing() {
+    let log = make_log("a line", "ERROR", 17, &[]);
+    let term = "severityText = 'ERROR'";
+    let levels = 50_000;
+    for query in [
+        format!("{}{term}{}", "(".repeat(levels), ")".repeat(levels)),
+        format!("{}{term}", "NOT ".repeat(levels)),
+        format!("{term}{}", format!(" OR {term}").repeat(levels)),
+        format!("{term}{}", format!(" AND {term}").repeat(levels)),
+    ] {
+        assert!(!evaluate_filter(&log, &compile_filter(&query, true)));
+    }
+    for query in [
+        format!("{}{term}{}", "(".repeat(100), ")".repeat(100)),
+        format!("{}{term}", "NOT ".repeat(100)),
+        format!("{term}{}", " OR severityText = 'INFO'".repeat(500)),
+    ] {
+        assert!(
+            evaluate_filter(&log, &compile_filter(&query, false)),
+            "{}",
+            &query[..20]
+        );
+    }
+}
+
+/// Rows are kept at most as long as a retention may be set to, whatever number a row of settings
+/// holds.
+#[test]
+fn a_retention_of_any_number_of_days_makes_a_date() {
+    let now = chrono::DateTime::from_timestamp(1_797_500_000, 0).unwrap_or_default();
+    for days in [3_650, 999_999_999, i64::MAX] {
+        assert_eq!(
+            ou_telemetry::otlp_codec::format_retention_date(now, days),
+            "2036-12-14 09:33:20"
+        );
+    }
+    assert_eq!(
+        ou_telemetry::otlp_codec::format_retention_date(now, i64::MIN),
+        "2026-12-18 09:33:20"
+    );
+}
