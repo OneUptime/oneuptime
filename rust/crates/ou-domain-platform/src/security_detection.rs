@@ -21,7 +21,6 @@
 use crate::live_data_source::resolve_and_validate_url;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
-use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::{
@@ -32,13 +31,13 @@ use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security::entity_risk::{
     add_risk_observation, compute_entity_risk, entity_risk_key, parse_risk_contributions,
-    risk_points_for_severity, EntityRiskObservation,
+    EntityRiskObservation,
 };
 use ou_security::event_normalizer::{
-    extract_security_events_from_body, normalize_security_event, NormalizedSecurityEvent,
+    extract_security_events_from_body, normalize_security_event,
 };
 use ou_security::watchlist::{
-    ip_in_cidr, is_ip_entity_type, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
+    ip_in_cidr, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
     OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
 };
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -47,7 +46,7 @@ use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -2064,64 +2063,8 @@ pub(crate) async fn http_get_text(
     Ok(String::from_utf8_lossy(&resp.body).into_owned())
 }
 
-async fn http_post_json(
-    policy: &SsrfPolicy,
-    url: &str,
-    auth_header: Option<&str>,
-    body: &Value,
-) -> Result<(), String> {
-    let (_parsed, ips) = resolve_and_validate_url(url, policy)
-        .await
-        .map_err(|err| format!("Blocked or invalid URL `{url}`: {err}"))?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    if let Some(auth) = auth_header {
-        if let Ok(hv) = HeaderValue::from_str(auth) {
-            headers.insert(header::AUTHORIZATION, hv);
-        }
-    }
-    let retry = RetryConfig {
-        max_attempts: 2,
-        request_timeout: StdDuration::from_secs(15),
-        ..RetryConfig::default()
-    };
-    let resp = send_pinned_request_direct(
-        policy,
-        &retry,
-        Method::POST,
-        url,
-        ips,
-        headers,
-        Some(Bytes::from(body.to_string())),
-    )
-    .await
-    .map_err(|err| format!("HTTP POST `{url}` failed: {err}"))?;
-    if !resp.status.is_success() {
-        return Err(format!("HTTP {} posting to `{url}`", resp.status.as_u16()));
-    }
-    Ok(())
-}
-
 fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
-}
-
-fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_end_matches('-').to_string()
 }
 
 pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
