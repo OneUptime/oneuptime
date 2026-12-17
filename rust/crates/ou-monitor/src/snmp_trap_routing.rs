@@ -599,7 +599,7 @@ fn displayable_engine_id(value: &str) -> Option<String> {
         .to_ascii_uppercase();
     let octets = hex.len() / 2;
     let is_engine_id = !hex.is_empty()
-        && hex.len() % 2 == 0
+        && hex.len().is_multiple_of(2)
         && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
         && (MIN_SNMP_ENGINE_ID_OCTETS..=MAX_SNMP_ENGINE_ID_OCTETS).contains(&octets);
     is_engine_id.then_some(hex)
