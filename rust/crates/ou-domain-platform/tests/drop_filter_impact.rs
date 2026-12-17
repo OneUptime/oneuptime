@@ -126,12 +126,41 @@ fn count_of(answer: &Value) -> (Value, Value, Value, Value, Value) {
     )
 }
 
-fn unchecked_readers() -> Value {
+/// The readers of a project with no monitor: monitors checked, the kinds not walked yet not.
+fn readers_without_monitors() -> Value {
     let unchecked = json!({ "readers": [], "hiddenCount": 0, "isChecked": false });
     json!({
-        "Monitor": unchecked, "Dashboard": unchecked, "SavedView": unchecked,
+        "Monitor": { "readers": [], "hiddenCount": 0, "isChecked": true },
+        "Dashboard": unchecked, "SavedView": unchecked,
         "RecordingRule": unchecked, "ServiceLevelObjective": unchecked,
     })
+}
+
+/// A Logs monitor of `project` named `name`, with `step` as its Logs step.
+async fn seed_log_monitor(
+    store: &TwinStore,
+    project: &str,
+    status: &str,
+    name: &str,
+    step: Value,
+) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [
+            { "_type": "MonitorStep", "value": { "id": Uuid::new_v4().to_string(), "logMonitor": step } }
+        ] }
+    });
+    store
+        .seed_row(
+            "Monitor",
+            json!({
+                "_id": id, "projectId": project, "name": name, "monitorType": "Logs",
+                "currentMonitorStatusId": status, "monitorSteps": steps,
+            }),
+        )
+        .await?;
+    Ok(id)
 }
 
 #[tokio::test]
@@ -214,7 +243,7 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
     assert_eq!(answer["isQueryReadable"], true);
     assert_eq!(answer["count"]["lookbackInHours"], 24);
     assert_eq!(answer["count"]["timeLimitInSeconds"], 10);
-    assert_eq!(answer["readers"], unchecked_readers());
+    assert_eq!(answer["readers"], readers_without_monitors());
     assert_eq!(
         answer["securityEvents"],
         json!({
@@ -524,5 +553,111 @@ async fn only_whoever_may_write_filters_asks_and_a_request_is_held_to_a_saved_fi
             (StatusCode::BAD_REQUEST, json!({ "error": refusal }))
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_monitors_whose_queries_a_filter_reaches_are_named_or_counted() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, _ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (router, store) = platform_over(&pool, &ch_db);
+    let project = Uuid::new_v4().to_string();
+    let status = Uuid::new_v4().to_string();
+    store
+        .seed_row(
+            "MonitorStatus",
+            json!({
+                "_id": status, "projectId": project, "name": "Operational", "color": "#2ecc71",
+                "priority": 1, "isOperationalState": true, "isOfflineState": false,
+            }),
+        )
+        .await?;
+    let checkout = Uuid::new_v4().to_string();
+    let errors = seed_log_monitor(
+        &store,
+        &project,
+        &status,
+        "Checkout errors",
+        json!({
+            "severityTexts": ["Error"],
+            "attributes": { "env": "prod" },
+            "body": "payment failed",
+            "telemetryServiceIds": [{ "_type": "ObjectID", "value": checkout }],
+            "groupByAttributes": ["region"],
+        }),
+    )
+    .await?;
+    let debug = seed_log_monitor(
+        &store,
+        &project,
+        &status,
+        "all debug",
+        json!({ "severityTexts": ["Debug"] }),
+    )
+    .await?;
+    let owner = user_headers("monitor-readers-owner", &project);
+    let ask = |query: &str| json!({ "filterQuery": query });
+
+    // A filter of debug lines reaches the debug monitor only.
+    let (status_code, answer) = post(&router, LOGS, &owner, ask("severityText = 'Debug'")).await?;
+    assert_eq!(status_code, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["readers"]["Monitor"],
+        json!({
+            "readers": [{ "id": debug, "name": "all debug", "reads": [] }],
+            "hiddenCount": 0,
+            "isChecked": true,
+        })
+    );
+    assert_eq!(answer["readers"]["Dashboard"]["isChecked"], false);
+
+    // One on the body is not known to miss either: both are named, by name, with what they read.
+    let (_, answer) = post(&router, LOGS, &owner, ask("body LIKE 'payment'")).await?;
+    assert_eq!(
+        answer["readers"]["Monitor"]["readers"],
+        json!([
+            { "id": debug, "name": "all debug", "reads": [] },
+            {
+                "id": errors, "name": "Checkout errors",
+                "reads": [
+                    { "part": "attributes", "key": "env", "use": "filter" },
+                    { "part": "body", "use": "search" },
+                    { "part": "attributes", "key": "region", "use": "groupBy" },
+                ],
+            },
+        ])
+    );
+
+    // Another service's records: not the checkout monitor's, but the one of every service's.
+    let (_, answer) = post(
+        &router,
+        LOGS,
+        &owner,
+        ask(&format!("primaryEntityId = '{}'", Uuid::new_v4())),
+    )
+    .await?;
+    assert_eq!(
+        answer["readers"]["Monitor"]["readers"],
+        json!([{ "id": debug, "name": "all debug", "reads": [] }])
+    );
+    // Another environment's lines that are no debug lines, or spans: no monitor.
+    let (_, answer) = post(
+        &router,
+        LOGS,
+        &owner,
+        ask("env = 'staging' AND severityText != 'Debug'"),
+    )
+    .await?;
+    assert_eq!(answer["readers"]["Monitor"]["readers"], json!([]));
+    let (_, answer) = post(&router, TRACES, &owner, ask("name = 'x'")).await?;
+    assert_eq!(answer["readers"]["Monitor"]["readers"], json!([]));
+
+    // Someone who may write filters but not read monitors sees how many, not which.
+    let writer = member_headers("monitor-readers-writer", &project, "CreateProjectLogDropFilter");
+    let (_, answer) = post(&router, LOGS, &writer, ask("body LIKE 'payment'")).await?;
+    assert_eq!(
+        answer["readers"]["Monitor"],
+        json!({ "readers": [], "hiddenCount": 2, "isChecked": true })
+    );
     Ok(())
 }
