@@ -89,6 +89,8 @@ struct Mock {
     llm: Arc<Mutex<VecDeque<Value>>>,
     calls: Arc<Mutex<Vec<(String, Value, u128)>>>,
     started: Arc<Mutex<Option<Instant>>>,
+    /// Whether the Git server of a repository that is not on GitHub is a directory.
+    serves_local_repositories: bool,
 }
 
 impl Mock {
@@ -125,6 +127,18 @@ impl Mock {
 
 async fn mock_handler(State(mock): State<Mock>, req: Request) -> (StatusCode, Json<Value>) {
     let path = req.uri().path().to_string();
+    // GitHub's own revocation of a token: what it is asked with.
+    if path == "/installation/token" {
+        let asked = json!({
+            "method": req.method().as_str(),
+            "authorization": req
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+        });
+        mock.calls.lock().push((path, asked, 0));
+        return (StatusCode::NO_CONTENT, Json(Value::Null));
+    }
     let bytes = axum::body::to_bytes(req.into_body(), 8 * 1024 * 1024)
         .await
         .unwrap_or_default();
@@ -208,7 +222,9 @@ async fn run_once(
     env.set("ONEUPTIME_RUNNER_ID", runner_id.clone());
     env.set("ONEUPTIME_RUNNER_KEY", "test-runner-key");
     env.set("TMPDIR", temp.display().to_string());
-    let config = RunnerConfig::from_env(&env)?;
+    let mut config = RunnerConfig::from_env(&env)?;
+    config.github_api_url = base_url.clone();
+    config.allows_local_repositories = mock.serves_local_repositories;
     let standing = RunnerStanding::new(&config);
     standing.note_heartbeat(&RunnerHeartbeatReply {
         capabilities: Some(RunnerCapabilitySet {
@@ -534,7 +550,10 @@ async fn a_git_repository_gets_its_branch_pushed_and_the_task_says_where_to_open
     let root = TempDir::new()?;
     let temp = TempDir::new()?;
     let bare = bare_repo(root.path(), "a", None)?;
-    let mock = Mock::default();
+    let mock = Mock {
+        serves_local_repositories: true,
+        ..Mock::default()
+    };
     exception_task_on_a_code_host(
         &mock,
         &bare,
@@ -561,19 +580,31 @@ async fn a_git_repository_gets_its_branch_pushed_and_the_task_says_where_to_open
         .is_empty());
     let status = final_status(&mock);
     assert_eq!(status["pullRequestUrls"], Value::Null, "{status}");
-    let message = status["statusMessage"].as_str().unwrap_or_default();
-    assert!(
-        message
-            .starts_with("Pushed 1 branch(es) for a pull request to be opened on the Git server."),
-        "{message}"
+    assert_eq!(
+        status["statusMessage"],
+        json!("Pushed 1 branch(es) for a pull request to be opened on the Git server")
     );
-    assert!(message.contains("Fixed divide-by-zero."), "{message}");
-    assert!(
-        message.contains(&format!(
-            "Pushed the branch `{branch}` to acme/app. [Open a pull request](https://gitlab.com/acme/app/-/merge_requests/new?merge_request%5Bsource_branch%5D={branch}&merge_request%5Btarget_branch%5D=main) from it into `main`."
-        )),
-        "{message}"
+    // What the run came to says where the change is, and shows it.
+    let outcome = &status["outcome"];
+    assert_eq!(
+        outcome["summary"],
+        json!(format!("Fixed divide-by-zero.\n\nPushed the branch `{branch}` to acme/app. [Open a pull request](https://gitlab.com/acme/app/-/merge_requests/new?merge_request%5Bsource_branch%5D={branch}&merge_request%5Btarget_branch%5D=main) from it into `main`.")),
+        "{status}"
     );
+    assert_eq!(outcome["branchName"], json!(branch));
+    assert_eq!(
+        outcome["filesChanged"],
+        json!([{ "path": "src/lib.rs", "status": "Modified", "additions": 1, "deletions": 1 }])
+    );
+    let patch = outcome["changes"]["files"][0]["patch"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        patch.starts_with("@@ ") && patch.contains("+    if b == 0 { 0 } else { a / b }"),
+        "{patch}"
+    );
+    // The token is the connection's own, so nothing asks GitHub to revoke it.
+    assert!(mock.calls_to("/installation/token").is_empty());
     Ok(())
 }
 
@@ -583,7 +614,10 @@ async fn a_merge_request_the_runner_could_not_open_ends_the_task_in_error_never_
     let root = TempDir::new()?;
     let temp = TempDir::new()?;
     let bare = bare_repo(root.path(), "a", None)?;
-    let mock = Mock::default();
+    let mock = Mock {
+        serves_local_repositories: true,
+        ..Mock::default()
+    };
     // A GitLab server only this Runner reaches, at an address the egress guard refuses on
     // every installation: the Runner opens the merge request itself, and fails to.
     exception_task_on_a_code_host(
@@ -688,6 +722,247 @@ async fn failing_tests_are_repaired_first_and_a_pull_request_that_still_fails_sa
     assert!(body.contains("## ⚠️ Verification failed"), "{body}");
     assert!(body.contains("exited with code 3"), "{body}");
     assert_eq!(outcome.reported_status, "Completed");
+    Ok(())
+}
+
+/// A request someone made in Code, for `REPO_A`, whose agent answers `replies` in turn.
+fn code_request(mock: &Mock, bare: &Path, details: Value, replies: &[Value]) {
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(mock, "CodeRequest");
+    let mut answer = json!({
+        "taskId": TASK_ID,
+        "taskNumber": 12,
+        "taskTitle": "Guard divide() against zero",
+        "taskUrl": "https://oneuptime.example.com/dashboard/p1/code/tasks/t1",
+        "requestedBy": "Ada Lovelace",
+        "repository": repository(REPO_A, None),
+        "newBranchName": "oneuptime/guard-divide-0f8fad5b",
+        "request": { "message": "Guard divide() against zero.\nKeep its signature.", "context": [] },
+        "conversation": [],
+        "omittedTurns": 0,
+    });
+    if let (Some(answer), Some(details)) = (answer.as_object_mut(), details.as_object()) {
+        answer.extend(details.clone());
+    }
+    mock.answer("/api/ai-agent-data/get-code-task-details", 200, answer);
+    mock.llm.lock().extend(replies.iter().cloned());
+}
+
+#[tokio::test]
+async fn a_code_request_reports_its_reply_and_changes_and_commits_nothing_a_command_left(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let mock = Mock::default();
+    // The model runs a command that leaves build output behind, makes its change, and the
+    // repository's own tests leave more.
+    let command = json!({
+        "content": "Building first.",
+        "toolCalls": [{ "id": "c0", "name": "run_command", "arguments": { "command": "mkdir -p out && echo built > out/built.txt" } }]
+    });
+    let mut repository = repository(REPO_A, Some("echo tested > tested.log"));
+    repository["mainBranchName"] = json!("main");
+    code_request(
+        &mock,
+        &bare,
+        json!({ "repository": repository }),
+        &[
+            command,
+            edit_divide(),
+            json!({ "content": "divide() answers 0 for a zero divisor, in src/lib.rs.", "toolCalls": [] }),
+        ],
+    );
+    mock.answer(
+        "/api/ai-agent-data/open-pull-request",
+        200,
+        json!({ "success": true, "isNew": true, "pullRequestNumber": 7, "pullRequestUrl": "https://github.com/acme/app/pull/7" }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+
+    let branch = "oneuptime/guard-divide-0f8fad5b";
+    let files = git(&bare, &["show", "--name-only", "--format=", branch])?;
+    assert_eq!(files.trim(), "src/lib.rs");
+    let message = git(&bare, &["log", "-1", "--format=%an <%ae>%n%B", branch])?;
+    assert_eq!(
+        message.trim(),
+        "OneUptime AI Agent <ai-agent@oneuptime.com>\nGuard divide() against zero.\n\nRequested in OneUptime (task #12) by Ada Lovelace.\n\nAutomatically generated by OneUptime AI Agent."
+    );
+    let asked = mock.calls_to("/api/ai-agent-data/open-pull-request");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["title"], json!("Guard divide() against zero"));
+    assert_eq!(asked[0]["changedFiles"], json!(["src/lib.rs"]));
+    let body = asked[0]["body"].as_str().unwrap_or_default();
+    for said in [
+        "Requested by Ada Lovelace in OneUptime (task #12): [open the task](https://oneuptime.example.com/dashboard/p1/code/tasks/t1). Reply there to ask for changes",
+        "> Guard divide() against zero.\n> Keep its signature.",
+        "divide() answers 0 for a zero divisor, in src/lib.rs.",
+        "Verified on the Runner before this pull request opened: test all passed",
+    ] {
+        assert!(body.contains(said), "missing {said:?} in {body}");
+    }
+
+    let status = final_status(&mock);
+    assert_eq!(
+        status["statusMessage"],
+        json!("Opened pull request #7 (1 file(s) changed).")
+    );
+    let report = &status["outcome"];
+    assert_eq!(
+        report["summary"],
+        json!("divide() answers 0 for a zero divisor, in src/lib.rs."),
+        "{status}"
+    );
+    assert_eq!(report["needsInput"], json!(false));
+    assert_eq!(report["branchName"], json!(branch));
+    assert_eq!(report["pullRequestNumber"], json!(7));
+    assert_eq!(
+        report["pullRequestUrl"],
+        json!("https://github.com/acme/app/pull/7")
+    );
+    assert_eq!(report["openedPullRequest"], json!(true));
+    assert_eq!(
+        report["filesChanged"],
+        json!([{ "path": "src/lib.rs", "status": "Modified", "additions": 1, "deletions": 1 }])
+    );
+    assert_eq!(report["changes"]["isTruncated"], json!(false));
+    assert!(
+        mock.log_lines()
+            .iter()
+            .any(|line| line.contains("Excluded 1 path(s) produced by run_command")),
+        "{:?}",
+        mock.log_lines()
+    );
+    // GitHub's token for the run ends with it.
+    assert_eq!(
+        mock.calls_to("/installation/token"),
+        vec![json!({ "method": "DELETE", "authorization": "Bearer ghs_test_token" })]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_code_request_that_changes_nothing_is_answered_or_asks_and_is_completed() -> TestResult {
+    let root = TempDir::new()?;
+    let bare = bare_repo(
+        root.path(),
+        "a",
+        Some(("feature/cart", "src/cart.rs", "x\n")),
+    )?;
+    // An answer.
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    code_request(
+        &mock,
+        &bare,
+        json!({
+            "workingBranch": "feature/cart",
+            "pullRequest": { "number": 5, "url": "https://github.com/acme/app/pull/5" },
+        }),
+        &[json!({ "content": "divide() lives in src/lib.rs.", "toolCalls": [] })],
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    let status = final_status(&mock);
+    assert_eq!(
+        status["statusMessage"],
+        json!("Replied without changing any files.")
+    );
+    assert_eq!(
+        status["outcome"],
+        json!({
+            "summary": "divide() lives in src/lib.rs.",
+            "needsInput": false,
+            "filesChanged": [],
+            "branchName": "feature/cart",
+            "pullRequestNumber": 5,
+            "pullRequestUrl": "https://github.com/acme/app/pull/5",
+        })
+    );
+
+    // A question: the turn ends there, and nothing asked for alongside it is run.
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    let mut question = edit_divide();
+    question["content"] = json!("Two readings are possible.");
+    question["toolCalls"]
+        .as_array_mut()
+        .ok_or("the calls are a list")?
+        .insert(
+            0,
+            json!({ "id": "q", "name": "ask_question", "arguments": { "question": " Should it answer 0, or fail? " } }),
+        );
+    code_request(&mock, &bare, json!({}), &[question]);
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    let status = final_status(&mock);
+    assert_eq!(status["statusMessage"], json!("Asked a question."));
+    assert_eq!(status["outcome"]["needsInput"], json!(true), "{status}");
+    assert_eq!(
+        status["outcome"]["summary"],
+        json!("Two readings are possible.\n\nShould it answer 0, or fail?")
+    );
+    assert_eq!(mock.calls_to("/api/ai-agent-data/llm-completion").len(), 1);
+    let branches = git(&bare, &["branch", "--list"])?;
+    assert!(
+        !branches.contains("oneuptime"),
+        "nothing pushed: {branches}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_git_server_the_runner_may_not_reach_is_never_cloned_from() -> TestResult {
+    let root = TempDir::new()?;
+    let temp = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+    let git_server = json!({
+        "type": "Git",
+        "hostUrl": "https://git.example.com",
+        "hasPullRequests": false,
+        "isPrivateNetworkAllowed": true,
+    });
+    // A directory of the Runner's own machine is no Git server.
+    let mock = Mock::default();
+    exception_task_on_a_code_host(&mock, &bare, git_server.clone());
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error", "{}", mock.timeline());
+    let message = final_status(&mock)["statusMessage"].to_string();
+    assert!(
+        message.contains("OneUptime works in Git repositories over https"),
+        "{message}"
+    );
+    assert!(mock
+        .calls_to("/api/ai-agent-data/llm-completion")
+        .is_empty());
+
+    // Neither is the Runner's own host, whatever the server says it may reach.
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    exception_task_on_a_code_host(&mock, &bare, git_server);
+    let token = mock
+        .answers
+        .lock()
+        .get("/api/ai-agent-data/get-repository-token")
+        .cloned();
+    let (_, mut token) = token.ok_or("the token's answer is scripted")?;
+    token["repositoryUrl"] = json!(format!("{}/acme/app.git", serve(&mock).await?));
+    mock.answer("/api/ai-agent-data/get-repository-token", 200, token);
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error", "{}", mock.timeline());
+    let message = final_status(&mock)["statusMessage"].to_string();
+    assert!(
+        message.contains("Git server host 127.0.0.1 is not allowed"),
+        "{message}"
+    );
+    assert!(mock
+        .calls
+        .lock()
+        .iter()
+        .all(|(path, _, _)| !path.contains("app.git")));
     Ok(())
 }
 
