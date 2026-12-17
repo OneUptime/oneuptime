@@ -377,6 +377,32 @@ async fn nothing_is_charged_while_older_usage_cannot_be_waived() -> TestResult {
     )
     .execute(&pool)
     .await?;
+    // Its plan is paid by card, and its usage would be charged on its logs item.
+    mock.on(
+        "GET /subscriptions/sub_cus_stuck",
+        vec![reply(
+            200,
+            json!({
+                "id": "sub_cus_stuck",
+                "customer": "cus_stuck",
+                "status": "active",
+                "collection_method": "charge_automatically",
+                "items": { "data": [] }
+            }),
+        )],
+    );
+    let logs_price = BillingService::new(BillingSettings::new(true, "sk_test_start", ""), None)
+        .metered_plan_price_id(ProductType::Logs)?;
+    let metered = json!({
+        "id": "sub_cus_stuck_metered",
+        "customer": "cus_stuck",
+        "status": "active",
+        "items": { "data": [{ "id": "si_logs", "price": { "id": logs_price } }] }
+    });
+    mock.on(
+        "GET /subscriptions/sub_cus_stuck_metered",
+        vec![reply(200, metered.clone()), reply(200, metered)],
+    );
 
     let nowhere = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let ran = report(&pool, stripe, nowhere).await?;
@@ -388,11 +414,14 @@ async fn nothing_is_charged_while_older_usage_cannot_be_waived() -> TestResult {
             ("Jan 02, 2026".to_string(), 4.0, false)
         ]
     );
-    let is_charged = mock
+    // The same pass still sends its count of active monitors, which is no telemetry.
+    let charged: Vec<String> = mock
         .calls()
-        .iter()
-        .any(|call| call.path.contains("/usage_records"));
-    assert!(!is_charged, "{:?}", mock.calls());
+        .into_iter()
+        .filter(|call| call.route() == "POST /subscription_items/si_logs/usage_records")
+        .map(|call| call.body)
+        .collect();
+    assert!(charged.is_empty(), "{charged:?}");
     Ok(())
 }
 
