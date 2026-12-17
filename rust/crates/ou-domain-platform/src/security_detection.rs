@@ -1594,9 +1594,7 @@ fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
-/// Which addresses a security job may reach: private ones too, unless the server says not to
-/// (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`).
-pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
+pub(crate) fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private = deps.env.parse_switch(
         "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",

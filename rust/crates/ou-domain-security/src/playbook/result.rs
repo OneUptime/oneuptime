@@ -147,30 +147,6 @@ pub struct Target {
 }
 
 impl Target {
-    /// A target a step would act on.
-    pub fn proposed(entity_type: &str, value: &str, reason: TargetReason) -> Self {
-        Self {
-            entity_type: entity_type.to_string(),
-            value: js::trim(value).to_string(),
-            reason,
-            state: TargetState::Proposed,
-            detail: None,
-            protected_by: None,
-            undone_by_user_id: None,
-            undone_at: None,
-            unvouched_proxy: None,
-        }
-    }
-
-    /// The same target, with what became of it.
-    pub fn with(&self, state: TargetState, detail: impl Into<String>) -> Self {
-        Self {
-            state,
-            detail: Some(detail.into()),
-            ..self.clone()
-        }
-    }
-
     /// Whether the step would act on it.
     pub fn is_proposed(&self) -> bool {
         self.state == TargetState::Proposed
@@ -246,6 +222,7 @@ impl Approval {
                 items
                     .filter(|text| !text.is_empty())
                     .map(str::to_string)
+                    .take(SECURITY_ENTITY_LIMIT)
                     .collect(),
             )
         };

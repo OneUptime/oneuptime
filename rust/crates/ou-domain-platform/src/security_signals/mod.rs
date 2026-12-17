@@ -46,20 +46,6 @@ pub fn ocsf_severity_id(severity: &str) -> Option<i32> {
     }
 }
 
-/// A severity of OCSF's id (`ocsfSeverityFromId`): `Unknown` for one it does not have.
-pub fn ocsf_severity_name(id: i64) -> &'static str {
-    match id {
-        1 => SEVERITY_INFORMATIONAL,
-        2 => SEVERITY_LOW,
-        3 => SEVERITY_MEDIUM,
-        4 => SEVERITY_HIGH,
-        5 => SEVERITY_CRITICAL,
-        6 => SEVERITY_FATAL,
-        99 => SEVERITY_OTHER,
-        _ => SEVERITY_UNKNOWN,
-    }
-}
-
 /// The worse of two OCSF severities; `Other` ranks lowest (`worseSeverity`).
 pub fn worse_severity(a: Option<&str>, b: &str) -> String {
     let rank = |severity: Option<&str>| -> i32 {
@@ -105,13 +91,6 @@ pub fn cut_short_detection_text(text: &str) -> String {
     }
     let kept = String::from_utf16_lossy(&units[..SECURITY_DETECTION_TEXT_LIMIT - 1]);
     format!("{kept}…")
-}
-
-/// What the text a detection keeps cut short began with; `None` for one kept whole
-/// (`getCutShortDetectionTextStart`).
-pub fn cut_short_detection_text_start(text: &str) -> Option<&str> {
-    let start = text.strip_suffix('…')?;
-    (text.encode_utf16().count() == SECURITY_DETECTION_TEXT_LIMIT).then_some(start)
 }
 
 /// How many firings a detection keeps (`SECURITY_FIRING_KEYS_KEPT`).

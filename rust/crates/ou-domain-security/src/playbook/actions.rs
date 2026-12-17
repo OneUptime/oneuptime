@@ -64,8 +64,6 @@ pub struct StepContext<'a> {
     pub run: &'a Run,
     /// The step.
     pub step: &'a Step,
-    /// Its number, from 1.
-    pub number: usize,
     /// The case, as it is right before the step runs.
     pub case: &'a CaseRow,
 }

@@ -1174,51 +1174,6 @@ pub fn read_client_address_trust(attributes: &Map<String, Value>) -> Option<Clie
     }
 }
 
-/// `readUnvouchedForwarding`: the last proxy an event's address came through that nothing vouches
-/// for - `""` when the event cannot say which proxies it came through - or `None` when every one
-/// is vouched for, or none forwarded it.
-pub fn read_unvouched_forwarding(
-    attributes: &Map<String, Value>,
-    proxies: Option<&TrustedProxies>,
-) -> Option<String> {
-    if read_client_address_trust(attributes) != Some(ClientAddressTrust::TrustedProxy) {
-        return None;
-    }
-
-    let forwarded_by = read_forwarded_by(attributes);
-    let hop = forwarded_by
-        .iter()
-        .rev()
-        .find(|hop| !is_vouched_proxy(hop, proxies));
-
-    match hop {
-        Some(hop) => Some(hop.clone()),
-        None if forwarded_by.is_empty() || forwarded_by.len() >= MAX_FORWARDED_BY => {
-            Some(String::new())
-        }
-        None => None,
-    }
-}
-
-/// `readUnvouchedProxyReason`: why nothing vouches for the proxy `hop`, as the API says it.
-pub fn read_unvouched_proxy_reason(hop: &str, proxies: Option<&TrustedProxies>) -> &'static str {
-    let hop = read_address_text(hop);
-
-    if hop.is_empty() {
-        return "unnamed";
-    }
-
-    if is_untrusted_proxy_address(&hop, proxies) {
-        return "passes-on";
-    }
-
-    if get_security_address_scope(&hop) == Some(SecurityAddressScope::Public) {
-        "not-trusted"
-    } else {
-        "private-unlisted"
-    }
-}
-
 /// An address a request claimed, as an event says it (`ClaimedClientAddress`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedClientAddress {

@@ -13,6 +13,7 @@ use super::lines;
 use super::result::{pending_results, results_to_json, RunStatus};
 use super::step::{parse_steps, Step};
 use async_trait::async_trait;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{
     relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
     PgRow, UpdateBy,
@@ -25,6 +26,7 @@ use ou_domain_platform::security_data_hooks::security_case_feed::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
 const INDIGO_500: &str = "#6366f1";
@@ -52,12 +54,14 @@ fn unfinished() -> Value {
 #[derive(Debug, Clone)]
 pub struct SecurityPlaybookRunHooks {
     pool: Option<PgPool>,
+    messaging: Arc<dyn WorkspaceMessaging>,
 }
 
 impl SecurityPlaybookRunHooks {
-    /// The hooks, over the database `pool`: the worker queue's too.
-    pub fn new(pool: Option<PgPool>) -> Self {
-        Self { pool }
+    /// The hooks, over the database `pool` - the worker queue's too - with `messaging` drawing a
+    /// run's approval messages again.
+    pub fn new(pool: Option<PgPool>, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
+        Self { pool, messaging }
     }
 
     fn pool(&self) -> Result<&PgPool, DbError> {
@@ -256,7 +260,8 @@ impl ModelHooks for SecurityPlaybookRunHooks {
         Ok(OnUpdate::new(update_by))
     }
 
-    /// A cancelled run's end is stamped and said on its case (`recordCancellation`).
+    /// A cancelled run's end is stamped and said on its case, and its approval messages drawn
+    /// again (`recordCancellation`).
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
@@ -285,6 +290,13 @@ impl ModelHooks for SecurityPlaybookRunHooks {
                     continue;
                 }
             };
+            // A step that waited for approval, or was approved and had not run: every copy of its
+            // message in Slack and Microsoft Teams says the run was cancelled, and asks nobody.
+            let messaging = Arc::clone(&self.messaging);
+            let (project, run) = (project_id.to_string(), run_id.to_string());
+            tokio::spawn(async move {
+                messaging.refresh_playbook_approvals(&project, &run).await;
+            });
             let line = lines::playbook_cancelled(&name.unwrap_or_default());
             create_security_case_feed_item(
                 ctx.service,

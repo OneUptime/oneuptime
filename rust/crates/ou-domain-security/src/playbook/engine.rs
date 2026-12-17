@@ -123,8 +123,6 @@ pub struct Run {
     pub playbook_name: String,
     /// What started it.
     pub trigger: String,
-    /// Who did.
-    pub triggered_by: Option<Uuid>,
     /// Whether it is one step somebody, a policy or OneUptime AI started, and no playbook's.
     pub is_one_step: bool,
 }
@@ -247,14 +245,14 @@ pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String
     Ok(())
 }
 
-/// Ends a running run, and says so on its case (`finishRun`); nothing when it no longer runs:
-/// somebody cancelled it.
+/// Ends a running run, and says so on its case (`finishRun`); whether it did: nothing when it no
+/// longer runs - somebody cancelled it.
 async fn finish(
     deps: &ExecutorDeps,
     run_id: Uuid,
     run: Option<&Run>,
     ending: Ending,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let finished = sqlx::query(
         r#"UPDATE "SecurityPlaybookRun"
            SET "status" = $2, "completedAt" = NOW(), "errorMessage" = COALESCE($3, "errorMessage"),
@@ -275,7 +273,7 @@ async fn finish(
     .await
     .map_err(|error| format!("Run {run_id} could not be ended: {error}"))?;
     if finished.rows_affected() == 0 {
-        return Ok(());
+        return Ok(false);
     }
     if let (Some(run), Some((line, details))) = (run, ending.line) {
         let color = if ending.status == RunStatus::Succeeded {
@@ -294,7 +292,7 @@ async fn finish(
         )
         .await;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn is_running(pool: &PgPool, run_id: Uuid) -> Result<bool, String> {
@@ -313,7 +311,7 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         r#"UPDATE "SecurityPlaybookRun" SET "startedAt" = COALESCE("startedAt", NOW())
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "projectId", "securityCaseId", "securityPlaybookId", "playbookName", "trigger",
-               "triggeredByUserId", "steps", "stepResults", "currentStepIndex"::bigint AS "next",
+               "steps", "stepResults", "currentStepIndex"::bigint AS "next",
                "threatIntelMatched""#,
     )
     .bind(run_id)
@@ -337,7 +335,6 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         project_id: id("projectId").ok_or(gone)?,
         case_id: id("securityCaseId").ok_or(gone)?,
         playbook_name: text("playbookName").unwrap_or_else(|| "Playbook".to_string()),
-        triggered_by: id("triggeredByUserId"),
         is_one_step: trigger == TRIGGER_ONEUPTIME_AI
             || is_one_step_run(id("securityPlaybookId"), &steps),
         trigger,
@@ -375,7 +372,8 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
             count(StepStatus::Failed),
         )
     });
-    finish(deps, run_id, Some(&run), Ending::succeeded(line)).await
+    finish(deps, run_id, Some(&run), Ending::succeeded(line)).await?;
+    Ok(())
 }
 
 /// What happens after a step.
@@ -424,15 +422,6 @@ async fn take_step(
     run_step(run, step, name, index, progress).await
 }
 
-fn step_entry<'a>(name: StepName<'_>, summary: &MarkdownText, event_type: &'a str) -> Entry<'a> {
-    Entry {
-        line: lines::playbook_step(name, summary),
-        details: None,
-        event_type,
-        color: INDIGO_500,
-    }
-}
-
 /// The name OneUptime AI goes by here.
 pub async fn ai_name(deps: &ExecutorDeps) -> String {
     let product = deps.branding.product_name().await;
@@ -475,7 +464,7 @@ async fn wait_for_approval(
             },
         )
         .await;
-        super::approvals::tell_approvers(deps, run, name).await;
+        super::approvals::tell_approvers(deps, run).await;
     }
     Ok(())
 }
@@ -508,7 +497,8 @@ async fn stop_run(
         Some(run),
         Ending::succeeded(Some(line)),
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 /// Runs one step, and stores and says what it did.
@@ -531,7 +521,6 @@ async fn run_step(
         deps,
         run,
         step,
-        number: index + 1,
         case: &case,
     };
     let outcome = actions::execute(&context).await;
@@ -558,8 +547,8 @@ async fn run_step(
     }
     let has_failed = outcome.status == StepStatus::Failed;
     // A step that ran may have done one of the case's Response Plan steps: they are checked at
-    // once.
-    if outcome.status != StepStatus::Skipped {
+    // once. A step this server did not take did nothing to check.
+    if outcome.status != StepStatus::Skipped && actions::is_taken(step.action) {
         request_check(
             Some(&deps.pool),
             &run.project_id.to_string(),
@@ -683,15 +672,15 @@ pub async fn recover_runs(deps: &ExecutorDeps) -> Result<Recovered, String> {
                 case_id,
                 playbook_name: name.clone(),
                 trigger: String::new(),
-                triggered_by: None,
                 is_one_step: false,
             });
         let ending = Ending::failed(
             INTERRUPTED_MESSAGE.to_string(),
             Some((lines::playbook_interrupted(&name), None)),
         );
-        finish(deps, run_id, run.as_ref(), ending).await?;
-        recovered.ended += 1;
+        if finish(deps, run_id, run.as_ref(), ending).await? {
+            recovered.ended += 1;
+        }
     }
     Ok(recovered)
 }

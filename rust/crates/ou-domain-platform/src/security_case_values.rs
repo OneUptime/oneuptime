@@ -17,19 +17,19 @@ use uuid::Uuid;
 const LIMIT_PER_PROJECT: i64 = 200;
 
 /// The longest response target a priority takes: a year (`MAX_SECURITY_CASE_TARGET_IN_MINUTES`).
-pub const MAX_TARGET_IN_MINUTES: i64 = 365 * 24 * 60;
+pub(crate) const MAX_TARGET_IN_MINUTES: i64 = 365 * 24 * 60;
 
 /// `isNewStatus`.
-pub const NEW_STATUS: &str = "isNewStatus";
+pub(crate) const NEW_STATUS: &str = "isNewStatus";
 /// `isAcknowledgedStatus`.
-pub const ACKNOWLEDGED_STATUS: &str = "isAcknowledgedStatus";
+pub(crate) const ACKNOWLEDGED_STATUS: &str = "isAcknowledgedStatus";
 /// `isContainedStatus`.
-pub const CONTAINED_STATUS: &str = "isContainedStatus";
+pub(crate) const CONTAINED_STATUS: &str = "isContainedStatus";
 /// `isClosedStatus`.
-pub const CLOSED_STATUS: &str = "isClosedStatus";
+pub(crate) const CLOSED_STATUS: &str = "isClosedStatus";
 
 /// The statuses' built-in flags, in the order a case walks them.
-pub const STATUS_FLAGS: [&str; 4] = [
+pub(crate) const STATUS_FLAGS: [&str; 4] = [
     NEW_STATUS,
     ACKNOWLEDGED_STATUS,
     CONTAINED_STATUS,
@@ -37,18 +37,18 @@ pub const STATUS_FLAGS: [&str; 4] = [
 ];
 
 /// `isCriticalPriority`.
-pub const CRITICAL_PRIORITY: &str = "isCriticalPriority";
+pub(crate) const CRITICAL_PRIORITY: &str = "isCriticalPriority";
 /// `isHighPriority`.
-pub const HIGH_PRIORITY: &str = "isHighPriority";
+pub(crate) const HIGH_PRIORITY: &str = "isHighPriority";
 /// `isMediumPriority`.
-pub const MEDIUM_PRIORITY: &str = "isMediumPriority";
+pub(crate) const MEDIUM_PRIORITY: &str = "isMediumPriority";
 /// `isLowPriority`.
-pub const LOW_PRIORITY: &str = "isLowPriority";
+pub(crate) const LOW_PRIORITY: &str = "isLowPriority";
 /// `isInformationalPriority`.
-pub const INFORMATIONAL_PRIORITY: &str = "isInformationalPriority";
+pub(crate) const INFORMATIONAL_PRIORITY: &str = "isInformationalPriority";
 
 /// The priorities' built-in flags, most urgent first.
-pub const PRIORITY_FLAGS: [&str; 5] = [
+pub(crate) const PRIORITY_FLAGS: [&str; 5] = [
     CRITICAL_PRIORITY,
     HIGH_PRIORITY,
     MEDIUM_PRIORITY,
@@ -60,23 +60,25 @@ pub const PRIORITY_FLAGS: [&str; 5] = [
 /// what the server's messages and targets read of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StateRow {
+    /// Its id.
     pub id: Uuid,
+    /// Its name, as the project gives it.
     pub name: String,
-    pub color: Option<String>,
-    pub order: Option<f64>,
-    pub created_at: Option<DateTime<Utc>>,
-    pub flags: Vec<&'static str>,
-    pub is_archived: bool,
+    pub(crate) color: Option<String>,
+    pub(crate) order: Option<f64>,
+    pub(crate) created_at: Option<DateTime<Utc>>,
+    pub(crate) flags: Vec<&'static str>,
+    pub(crate) is_archived: bool,
     /// A priority's acknowledge target, in minutes, as it holds it.
-    pub acknowledge_within_in_minutes: Option<i64>,
+    pub(crate) acknowledge_within_in_minutes: Option<i64>,
     /// A priority's contain target, in minutes, as it holds it.
-    pub contain_within_in_minutes: Option<i64>,
+    pub(crate) contain_within_in_minutes: Option<i64>,
 }
 
 impl StateRow {
     /// A row of `id` at `order` carrying `flags`, with nothing else said of it.
     #[cfg(test)]
-    pub fn at(order: f64, flags: &[&'static str]) -> Self {
+    pub(crate) fn at(order: f64, flags: &[&'static str]) -> Self {
         Self {
             id: Uuid::new_v4(),
             name: String::new(),
@@ -92,7 +94,7 @@ impl StateRow {
 }
 
 /// The rows, top of the list first (`sortStateListRows`).
-pub fn sorted(rows: &[StateRow]) -> Vec<StateRow> {
+pub(crate) fn sorted(rows: &[StateRow]) -> Vec<StateRow> {
     let mut rows = rows.to_vec();
     rows.sort_by(|a, b| {
         let order = |row: &StateRow| row.order.unwrap_or(f64::INFINITY);
@@ -106,7 +108,7 @@ pub fn sorted(rows: &[StateRow]) -> Vec<StateRow> {
 }
 
 /// The first row, in order, of each built-in flag (`getStateListBuiltInRows`).
-pub fn built_in_rows(
+pub(crate) fn built_in_rows(
     rows: &[StateRow],
     flags: &[&'static str],
 ) -> BTreeMap<&'static str, StateRow> {
@@ -124,7 +126,7 @@ pub fn built_in_rows(
 /// How a person's choice of the priority they hear about new cases at reads
 /// (`SecurityCaseNotificationChoiceKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotificationChoiceKind {
+pub(crate) enum NotificationChoiceKind {
     /// The most urgent priority: "Critical only".
     Only,
     /// Any priority between: "High and above".
@@ -135,15 +137,15 @@ pub enum NotificationChoiceKind {
 
 /// A person's choice: its priority's name, and how it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotificationChoice {
-    pub name: String,
-    pub kind: NotificationChoiceKind,
+pub(crate) struct NotificationChoice {
+    pub(crate) name: String,
+    pub(crate) kind: NotificationChoiceKind,
 }
 
 impl NotificationChoice {
     /// The choice in English: "Critical only", "High and above", "Every case"
     /// (`describeSecurityCaseNotificationChoice`).
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self.kind {
             NotificationChoiceKind::Only => format!("{} only", self.name),
             NotificationChoiceKind::AndAbove => format!("{} and above", self.name),
@@ -155,13 +157,13 @@ impl NotificationChoice {
 /// A project's case priorities and statuses (`ProjectSecurityCaseValues`).
 #[derive(Debug, Clone, Default)]
 pub struct CaseValues {
-    pub priorities: Vec<StateRow>,
-    pub statuses: Vec<StateRow>,
+    pub(crate) priorities: Vec<StateRow>,
+    pub(crate) statuses: Vec<StateRow>,
 }
 
 /// A target as a priority may hold it: a whole number of minutes from 1 to a year; anything
 /// else is no target (`readTargetMinutes`).
-pub fn read_target_minutes(value: Option<i64>) -> Option<i64> {
+pub(crate) fn read_target_minutes(value: Option<i64>) -> Option<i64> {
     value.filter(|minutes| (1..=MAX_TARGET_IN_MINUTES).contains(minutes))
 }
 
@@ -251,13 +253,13 @@ impl CaseValues {
 
     /// The built-in priority of a level: the first from the top that carries its flag
     /// (`getPriorityOfLevel`).
-    pub fn priority_of_level(&self, flag: &'static str) -> Option<StateRow> {
+    pub(crate) fn priority_of_level(&self, flag: &'static str) -> Option<StateRow> {
         built_in_rows(&self.priorities, &PRIORITY_FLAGS).remove(flag)
     }
 
     /// The priority a detection of `severity` opens (or raises) its case to
     /// (`getPriorityForSeverity`).
-    pub fn priority_for_severity(&self, severity: &str) -> Option<Uuid> {
+    pub(crate) fn priority_for_severity(&self, severity: &str) -> Option<Uuid> {
         use crate::security_signals::{
             SEVERITY_CRITICAL, SEVERITY_FATAL, SEVERITY_HIGH, SEVERITY_INFORMATIONAL, SEVERITY_LOW,
         };
@@ -273,14 +275,14 @@ impl CaseValues {
 
     /// A priority's place from the top, 0 the most urgent; none for an id that is none of the
     /// project's (`getRank`).
-    pub fn priority_rank(&self, id: Option<Uuid>) -> Option<usize> {
+    pub(crate) fn priority_rank(&self, id: Option<Uuid>) -> Option<usize> {
         let id = id?;
         sorted(&self.priorities).iter().position(|row| row.id == id)
     }
 
     /// Whether `priority` ranks above `than`: anything known is more urgent than nothing, and
     /// nothing is more urgent than anything (`isMoreUrgent`).
-    pub fn is_more_urgent(&self, priority: Option<Uuid>, than: Option<Uuid>) -> bool {
+    pub(crate) fn is_more_urgent(&self, priority: Option<Uuid>, than: Option<Uuid>) -> bool {
         let Some(rank) = self.priority_rank(priority) else {
             return false;
         };
@@ -290,7 +292,7 @@ impl CaseValues {
     /// Whether `priority` is at least `minimum`: no minimum (or one that is none of the
     /// project's) holds every case, and a case at no known priority meets no minimum
     /// (`isAtLeast`).
-    pub fn is_at_least(&self, priority: Option<Uuid>, minimum: Option<Uuid>) -> bool {
+    pub(crate) fn is_at_least(&self, priority: Option<Uuid>, minimum: Option<Uuid>) -> bool {
         let Some(minimum_rank) = self.priority_rank(minimum) else {
             return true;
         };
@@ -300,7 +302,7 @@ impl CaseValues {
 
     /// Whether `priority` is at or above the built-in priority of `flag`; false for a project
     /// with none of that level (`isAtLeastLevel`).
-    pub fn is_at_least_level(&self, priority: Option<Uuid>, flag: &'static str) -> bool {
+    pub(crate) fn is_at_least_level(&self, priority: Option<Uuid>, flag: &'static str) -> bool {
         let Some(level) = self.priority_of_level(flag) else {
             return false;
         };
@@ -315,7 +317,7 @@ impl CaseValues {
 
     /// Cannot wait: at or above the critical priority - sent at once, never held for a rollup,
     /// and asked to be acknowledged on a phone (`isCritical`).
-    pub fn is_critical(&self, priority: Option<Uuid>) -> bool {
+    pub(crate) fn is_critical(&self, priority: Option<Uuid>) -> bool {
         self.is_at_least_level(priority, CRITICAL_PRIORITY)
     }
 
@@ -324,7 +326,7 @@ impl CaseValues {
     /// A person's choice as stored: one of the project's priorities, or - empty, or a priority
     /// the project no longer has - the project's high priority
     /// (`readSecurityCaseNotificationMinimum`).
-    pub fn notification_minimum(&self, chosen: Option<Uuid>) -> Option<StateRow> {
+    pub(crate) fn notification_minimum(&self, chosen: Option<Uuid>) -> Option<StateRow> {
         self.priority(chosen)
             .cloned()
             .or_else(|| self.priority_of_level(HIGH_PRIORITY))
@@ -333,7 +335,7 @@ impl CaseValues {
     /// Whether a case now at `priority`, last told about at `notified` (nothing yet: none), is
     /// news to a person who chose `minimum`: it reaches their priority now, and did not when
     /// people were last told (`reachesNotificationPriorityNow`).
-    pub fn reaches_notification_priority_now(
+    pub(crate) fn reaches_notification_priority_now(
         &self,
         priority: Option<Uuid>,
         notified: Option<Uuid>,
@@ -351,7 +353,7 @@ impl CaseValues {
     /// A person's chosen minimum as a choice of the setting: its name, and whether it is the
     /// top priority, the last one or one between - read off the whole list, archived
     /// priorities among them (`getChosenPriorityChoice`).
-    pub fn notification_choice(&self, minimum: &StateRow) -> NotificationChoice {
+    pub(crate) fn notification_choice(&self, minimum: &StateRow) -> NotificationChoice {
         let rows = sorted(&self.priorities);
         let last = rows.len().saturating_sub(1);
         rows.iter()
@@ -402,7 +404,7 @@ impl CaseValues {
     }
 
     /// What a case in status `id` counts as; none for an id that is none of the project's.
-    pub fn status_stage(&self, id: Option<Uuid>) -> Option<&'static str> {
+    pub(crate) fn status_stage(&self, id: Option<Uuid>) -> Option<&'static str> {
         let row = self.status(id)?;
         let built_in = built_in_rows(&self.statuses, &STATUS_FLAGS);
         Some(self.stage_of(row, &built_in))
@@ -414,7 +416,7 @@ impl CaseValues {
     }
 
     /// The project's new status (`getStatusOfStage(New)`).
-    pub fn new_status(&self) -> Option<Uuid> {
+    pub(crate) fn new_status(&self) -> Option<Uuid> {
         built_in_rows(&self.statuses, &STATUS_FLAGS)
             .get(NEW_STATUS)
             .map(|row| row.id)
@@ -422,7 +424,7 @@ impl CaseValues {
 
     /// The statuses a case is open in: those that have not reached the closed one
     /// (`getOpenStatusIds`).
-    pub fn open_status_ids(&self) -> Vec<Uuid> {
+    pub(crate) fn open_status_ids(&self) -> Vec<Uuid> {
         let built_in = built_in_rows(&self.statuses, &STATUS_FLAGS);
         sorted(&self.statuses)
             .into_iter()

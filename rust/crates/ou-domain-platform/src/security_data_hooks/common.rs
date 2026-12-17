@@ -98,7 +98,7 @@ pub fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
 /// The moment `value` holds as Node's `new Date(value)` reads what a request or a row holds:
 /// text with its offset, or in UTC without one; a number of milliseconds; a `Date` or
 /// `DateTime` on the wire. `None` for anything else, Node's invalid date.
-pub fn date_of(value: &Value) -> Option<DateTime<Utc>> {
+pub(crate) fn date_of(value: &Value) -> Option<DateTime<Utc>> {
     let text = match value {
         Value::String(text) => text.as_str(),
         Value::Number(ms) => return DateTime::from_timestamp_millis(ms.as_i64()?),
@@ -142,24 +142,24 @@ pub fn date_of(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 /// A moment as Node writes a `Date` to JSON: UTC, to the millisecond.
-pub fn date_text(at: DateTime<Utc>) -> String {
+pub(crate) fn date_text(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Now, as a JavaScript `Date` holds it: whole milliseconds.
-pub fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     let now = Utc::now();
     DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
 }
 
 /// Whether a person makes the write: a signed-in user or a master admin, never OneUptime itself
 /// nor an API key or a workflow (Node's `isPerson`).
-pub fn is_person(props: &InteractionProps) -> bool {
+pub(crate) fn is_person(props: &InteractionProps) -> bool {
     !props.is_root && matches!(props.user_type, UserType::User | UserType::MasterAdmin)
 }
 
 /// The person who makes the write, when a person does.
-pub fn person_of(props: &InteractionProps) -> Option<&str> {
+pub(crate) fn person_of(props: &InteractionProps) -> Option<&str> {
     props.user_id.as_deref().filter(|_| is_person(props))
 }
 
@@ -167,7 +167,7 @@ pub fn person_of(props: &InteractionProps) -> Option<&str> {
 /// permission for one of them, and no block with no labels on any of them; a project awaiting
 /// the session's SSO sign-in is weighed with its own rows alone. Never a bypass for OneUptime or
 /// a master admin, which each caller weighs itself (Node's `CallerPermission.holdsAnyOf`).
-pub fn holds_any_of(props: &InteractionProps, project_id: &str, accepted: &[&str]) -> bool {
+pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, accepted: &[&str]) -> bool {
     let access = props.tenant_access(project_id);
     let rows = access.map_or(&[][..], |access| access.permissions.as_slice());
     let global = match &props.user_global_access_permission {

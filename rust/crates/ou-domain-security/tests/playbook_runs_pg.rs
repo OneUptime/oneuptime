@@ -14,7 +14,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_db_pg::{
@@ -123,7 +123,7 @@ impl WorkspaceMessaging for Channels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
 
     async fn invite_users(
         &self,
@@ -318,7 +318,8 @@ async fn world(pool: &PgPool) -> TestResult<World> {
         &mut hooks,
         &SecurityDataHookDeps::new(Some(pool.clone()), None),
     )?;
-    ou_domain_security::register_model_hooks(&mut hooks, Some(pool.clone()))?;
+    let channels = Arc::new(Channels::default());
+    ou_domain_security::register_model_hooks(&mut hooks, Some(pool.clone()), channels.clone())?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -340,7 +341,6 @@ async fn world(pool: &PgPool) -> TestResult<World> {
         },
         "https://oneuptime.example.com/admin".to_string(),
     ));
-    let channels = Arc::new(Channels::default());
     let workspace: Arc<dyn WorkspaceMessaging> = channels.clone();
     let deps = ExecutorDeps::new(
         pool.clone(),
@@ -747,6 +747,20 @@ async fn a_run_is_started_once_at_a_time_and_can_only_be_cancelled() -> TestResu
     assert!(
         matches!(refused, Err(DbError::BadData(ref why)) if why == "A run can only be cancelled. Approve or reject a step waiting for approval from its case.")
     );
+    // Nobody writes a run's step results but the engine: an approval is decided on the case.
+    let mut forged = Map::new();
+    forged.insert(
+        "stepResults".into(),
+        json!([{ "stepId": "note", "action": "Add Case Note", "status": "Succeeded",
+                 "approval": { "decision": "Approved", "decidedByUserId": w.ana.to_string(),
+                               "decidedAt": "2026-12-17T10:00:00.000Z" } }]),
+    );
+    let refused = w
+        .service
+        .update_one_by_id(table, run, forged, None, &props)
+        .await;
+    assert!(matches!(refused, Err(DbError::BadData(_))), "{refused:?}");
+    assert_eq!(w.step_statuses(run).await?, ["Pending"]);
     let mut cancel = Map::new();
     cancel.insert("status".into(), json!("Cancelled"));
     w.service
@@ -755,6 +769,14 @@ async fn a_run_is_started_once_at_a_time_and_can_only_be_cancelled() -> TestResu
     assert_eq!(w.run_queued().await?, 1);
     let (status, _, _, _) = w.run_row(run).await?;
     assert_eq!(status, "Cancelled");
+    // Its approval messages, wherever they were sent, are drawn again: the run was cancelled.
+    for _ in 0..100 {
+        if !w.channels.refreshed.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*w.channels.refreshed.lock(), [run.to_string()]);
     assert!(w.notes().await?.is_empty());
     assert_eq!(
         w.lines("PlaybookRun").await?,
@@ -827,8 +849,25 @@ async fn a_step_that_needs_approval_holds_the_run_until_it_is_approved() -> Test
     assert_eq!(notices[0]["data"]["runId"], json!(run.to_string()));
     w.run(SECURITY_CASE_NOTIFICATION_JOB, notices[0]["data"].clone())
         .await?;
-    let mail: Vec<String> = w.mailbox.0.lock().iter().map(|m| m.to.clone()).collect();
-    assert_eq!(mail, [email_of("ben")]);
+    let mail: Vec<(String, String, String)> = w
+        .mailbox
+        .0
+        .lock()
+        .iter()
+        .map(|m| (m.to.clone(), m.subject.clone(), m.html.clone()))
+        .collect();
+    assert_eq!(mail.len(), 1);
+    let (to, subject, html) = &mail[0];
+    assert_eq!(to, &email_of("ben"));
+    // The step as the run has it, and a button to the case's playbook runs, which decides nothing.
+    assert!(
+        subject.ends_with("] Approval needed: Contain, step 2 (Add tasks)"),
+        "{subject}"
+    );
+    assert!(
+        html.contains(&format!("/security-events/cases/{}/playbook-runs", w.case)),
+        "{html}"
+    );
     assert_eq!(
         w.lines("Notification").await?,
         ["🔔 Asked 1 person to approve step 2 (Add tasks) of playbook **Contain**."]

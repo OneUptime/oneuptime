@@ -17,17 +17,15 @@
 //!   `cloudProvider`, `wafId`, `name`, `region`, and defaults `clientAddress`/`status`.
 //! - `SecurityHunt` (`SecurityHuntService.ts`):
 //!   computes `nextRunAt` from the hunt's schedule on create and update.
-//! - `SecurityPlaybookRun` (`SecurityPlaybookRunService.ts`):
-//!   populates `playbookName`, `trigger`, `steps`, initial `stepResults`, `status = 'Queued'`,
-//!   and enqueues `SecurityPlaybooks:RunPlaybook`.
+//!
+//! A `SecurityPlaybookRun`'s hooks are `ou-domain-security`'s, with the engine that runs it.
 
 use super::common::{
-    date_text, enqueue, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
-    worker_job, SecurityDataHookDeps,
+    date_text, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
+    SecurityDataHookDeps,
 };
 use super::network_address_block::parse as parse_address_block;
 use super::security_blocklist_jobs::queue_reconcile;
-use super::security_case::{build_initial_step_results, RUN_PLAYBOOK_JOB_NAME};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::legacy_hash_bare;
@@ -39,7 +37,6 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
-use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 // ============================================================================

@@ -9,12 +9,13 @@ pub mod playbook;
 
 pub use executors::register_executors;
 
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use sqlx::PgPool;
 use std::sync::Arc;
 
 /// Registers the hooks of the tables of the security responses into `registry`, over the
-/// database `pool`.
+/// database `pool`, with `messaging` posting in the workspaces.
 ///
 /// # Errors
 ///
@@ -22,9 +23,12 @@ use std::sync::Arc;
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     pool: Option<PgPool>,
+    messaging: Arc<dyn WorkspaceMessaging>,
 ) -> Result<(), HookRegistryError> {
     registry.register(
         "SecurityPlaybookRun",
-        Arc::new(playbook::run_hooks::SecurityPlaybookRunHooks::new(pool)),
+        Arc::new(playbook::run_hooks::SecurityPlaybookRunHooks::new(
+            pool, messaging,
+        )),
     )
 }
