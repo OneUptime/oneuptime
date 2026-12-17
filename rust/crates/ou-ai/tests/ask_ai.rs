@@ -1,0 +1,1468 @@
+//! Ask AI, as the Dashboard uses it (#14462), on PostgreSQL: each button's request with the
+//! body the Dashboard sends, the keys it reads back, Node's refusals, and the rows the
+//! Dashboard then reads through the CRUD API - every model call through the project's AI
+//! service (`ProjectLlm`) with the provider asked for, never the server's static provider.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt as _;
+use ou_ai::ask_ai::{CHAT_TITLE_FEATURE, OBSERVABILITY_CHAT_FEATURE, STOPPED_BY_USER_TEXT};
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
+use ou_ai::*;
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Failure = Box<dyn std::error::Error>;
+
+/// The tool the scripted model reads the project's records with.
+const TOOL: &str = "query_incidents";
+/// What the tool answers.
+const TOOL_ROWS: &str = r#"[{"title":"Checkout API down","state":"Investigating"}]"#;
+/// The scripted model's answer, citing the tool's result.
+const ANSWER: &str = "One incident is open: Checkout API down [C1].";
+/// The title the scripted model gives a conversation.
+const TITLE: &str = "Open checkout incidents";
+
+/// One scripted reply of the chat's model.
+#[derive(Debug, Clone)]
+enum Reply {
+    /// Calls the tool.
+    Tool,
+    /// Answers.
+    Answer(&'static str),
+    /// Fails, in these words.
+    Fail(&'static str),
+}
+
+/// The project's AI service, as the turn reaches it: records every call and answers from a
+/// script; with a gate, each chat call waits for a permit first.
+#[derive(Debug)]
+struct ScriptedProjectLlm {
+    seen: Mutex<Vec<AiLogRequest>>,
+    script: Mutex<VecDeque<Reply>>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+    answered: AtomicUsize,
+}
+
+impl ScriptedProjectLlm {
+    fn new(script: Vec<Reply>) -> Self {
+        Self {
+            seen: Mutex::new(Vec::new()),
+            script: Mutex::new(script.into()),
+            gate: None,
+            answered: AtomicUsize::new(0),
+        }
+    }
+
+    fn gated(script: Vec<Reply>, gate: Arc<tokio::sync::Semaphore>) -> Self {
+        Self {
+            gate: Some(gate),
+            ..Self::new(script)
+        }
+    }
+
+    fn calls_of(&self, feature: &str) -> Vec<AiLogRequest> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|request| request.feature == feature)
+            .cloned()
+            .collect()
+    }
+}
+
+fn logged(
+    request: &AiLogRequest,
+    content: &str,
+    tool_calls: Option<Vec<LLMToolCall>>,
+) -> AiLogResponse {
+    let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+    log.total_tokens = 120;
+    log.completion_tokens = 20;
+    log.cost_in_usd_cents = 3;
+    log.model_name = Some("project-model".to_string());
+    log.llm_provider_name = Some("Project provider".to_string());
+    let stop_reason = if tool_calls.is_some() {
+        StopReason::ToolUse
+    } else {
+        StopReason::Stop
+    };
+    AiLogResponse {
+        content: content.to_string(),
+        tool_calls,
+        stop_reason: Some(stop_reason),
+        reasoning: None,
+        llm_log_id: Uuid::new_v4(),
+        llm_log: log,
+    }
+}
+
+#[async_trait]
+impl ProjectLlm for ScriptedProjectLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.seen.lock().push(request.clone());
+        if request.feature == CHAT_TITLE_FEATURE {
+            return Ok(logged(&request, TITLE, None));
+        }
+        if let Some(gate) = &self.gate {
+            let permit = gate
+                .acquire()
+                .await
+                .map_err(|error| DbError::Database(error.to_string()))?;
+            permit.forget();
+        }
+        let reply = {
+            let mut script = self.script.lock();
+            script
+                .pop_front()
+                .unwrap_or(Reply::Answer("Nothing more to add."))
+        };
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        match reply {
+            Reply::Tool => Ok(logged(
+                &request,
+                "",
+                Some(vec![LLMToolCall {
+                    id: "call-1".to_string(),
+                    name: TOOL.to_string(),
+                    arguments: Map::new(),
+                    arguments_parse_error: None,
+                }]),
+            )),
+            Reply::Answer(text) => Ok(logged(&request, text, None)),
+            Reply::Fail(words) => Err(DbError::BadData(words.to_string())),
+        }
+    }
+}
+
+/// The tools, recording each call.
+#[derive(Debug, Default)]
+struct RecordingTools {
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for RecordingTools {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        _arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        self.seen
+            .lock()
+            .push((project_id.to_string(), tool_name.to_string()));
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: TOOL_ROWS.to_string(),
+            row_count: Some(1),
+            error_message: None,
+        })
+    }
+}
+
+/// The server's static provider: never to be asked.
+#[derive(Debug, Default)]
+struct StaticProvider {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl LlmCompletionBackend for StaticProvider {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(LlmError::Unanswered(
+            "the static provider must not be asked".to_string(),
+        ))
+    }
+}
+
+fn static_provider_config() -> LLMProviderConfig {
+    LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("sk-static".to_string()),
+        base_url: None,
+        model_name: Some("static-model".to_string()),
+        is_global_provider: false,
+        request_timeout_in_seconds: None,
+        azure_api_version: None,
+    }
+}
+
+struct Fixture {
+    pool: PgPool,
+    app: Router,
+    resolver: Arc<InMemoryAuthResolver>,
+    llm: Arc<ScriptedProjectLlm>,
+    tools: Arc<RecordingTools>,
+    static_provider: Arc<StaticProvider>,
+    project: Uuid,
+    other_project: Uuid,
+    asker: Uuid,
+    colleague: Uuid,
+}
+
+async fn seed_project(pool: &PgPool, enable_ai: bool) -> Result<Uuid, Failure> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'Ask AI', $2, $3, 10000)"#,
+    )
+    .bind(id)
+    .bind(format!("ask-ai-{id}"))
+    .bind(enable_ai)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn seed_user(pool: &PgPool) -> Result<Uuid, Failure> {
+    let id = Uuid::new_v4();
+    let email = format!("ask-ai-{id}@example.test");
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $2)"#)
+        .bind(id)
+        .bind(&email)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+async fn seed_provider(
+    pool: &PgPool,
+    project: Option<Uuid>,
+    is_global: bool,
+) -> Result<Uuid, Failure> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "name", "slug", "llmType", "modelName", "projectId", "isGlobalLlm")
+           VALUES ($1, 1, 'Provider', $2, 'OpenAI', 'gpt-5.1', $3, $4)"#,
+    )
+    .bind(id)
+    .bind(format!("llm-{id}"))
+    .bind(project)
+    .bind(is_global)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The server with Ask AI's routes, a scripted model, and the people of two projects.
+async fn fixture(
+    pool: PgPool,
+    llm: ScriptedProjectLlm,
+    server_products: Option<&str>,
+) -> Result<Fixture, Failure> {
+    let project = seed_project(&pool, true).await?;
+    let other_project = seed_project(&pool, true).await?;
+    let asker = seed_user(&pool).await?;
+    let colleague = seed_user(&pool).await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(["ask", "ai", "secret"].join("-")));
+    for id in [project, other_project] {
+        resolver.add_project(ProjectAuthState {
+            project_id: id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let grant = |user: Uuid, project: Uuid, permission: &str| {
+        resolver.set_user_tenant_permissions(
+            user.to_string(),
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow(permission)],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    };
+    grant(asker, project, "ProjectOwner");
+    grant(asker, other_project, "ProjectOwner");
+    grant(colleague, project, "ProjectMember");
+
+    let llm = Arc::new(llm);
+    let tools = Arc::new(RecordingTools::default());
+    let static_provider = Arc::new(StaticProvider::default());
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let mut state = AiState::with_pipeline_store(
+        static_provider_config(),
+        billing,
+        Arc::clone(&static_provider) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(PgAiPipelinesStore::new(pool.clone())) as Arc<dyn AiPipelineStore>,
+    )
+    .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
+    .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
+    .with_observability_executor(Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>);
+    if let Some(starting_value) = server_products {
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        state = state.with_server_products(ServerProducts::new(service, starting_value, false));
+    }
+    Ok(Fixture {
+        pool,
+        app: build_app_pipelines_router(Arc::new(state)),
+        resolver,
+        llm,
+        tools,
+        static_provider,
+        project,
+        other_project,
+        asker,
+        colleague,
+    })
+}
+
+impl Fixture {
+    fn session(&self, user: Uuid) -> Result<String, Failure> {
+        Ok(self.resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?)
+    }
+
+    /// A button's request, as the Dashboard sends it: the person's session, the project they
+    /// are in, and the body.
+    async fn post_as(
+        &self,
+        user: Uuid,
+        project: Uuid,
+        route: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/ai-chat/{route}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", self.session(user)?),
+            )
+            .header("tenantid", project.to_string())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, value))
+    }
+
+    async fn post(&self, route: &str, body: Value) -> Result<(StatusCode, Value), Failure> {
+        self.post_as(self.asker, self.project, route, body).await
+    }
+
+    /// A question, and the ids the Dashboard reads back.
+    async fn ask(&self, body: Value) -> Result<Asked, Failure> {
+        let (status, reply) = self.post("send-message", body).await?;
+        if status != StatusCode::OK {
+            return Err(format!("send-message answered {status}: {reply}").into());
+        }
+        let id = |key: &str| -> Result<Uuid, Failure> {
+            let text = reply[key].as_str().ok_or(format!("no {key} in {reply}"))?;
+            Ok(Uuid::parse_str(text)?)
+        };
+        Ok(Asked {
+            conversation: id("conversationId")?,
+            user_message: id("userMessageId")?,
+            assistant_message: id("assistantMessageId")?,
+            run: id("aiRunId")?,
+        })
+    }
+
+    /// The run's status once it is no longer Running.
+    async fn finished(&self, run: Uuid) -> Result<String, Failure> {
+        for _ in 0..400 {
+            let status: String =
+                sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+                    .bind(run)
+                    .fetch_one(&self.pool)
+                    .await?;
+            if status != "Running" {
+                return Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("the run {run} is still Running").into())
+    }
+
+    /// The conversation's title, once it is `expected` (it is written after the run ends).
+    async fn titled(&self, conversation: Uuid, expected: &str) -> Result<(), Failure> {
+        let mut title = None;
+        for _ in 0..200 {
+            title = self
+                .text(
+                    r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#,
+                    conversation,
+                )
+                .await?;
+            if title.as_deref() == Some(expected) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("the conversation is titled {title:?}, not {expected:?}").into())
+    }
+
+    async fn text(&self, sql: &'static str, id: Uuid) -> Result<Option<String>, Failure> {
+        Ok(sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    async fn event_types(&self, run: Uuid) -> Result<Vec<(i32, String)>, Failure> {
+        let rows = sqlx::query(
+            r#"SELECT "sequence", "eventType" FROM "AIRunEvent" WHERE "aiRunId" = $1 ORDER BY "sequence""#,
+        )
+        .bind(run)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| Ok((row.try_get("sequence")?, row.try_get("eventType")?)))
+            .collect()
+    }
+}
+
+/// What `send-message` answers.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    conversation: Uuid,
+    user_message: Uuid,
+    assistant_message: Uuid,
+    run: Uuid,
+}
+
+fn error_of(reply: &Value) -> Option<&str> {
+    reply.get("error").and_then(Value::as_str)
+}
+
+fn the_question(content: &str) -> Value {
+    json!({ "content": content, "permissionMode": "AskForApproval", "language": "en" })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Tool, Reply::Answer(ANSWER)]),
+        None,
+    )
+    .await?;
+    let provider = seed_provider(&f.pool, Some(f.project), false).await?;
+    let incident = Uuid::new_v4();
+
+    // The body the Dashboard sends.
+    let asked = f
+        .ask(json!({
+            "content": "Which incidents are open?",
+            "permissionMode": "AskForApproval",
+            "language": "de",
+            "timezone": "Europe/Berlin",
+            "llmProviderId": provider.to_string(),
+            "pageContext": {
+                "type": "Incident",
+                "entityId": incident.to_string(),
+                "entityTitle": "Checkout API down"
+            }
+        }))
+        .await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    f.titled(asked.conversation, TITLE).await?;
+
+    // The answer, its run and its activity, as the Dashboard reads them.
+    let answer = sqlx::query(
+        r#"SELECT "role", "status", "contentInMarkdown", "citations", "aiRunId", "userId", "conversationId"
+           FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(asked.assistant_message)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(answer.try_get::<String, _>("role")?, "Assistant");
+    assert_eq!(answer.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(
+        answer
+            .try_get::<Option<String>, _>("contentInMarkdown")?
+            .as_deref(),
+        Some(ANSWER)
+    );
+    assert_eq!(
+        answer.try_get::<Option<Uuid>, _>("aiRunId")?,
+        Some(asked.run)
+    );
+    assert_eq!(answer.try_get::<Option<Uuid>, _>("userId")?, Some(f.asker));
+    assert_eq!(
+        answer.try_get::<Uuid, _>("conversationId")?,
+        asked.conversation
+    );
+    let citations = answer
+        .try_get::<Option<Value>, _>("citations")?
+        .unwrap_or_default();
+    assert_eq!(citations[0]["id"], json!("C1"));
+    assert_eq!(citations[0]["toolName"], json!(TOOL));
+    assert_eq!(citations[0]["rowCount"], json!(1));
+
+    let question = sqlx::query(
+        r#"SELECT "role", "status", "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(asked.user_message)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(question.try_get::<String, _>("role")?, "User");
+    assert_eq!(question.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(
+        question
+            .try_get::<Option<String>, _>("contentInMarkdown")?
+            .as_deref(),
+        Some("Which incidents are open?")
+    );
+
+    let run = sqlx::query(
+        r#"SELECT "runType", "userId", "conversationId", "llmCallCount", "toolCallCount",
+                  "totalTokens", "totalCostInUSDCents", "completedAt", "errorMessage", "egressManifest"
+           FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(asked.run)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(run.try_get::<String, _>("runType")?, "Chat");
+    assert_eq!(run.try_get::<Option<Uuid>, _>("userId")?, Some(f.asker));
+    assert_eq!(
+        run.try_get::<Option<Uuid>, _>("conversationId")?,
+        Some(asked.conversation)
+    );
+    assert_eq!(run.try_get::<Option<i32>, _>("llmCallCount")?, Some(2));
+    assert_eq!(run.try_get::<Option<i32>, _>("toolCallCount")?, Some(1));
+    assert!(run.try_get::<Option<i32>, _>("totalTokens")?.unwrap_or(0) > 0);
+    assert_eq!(
+        run.try_get::<Option<i32>, _>("totalCostInUSDCents")?,
+        Some(6)
+    );
+    assert!(run
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completedAt")?
+        .is_some());
+    assert_eq!(run.try_get::<Option<String>, _>("errorMessage")?, None);
+    let manifest = run
+        .try_get::<Option<Value>, _>("egressManifest")?
+        .unwrap_or_default();
+    assert_eq!(manifest["llmCallCount"], json!(2));
+    assert_eq!(manifest["toolDataSentToLlm"][0]["toolName"], json!(TOOL));
+
+    let conversation = sqlx::query(
+        r#"SELECT "permissionMode", "llmProviderId", "pageContext", "createdByUserId", "lastMessageAt"
+           FROM "AIConversation" WHERE "_id" = $1 AND "projectId" = $2"#,
+    )
+    .bind(asked.conversation)
+    .bind(f.project)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        conversation
+            .try_get::<Option<String>, _>("permissionMode")?
+            .as_deref(),
+        Some("AskForApproval")
+    );
+    assert_eq!(
+        conversation.try_get::<Option<Uuid>, _>("llmProviderId")?,
+        Some(provider)
+    );
+    let page = conversation
+        .try_get::<Option<Value>, _>("pageContext")?
+        .unwrap_or_default();
+    assert_eq!(page["entityTitle"], json!("Checkout API down"));
+    assert_eq!(
+        conversation.try_get::<Option<Uuid>, _>("createdByUserId")?,
+        Some(f.asker)
+    );
+
+    assert_eq!(
+        f.event_types(asked.run).await?,
+        [
+            "RunStarted",
+            "LlmCallStarted",
+            "LlmCallCompleted",
+            "ToolCallStarted",
+            "ToolCallCompleted",
+            "LlmCallStarted",
+            "LlmCallCompleted",
+            "RunCompleted",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(sequence, kind)| (i32::try_from(sequence).unwrap_or(-1), kind.to_string()))
+        .collect::<Vec<_>>()
+    );
+
+    // Every model call through the project's AI service, with the provider asked for.
+    let chat = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    assert_eq!(chat.len(), 2);
+    for call in &chat {
+        assert_eq!(call.project_id, f.project);
+        assert_eq!(call.llm_provider_id, Some(provider));
+        assert_eq!(call.user_id, Some(f.asker));
+        assert_eq!(call.ai_run_id, Some(asked.run));
+        assert_eq!(call.conversation_id, Some(asked.conversation.to_string()));
+        assert!(!call.store_content_previews);
+        assert_eq!(call.max_tokens, Some(4_096));
+    }
+    let offered: Vec<String> = chat[0]
+        .tools
+        .iter()
+        .flatten()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert!(offered.contains(&TOOL.to_string()), "{offered:?}");
+    assert!(!offered.contains(&"search_docs".to_string()), "{offered:?}");
+    let system = &chat[0].messages[0].content;
+    assert!(system.contains("Checkout API down"), "{system}");
+    assert!(system.contains(&incident.to_string()), "{system}");
+    assert!(system.contains("German"), "{system}");
+    assert!(system.contains("Europe/Berlin"), "{system}");
+    let last = chat[0]
+        .messages
+        .last()
+        .map(|message| message.content.clone());
+    assert_eq!(last.as_deref(), Some("Which incidents are open?"));
+    // The tool's rows reach the model framed as data, under the citation the answer uses.
+    let tool_message = chat[1]
+        .messages
+        .iter()
+        .find(|message| message.role == MessageRole::Tool)
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(tool_message.contains("citation=\"C1\""), "{tool_message}");
+    assert!(tool_message.contains("Checkout API down"), "{tool_message}");
+    assert_eq!(
+        f.tools.seen.lock().clone(),
+        [(f.project.to_string(), TOOL.to_string())]
+    );
+
+    let titles = f.llm.calls_of(CHAT_TITLE_FEATURE);
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[0].llm_provider_id, Some(provider));
+    assert!(titles[0].use_fast_model);
+    assert_eq!(f.static_provider.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn earlier_messages_and_the_page_reach_the_next_answer() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![
+            Reply::Answer("The checkout service has one open incident."),
+            Reply::Answer("It started an hour ago."),
+        ]),
+        None,
+    )
+    .await?;
+    let first = f
+        .ask(json!({
+            "content": "What is wrong with checkout?",
+            "pageContext": { "type": "IncidentsList" }
+        }))
+        .await?;
+    assert_eq!(f.finished(first.run).await?, "Completed");
+    f.titled(first.conversation, TITLE).await?;
+
+    // The next question carries no page: the conversation's is kept.
+    let second = f
+        .ask(json!({
+            "content": "When did it start?",
+            "conversationId": first.conversation.to_string()
+        }))
+        .await?;
+    assert_eq!(second.conversation, first.conversation);
+    assert_eq!(f.finished(second.run).await?, "Completed");
+
+    let chat = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    let replayed: Vec<(MessageRole, String)> = chat
+        .last()
+        .map(|call| {
+            call.messages
+                .iter()
+                .map(|message| (message.role, message.content.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(replayed.len(), 4, "{replayed:?}");
+    assert_eq!(replayed[0].0, MessageRole::System);
+    assert!(
+        replayed[0].1.contains("browsing the incidents list"),
+        "{}",
+        replayed[0].1
+    );
+    assert_eq!(
+        replayed[1],
+        (
+            MessageRole::User,
+            "What is wrong with checkout?".to_string()
+        )
+    );
+    assert_eq!(replayed[2].0, MessageRole::Assistant);
+    assert!(replayed[2]
+        .1
+        .contains("The checkout service has one open incident."));
+    assert_eq!(
+        replayed[3],
+        (MessageRole::User, "When did it start?".to_string())
+    );
+    // A conversation is titled once, after its first exchange.
+    assert_eq!(f.llm.calls_of(CHAT_TITLE_FEATURE).len(), 1);
+    // No provider asked for: the project's own (AiService picks it).
+    assert!(chat.iter().all(|call| call.llm_provider_id.is_none()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_cancels_the_answer_being_written() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::gated(vec![Reply::Answer("Too late.")], Arc::clone(&gate)),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Summarize today's alerts.")).await?;
+    for _ in 0..200 {
+        if !f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // A second question waits for the first answer.
+    let (status, reply) = f
+        .post(
+            "send-message",
+            json!({ "content": "And yesterday's?", "conversationId": asked.conversation.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error_of(&reply),
+        Some("A response is already being generated (or is waiting for your approval) in this conversation.")
+    );
+
+    // Stop.
+    let (status, reply) = f
+        .post(
+            "cancel-run",
+            json!({ "conversationId": asked.conversation.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({
+            "conversationId": asked.conversation.to_string(),
+            "aiRunId": asked.run.to_string(),
+            "cancelled": true
+        })
+    );
+    let read_back = || async {
+        let run = sqlx::query(
+            r#"SELECT "status", "errorMessage", "completedAt" FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(asked.run)
+        .fetch_one(&f.pool)
+        .await?;
+        let message = sqlx::query(
+            r#"SELECT "status", "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+        )
+        .bind(asked.assistant_message)
+        .fetch_one(&f.pool)
+        .await?;
+        Ok::<_, Failure>((
+            run.try_get::<String, _>("status")?,
+            run.try_get::<Option<String>, _>("errorMessage")?,
+            run.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completedAt")?
+                .is_some(),
+            message.try_get::<String, _>("status")?,
+            message.try_get::<Option<String>, _>("contentInMarkdown")?,
+        ))
+    };
+    let stopped = (
+        "Cancelled".to_string(),
+        Some(STOPPED_BY_USER_TEXT.to_string()),
+        true,
+        "Cancelled".to_string(),
+        Some(STOPPED_BY_USER_TEXT.to_string()),
+    );
+    assert_eq!(read_back().await?, stopped);
+    let last_event = sqlx::query(
+        r#"SELECT "sequence", "eventType", "resultSummary" FROM "AIRunEvent"
+           WHERE "aiRunId" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
+    )
+    .bind(asked.run)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(last_event.try_get::<i32, _>("sequence")?, 100_000);
+    assert_eq!(last_event.try_get::<String, _>("eventType")?, "RunFailed");
+    assert_eq!(
+        last_event.try_get::<Option<Value>, _>("resultSummary")?,
+        Some(json!({ "errorMessage": STOPPED_BY_USER_TEXT }))
+    );
+
+    // The model answers after all: the stopped answer stays stopped.
+    gate.add_permits(5);
+    for _ in 0..200 {
+        if f.llm.answered.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(read_back().await?, stopped);
+
+    // Nothing is being written any more.
+    let (status, reply) = f
+        .post(
+            "cancel-run",
+            json!({ "conversationId": asked.conversation.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error_of(&reply),
+        Some("No response is being generated in this conversation.")
+    );
+    let (status, reply) = f.post("cancel-run", json!({})).await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (StatusCode::BAD_REQUEST, Some("conversationId is required."))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn feedback_is_saved_as_sent() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Fine.")]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Is everything fine?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let feedback = || {
+        f.text(
+            r#"SELECT "userFeedback" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+            asked.assistant_message,
+        )
+    };
+
+    let message_id = asked.assistant_message.to_string();
+    let (status, reply) = f
+        .post(
+            "message-feedback",
+            json!({ "messageId": message_id, "feedback": "Down" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({ "messageId": message_id, "feedback": "Down" })
+    );
+    assert_eq!(feedback().await?.as_deref(), Some("Down"));
+
+    let (status, reply) = f
+        .post(
+            "message-feedback",
+            json!({ "messageId": message_id, "feedback": "Up" }),
+        )
+        .await?;
+    assert_eq!(
+        (status, reply["feedback"].clone()),
+        (StatusCode::OK, json!("Up"))
+    );
+    assert_eq!(feedback().await?.as_deref(), Some("Up"));
+
+    let (status, reply) = f
+        .post(
+            "message-feedback",
+            json!({ "messageId": message_id, "feedback": null }),
+        )
+        .await?;
+    assert_eq!(
+        (status, reply["feedback"].clone()),
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(feedback().await?, None);
+
+    let refusals = [
+        (json!({ "feedback": "Up" }), "messageId is required."),
+        (
+            json!({ "messageId": message_id }),
+            "feedback is required: \"Up\", \"Down\" or null (null clears feedback).",
+        ),
+        (
+            json!({ "messageId": message_id, "feedback": "up" }),
+            "feedback must be \"Up\", \"Down\" or null (null clears feedback).",
+        ),
+        (
+            json!({ "messageId": asked.user_message.to_string(), "feedback": "Up" }),
+            "Feedback can only be left on assistant messages.",
+        ),
+        (
+            json!({ "messageId": "not-an-id", "feedback": "Up" }),
+            "Message not found.",
+        ),
+    ];
+    for (body, refusal) in refusals {
+        let (status, reply) = f.post("message-feedback", body).await?;
+        assert_eq!(
+            (status, error_of(&reply)),
+            (StatusCode::BAD_REQUEST, Some(refusal)),
+            "{reply}"
+        );
+    }
+    assert_eq!(feedback().await?, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_persons_conversation_is_not_found() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Mine.")]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("What changed today?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    f.titled(asked.conversation, TITLE).await?;
+    let conversation = asked.conversation.to_string();
+    let message = asked.assistant_message.to_string();
+
+    // A colleague in the same project, and the asker from another project.
+    for (user, project) in [(f.colleague, f.project), (f.asker, f.other_project)] {
+        let attempts = [
+            (
+                "send-message",
+                json!({ "content": "Mine now", "conversationId": conversation }),
+                "Conversation not found.",
+            ),
+            (
+                "rename-conversation",
+                json!({ "conversationId": conversation, "title": "Taken over" }),
+                "Conversation not found.",
+            ),
+            (
+                "cancel-run",
+                json!({ "conversationId": conversation }),
+                "Conversation not found.",
+            ),
+            (
+                "message-feedback",
+                json!({ "messageId": message, "feedback": "Down" }),
+                "Message not found.",
+            ),
+            (
+                "respond-to-approval",
+                json!({ "conversationId": conversation, "assistantMessageId": message, "approved": true }),
+                "Conversation not found.",
+            ),
+            (
+                "message-test-page",
+                json!({ "messageId": message, "executionLogId": Uuid::new_v4().to_string() }),
+                "Message not found.",
+            ),
+        ];
+        for (route, body, refusal) in attempts {
+            let (status, reply) = f.post_as(user, project, route, body).await?;
+            assert_eq!(
+                (status, error_of(&reply)),
+                (StatusCode::BAD_REQUEST, Some(refusal)),
+                "{route}: {reply}"
+            );
+        }
+    }
+    assert_eq!(
+        f.text(
+            r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#,
+            asked.conversation
+        )
+        .await?
+        .as_deref(),
+        Some(TITLE)
+    );
+    assert_eq!(
+        f.text(
+            r#"SELECT "userFeedback" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+            asked.assistant_message
+        )
+        .await?,
+        None
+    );
+    let messages: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIConversationMessage" WHERE "conversationId" = $1"#,
+    )
+    .bind(asked.conversation)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(messages, 2);
+
+    // Someone outside the project, and no one at all.
+    let stranger = seed_user(&f.pool).await?;
+    let (status, reply) = f
+        .post_as(
+            stranger,
+            f.project,
+            "rename-conversation",
+            json!({ "conversationId": conversation, "title": "x" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/ai-chat/send-message")
+        .header("tenantid", f.project.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "content": "hi" }))?))?;
+    let response = f.app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_changes_only_the_title() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Done.")]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Anything new?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    f.titled(asked.conversation, TITLE).await?;
+    let conversation = asked.conversation.to_string();
+
+    let (status, reply) = f
+        .post(
+            "rename-conversation",
+            json!({ "conversationId": conversation, "title": "  Checkout \n  outage " }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({ "conversationId": conversation, "title": "Checkout outage" })
+    );
+    assert_eq!(
+        f.text(
+            r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#,
+            asked.conversation
+        )
+        .await?
+        .as_deref(),
+        Some("Checkout outage")
+    );
+
+    let refusals = [
+        (json!({ "title": "x" }), "A conversation id is required."),
+        (
+            json!({ "conversationId": conversation, "title": "   " }),
+            "A conversation title is required.",
+        ),
+        (
+            json!({ "conversationId": conversation, "title": "x".repeat(101) }),
+            "Conversation title cannot exceed 100 characters.",
+        ),
+        (
+            json!({ "conversationId": Uuid::new_v4().to_string(), "title": "x" }),
+            "Conversation not found.",
+        ),
+    ];
+    for (body, refusal) in refusals {
+        let (status, reply) = f.post("rename-conversation", body).await?;
+        assert_eq!(
+            (status, error_of(&reply)),
+            (StatusCode::BAD_REQUEST, Some(refusal)),
+            "{reply}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approvals_are_answered_as_node_answers_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Read only.")]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Restart the checkout service.")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let conversation = asked.conversation.to_string();
+    let message = asked.assistant_message.to_string();
+    let decisions = json!([{ "toolCallId": "call-1", "approved": true }]);
+
+    let (status, reply) = f
+        .post("respond-to-approval", json!({ "decisions": decisions }))
+        .await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("conversationId and assistantMessageId are required.")
+        )
+    );
+    // An answer this server wrote never waits for an approval.
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({ "conversationId": conversation, "assistantMessageId": message, "decisions": decisions }),
+        )
+        .await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("This message is not waiting for approval.")
+        )
+    );
+
+    // One written before it does: refused in words, after Node's checks.
+    sqlx::query(
+        r#"UPDATE "AIConversationMessage" SET "status" = 'WaitingForApproval', "toolActions" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(asked.assistant_message)
+    .bind(json!([{ "toolCallId": "call-1", "toolName": "restart_service", "status": "Pending", "requiresApproval": true }]))
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'WaitingForApproval' WHERE "_id" = $1"#)
+        .bind(asked.run)
+        .execute(&f.pool)
+        .await?;
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({ "conversationId": conversation, "assistantMessageId": message }),
+        )
+        .await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("Provide either a `decisions` array or an `approved` boolean.")
+        )
+    );
+    let (status, reply) = f
+        .post(
+            "respond-to-approval",
+            json!({
+                "conversationId": conversation,
+                "assistantMessageId": message,
+                "decisions": decisions,
+                "language": "en"
+            }),
+        )
+        .await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.")
+        )
+    );
+    assert_eq!(
+        f.text(
+            r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#,
+            asked.run
+        )
+        .await?
+        .as_deref(),
+        Some("WaitingForApproval")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_is_refused_before_anything_is_written() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, ScriptedProjectLlm::new(vec![]), None).await?;
+    let others = seed_provider(&f.pool, Some(f.other_project), false).await?;
+    let refusals = [
+        (json!({ "content": "   " }), "Message content is required."),
+        (json!({ "content": 42 }), "Message content is required."),
+        (
+            json!({ "content": "x".repeat(8_001) }),
+            "Message is too long. Maximum length is 8000 characters.",
+        ),
+        (
+            json!({ "content": "Hi", "llmProviderId": others.to_string() }),
+            "The selected LLM provider is not available for this project.",
+        ),
+        (
+            json!({ "content": "Hi", "llmProviderId": "not-an-id" }),
+            "The selected LLM provider is not available for this project.",
+        ),
+        (
+            json!({ "content": "Hi", "conversationId": Uuid::new_v4().to_string() }),
+            "Conversation not found.",
+        ),
+    ];
+    for (body, refusal) in refusals {
+        let (status, reply) = f.post("send-message", body).await?;
+        assert_eq!(
+            (status, error_of(&reply)),
+            (StatusCode::BAD_REQUEST, Some(refusal)),
+            "{reply}"
+        );
+    }
+    let conversations: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIConversation" WHERE "projectId" = $1"#)
+            .bind(f.project)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(conversations, 0);
+
+    // A project that switched OneUptime AI off.
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = false WHERE "_id" = $1"#)
+        .bind(f.project)
+        .execute(&f.pool)
+        .await?;
+    let (status, reply) = f.post("send-message", the_question("Hi")).await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (StatusCode::BAD_REQUEST, Some(AI_DISABLED_MESSAGE))
+    );
+    assert!(f.llm.seen.lock().is_empty());
+
+    // A provider OneUptime offers every project is one the project may use.
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = $1"#)
+        .bind(f.project)
+        .execute(&f.pool)
+        .await?;
+    let global = seed_provider(&f.pool, None, true).await?;
+    let asked = f
+        .ask(json!({ "content": "Hi", "llmProviderId": global.to_string() }))
+        .await?;
+    f.finished(asked.run).await?;
+    assert!(f
+        .llm
+        .calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .iter()
+        .all(|call| call.llm_provider_id == Some(global)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_ai_switched_off_on_the_server_is_refused() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, ScriptedProjectLlm::new(vec![]), Some("monitors")).await?;
+    for (route, body) in [
+        ("send-message", the_question("Hi")),
+        (
+            "cancel-run",
+            json!({ "conversationId": Uuid::new_v4().to_string() }),
+        ),
+        (
+            "rename-conversation",
+            json!({ "conversationId": Uuid::new_v4().to_string(), "title": "x" }),
+        ),
+    ] {
+        let (status, reply) = f.post(route, body).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {reply}");
+        let refusal = error_of(&reply).unwrap_or_default();
+        assert!(
+            refusal.starts_with("Ask AI is switched off on this server."),
+            "{route}: {reply}"
+        );
+    }
+    assert!(f.llm.seen.lock().is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Fail("The provider refused the request.")]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Why is checkout slow?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Error");
+    assert_eq!(
+        f.text(
+            r#"SELECT "errorMessage" FROM "AIRun" WHERE "_id" = $1"#,
+            asked.run
+        )
+        .await?
+        .as_deref(),
+        Some("The provider refused the request.")
+    );
+    let message = sqlx::query(
+        r#"SELECT "status", "errorMessage" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(asked.assistant_message)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(message.try_get::<String, _>("status")?, "Error");
+    assert_eq!(
+        message
+            .try_get::<Option<String>, _>("errorMessage")?
+            .as_deref(),
+        Some("The provider refused the request.")
+    );
+    let events = f.event_types(asked.run).await?;
+    assert!(
+        events.contains(&(2, "LlmCallFailed".to_string())),
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&(100_000, "RunFailed".to_string())));
+    // A failed turn names nothing.
+    assert!(f.llm.calls_of(CHAT_TITLE_FEATURE).is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Try a test page.")]),
+        None,
+    )
+    .await?;
+    let asked = f.ask(the_question("Will I get paged?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let message = asked.assistant_message.to_string();
+
+    let (status, reply) = f
+        .post(
+            "message-test-page",
+            json!({ "messageId": message, "executionLogId": Uuid::new_v4().to_string() }),
+        )
+        .await?;
+    assert_eq!(
+        (status, error_of(&reply)),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("This answer offers no test page.")
+        )
+    );
+
+    // An answer that offers one to the person themselves (written before this server).
+    let card = json!([{ "type": "ResourceCard", "title": "You", "data": { "testPage": { "kind": "self" } } }]);
+    sqlx::query(r#"UPDATE "AIConversationMessage" SET "widgets" = $2 WHERE "_id" = $1"#)
+        .bind(asked.assistant_message)
+        .bind(&card)
+        .execute(&f.pool)
+        .await?;
+    let log = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
+               ("_id", "version", "projectId", "status", "statusMessage", "userNotificationEventType", "createdByUserId")
+           VALUES ($1, 1, $2, 'Executed', 'Sent', 'Test Page', $3)"#,
+    )
+    .bind(log)
+    .bind(f.project)
+    .bind(f.asker)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
+               ("_id", "version", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType",
+                "statusMessage", "status", "alertSentToUserId")
+           VALUES ($1, 1, $2, $3, 'Test Page', 'Sent', 'Sent', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.project)
+    .bind(log)
+    .bind(f.asker)
+    .execute(&f.pool)
+    .await?;
+
+    let refusals = [
+        (
+            json!({ "executionLogId": log.to_string() }),
+            "A message id is required.",
+        ),
+        (
+            json!({ "messageId": message }),
+            "A test page's run id is required.",
+        ),
+        (
+            json!({ "messageId": message, "executionLogId": Uuid::new_v4().to_string() }),
+            "Test page not found.",
+        ),
+    ];
+    for (body, refusal) in refusals {
+        let (status, reply) = f.post("message-test-page", body).await?;
+        assert_eq!(
+            (status, error_of(&reply)),
+            (StatusCode::BAD_REQUEST, Some(refusal)),
+            "{reply}"
+        );
+    }
+
+    let (status, reply) = f
+        .post(
+            "message-test-page",
+            json!({ "messageId": message, "executionLogId": log.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["messageId"], json!(message));
+    assert_eq!(reply["testPage"]["executionLogId"], json!(log.to_string()));
+    let sent_at = reply["testPage"]["sentAt"].as_str().unwrap_or_default();
+    assert!(sent_at.ends_with('Z') && sent_at.contains('T'), "{sent_at}");
+    let widgets: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "widgets" FROM "AIConversationMessage" WHERE "_id" = $1"#)
+            .bind(asked.assistant_message)
+            .fetch_one(&f.pool)
+            .await?;
+    let widgets = widgets.unwrap_or_default();
+    assert_eq!(widgets[0]["data"]["testPage"]["kind"], json!("self"));
+    assert_eq!(
+        widgets[0]["data"]["testPage"]["sent"],
+        reply["testPage"].clone()
+    );
+    Ok(())
+}

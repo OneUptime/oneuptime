@@ -1,0 +1,880 @@
+//! Ask AI's rows on PostgreSQL, read and written as Node's services write them: the
+//! conversation (`AIConversation`), its messages (`AIConversationMessage`), the run of each
+//! turn (`AIRun`, `runType` Chat) and its activity (`AIRunEvent`).
+//!
+//! Every read made for a person keeps to their project and, unless they are OneUptime or a
+//! server admin, to their own rows (the privacy pins: a conversation on `createdByUserId`, a
+//! message on `userId`), so another person's conversation is not found. Every write the
+//! server makes as OneUptime is stamped as Node stamps a root write: `updatedAt` and `version`
+//! moved on, the last change made by `System`.
+
+use chrono::{DateTime, Utc};
+use ou_db_pg::{DbError, PostgresErrorTranslator, MONOTONIC_UPDATED_AT_SQL};
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use super::history::StoredMessage;
+
+/// The SQL a root update adds to what it sets (`DatabaseService.updateBy` as root). The
+/// statements built with it are made of this module's constants only, every value bound, so
+/// each is passed to `sqlx` as audited (`AssertSqlSafe`).
+fn touched() -> String {
+    format!(
+        "\"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL}, \"version\" = COALESCE(\"version\", 1) + 1, \"lastModifiedByActorType\" = 'System'"
+    )
+}
+
+/// A database failure, as the table it was in says it.
+fn failed(table: &'static str) -> impl Fn(sqlx::Error) -> DbError {
+    move |error| PostgresErrorTranslator::translate_sqlx(&error, Some(table))
+}
+
+/// A count as PostgreSQL's `integer` columns hold it.
+fn as_int(count: u64) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+/// A JSON array column, as a list (none is empty).
+fn list_of(value: Option<Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
+/// A conversation, as a turn and the routes read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConversationRow {
+    /// Its id.
+    pub id: Uuid,
+    /// The provider it was last set to.
+    pub llm_provider_id: Option<Uuid>,
+    /// The permission mode it was last set to.
+    pub permission_mode: Option<String>,
+}
+
+/// A message, as the routes read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageRow {
+    /// Its id.
+    pub id: Uuid,
+    /// Its conversation.
+    pub conversation_id: Uuid,
+    /// `User` or `Assistant`.
+    pub role: String,
+    /// Where it stands.
+    pub status: String,
+    /// The run that writes it, for an answer.
+    pub ai_run_id: Option<Uuid>,
+    /// The actions it proposed.
+    pub tool_actions: Vec<Value>,
+    /// The cards it showed.
+    pub widgets: Vec<Value>,
+}
+
+/// What a turn reads of its project (its limits per run are the runner's to read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectAiSettings {
+    /// What the project's team wrote for OneUptime AI (`Project.aiContext`).
+    pub ai_context: Option<String>,
+}
+
+/// What a run has done so far, as its row counts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunCounts {
+    /// Model calls made.
+    pub llm_call_count: u64,
+    /// Tool calls made.
+    pub tool_call_count: u64,
+    /// Tokens counted.
+    pub total_tokens: u64,
+    /// What the calls cost, in US cents.
+    pub total_cost_in_usd_cents: i64,
+}
+
+/// One test page's run, as the route that records it on an answer reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestPageRun {
+    /// When it was sent.
+    pub created_at: DateTime<Utc>,
+    /// Who sent it.
+    pub created_by_user_id: Option<Uuid>,
+    /// The policy it tested, if it tested one.
+    pub on_call_duty_policy_id: Option<Uuid>,
+    /// `Test Page` for a test page.
+    pub user_notification_event_type: String,
+}
+
+/// One activity row of a run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunEvent {
+    /// Its type (`AIRunEventType`).
+    pub event_type: &'static str,
+    /// The tool it is about.
+    pub tool_name: Option<String>,
+    /// The tool's arguments.
+    pub tool_arguments: Option<Value>,
+    /// What it says.
+    pub result_summary: Option<Value>,
+    /// The citation a tool call minted.
+    pub citation_id: Option<String>,
+}
+
+/// Ask AI's rows in one database.
+#[derive(Debug, Clone)]
+pub struct AskAiStore {
+    pool: PgPool,
+}
+
+impl AskAiStore {
+    /// The rows in `pool`'s database.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    // --- The project -----------------------------------------------------------------------
+
+    /// The project's Enable AI switch, `None` when there is no such project.
+    pub async fn project_enable_ai(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<Option<bool>>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "enableAi" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("Project"))?;
+        Ok(row.map(|row| row.try_get::<Option<bool>, _>("enableAi").ok().flatten()))
+    }
+
+    /// The project's AI context.
+    pub async fn project_ai_settings(
+        &self,
+        project_id: Uuid,
+    ) -> Result<ProjectAiSettings, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "aiContext" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("Project"))?;
+        Ok(
+            row.map_or_else(ProjectAiSettings::default, |row| ProjectAiSettings {
+                ai_context: row.try_get("aiContext").ok().flatten(),
+            }),
+        )
+    }
+
+    /// The project a provider belongs to and whether it is the server's (global), `None` when
+    /// there is no such provider.
+    pub async fn llm_provider_owner(
+        &self,
+        provider_id: Uuid,
+    ) -> Result<Option<(Option<Uuid>, bool)>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "projectId", "isGlobalLlm" FROM "LlmProvider"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(provider_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("LlmProvider"))?;
+        Ok(row.map(|row| {
+            (
+                row.try_get::<Option<Uuid>, _>("projectId").ok().flatten(),
+                row.try_get::<bool, _>("isGlobalLlm").unwrap_or(false),
+            )
+        }))
+    }
+
+    // --- Conversations ---------------------------------------------------------------------
+
+    /// The conversation `id` of `project_id`, and of `pinned_to` unless that is `None`.
+    pub async fn find_conversation(
+        &self,
+        project_id: Uuid,
+        id: Uuid,
+        pinned_to: Option<Uuid>,
+    ) -> Result<Option<ConversationRow>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "_id", "llmProviderId", "permissionMode" FROM "AIConversation"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND ($3::uuid IS NULL OR "createdByUserId" = $3)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(pinned_to)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+        Ok(row.map(|row| ConversationRow {
+            id: row.try_get("_id").unwrap_or(id),
+            llm_provider_id: row.try_get("llmProviderId").ok().flatten(),
+            permission_mode: row.try_get("permissionMode").ok().flatten(),
+        }))
+    }
+
+    /// The page context a conversation keeps, read as OneUptime.
+    pub async fn conversation_page_context(&self, id: Uuid) -> Result<Option<Value>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "pageContext" FROM "AIConversation" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+        Ok(row.and_then(|row| {
+            row.try_get::<Option<Value>, _>("pageContext")
+                .ok()
+                .flatten()
+        }))
+    }
+
+    /// A new conversation of `user_id`'s, made by `actor` (its type and id, as
+    /// `InteractionProps::actor_attribution` gives them), titled and set as its first message
+    /// asks.
+    pub async fn create_conversation(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+        actor: (&str, Option<Uuid>),
+        title: &str,
+        permission_mode: &str,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<Uuid, DbError> {
+        let id = Uuid::new_v4();
+        let (actor_type, actor_id) = actor;
+        sqlx::query(
+            r#"INSERT INTO "AIConversation" (
+                   "_id", "version", "projectId", "title", "permissionMode", "llmProviderId",
+                   "createdByUserId", "createdByActorType", "createdByActorId",
+                   "lastModifiedByUserId", "lastModifiedByActorType", "lastModifiedByActorId"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $6, $7, $8)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(title)
+        .bind(permission_mode)
+        .bind(llm_provider_id)
+        .bind(user_id)
+        .bind(actor_type)
+        .bind(actor_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+        Ok(id)
+    }
+
+    /// Sets one of a conversation's columns, as OneUptime.
+    async fn set_conversation(
+        &self,
+        id: Uuid,
+        column: &'static str,
+        value: Value,
+    ) -> Result<(), DbError> {
+        // The column is one of this module's own names, never a caller's; every value is bound.
+        let sql = format!(
+            r#"UPDATE "AIConversation" SET "{column}" = $2, {} WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id);
+        let query = match (column, value) {
+            ("pageContext", value) => query.bind(Some(value).filter(|value| !value.is_null())),
+            ("llmProviderId", value) => {
+                query.bind(value.as_str().and_then(|text| Uuid::parse_str(text).ok()))
+            }
+            (_, value) => query.bind(value.as_str().map(str::to_string)),
+        };
+        query
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversation"))?;
+        Ok(())
+    }
+
+    /// The provider a conversation uses from now on.
+    pub async fn set_conversation_provider(&self, id: Uuid, provider: Uuid) -> Result<(), DbError> {
+        self.set_conversation(id, "llmProviderId", Value::String(provider.to_string()))
+            .await
+    }
+
+    /// The permission mode a conversation uses from now on.
+    pub async fn set_conversation_permission_mode(
+        &self,
+        id: Uuid,
+        mode: &str,
+    ) -> Result<(), DbError> {
+        self.set_conversation(id, "permissionMode", Value::String(mode.to_string()))
+            .await
+    }
+
+    /// A conversation's title.
+    pub async fn set_conversation_title(&self, id: Uuid, title: &str) -> Result<(), DbError> {
+        self.set_conversation(id, "title", Value::String(title.to_string()))
+            .await
+    }
+
+    /// The page a conversation is about, or none.
+    pub async fn set_conversation_page_context(
+        &self,
+        id: Uuid,
+        context: Option<Value>,
+    ) -> Result<(), DbError> {
+        self.set_conversation(id, "pageContext", context.unwrap_or(Value::Null))
+            .await
+    }
+
+    /// Notes that a conversation just had a message.
+    pub async fn touch_conversation(&self, id: Uuid) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversation" SET "lastMessageAt" = now(), {} WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversation"))?;
+        Ok(())
+    }
+
+    // --- Runs ------------------------------------------------------------------------------
+
+    /// How many chat turns of the project are being answered.
+    pub async fn running_chat_runs(&self, project_id: Uuid) -> Result<i64, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIRun"
+               WHERE "projectId" = $1 AND "runType" = 'Chat' AND "status" = 'Running'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))
+    }
+
+    /// How many runs of a conversation are being answered or wait for an approval.
+    pub async fn busy_runs(&self, conversation_id: Uuid) -> Result<i64, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIRun"
+               WHERE "conversationId" = $1 AND "status" IN ('Running', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(conversation_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))
+    }
+
+    /// A new chat turn's run, being answered.
+    pub async fn create_chat_run(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+        conversation_id: Uuid,
+    ) -> Result<Uuid, DbError> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AIRun" (
+                   "_id", "version", "projectId", "runType", "status", "userId", "conversationId",
+                   "startedAt", "lastHeartbeatAt", "createdByActorType", "lastModifiedByActorType"
+               )
+               VALUES ($1, 1, $2, 'Chat', 'Running', $3, $4, now(), now(), 'System', 'System')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(user_id)
+        .bind(conversation_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(id)
+    }
+
+    /// The two oldest runs of a conversation being answered, oldest first.
+    pub async fn oldest_running_runs(&self, conversation_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "AIRun"
+               WHERE "conversationId" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT 2"#,
+        )
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("AIRun"))
+    }
+
+    /// Ends a run that lost the race to answer its conversation.
+    pub async fn cancel_raced_run(&self, run_id: Uuid, error_message: &str) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "status" = 'Cancelled', "completedAt" = now(), "errorMessage" = $2, {}
+               WHERE "_id" = $1"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(error_message)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(())
+    }
+
+    /// A run's status.
+    pub async fn run_status(&self, run_id: Uuid) -> Result<Option<String>, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))
+    }
+
+    /// The run of a conversation being answered or waiting for an approval.
+    pub async fn active_run(
+        &self,
+        project_id: Uuid,
+        conversation_id: Uuid,
+    ) -> Result<Option<Uuid>, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "AIRun"
+               WHERE "conversationId" = $1 AND "projectId" = $2
+                 AND "status" IN ('Running', 'WaitingForApproval') AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT 1"#,
+        )
+        .bind(conversation_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))
+    }
+
+    /// Stops a run still in flight; how many runs it stopped.
+    pub async fn stop_run(&self, run_id: Uuid, error_message: &str) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "status" = 'Cancelled', "completedAt" = now(), "errorMessage" = $2,
+                   "pausedState" = NULL, {}
+               WHERE "_id" = $1 AND "status" IN ('Running', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(error_message)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(done.rows_affected())
+    }
+
+    /// Ends the answers a stopped run was writing with `content`.
+    pub async fn stop_messages_of_run(&self, run_id: Uuid, content: &str) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "status" = 'Cancelled', "contentInMarkdown" = $2, {}
+               WHERE "aiRunId" = $1 AND "status" IN ('InProgress', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(content)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(())
+    }
+
+    /// Notes that a run is alive, with what it has done; only while it is being answered when
+    /// `only_running`. How many runs it touched.
+    pub async fn heartbeat(
+        &self,
+        run_id: Uuid,
+        counts: RunCounts,
+        only_running: bool,
+    ) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now(), "llmCallCount" = $2, "toolCallCount" = $3,
+                   "totalTokens" = $4, "totalCostInUSDCents" = $5, {}
+               WHERE "_id" = $1 AND ($6 = FALSE OR "status" = 'Running')"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(as_int(counts.llm_call_count))
+            .bind(as_int(counts.tool_call_count))
+            .bind(as_int(counts.total_tokens))
+            .bind(i32::try_from(counts.total_cost_in_usd_cents).unwrap_or(i32::MAX))
+            .bind(only_running)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(done.rows_affected())
+    }
+
+    /// Completes a run still being answered; how many runs it completed.
+    pub async fn complete_run(
+        &self,
+        run_id: Uuid,
+        counts: RunCounts,
+        manifest: Option<Value>,
+    ) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "status" = 'Completed', "completedAt" = now(), "lastHeartbeatAt" = now(),
+                   "llmCallCount" = $2, "toolCallCount" = $3, "totalTokens" = $4,
+                   "totalCostInUSDCents" = $5, "egressManifest" = $6, "pausedState" = NULL, {}
+               WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(as_int(counts.llm_call_count))
+            .bind(as_int(counts.tool_call_count))
+            .bind(as_int(counts.total_tokens))
+            .bind(i32::try_from(counts.total_cost_in_usd_cents).unwrap_or(i32::MAX))
+            .bind(manifest)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(done.rows_affected())
+    }
+
+    /// Fails a run still in flight; how many runs it failed.
+    pub async fn fail_run(&self, run_id: Uuid, error_message: &str) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIRun" SET "status" = 'Error', "completedAt" = now(), "errorMessage" = $2,
+                   "pausedState" = NULL, {}
+               WHERE "_id" = $1 AND "status" IN ('Running', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(run_id)
+            .bind(error_message)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(done.rows_affected())
+    }
+
+    /// One activity row of a run, at `sequence`.
+    pub async fn append_event(
+        &self,
+        project_id: Uuid,
+        run_id: Uuid,
+        user_id: Uuid,
+        sequence: i32,
+        event: RunEvent,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            r#"INSERT INTO "AIRunEvent" (
+                   "_id", "version", "projectId", "aiRunId", "userId", "sequence", "eventType",
+                   "toolName", "toolArguments", "resultSummary", "citationId",
+                   "createdByActorType", "lastModifiedByActorType"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'System', 'System')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(run_id)
+        .bind(user_id)
+        .bind(sequence)
+        .bind(event.event_type)
+        .bind(event.tool_name)
+        .bind(event.tool_arguments)
+        .bind(event.result_summary)
+        .bind(event.citation_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRunEvent"))?;
+        Ok(())
+    }
+
+    // --- Messages --------------------------------------------------------------------------
+
+    /// A new message of a conversation, `user_id`'s to read.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_message(
+        &self,
+        project_id: Uuid,
+        conversation_id: Uuid,
+        user_id: Uuid,
+        role: &str,
+        status: &str,
+        content: Option<&str>,
+        ai_run_id: Option<Uuid>,
+    ) -> Result<Uuid, DbError> {
+        let id = Uuid::new_v4();
+        // clock_timestamp(): a question and its answer are created in this order, always.
+        sqlx::query(
+            r#"INSERT INTO "AIConversationMessage" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "conversationId",
+                   "userId", "role", "status", "contentInMarkdown", "aiRunId",
+                   "createdByActorType", "lastModifiedByActorType"
+               )
+               VALUES ($1, clock_timestamp(), clock_timestamp(), 1, $2, $3, $4, $5, $6, $7, $8,
+                       'System', 'System')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(conversation_id)
+        .bind(user_id)
+        .bind(role)
+        .bind(status)
+        .bind(content)
+        .bind(ai_run_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        Ok(id)
+    }
+
+    /// The message `id` of `project_id`, and of `pinned_to` unless that is `None`.
+    pub async fn find_message(
+        &self,
+        project_id: Uuid,
+        id: Uuid,
+        pinned_to: Option<Uuid>,
+    ) -> Result<Option<MessageRow>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "_id", "conversationId", "role", "status", "aiRunId", "toolActions", "widgets"
+               FROM "AIConversationMessage"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND ($3::uuid IS NULL OR "userId" = $3)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(pinned_to)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        Ok(row.and_then(|row| {
+            Some(MessageRow {
+                id: row.try_get("_id").ok()?,
+                conversation_id: row.try_get("conversationId").ok()?,
+                role: row.try_get("role").unwrap_or_default(),
+                status: row.try_get("status").unwrap_or_default(),
+                ai_run_id: row.try_get("aiRunId").ok().flatten(),
+                tool_actions: list_of(row.try_get("toolActions").ok().flatten()),
+                widgets: list_of(row.try_get("widgets").ok().flatten()),
+            })
+        }))
+    }
+
+    /// Sets an answer's feedback ("Up", "Down", or none).
+    pub async fn set_message_feedback(
+        &self,
+        id: Uuid,
+        feedback: Option<&str>,
+    ) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "userFeedback" = $2, {} WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(feedback)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(())
+    }
+
+    /// Sets an answer's cards.
+    pub async fn set_message_widgets(&self, id: Uuid, widgets: Value) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "widgets" = $2, {} WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(widgets)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(())
+    }
+
+    /// Shows the citations of an answer still being written.
+    pub async fn save_progress(&self, id: Uuid, citations: Value) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "citations" = $2, {}
+               WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(citations)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(())
+    }
+
+    /// Completes an answer still being written.
+    pub async fn complete_message(
+        &self,
+        id: Uuid,
+        content: &str,
+        citations: Value,
+    ) -> Result<u64, DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "contentInMarkdown" = $2, "citations" = $3,
+                   "widgets" = '[]'::jsonb, "toolActions" = '[]'::jsonb, "status" = 'Completed', {}
+               WHERE "_id" = $1 AND "status" = 'InProgress' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(content)
+            .bind(citations)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(done.rows_affected())
+    }
+
+    /// Fails an answer still in flight.
+    pub async fn fail_message(&self, id: Uuid, error_message: &str) -> Result<(), DbError> {
+        let sql = format!(
+            r#"UPDATE "AIConversationMessage" SET "status" = 'Error', "errorMessage" = $2, {}
+               WHERE "_id" = $1 AND "status" IN ('InProgress', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(error_message)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        Ok(())
+    }
+
+    /// The newest `limit` messages of a conversation that `user_id` may read, newest first,
+    /// and how many they may read in all.
+    pub async fn history(
+        &self,
+        project_id: Uuid,
+        conversation_id: Uuid,
+        user_id: Uuid,
+        limit: i64,
+    ) -> Result<(Vec<StoredMessage>, i64), DbError> {
+        let rows = sqlx::query(
+            r#"SELECT "role", "contentInMarkdown", "status", "citations", "widgets", "toolActions"
+               FROM "AIConversationMessage"
+               WHERE "conversationId" = $1 AND "projectId" = $2 AND "userId" = $3
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC, "_id" DESC
+               LIMIT $4"#,
+        )
+        .bind(conversation_id)
+        .bind(project_id)
+        .bind(user_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        let total: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIConversationMessage"
+               WHERE "conversationId" = $1 AND "projectId" = $2 AND "userId" = $3
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(conversation_id)
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        let messages = rows
+            .iter()
+            .map(|row| StoredMessage {
+                role: row.try_get("role").unwrap_or_default(),
+                content: row.try_get("contentInMarkdown").ok().flatten(),
+                status: row.try_get("status").unwrap_or_default(),
+                citations: list_of(row.try_get("citations").ok().flatten()),
+                widgets: list_of(row.try_get("widgets").ok().flatten()),
+                tool_actions: list_of(row.try_get("toolActions").ok().flatten()),
+            })
+            .collect();
+        Ok((messages, total))
+    }
+
+    /// How many messages of a conversation are complete.
+    pub async fn completed_messages(&self, conversation_id: Uuid) -> Result<i64, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIConversationMessage"
+               WHERE "conversationId" = $1 AND "status" = 'Completed' AND "deletedAt" IS NULL"#,
+        )
+        .bind(conversation_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))
+    }
+
+    /// What the first question of a conversation said.
+    pub async fn first_question(&self, conversation_id: Uuid) -> Result<Option<String>, DbError> {
+        let content: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "contentInMarkdown" FROM "AIConversationMessage"
+               WHERE "conversationId" = $1 AND "role" = 'User' AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT 1"#,
+        )
+        .bind(conversation_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        Ok(content.flatten())
+    }
+
+    // --- Test pages ------------------------------------------------------------------------
+
+    /// A run of the project's on-call engine, as a test page's is read.
+    pub async fn test_page_run(
+        &self,
+        project_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<TestPageRun>, DbError> {
+        let row = sqlx::query(
+            r#"SELECT "createdAt", "createdByUserId", "onCallDutyPolicyId", "userNotificationEventType"
+               FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("OnCallDutyPolicyExecutionLog"))?;
+        Ok(row.map(|row| TestPageRun {
+            created_at: row.try_get("createdAt").unwrap_or_else(|_| Utc::now()),
+            created_by_user_id: row.try_get("createdByUserId").ok().flatten(),
+            on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").ok().flatten(),
+            user_notification_event_type: row
+                .try_get("userNotificationEventType")
+                .unwrap_or_default(),
+        }))
+    }
+
+    /// Whom each line of a run paged, oldest first.
+    pub async fn test_page_recipients(
+        &self,
+        execution_log_id: Uuid,
+    ) -> Result<Vec<Option<Uuid>>, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT "alertSentToUserId" FROM "OnCallDutyPolicyExecutionLogTimeline"
+               WHERE "onCallDutyPolicyExecutionLogId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(execution_log_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("OnCallDutyPolicyExecutionLogTimeline"))
+    }
+}

@@ -33,6 +33,7 @@
 pub mod agentic;
 pub mod ai_context;
 pub mod api;
+pub mod ask_ai;
 pub mod billing;
 pub mod code_connect;
 pub mod code_fix;

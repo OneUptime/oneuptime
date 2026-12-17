@@ -570,11 +570,12 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     let readonly_a = [("apikey", f.readonly_a_key.as_str())];
     let owner_b = [("apikey", f.owner_b_key.as_str())];
 
-    // 1. Project A owner creates a chat conversation, run, and investigation in Project A.
+    // 1. Project A owner creates an investigation conversation, run, and investigation in
+    //    Project A (Ask AI's own routes, for people only, are covered by tests/ask_ai.rs).
     let (st, chat) = send(
         &f.app,
         Method::POST,
-        "/api/ai-chat/send-message",
+        "/api/ai-investigation/conversation/send-message",
         &owner_a,
         Some(json!({"projectId": f.project_a, "message": "Check latency"})),
     )
@@ -582,7 +583,6 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     assert_eq!(st, StatusCode::OK, "{chat}");
     let conv_id = chat["conversationId"].as_str().ok_or("conv_id")?;
     let run_id = chat["runId"].as_str().ok_or("run_id")?;
-    let msg_id = chat["messageId"].as_str().ok_or("msg_id")?;
 
     // The investigation card is read and its buttons pressed by a signed-in person, as in
     // Node (`getLoggedInProps`): an API key is told so (`tests/investigation_card.rs` covers
@@ -623,17 +623,12 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     // 2. Project B owner CANNOT call Project A routes directly or access Project A resources by ID!
     let cross_tenant_calls = [
         (
-            "/api/ai-chat/send-message",
+            "/api/ai-investigation/conversation/send-message",
             json!({"projectId": f.project_a, "message": "hijack"}),
         ),
         (
-            "/api/ai-chat/rename-conversation",
-            json!({"conversationId": conv_id, "title": "pwned"}),
-        ),
-        ("/api/ai-chat/cancel-run", json!({"runId": run_id})),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"messageId": msg_id, "rating": "down"}),
+            "/api/ai-investigation/conversation/cancel-run",
+            json!({"runId": run_id}),
         ),
         (
             "/api/auto-remediation/approve",
@@ -660,7 +655,7 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     // 3. Viewer in Project A CANNOT mutate/execute writes.
     for (uri, body) in [
         (
-            "/api/ai-chat/send-message",
+            "/api/ai-investigation/conversation/send-message",
             json!({"projectId": f.project_a, "message": "viewer write"}),
         ),
         (
@@ -1143,11 +1138,11 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             json!({"incidentId": "inc-1"}),
         ),
         (
-            "/api/ai-chat/respond-to-approval",
+            "/api/ai-investigation/conversation/respond-to-approval",
             json!({"approvalId": "ap-none", "decision": "approve"}),
         ),
         (
-            "/api/ai-chat/respond-to-approval",
+            "/api/ai-investigation/conversation/respond-to-approval",
             json!({
                 "approvalId": "ap-none",
                 "decision": "approve",
@@ -1156,16 +1151,8 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             }),
         ),
         (
-            "/api/ai-chat/cancel-run",
+            "/api/ai-investigation/conversation/cancel-run",
             json!({"runId": "nonexistent-run-unpriv"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"messageId": "nonexistent-msg-unpriv", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
         ),
         (
             "/api/ai-insight/verdict",
@@ -1229,16 +1216,8 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             json!({"projectId": f.project_a, "incidentId": "inc-1"}),
         ),
         (
-            "/api/ai-chat/cancel-run",
+            "/api/ai-investigation/conversation/cancel-run",
             json!({"projectId": f.project_a, "runId": "nonexistent-run-unpriv"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"projectId": f.project_a, "messageId": "nonexistent-msg-unpriv", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"projectId": f.project_a, "conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
         ),
         (
             "/api/ai-insight/verdict",
@@ -1320,20 +1299,10 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     .await?;
     assert_eq!(st_page, StatusCode::OK);
 
-    for (uri, body) in [
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"projectId": f.project_a, "messageId": "missing-msg-owner", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"projectId": f.project_a, "conversationId": "missing-conv-owner", "title": "x"}),
-        ),
-    ] {
+    for (uri, body) in [(
+        "/api/ai-investigation/conversation/cancel-run",
+        json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
+    )] {
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
         assert_eq!(
             st,
@@ -1565,10 +1534,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
     ];
     for (label, headers) in [("owner_a_api", &owner_a), ("owner_a_jwt", &owner_a_jwt)] {
         for body in &attack_bodies {
-            for endpoint in [
-                "/api/ai-chat/respond-to-approval",
-                "/api/ai-investigation/conversation/respond-to-approval",
-            ] {
+            for endpoint in ["/api/ai-investigation/conversation/respond-to-approval"] {
                 let (st, resp) =
                     send(&f.app, Method::POST, endpoint, headers, Some(body.clone())).await?;
                 if endpoint == "/api/ai-chat/respond-to-approval" {
@@ -1593,7 +1559,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
     let (st_viewer, resp_viewer) = send(
         &f.app,
         Method::POST,
-        "/api/ai-chat/respond-to-approval",
+        "/api/ai-investigation/conversation/respond-to-approval",
         &viewer_jwt,
         Some(json!({
             "approvalId": "ap-a-1",
@@ -1654,7 +1620,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
     let (st_ok, resp_ok) = send(
         &f.app,
         Method::POST,
-        "/api/ai-chat/respond-to-approval",
+        "/api/ai-investigation/conversation/respond-to-approval",
         &owner_b,
         Some(json!({
             "projectId": f.project_b,

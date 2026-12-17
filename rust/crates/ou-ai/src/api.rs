@@ -165,7 +165,7 @@ async fn retired_ai_investigation_rule() -> Response {
 }
 
 /// An answer Node's error shapes give; `Retry-After` in whole seconds, when it says one.
-fn wire(answer: WireErrorResponse) -> Response {
+pub(crate) fn wire(answer: WireErrorResponse) -> Response {
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let retry_after = answer.retry_after.as_deref().map(HeaderValue::from_str);
     let mut response = (status, Json(Value::Object(answer.body))).into_response();
@@ -177,7 +177,7 @@ fn wire(answer: WireErrorResponse) -> Response {
 }
 
 /// The express error handler's answer (`next(err)`): the reason in `error`.
-fn next_err(error: &DbError, props: &InteractionProps) -> Response {
+pub(crate) fn next_err(error: &DbError, props: &InteractionProps) -> Response {
     wire(route_error_answer(error, props.request_id.as_deref()))
 }
 
@@ -187,7 +187,7 @@ fn send_error_response(error: &DbError, props: &InteractionProps) -> Response {
 }
 
 /// The request's id, as the error answers quote it.
-fn request_id_of(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn request_id_of(headers: &HeaderMap) -> Option<String> {
     headers
         .get(HEADER_REQUEST_ID)
         .and_then(|value| value.to_str().ok())
@@ -221,7 +221,7 @@ async fn caller(
 }
 
 /// The JSON object a request carries, if it carries one.
-fn body_of(raw: &Bytes) -> Option<Map<String, Value>> {
+pub(crate) fn body_of(raw: &Bytes) -> Option<Map<String, Value>> {
     match serde_json::from_slice(raw) {
         Ok(Value::Object(body)) => Some(body),
         _ => None,
@@ -272,7 +272,9 @@ fn assert_authenticated_project_principal(props: &InteractionProps) -> Result<Uu
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     assert_credentials_present(props)?;
     let project_id = tenant_of(props)?;
     if props.user_id.is_none() || props.tenant_access(&project_id.to_string()).is_none() {
@@ -285,7 +287,11 @@ fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid,
 
 /// Whether the caller holds any of `permissions` in `project_id` (`CallerPermission.holdsAnyOf`):
 /// an allow row for one, and no block row without labels on any of them.
-fn holds_any_of(props: &InteractionProps, project_id: &str, permissions: &[&str]) -> bool {
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    permissions: &[&str],
+) -> bool {
     let rows = props
         .tenant_access(project_id)
         .map(|access| access.permissions.as_slice())
