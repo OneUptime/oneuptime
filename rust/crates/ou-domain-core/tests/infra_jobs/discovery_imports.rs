@@ -523,8 +523,8 @@ async fn discovered_devices_are_imported_by_their_rules_names_and_devices_given_
     .fetch_one(&mut conn)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "NetworkDeviceNamingRule" ("version", "projectId", "name", "slug", "isEnabled", "priority", "namePattern")
-           VALUES (1, $1, 'Units', 'units-' || gen_random_uuid(), true, 1, 'UN{site.code}-{nn}')"#,
+        r#"INSERT INTO "NetworkDeviceNamingRule" ("version", "projectId", "name", "isEnabled", "priority", "namePattern")
+           VALUES (1, $1, 'Units', true, 1, 'UN{site.code}-{nn}')"#,
     )
     .bind(fleet.project)
     .execute(&mut conn)
