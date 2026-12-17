@@ -221,7 +221,8 @@ The script is **read-only** — it only runs `SELECT` queries and
 ## Pods that wait for PostgreSQL, Valkey or ClickHouse
 
 As it starts, each app, worker, critical-worker, telemetry-writer and ingest
-pod connects to PostgreSQL, Valkey and ClickHouse. It waits for each one until
+pod connects to PostgreSQL, Valkey and ClickHouse (an ingest pod starts without
+ClickHouse). It waits for each one until
 it answers, so Kubernetes does not restart it: `/status/live` answers, and `/status/ready`
 answers 503 with the one it waits for and why. Its log says the same each time
 it tries again, after 5, 10 and 20 seconds, then every 30 seconds:
@@ -238,8 +239,8 @@ kubectl logs deployment/<release>-app -n <namespace> | grep "Waiting for"
 
 Fix what the line names in your values, then run `helm upgrade`. To have a pod
 exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
-milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
-database migration, still ends the pod after three more tries.
+milliseconds in `extraEnv`. An error that waiting cannot fix, one the pod
+cannot place, still ends the pod after three more tries.
 
 An image older than 18.5.0, such as Iron Bank's until it publishes 18.5.0,
 exits instead when PostgreSQL does not answer as it starts. Each of those pods,
