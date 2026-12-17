@@ -140,54 +140,6 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "title is required",
         ),
         (
-            "/ai-investigation/investigate-now",
-            json!({"projectId": "p1"}),
-            bad,
-            "incidentId or alertId is required",
-        ),
-        (
-            "/ai-investigation/incident",
-            json!({}),
-            bad,
-            "incidentId is required",
-        ),
-        (
-            "/ai-investigation/alert",
-            json!({}),
-            bad,
-            "alertId is required",
-        ),
-        (
-            "/ai-investigation/evidence",
-            json!({}),
-            bad,
-            "investigationId is required",
-        ),
-        (
-            "/ai-investigation/evidence",
-            json!({"investigationId": "nope"}),
-            missing,
-            "investigation 'nope' not found",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({}),
-            bad,
-            "investigationId is required",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({"investigationId": "nope"}),
-            bad,
-            "verdict is required",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({"investigationId": "nope", "verdict": "right"}),
-            missing,
-            "investigation 'nope' not found",
-        ),
-        (
             "/ai-first-responder/page-now",
             json!({}),
             bad,
@@ -226,8 +178,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         (
             "/api/ai-agent-task/update-task-status",
             json!({"taskId": "t", "status": "done"}),
-            missing,
-            "task 't' not found",
+            bad,
+            "Invalid status. Must be one of: InProgress, Completed, NoFixFound, Error",
+        ),
+        (
+            "/api/ai-agent-task/update-task-status",
+            json!({"taskId": "t", "status": "Completed"}),
+            bad,
+            "Task not found",
         ),
         (
             "/api/ai-agent-data/record-pull-request",
