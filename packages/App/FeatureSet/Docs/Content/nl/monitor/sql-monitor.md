@@ -157,7 +157,15 @@ Een waarde boven het maximum wordt verlaagd tot het maximum.
 
 ### Geïntegreerde Windows-verificatie
 
-Voor Microsoft SQL Server biedt **Authenticatie** de optie **Windows Integrated Authentication**, die een vertrouwde verbinding opent met de identiteit van het sondeproces in plaats van met een gebruikersnaam en wachtwoord. De sonde van deze release kan zich nog niet zo aanmelden: een controle mislukt met `Windows Integrated Authentication is not available in this probe build`, of, wanneer de sonde geen Kerberos-ticket heeft, met `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Geef de monitor tot die tijd een alleen-lezen SQL Server-aanmelding onder **Gebruikersnaam en wachtwoord**.
+Kies voor Microsoft SQL Server **Windows Integrated Authentication** onder **Authenticatie** om een vertrouwde verbinding te openen met de identiteit van het sondeproces. Het formulier verbergt dan **Gebruikersnaam** en **Wachtwoord**, en geen van beide wordt aan het stuurprogramma doorgegeven. Omdat de sonde een identiteit nodig heeft die uw domein vertrouwt, gebruikt u voor deze verificatiemodus een zelfgehoste sonde.
+
+De sonde meldt zich aan met Kerberos, dat alleen in het officiële sonde-image (`oneuptime/probe`) zit. Ze heeft nodig:
+
+1. **Een account** van uw domein voor de sonde, met een alleen-lezen aanmelding bij SQL Server.
+2. **De Kerberos-configuratie** van het SQL Server-domein. Koppel die in de container als `/etc/krb5.conf`, of stel `KRB5_CONFIG` in op de plek ervan. De sonde moet een domeincontroller op poort `88` kunnen bereiken.
+3. **Een keytab** van dat account. Koppel die in de container, maak hem leesbaar voor het sondeproces, dat als gebruiker `65532` draait, en stel `KRB5_CLIENT_KTNAME` in op het pad ervan. De sonde haalt haar Kerberos-tickets dan zelf op en vernieuwt ze. Houdt u zelf een ticketcache bij, stel dan in plaats daarvan `KRB5CCNAME` daarop in.
+
+SQL Server moet een passende service principal name `MSSQLSvc` hebben, de klokken van de sonde en de domeincontroller moeten gelijklopen, en de sonde moet SQL Server kunnen opzoeken en bereiken onder de hostnaam die die service principal dekt. Geef de vertrouwde identiteit alleen de databaserechten die de bewakingsquery nodig heeft.
 
 ## De query schrijven
 
@@ -265,7 +273,7 @@ Het certificaat van de database is zelfondertekend, of de sonde vertrouwt het ni
 :::
 
 :::details Geïntegreerde Windows-verificatie mislukt
-De sonde van deze release kan zich nog niet met een Windows-account bij SQL Server aanmelden: zie [Geïntegreerde Windows-verificatie](#geïntegreerde-windows-verificatie). Geef de monitor een alleen-lezen SQL Server-aanmelding onder **Gebruikersnaam en wachtwoord**.
+De sonde heeft het officiële sonde-image nodig en een identiteit die uw domein vertrouwt. De fout van de controle zegt waarom Kerberos weigerde, bijvoorbeeld omdat de sonde geen ticket heeft, of omdat het domein zo'n service principal name niet heeft. Controleer de inrichting onder [Geïntegreerde Windows-verificatie](#geïntegreerde-windows-verificatie).
 :::
 
 ## Volgende stappen

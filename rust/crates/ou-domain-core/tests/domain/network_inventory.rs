@@ -743,10 +743,13 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
     ("iot-device", "Invalid Fleet ID"),
 ];
 
-/// Whether a route reads its record and inventory from Postgres alone, so a
-/// store without it finds no such record (tested in `infra_inventory_pg`).
+/// Whether a route reads its records from Postgres alone, so a store without
+/// it finds no such record, or nothing to count (tested in `infra_inventory_pg`
+/// and `app_platforms_pg`).
 fn reads_postgres_inventory(uri: &str) -> bool {
     uri.starts_with("/api/kubernetes-resource/")
+        || uri == "/api/cloud-resource/app-platforms-summary"
+        || uri.starts_with("/api/cloud-connection/app-service-site/")
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
                 && uri.starts_with(&format!("/api/{prefix}/inventory-summary/"))
@@ -3243,31 +3246,31 @@ async fn a_proxmox_node_is_not_said_removed_without_its_cluster() -> TestResult 
 // Cloud resources and connections
 // ---------------------------------------------------------------------------
 
+/// App Platforms' strip and an App Service app's activity are read from
+/// Postgres (`app_platforms_pg`): a store without it never answers them
+/// empty, and the role setup offers an access key on a server that reaches no
+/// cloud.
 #[tokio::test]
-async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
+async fn the_cloud_views_say_what_a_store_without_postgres_cannot_read() -> TestResult {
     let fx = Fixture::new()?;
-    let platforms = fx
-        .post("/api/cloud-resource/app-platforms-summary")
+    fx.post("/api/cloud-resource/app-platforms-summary")
         .by_member()
         .send()
-        .await?;
-    platforms.assert_ok();
-    assert_eq!(
-        platforms.json,
-        json!({ "projectId": PROJECT, "platforms": [] })
-    );
-    let activity = fx
-        .get(&format!(
-            "/api/cloud-connection/app-service-site/{}/activity",
-            VM.to_uppercase()
-        ))
-        .by_member()
-        .send()
-        .await?;
-    activity.assert_ok();
-    assert_eq!(
-        activity.json,
-        json!({ "projectId": PROJECT, "cloudResourceId": VM, "instances": [], "deployments": [] })
+        .await?
+        .assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "App Platforms' environments, apps and instances are kept in the database, which this server is not connected to.",
+        );
+    fx.get(&format!(
+        "/api/cloud-connection/app-service-site/{}/activity",
+        VM.to_uppercase()
+    ))
+    .by_member()
+    .send()
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "This cloud resource was not found in the project.",
     );
     let role = fx
         .get("/api/cloud-connection/aws-role-setup")
