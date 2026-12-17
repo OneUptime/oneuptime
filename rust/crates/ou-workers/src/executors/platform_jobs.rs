@@ -5,7 +5,7 @@
 //! missing, and the server neither schedules nor runs those it says are not
 //! run.
 
-use crate::cron::{HandlerError, WorkerJobContext};
+use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
@@ -13,7 +13,6 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
-use ou_i18n::to_reader_language;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
@@ -41,7 +40,6 @@ const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
 const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
@@ -340,89 +338,6 @@ pub async fn check_server_sending_credentials(
             .await;
 
     Ok(outcomes.len() as u64)
-}
-
-/// `SignInSettingsCleared:SendEmail`: reads the user's current email & language
-/// from PostgreSQL (never trusting caller-supplied addresses) and sends the
-/// security notice idempotently.
-pub async fn send_sign_in_settings_cleared_email(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    if ctx.deadline.has_passed() {
-        return Ok(0);
-    }
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let user_id = data
-        .get("userId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(uid) = user_id else {
-        return Ok(0);
-    };
-
-    let event_key = data
-        .get("idempotencyKey")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("sign-in-cleared:{uid}:{}", Utc::now().format("%Y%m%d%H")));
-    if deps.cache.get(&event_key).await.ok().flatten().is_some() {
-        return Ok(0);
-    }
-
-    let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "email", "language"
-           FROM "User"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(uid)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let Some((Some(email), lang_opt)) = user_row else {
-        return Ok(0);
-    };
-    let clean_email = email.trim();
-    if clean_email.is_empty() {
-        return Ok(0);
-    }
-
-    let lang = to_reader_language(lang_opt.as_deref()).to_string();
-    let subj = "Your local sign-in settings were cleared".to_string();
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subj));
-    vars.insert(
-        "message".to_string(),
-        json!(
-            "An administrator updated sign-in requirements for your account and cleared local sign-in credentials. Sign in using your organization's SSO provider."
-        ),
-    );
-    let envelope = EmailEnvelope {
-        subject: subj,
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        body: None,
-        language: (lang != "en").then_some(lang),
-    };
-    let about = NotificationAbout {
-        user_id: Some(uid),
-        ..NotificationAbout::default()
-    };
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let out = dispatcher
-        .send_email(clean_email, envelope, &about, None)
-        .await;
-    if out.sent {
-        let _ = deps
-            .cache
-            .set(&event_key, "1".to_string(), SIGN_IN_CLEARED_DEDUPE_TTL)
-            .await;
-        Ok(1)
-    } else {
-        Ok(0)
-    }
 }
 
 /// Where every self-hosted install checks in once a day (Node's
