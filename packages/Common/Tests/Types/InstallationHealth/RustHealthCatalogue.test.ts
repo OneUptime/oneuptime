@@ -14,8 +14,11 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
   INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
   INSTALLATION_HEALTH_GUIDES,
+  INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
   INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
   INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+  INSTALLATION_HEALTH_ON_CALL_PAGES,
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
@@ -447,6 +450,11 @@ const catalogue: () => Record<string, unknown> = (): Record<
         ),
         // A newer release, by what lies in between (update_available.rs).
         update: INSTALLATION_HEALTH_UPDATE_WORDS,
+        // The Enterprise license, in its grace period or about to expire (enterprise_license.rs).
+        enterpriseLicense: {
+          grace: INSTALLATION_HEALTH_LICENSE_GRACE_WORDS,
+          expiring: INSTALLATION_HEALTH_LICENSE_EXPIRING_WORDS,
+        },
         // The server's processes (process_health.rs): how a host's last run ended, and each fix by install.
         processRestarting: {
           outOfMemory: PROCESS_RESTARTING_WORDS.outOfMemory,
@@ -646,6 +654,7 @@ const catalogue: () => Record<string, unknown> = (): Record<
         severalScheduledJobs: INSTALLATION_HEALTH_SCHEDULED_JOB_COUNT,
         breakingChanges: INSTALLATION_HEALTH_BREAKING_CHANGES,
         processRestarts: PROCESS_RESTART_TIMES,
+        onCallPages: INSTALLATION_HEALTH_ON_CALL_PAGES,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

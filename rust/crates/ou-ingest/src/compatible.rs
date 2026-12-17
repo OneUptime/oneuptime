@@ -16,9 +16,9 @@ use crate::compatible_decoders::{
     translate_sentry_feedback, translate_sentry_log_item, DecodedSentryPayload,
 };
 use crate::otlp_bridge::{
-    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
+    budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
     ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json,
-    service_name_header, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
+    service_name_header, OverBudget, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
@@ -353,10 +353,15 @@ async fn prometheus_remote_write(
             &headers,
             &write.request,
             proto_bytes.len() as u64,
+            OverBudget::Refused,
         )
         .await
         {
-            if err_resp.status() == StatusCode::TOO_MANY_REQUESTS {
+            // Over its budget: a used-up day is final, a rate is tried again.
+            if matches!(
+                err_resp.status(),
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
+            ) {
                 return Err(err_resp);
             }
             let mut resp = (
@@ -502,7 +507,15 @@ async fn loki_push(
             .into_response()
     })?;
 
-    ingest_otlp_logs(&state, &policy, &headers, &otlp_req, decoded.len() as u64).await?;
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        &otlp_req,
+        decoded.len() as u64,
+        OverBudget::Refused,
+    )
+    .await?;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -1321,12 +1334,17 @@ async fn splunk_hec_events(
                 schema_url: String::new(),
             }],
         };
-        if let Err(err) =
-            ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await
+        if ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await
+        .is_err()
         {
-            if err.status() == StatusCode::TOO_MANY_REQUESTS {
-                return Err(err);
-            }
             return Ok(splunk_shed_response(5));
         }
     }
@@ -1345,12 +1363,17 @@ async fn splunk_hec_events(
                 schema_url: String::new(),
             }],
         };
-        if let Err(err) =
-            ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await
+        if ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await
+        .is_err()
         {
-            if err.status() == StatusCode::TOO_MANY_REQUESTS {
-                return Err(err);
-            }
             return Ok(splunk_shed_response(5));
         }
     }
@@ -1522,12 +1545,17 @@ async fn splunk_hec_raw(
                 schema_url: String::new(),
             }],
         };
-        if let Err(err) =
-            ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await
+        if ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await
+        .is_err()
         {
-            if err.status() == StatusCode::TOO_MANY_REQUESTS {
-                return Err(err);
-            }
             return Ok(splunk_shed_response(5));
         }
     }
@@ -1726,7 +1754,15 @@ async fn datadog_logs(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
@@ -1753,7 +1789,15 @@ async fn datadog_series_v1(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let req = datadog_series_to_otlp(&decoded, DatadogSeriesVersion::V1, false)?;
     if !req.resource_metrics.is_empty() {
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
@@ -1784,7 +1828,15 @@ async fn datadog_series_v2(
         .contains("protobuf");
     let req = datadog_series_to_otlp(&decoded, DatadogSeriesVersion::V2, is_proto)?;
     if !req.resource_metrics.is_empty() {
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response())
@@ -2137,7 +2189,15 @@ async fn datadog_sketches(
     };
 
     if !req.resource_metrics.is_empty() {
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
     Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
 }
@@ -2225,7 +2285,15 @@ async fn datadog_check_run(
                 schema_url: String::new(),
             }],
         };
-        ingest_otlp_metrics(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_metrics(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Dropped,
+        )
+        .await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
@@ -2369,6 +2437,7 @@ async fn handle_datadog_traces(
             &headers,
             &otlp_traces,
             decoded.len() as u64,
+            OverBudget::Dropped,
         )
         .await?;
     }
@@ -2515,10 +2584,26 @@ async fn write_sentry_decoded(
 
     if otlp_handles_pg_exceptions || state.pg_pool.is_none() {
         if !decoded.traces.resource_spans.is_empty() {
-            ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
+            ingest_otlp_traces(
+                state,
+                policy,
+                headers,
+                &decoded.traces,
+                payload_bytes,
+                OverBudget::Dropped,
+            )
+            .await?;
         }
         if !decoded.logs.resource_logs.is_empty() {
-            ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
+            ingest_otlp_logs(
+                state,
+                policy,
+                headers,
+                &decoded.logs,
+                payload_bytes,
+                OverBudget::Dropped,
+            )
+            .await?;
         }
         return Ok(());
     }
@@ -2566,16 +2651,26 @@ async fn write_sentry_decoded(
         let exc_payloads = resolve_exception_items_in_pg(pool, &mut exc_pairs, &[]).await;
 
         if state.otlp_service.is_some() {
-            ingest_otlp_traces(state, policy, headers, &decoded.traces, payload_bytes).await?;
-        } else {
-            check_ingestion_budget(
+            ingest_otlp_traces(
                 state,
-                &policy.project_id,
-                &policy.id,
-                BudgetSignal::Traces,
+                policy,
+                headers,
+                &decoded.traces,
                 payload_bytes,
+                OverBudget::Dropped,
             )
             .await?;
+        } else if count_batch(
+            budget_gate(state),
+            &policy.project_id,
+            &policy.id,
+            BudgetSignal::Traces,
+            payload_bytes,
+            OverBudget::Dropped,
+        )
+        .await?
+        .is_some()
+        {
             let exc_json: Vec<Value> = exc_pairs
                 .into_iter()
                 .filter_map(|(row, _)| serde_json::to_value(&row).ok())
@@ -2638,16 +2733,26 @@ async fn write_sentry_decoded(
             resolve_exception_items_in_pg(pool, &mut exc_pairs, &exc_stored_only).await;
 
         if state.otlp_service.is_some() {
-            ingest_otlp_logs(state, policy, headers, &decoded.logs, payload_bytes).await?;
-        } else {
-            check_ingestion_budget(
+            ingest_otlp_logs(
                 state,
-                &policy.project_id,
-                &policy.id,
-                BudgetSignal::Logs,
+                policy,
+                headers,
+                &decoded.logs,
                 payload_bytes,
+                OverBudget::Dropped,
             )
             .await?;
+        } else if count_batch(
+            budget_gate(state),
+            &policy.project_id,
+            &policy.id,
+            BudgetSignal::Logs,
+            payload_bytes,
+            OverBudget::Dropped,
+        )
+        .await?
+        .is_some()
+        {
             let exc_json: Vec<Value> = exc_pairs
                 .into_iter()
                 .filter_map(|(row, _)| serde_json::to_value(&row).ok())
