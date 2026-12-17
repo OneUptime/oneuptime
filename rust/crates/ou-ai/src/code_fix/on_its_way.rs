@@ -21,6 +21,8 @@
 //! A slow function of a profile, which a Code request names only in its context, is not held
 //! here yet: nothing of this server starts such a fix.
 
+use super::exception_fix::on_its_way_message;
+use crate::code_task::CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE;
 use ou_code_host::task_type::{CodeFixContextKind, CodeFixTaskType};
 use ou_db_pg::{relation_id, DbError, PgRow};
 use serde_json::{json, Value};
@@ -28,10 +30,6 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
-
-/// What a fix asked again is told while another of the same problem is on its way
-/// (`CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE`).
-pub const ANOTHER_FIX_ON_ITS_WAY_MESSAGE: &str = "OneUptime AI is already working on another fix for the same problem. Wait for it to finish, then try again if you still need to.";
 
 /// How long a run written through the API waits for the other fixes being written in its
 /// project, which take each a moment.
@@ -262,17 +260,12 @@ impl Problem {
     /// follow it (`getRefusal`).
     pub fn refusal(&self) -> String {
         let recipe = self.task_types.first().copied();
-        let follow = "Follow it in Code.";
         let doing = match &self.record {
-            Record::Column("triggeredByTelemetryExceptionId", _) => match recipe {
-                Some(CodeFixTaskType::WriteRegressionTest) => {
-                    "writing a regression test for this exception".to_string()
-                }
-                Some(CodeFixTaskType::ImproveExceptionHandling) => {
-                    "improving how this exception is handled".to_string()
-                }
-                _ => "fixing this exception".to_string(),
-            },
+            // In the words Fix with AI on an exception answers with.
+            Record::Column("triggeredByTelemetryExceptionId", _) => {
+                let recipe = recipe.unwrap_or(CodeFixTaskType::FixException);
+                return on_its_way_message(recipe).to_string();
+            }
             Record::Column(column, _)
                 if *column == "triggeredByIncidentId" || *column == "triggeredByAlertId" =>
             {
@@ -303,7 +296,7 @@ impl Problem {
                     .to_string()
             }
         };
-        format!("OneUptime AI is already {doing}. {follow}")
+        format!("OneUptime AI is already {doing}. Follow it in Code.")
     }
 }
 
@@ -390,7 +383,9 @@ impl FixesOnTheirWay {
             .map_err(failed)?;
         match (on_its_way, is_asked_again) {
             (false, _) => Ok(()),
-            (true, true) => Err(DbError::BadData(ANOTHER_FIX_ON_ITS_WAY_MESSAGE.to_string())),
+            (true, true) => Err(DbError::BadData(
+                CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE.to_string(),
+            )),
             (true, false) => Err(DbError::BadData(problem.refusal())),
         }
     }

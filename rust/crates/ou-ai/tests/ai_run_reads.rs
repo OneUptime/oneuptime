@@ -14,7 +14,7 @@ use axum::Router;
 use chrono::Utc;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use ou_ai::code_fix::on_its_way::ANOTHER_FIX_ON_ITS_WAY_MESSAGE;
+use ou_ai::code_task::CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE;
 use ou_ai::hooks::{AI_RUNS_ARE_PERSONAL_MESSAGE, PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
@@ -850,7 +850,10 @@ async fn a_second_fix_of_a_problem_waits_for_the_first_to_end() -> TestResult {
     again["codeTaskId"] = json!(fix.to_string());
     for (asked, words) in [
         (of_the_incident.clone(), already),
-        (again.clone(), json!(ANOTHER_FIX_ON_ITS_WAY_MESSAGE)),
+        (
+            again.clone(),
+            json!(CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE),
+        ),
     ] {
         let (status, body) = create(asked).await?;
         assert_eq!((status, &body["error"]), (StatusCode::BAD_REQUEST, &words));
