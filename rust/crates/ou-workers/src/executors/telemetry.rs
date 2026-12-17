@@ -160,7 +160,11 @@ impl DomainJobExecutor for TelemetryExecutor {
                 reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
             }
             "Llm:EvaluateLlmCostBudgets" => {
-                evaluate_llm_cost_budgets(&self.deps, &ctx.deadline).await?
+                return crate::executors::llm_budgets::evaluate_llm_cost_budgets(
+                    &self.deps,
+                    &ctx.deadline,
+                )
+                .await;
             }
             "LlmObservability:PullDueConnections" => {
                 pull_due_llm_connections(&self.deps, &ctx.deadline).await?
@@ -247,7 +251,7 @@ async fn clickhouse_on_cluster_clause(
 
 /// Ensures derived/internal metric names exist in PostgreSQL `"MetricType"` so they
 /// appear immediately in Metrics discovery, pickers, and dashboards (#14437).
-async fn ensure_metric_type_catalog_entries(
+pub(crate) async fn ensure_metric_type_catalog_entries(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     entries: &[(&str, Option<&str>, Option<&str>)],
@@ -361,7 +365,7 @@ async fn fetch_project_metric_retention_days(pool: &sqlx::PgPool, project_id: Uu
         .unwrap_or(DEFAULT_METRIC_RETENTION_DAYS)
 }
 
-async fn insert_derived_metric_rows(
+pub(crate) async fn insert_derived_metric_rows(
     ch: &ou_db_ch::ClickHouseClient,
     rows: &[Value],
 ) -> Result<u64, String> {
@@ -3699,76 +3703,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// Evaluates enabled `LlmCostBudget` rows against today's `LlmLog` spend in
-/// two set-based queries (1 grouped `LlmLog` read + 1 `UNNEST` update) (`#14409`).
-async fn evaluate_llm_cost_budgets(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let budgets: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId"
-           FROM "LlmCostBudget"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if budgets.is_empty() {
-        return Ok(0);
-    }
-
-    let project_ids: Vec<Uuid> = budgets
-        .iter()
-        .map(|(_, pid)| *pid)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let spend_rows: Vec<(Uuid, f64)> = sqlx::query_as(
-        r#"SELECT "projectId", COALESCE(SUM("costInUSDCents"), 0)::float8
-           FROM "LlmLog"
-           WHERE "projectId" = ANY($1::uuid[])
-             AND "deletedAt" IS NULL
-             AND "createdAt" >= date_trunc('day', NOW())
-           GROUP BY "projectId""#,
-    )
-    .bind(&project_ids)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let cents_by_proj: HashMap<Uuid, f64> = spend_rows.into_iter().collect();
-
-    let budget_ids: Vec<Uuid> = budgets.iter().map(|(bid, _)| *bid).collect();
-    let spends_usd: Vec<f64> = budgets
-        .iter()
-        .map(|(_, pid)| cents_by_proj.get(pid).copied().unwrap_or(0.0) / 100.0)
-        .collect();
-
-    let res = sqlx::query(
-        r#"UPDATE "LlmCostBudget" AS b
-           SET "currentDaySpendInUSD" = u.spend_usd::numeric,
-               "spendLastEvaluatedAt" = $3,
-               "updatedAt" = $3
-           FROM UNNEST($1::uuid[], $2::float8[]) AS u(id, spend_usd)
-           WHERE b."_id" = u.id AND b."deletedAt" IS NULL"#,
-    )
-    .bind(&budget_ids)
-    .bind(&spends_usd)
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// How long a connection waits before the next read is tried, after one this server could not
