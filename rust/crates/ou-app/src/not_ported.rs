@@ -593,11 +593,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Triaging an AI insight again is not served by this OneUptime server yet.",
-        routes: &["POST /api/ai-insight/triage-try-again"],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Turning blocking on and off is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-connection/:connectionId/blocking/:action",

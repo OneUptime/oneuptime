@@ -159,7 +159,7 @@ const ALERT_TOKEN_LIMIT_USED_UP: AiRunRefusal = AiRunRefusal {
     code: "alert_token_limit_used_up",
     message: "Automatic AI work for alerts used up today's Daily Alert AI Token Limit. Raise or clear it under Alerts → AI → Settings → More settings, or wait until midnight UTC, when it resets. Then try again.",
 };
-const AI_OFF: AiRunRefusal = AiRunRefusal {
+pub(crate) const AI_OFF: AiRunRefusal = AiRunRefusal {
     code: "ai_off",
     message: "OneUptime AI is switched off for this project. A Project Owner or someone with Manage Billing can turn it on in Project Settings > AI > AI Features.",
 };

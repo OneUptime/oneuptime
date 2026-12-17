@@ -48,10 +48,12 @@ use crate::governance::{
     AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_REMEDIATION_EXECUTION_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::insight_triage::insight_triage_try_again;
 use crate::investigation::{
     release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
 };
 use crate::investigation_card;
+use crate::investigation_report::did_not_finish;
 use crate::investigation_thread;
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
@@ -2110,7 +2112,7 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai-insight/triage-run", post(ai_insight_triage_run))
         .route(
             "/ai-insight/triage-try-again",
-            post(ai_insight_triage_try_again),
+            post(insight_triage_try_again),
         )
         .route(
             "/ai-insight/deploy-regression-revert",
@@ -2391,7 +2393,7 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai-insight/triage-run", post(ai_insight_triage_run))
         .route(
             "/ai-insight/triage-try-again",
-            post(ai_insight_triage_try_again),
+            post(insight_triage_try_again),
         )
         .route(
             "/ai-insight/deploy-regression-revert",
@@ -2896,12 +2898,8 @@ const MAX_TRIAGE_RUN_EVENTS: usize = 500;
 const INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
     "AI insight not found (or you do not have access to it).";
 
-/// Why `/ai-insight/triage-try-again` starts nothing: the triage runner is not ported.
-pub const INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE: &str =
-    "Triaging an AI insight again is not served by this OneUptime server yet.";
-
 /// The insight of `insightId`, once the caller may read it (`findAccessibleInsight`).
-async fn accessible_insight(
+pub(crate) async fn accessible_insight(
     state: &AiState,
     caller: Option<&InteractionProps>,
     body: &Map<String, Value>,
@@ -2980,24 +2978,9 @@ async fn ai_insight_triage_run(
         },
         "events": events_json,
         "hasEarlierEvents": has_earlier_events,
-        // Try again starts a new triage, which this server cannot run yet.
-        "mayTryAgain": false,
+        // Try again is for a triage that did not finish, and for whoever reads this insight.
+        "mayTryAgain": did_not_finish(&run.status),
     })))
-}
-
-/// `POST /ai-insight/triage-try-again`: refused in words, because the insight triage runner
-/// (Node's `InsightTriageRunner`) is not ported; never a model call without the insight's
-/// evidence.
-async fn ai_insight_triage_try_again(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    accessible_insight(&state, caller.as_ref(), &body).await?;
-    Err(AiError::BadData(
-        INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE.to_string(),
-    ))
 }
 
 async fn exception_create_task(
