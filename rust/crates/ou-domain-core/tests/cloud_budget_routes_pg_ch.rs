@@ -184,6 +184,27 @@ async fn seed_budget(
     Ok(id)
 }
 
+/// A cost view of the project's with one group in it, and the group's id.
+async fn seed_cost_group(pool: &PgPool, project_id: Uuid) -> Result<Uuid, AnyError> {
+    let view = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
+        .bind(view)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+    let group = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+    )
+    .bind(group)
+    .bind(project_id)
+    .bind(view)
+    .execute(pool)
+    .await?;
+    Ok(group)
+}
+
 fn close(value: &Value, expected: f64) -> bool {
     value
         .as_f64()
@@ -224,7 +245,8 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     rows.push(cost_row(other, Uuid::new_v4(), today, "Amazon EC2", 5000.0));
     insert_costs(&clickhouse, &rows).await?;
     let budget = seed_budget(&pool, project, "allAccounts", None).await?;
-    let group_budget = seed_budget(&pool, project, "costGroup", Some(Uuid::new_v4())).await?;
+    let group = seed_cost_group(&pool, project).await?;
+    let group_budget = seed_budget(&pool, project, "costGroup", Some(group)).await?;
 
     let resolver = Arc::new(InMemoryAuthResolver::new(SIGNING));
     resolver.add_project(ProjectAuthState {
