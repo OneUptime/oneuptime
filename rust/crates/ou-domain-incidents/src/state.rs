@@ -3,6 +3,7 @@
 //! Phase 5 Wave 3 (Incidents, Alerts, Episodes, Postmortems) and Wave 4
 //! (On-Call Duty Policies, Schedules, Escalations, Mobile Contract).
 
+use crate::call_transcripts::CallTranscripts;
 use crate::draft_prompts::template_of;
 pub use crate::draft_prompts::NoteAudience;
 use crate::schedule_math::{
@@ -1930,12 +1931,14 @@ pub trait AiDraftProvider: Send + Sync + fmt::Debug {
     async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError>;
 
     /// Summarizes a video call transcript into structured cited `CallSummary` v1 JSON,
-    /// optionally suggesting a root cause only when supported by transcript citations.
+    /// optionally suggesting a root cause only when supported by transcript citations; for
+    /// `user_id`, when a person asked.
     async fn summarize_call_transcript(
         &self,
         project_id: &str,
         call_id: &str,
         transcript: &str,
+        user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError>;
 
     /// Starts an AI code task (`PullRequest` or `Test`) for a postmortem action item.
@@ -1979,6 +1982,7 @@ impl AiDraftProvider for ReferenceAiDraftProvider {
         _project_id: &str,
         call_id: &str,
         transcript: &str,
+        _user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError> {
         crate::live_ai::reference_call_summary(call_id, transcript)
     }
@@ -2020,6 +2024,7 @@ impl AiDraftProvider for UnconfiguredAiDraftProvider {
         _project_id: &str,
         _call_id: &str,
         _transcript: &str,
+        _user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError> {
         Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
     }
@@ -4972,6 +4977,8 @@ pub struct IncidentsDomainState {
     /// The database service the app's own writes go through (`set_record_service`): what a
     /// record's page asks of the checks a write runs (`record_access`) is asked of it.
     record_service: RwLock<Option<Arc<PgService>>>,
+    /// The work on incidents' calls' transcripts (`set_call_transcripts`).
+    call_transcripts: RwLock<Option<CallTranscripts>>,
 }
 
 impl fmt::Debug for IncidentsDomainState {
@@ -5110,6 +5117,7 @@ impl IncidentsDomainState {
             extra_metadata: RwLock::new(BTreeMap::new()),
             setup_health: crate::setup_health::SetupHealthHub::default(),
             record_service: RwLock::new(None),
+            call_transcripts: RwLock::new(None),
         })
     }
 
@@ -5274,6 +5282,17 @@ impl IncidentsDomainState {
     /// The database service set with [`Self::set_record_service`], if any.
     pub fn record_service(&self) -> Option<Arc<PgService>> {
         self.record_service.read().clone()
+    }
+
+    /// Sets what the routes of a call's transcript work on it with
+    /// ([`crate::call_transcripts::CallTranscripts`]).
+    pub fn set_call_transcripts(&self, transcripts: CallTranscripts) {
+        *self.call_transcripts.write() = Some(transcripts);
+    }
+
+    /// The work on calls' transcripts set with [`Self::set_call_transcripts`], if any.
+    pub fn call_transcripts(&self) -> Option<CallTranscripts> {
+        self.call_transcripts.read().clone()
     }
 
     /// Wires the live server-wide [`ServerProducts`] reader (backed by

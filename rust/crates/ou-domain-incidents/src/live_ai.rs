@@ -1171,6 +1171,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         project_id: &str,
         call_id: &str,
         transcript: &str,
+        user_id: Option<&str>,
     ) -> Result<CallSummaryOutput, DomainError> {
         let project_uuid = parse_uuid_arg(project_id, "project ID")?;
         let lines = parse_transcript_lines(transcript);
@@ -1248,6 +1249,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
             let mut request =
                 AiLogRequest::new(project_uuid, AI_INCIDENT_CALL_SUMMARY_FEATURE, messages);
             request.incident_id = incident_id;
+            request.user_id = user_id.and_then(|id| Uuid::parse_str(id).ok());
             request.max_tokens = Some(CALL_SUMMARY_MAX_TOKENS);
             request.temperature = Some(CALL_SUMMARY_TEMPERATURE);
             request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
@@ -1350,6 +1352,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
                     combine_messages,
                 );
                 request.incident_id = incident_id;
+                request.user_id = user_id.and_then(|id| Uuid::parse_str(id).ok());
                 request.max_tokens = Some(CALL_SUMMARY_MAX_TOKENS);
                 request.temperature = Some(CALL_SUMMARY_TEMPERATURE);
                 request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);

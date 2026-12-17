@@ -894,14 +894,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Marks stuck notifications as errors only; Node also wrote the feed entry, refreshed the run's message and escalated early when a whole level went undelivered.",
     ),
     partial(
-        "VideoCall:DeleteTranscriptsOfRemovedSignIns",
-        14510,
-        "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",
-    ),
-    partial(
         "VideoCall:GetIncidentCallTranscripts",
-        14510,
-        "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
+        14466,
+        "Writes no postmortem draft that waited for a call's transcript: nothing here starts one when an incident resolves yet.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",
