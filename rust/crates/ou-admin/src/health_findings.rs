@@ -40,6 +40,8 @@ use crate::clickhouse_health::{
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
+use crate::datastore_failure::{Datastore, DatastoreFailure};
+use crate::datastore_ping::{ping, ping_postgres};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
     HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
@@ -73,6 +75,7 @@ use crate::tls_certificates::{
     served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
     TLS_CERTIFICATES_CHECK,
 };
+use crate::update_available::{update_available_finding, UpdateSource};
 use crate::valkey_health::{
     read_valkey_health, valkey_health_findings, CounterWindow, ValkeyInfo, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT, VALKEY_HEALTH_CHECK, VALKEY_HEALTH_FINDINGS,
@@ -527,6 +530,14 @@ impl Checks {
     fn not_made(&mut self, check: &'static str, why: &str) {
         self.not_run(check, UncheckedReason::NotMade(why.to_string()));
     }
+
+    /// What `other` found, after what these found.
+    fn merge(&mut self, other: Self) {
+        self.findings.extend(other.findings);
+        for (check, reason) in other.not_run {
+            self.not_run(check, reason);
+        }
+    }
 }
 
 /// What reading Valkey's `INFO` gave: it, and what its counters grew by lately.
@@ -566,6 +577,7 @@ pub struct PgInstallationHealthFindings {
     server_products: String,
     watching_since: DateTime<Utc>,
     scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+    updates: Option<Arc<dyn UpdateSource>>,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
@@ -606,6 +618,7 @@ impl PgInstallationHealthFindings {
             server_products: String::new(),
             watching_since: process_started_at(),
             scheduled_jobs: None,
+            updates: None,
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
@@ -638,6 +651,13 @@ impl PgInstallationHealthFindings {
     /// is not made: this process does not run the background jobs' code.
     pub fn with_scheduled_jobs(mut self, jobs: Option<Arc<dyn ScheduledJobsSource>>) -> Self {
         self.scheduled_jobs = jobs;
+        self
+    }
+
+    /// What the update check stored, for what lies between this server's
+    /// release and a newer one ([`crate::update_available`]).
+    pub fn with_update_source(mut self, updates: Option<Arc<dyn UpdateSource>>) -> Self {
+        self.updates = updates;
         self
     }
 
@@ -766,14 +786,26 @@ impl PgInstallationHealthFindings {
     pub async fn evaluate_detailed(&self) -> InstallationHealthReport {
         let mut checks = Checks::default();
 
-        // PostgreSQL: every check but the other datastores' reads it.
+        // The datastores, each asked within its deadline and all at once, as
+        // Node's doctor pinged them: one that does not answer holds up none
+        // of the others. PostgreSQL: every check but the other datastores'
+        // reads it.
         let pg_start = Instant::now();
-        let pg_ping = sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(&self.pool)
-            .await;
-        let pg_latency_ms = u64::try_from(pg_start.elapsed().as_millis()).unwrap_or(0);
+        let mut clickhouse_checks = Checks::default();
+        let mut valkey_checks = Checks::default();
+        let ((pg_ping, pg_latency_ms), clickhouse, valkey) = tokio::join!(
+            async {
+                let ping = ping_postgres(&self.pool).await;
+                (
+                    ping,
+                    u64::try_from(pg_start.elapsed().as_millis()).unwrap_or(0),
+                )
+            },
+            self.check_clickhouse(&mut clickhouse_checks),
+            self.check_valkey(&mut valkey_checks),
+        );
         let postgres = match pg_ping {
-            Ok(_) => {
+            Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()",
                 )
@@ -793,11 +825,8 @@ impl PgInstallationHealthFindings {
                 }
             }
             Err(err) => {
-                checks.push(
-                    finding("postgres", InstallationHealthLevel::Fix, self.install_kind)
-                        .admin_path(catalogue().admin_path("postgres"))
-                        .build(),
-                );
+                let admin_path = catalogue().admin_path("postgres");
+                checks.push(err.finding(Datastore::Postgres, admin_path, self.install_kind));
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -808,8 +837,8 @@ impl PgInstallationHealthFindings {
             }
         };
 
-        let clickhouse = self.check_clickhouse(&mut checks).await;
-        let valkey = self.check_valkey(&mut checks).await;
+        checks.merge(clickhouse_checks);
+        checks.merge(valkey_checks);
 
         // Each within a deadline of its own, at once: none holds up the answer.
         let (
@@ -1229,8 +1258,9 @@ impl PgInstallationHealthFindings {
         };
 
         let start = Instant::now();
-        match ch.ping().await {
-            Ok(()) => {
+        // A query, as OneUptime's own are: `/ping` answers whatever the password.
+        match ping(ch.execute("SELECT 1"), DatastoreFailure::of_clickhouse).await {
+            Ok(_) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
                 let mut disks = Vec::new();
                 #[derive(Deserialize)]
@@ -1291,15 +1321,8 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-                checks.push(
-                    finding(
-                        "clickhouse",
-                        InstallationHealthLevel::Fix,
-                        self.install_kind,
-                    )
-                    .admin_path(catalogue().admin_path("clickhouse"))
-                    .build(),
-                );
+                let admin_path = catalogue().admin_path("clickhouse");
+                checks.push(err.finding(Datastore::ClickHouse, admin_path, self.install_kind));
                 checks.not_run(
                     "clickhouse-disk",
                     UncheckedReason::DatastoreDown("clickhouse"),
@@ -1369,7 +1392,12 @@ impl PgInstallationHealthFindings {
         };
 
         let start = Instant::now();
-        match cache.get("ou-admin:health-ping").await {
+        match ping(
+            cache.get("ou-admin:health-ping"),
+            DatastoreFailure::of_valkey,
+        )
+        .await
+        {
             Ok(_) => ValkeyHealthStatus {
                 configured: true,
                 reachable: true,
@@ -1377,11 +1405,8 @@ impl PgInstallationHealthFindings {
                 error: None,
             },
             Err(err) => {
-                checks.push(
-                    finding("valkey", InstallationHealthLevel::Fix, self.install_kind)
-                        .admin_path(catalogue().admin_path("redis"))
-                        .build(),
-                );
+                let admin_path = catalogue().admin_path("redis");
+                checks.push(err.finding(Datastore::Valkey, admin_path, self.install_kind));
                 ValkeyHealthStatus {
                     configured: true,
                     reachable: false,
@@ -1648,8 +1673,8 @@ impl PgInstallationHealthFindings {
     }
 
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),
-    /// when it is newer than this server's (`updateFindings`, read without the
-    /// update's details: the catalogue's words, worth a look).
+    /// when it is newer than this server's (`versionFindings`): said by what
+    /// lies in between, as the update check read it ([`UpdateSource`]).
     async fn check_version(&self, checks: &mut Checks) {
         let latest = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
@@ -1666,16 +1691,29 @@ impl PgInstallationHealthFindings {
                         crate::admin_health::is_update_available(&self.app_version, latest)
                     });
                 if let Some(latest) = newer {
-                    checks.push(
-                        finding(
-                            "update-available",
-                            InstallationHealthLevel::Warn,
-                            self.install_kind,
-                        )
-                        .value("current", self.app_version.clone())
-                        .value("latest", latest)
-                        .build(),
-                    );
+                    // What lies in between; a read that fails says so, and
+                    // the finding says what is known without it, as Node's.
+                    let update = match &self.updates {
+                        None => None,
+                        Some(updates) => match within_deadline(updates.update()).await {
+                            Ok(Ok(update)) => update,
+                            Ok(Err(err)) => {
+                                checks.failed("version", err);
+                                None
+                            }
+                            Err(reason) => {
+                                checks.not_run("version", reason);
+                                None
+                            }
+                        },
+                    };
+                    checks.push(update_available_finding(
+                        &self.app_version,
+                        &latest,
+                        update.as_ref(),
+                        self.install_kind,
+                        Utc::now(),
+                    ));
                 }
             }
             Err(err) => checks.failed("version", err),
