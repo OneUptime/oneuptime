@@ -10,6 +10,7 @@ pub mod cloud_costs;
 pub mod cloud_parity;
 pub mod cloud_savings;
 pub mod cloud_tags;
+pub mod custom_domain_certificates;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
