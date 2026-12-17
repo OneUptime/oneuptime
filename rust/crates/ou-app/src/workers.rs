@@ -402,7 +402,8 @@ pub async fn start_with_auth(
                 Some(composition.datastores.clickhouse.clone()),
                 server_products.clone(),
                 Some(Arc::clone(&cache)),
-            ),
+            )
+            .with_project_llm(Arc::clone(&ai_service) as Arc<dyn ProjectLlm>),
         }),
     );
     executors.register_job(
@@ -1178,7 +1179,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
         let text = match &summary.skipped {
             Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
             None => format!(
-                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, suppressed {}, dropped by the cap {}",
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
                 spec.name,
                 summary.projects_scanned,
                 if summary.stopped_early {
@@ -1189,6 +1190,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
                 summary.created,
                 summary.refreshed,
                 summary.routed,
+                summary.triages,
                 summary.suppressed,
                 summary.dropped_by_cap
             ),

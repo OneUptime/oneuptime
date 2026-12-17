@@ -9,20 +9,25 @@
 //!   insight is about. An expected refusal's exception is archived when the project asked so.
 //! - A triage that did not finish is tried again from the insight's page.
 //!
-//! What Node did with a code fault - a fix's pull request by itself - and with the AI rules of
-//! the Exceptions, Logs, Metrics, Traces and Profiles products is not done here (#14466).
+//! - A new one starts by itself: for what AI Insights looks for, and for what a telemetry
+//!   product's own AI looks for, as that product's AI rules say ([`start_waiting_triages`]).
+//!
+//! What Node did with a code fault - a fix's pull request by itself - is not done here (#14466).
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::ai_rules::{telemetry_rules, telemetry_work, RuleService, TelemetryRule};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
 use crate::investigation_report::{did_not_finish, iso_date, TERMINAL_RUN_STATUSES};
 use crate::investigation_start::InvestigationStarter;
@@ -86,24 +91,116 @@ const TRIAGE_NOT_STARTED: AiRunRefusal = AiRunRefusal {
     message: "The triage could not start. Try again in a moment.",
 };
 
-/// Which product's AI looks for an insight of this type (`TELEMETRY_AI_LANES`): the column of
-/// its switch, and whether AI Insights works on the type while that is off.
-fn product_switch(insight_type: &str) -> Option<(&'static str, bool)> {
-    match insight_type {
-        "ProfileHotspot" => Some(("enableProfileInsights", false)),
-        "TraceSlowOperation" | "TraceFailingOperation" | "TraceMissingTracing" => {
-            Some(("enableTraceInsights", false))
-        }
-        "NewException" | "ExceptionSpike" => Some(("enableExceptionInsights", true)),
-        "ExceptionMissingStackTrace" => Some(("enableExceptionInsights", false)),
-        "LogErrorPattern" | "LogMissingLogging" | "LogNoisyPattern" => {
-            Some(("enableLogInsights", false))
-        }
-        "MetricHighCardinality"
-        | "MetricHistogramBuckets"
-        | "MetricMissingMetrics"
-        | "MetricMissingRequestMetrics" => Some(("enableMetricInsights", false)),
-        _ => None,
+/// A product of telemetry whose own AI works on the problems found in it
+/// (`TELEMETRY_AI_LANES`), as its rules say.
+struct Product {
+    /// What its AI rules name it (`triggerEntityType`).
+    trigger: &'static str,
+    /// The column of its switch.
+    switch: &'static str,
+    insight_types: &'static [&'static str],
+    /// Whether AI Insights works on them while its own switch is off.
+    is_shared: bool,
+    /// How often it is looked at, in minutes.
+    scan_every_minutes: i64,
+}
+
+const PRODUCTS: [Product; 6] = [
+    Product {
+        trigger: "Exception",
+        switch: "enableExceptionInsights",
+        insight_types: &["NewException", "ExceptionSpike"],
+        is_shared: true,
+        scan_every_minutes: 15,
+    },
+    Product {
+        trigger: "Exception",
+        switch: "enableExceptionInsights",
+        insight_types: &["ExceptionMissingStackTrace"],
+        is_shared: false,
+        scan_every_minutes: 15,
+    },
+    Product {
+        trigger: "Profile",
+        switch: "enableProfileInsights",
+        insight_types: &["ProfileHotspot"],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+    Product {
+        trigger: "Trace",
+        switch: "enableTraceInsights",
+        insight_types: &[
+            "TraceSlowOperation",
+            "TraceFailingOperation",
+            "TraceMissingTracing",
+        ],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+    Product {
+        trigger: "Log",
+        switch: "enableLogInsights",
+        insight_types: &["LogErrorPattern", "LogMissingLogging", "LogNoisyPattern"],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+    Product {
+        trigger: "Metric",
+        switch: "enableMetricInsights",
+        insight_types: &[
+            "MetricHighCardinality",
+            "MetricHistogramBuckets",
+            "MetricMissingMetrics",
+            "MetricMissingRequestMetrics",
+        ],
+        is_shared: false,
+        scan_every_minutes: 60,
+    },
+];
+
+/// Who works on an insight.
+enum WorkedOnBy {
+    /// Its product's own AI, as the product's rules say.
+    Product(&'static Product),
+    /// AI Insights.
+    AiInsights,
+    /// Nobody: what looks for it is switched off.
+    Nobody,
+}
+
+/// A project's switches, as the triage reads them.
+struct Switches(sqlx::postgres::PgRow);
+
+impl Switches {
+    async fn load(pool: &PgPool, project_id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        Ok(sqlx::query(
+            r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi", "enableAiInsights",
+                      "enableProfileInsights", "enableTraceInsights", "enableExceptionInsights",
+                      "enableLogInsights", "enableMetricInsights"
+                 FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?
+        .map(Self))
+    }
+
+    fn is_on(&self, switch: &str) -> Result<bool, sqlx::Error> {
+        self.0.try_get(switch)
+    }
+
+    /// Who works on an insight of this type (`getLaneWorkingOn`).
+    fn who_works_on(&self, insight_type: &str) -> Result<WorkedOnBy, sqlx::Error> {
+        let product = PRODUCTS
+            .iter()
+            .find(|product| product.insight_types.contains(&insight_type));
+        Ok(match product {
+            Some(product) if self.is_on(product.switch)? => WorkedOnBy::Product(product),
+            Some(product) if !product.is_shared => WorkedOnBy::Nobody,
+            _ if self.is_on("enableAiInsights")? => WorkedOnBy::AiInsights,
+            _ => WorkedOnBy::Nobody,
+        })
     }
 }
 
@@ -116,12 +213,8 @@ async fn enqueue_insight_triage(
 ) -> Result<Result<Uuid, AiRunRefusal>, sqlx::Error> {
     let pool = starter.pool;
     let insight = sqlx::query(
-        r#"SELECT i."projectId", i."insightType", COALESCE(p."enableAi", TRUE) AS "isAiOn",
-                  p."enableAiInsights", p."enableProfileInsights", p."enableTraceInsights",
-                  p."enableExceptionInsights", p."enableLogInsights", p."enableMetricInsights"
-             FROM "AIInsight" i
-             JOIN "Project" p ON p."_id" = i."projectId" AND p."deletedAt" IS NULL
-            WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+        r#"SELECT "projectId", "insightType" FROM "AIInsight"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(insight_id)
     .fetch_optional(pool)
@@ -129,19 +222,15 @@ async fn enqueue_insight_triage(
     let Some(insight) = insight else {
         return Ok(Err(INSIGHT_NOT_FOUND));
     };
-    if !insight.try_get::<bool, _>("isAiOn")? {
+    let project_id: Uuid = insight.try_get("projectId")?;
+    let Some(switches) = Switches::load(pool, project_id).await? else {
+        return Ok(Err(INSIGHT_NOT_FOUND));
+    };
+    if !switches.is_on("enableAi")? {
         return Ok(Err(AI_OFF));
     }
-    let project_id: Uuid = insight.try_get("projectId")?;
     let insight_type: String = insight.try_get("insightType")?;
-    let is_insights_on: bool = insight.try_get("enableAiInsights")?;
-    let is_on = match product_switch(&insight_type) {
-        Some((switch, is_shared)) => {
-            insight.try_get::<bool, _>(switch)? || (is_shared && is_insights_on)
-        }
-        None => is_insights_on,
-    };
-    if !is_on {
+    if matches!(switches.who_works_on(&insight_type)?, WorkedOnBy::Nobody) {
         return Ok(Err(INSIGHTS_OFF));
     }
     if let Some(project_llm) = starter.project_llm {
@@ -212,6 +301,111 @@ async fn enqueue_insight_triage(
         tracing::error!(%run_id, "AI: could not send a run to the workers; the poller sends it again: {error}");
     }
     Ok(Ok(run_id))
+}
+
+/// How old an insight may be for its triage to be started by itself, in days.
+const MAX_AGE_DAYS: i64 = 7;
+/// How many triages of an insight may fail before only a person starts another.
+const MAX_FAILED_TRIAGES: i64 = 3;
+/// How many insights one look reads (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`).
+const MAX_INSIGHTS_PER_LOOK: i64 = 50;
+
+/// Starts the triages the project's open insights wait for, the most severe first
+/// (`resweepUntriagedInsights`, `TelemetryAiRouting.sweepLane`). How many were queued.
+/// - What a product's own AI works on is triaged once, while it is still found, as the rules
+///   of the product say: all of it with no rule set up, else what a matching rule
+///   investigates, after the rule's wait.
+/// - What AI Insights works on is triaged until three triages failed.
+pub async fn start_waiting_triages(
+    starter: &InvestigationStarter<'_>,
+    project_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let pool = starter.pool;
+    let Some(switches) = Switches::load(pool, project_id).await? else {
+        return Ok(0);
+    };
+    if !switches.is_on("enableAi")? {
+        return Ok(0);
+    }
+    let now = Utc::now();
+    let waiting = sqlx::query(
+        r#"SELECT i."_id", i."insightType", i."telemetryServiceId", i."firstSeenAt", i."lastSeenAt",
+                  i."triageAiRunId" IS NOT NULL AS "isStarted",
+                  (SELECT COUNT(*) FROM "AIRun" r
+                    WHERE r."triggeredByAiInsightId" = i."_id" AND r."runType" = 'Investigation'
+                      AND r.status IN ('Error', 'Cancelled', 'Stale')) AS "failed",
+                  s."_id" AS "serviceId", s.name AS "serviceName",
+                  ARRAY(SELECT "labelId" FROM "ServiceLabel" WHERE "serviceId" = s."_id") AS "labelIds"
+             FROM "AIInsight" i
+             LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
+            WHERE i."projectId" = $1 AND i.status IN ('ActionRequired', 'FixOpened')
+              AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL
+            ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
+                     i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
+            LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(now - Duration::days(MAX_AGE_DAYS))
+    .bind(MAX_INSIGHTS_PER_LOOK)
+    .fetch_all(pool)
+    .await?;
+    let mut rules: HashMap<&'static str, Vec<TelemetryRule>> = HashMap::new();
+    let mut queued = 0;
+    for insight in waiting {
+        let insight_id: Uuid = insight.try_get("_id")?;
+        let insight_type: String = insight.try_get("insightType")?;
+        let llm_provider_id = match switches.who_works_on(&insight_type)? {
+            WorkedOnBy::Nobody => continue,
+            WorkedOnBy::AiInsights => {
+                if insight.try_get::<i64, _>("failed")? >= MAX_FAILED_TRIAGES {
+                    continue;
+                }
+                None
+            }
+            WorkedOnBy::Product(product) => {
+                let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
+                let is_found = now - last_seen <= Duration::minutes(2 * product.scan_every_minutes);
+                if insight.try_get::<bool, _>("isStarted")? || !is_found {
+                    continue;
+                }
+                let rules = match rules.entry(product.trigger) {
+                    Entry::Occupied(read) => read.into_mut(),
+                    Entry::Vacant(unread) => {
+                        unread.insert(telemetry_rules(pool, project_id, product.trigger).await?)
+                    }
+                };
+                let service = RuleService {
+                    id: insight.try_get("serviceId")?,
+                    name: insight
+                        .try_get::<Option<String>, _>("serviceName")?
+                        .unwrap_or_default(),
+                    label_ids: insight
+                        .try_get::<Vec<Uuid>, _>("labelIds")?
+                        .into_iter()
+                        .collect(),
+                };
+                let Some(work) = telemetry_work(rules, &service) else {
+                    continue;
+                };
+                let first_seen: DateTime<Utc> = insight.try_get("firstSeenAt")?;
+                let is_waiting = now - first_seen < Duration::minutes(i64::from(work.wait_minutes));
+                if !work.investigate || is_waiting {
+                    continue;
+                }
+                work.llm_provider_id
+            }
+        };
+        match enqueue_insight_triage(starter, insight_id, llm_provider_id).await? {
+            Ok(_) => queued += 1,
+            // What stops one for the project stops the next one too.
+            Err(refusal) if refusal != INSIGHT_TRIAGE_RUNNING => {
+                tracing::debug!(%project_id, %insight_id, "AI insights: no triage was started: {}", refusal.message);
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(queued)
 }
 
 /// `POST /ai-insight/triage-try-again` (`InsightTriage.tryAgain`): the insight triaged again,
