@@ -170,10 +170,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_assertion_is_signed_by_the_key_and_names_who_it_acts_as() {
-        let Some((pair, pem)) = made_key() else {
-            return;
-        };
+    fn an_assertion_is_signed_by_the_key_and_names_who_it_acts_as() -> Result<(), String> {
+        let (pair, pem) = made_key().ok_or("no RSA key could be made for the test")?;
         let file =
             json!({ "client_email": "reader@acme.iam.gserviceaccount.com", "private_key": pem });
         let account = ServiceAccount::read(&file.to_string());
@@ -191,7 +189,7 @@ pub(crate) mod tests {
             .unwrap_or_default();
         let parts: Vec<&str> = assertion.split('.').collect();
         let [header, claims, signature] = parts.as_slice() else {
-            panic!("{assertion}");
+            return Err(format!("not a signed JWT: {assertion:?}"));
         };
         let decoded = |part: &str| {
             let bytes = URL_SAFE_NO_PAD.decode(part).unwrap_or_default();
@@ -211,6 +209,7 @@ pub(crate) mod tests {
             UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pair.public_key().as_ref())
                 .verify(format!("{header}.{claims}").as_bytes(), &signature);
         assert!(verified.is_ok());
+        Ok(())
     }
 
     #[test]
