@@ -1951,3 +1951,213 @@ async fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resol
     )?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------------------------
+// Which requests a request SLO counts (#14514).
+// ---------------------------------------------------------------------------------------------
+
+async fn seed_service(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("svc-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The SLO measures `service_id`'s requests, and no other service's.
+async fn measure_service(pool: &PgPool, slo_id: Uuid, service_id: Uuid) -> TestResult {
+    sqlx::query(
+        r#"DELETE FROM "ServiceLevelObjectiveService" WHERE "serviceLevelObjectiveId" = $1"#,
+    )
+    .bind(slo_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(service_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `count` entry spans of `service_id` named `name`, 15 minutes ago - a settled step - each
+/// `error_every`th of them an error, written by ClickHouse itself.
+async fn seed_spans(
+    ch: &ClickHouseClient,
+    (project_id, service_id): (Uuid, Uuid),
+    name: &str,
+    count: u64,
+    error_every: Option<u64>,
+) -> TestResult {
+    let at = format_clickhouse_datetime64(Utc::now() - Duration::minutes(15));
+    let status = match error_every {
+        Some(every) => format!("if(number % {every} = 0, 2, 1)"),
+        None => "1".to_string(),
+    };
+    ch.execute(&format!(
+        "INSERT INTO SpanItemV3Local (projectId, primaryEntityId, startTime, endTime, durationUnixNano, \
+         traceId, spanId, name, statusCode, isRootSpan, isEntrySpan, retentionDate, _id, createdAt) \
+         SELECT '{project_id}', '{service_id}', toDateTime64('{at}', 9), toDateTime64('{at}', 9), 50000000, \
+         toString(number), toString(number), '{name}', {status}, true, true, now() + INTERVAL 30 DAY, \
+         toString(generateUUIDv4()), now() FROM numbers({count})"
+    ))
+    .await?;
+    Ok(())
+}
+
+/// The SLO's good and total requests, its status, and what its counts were counted for.
+async fn request_counts(
+    pool: &PgPool,
+    slo_id: Uuid,
+) -> TestResult<(Option<i64>, Option<i64>, String, Option<String>)> {
+    let row = sqlx::query(
+        r#"SELECT "goodEventCount"::bigint AS "good", "totalEventCount"::bigint AS "total",
+                  COALESCE("sloStatus", '') AS "status", "eventAccumulationFingerprint"
+           FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((
+        row.try_get("good")?,
+        row.try_get("total")?,
+        row.try_get("status")?,
+        row.try_get("eventAccumulationFingerprint")?,
+    ))
+}
+
+/// A request SLO counts its requests in ClickHouse, every one of them - far more than the
+/// 200,000 spans of a stretch it once read - and only those its filter keeps, here by the
+/// span's name; and keeps what it counted for, so the next evaluation carries on.
+#[tokio::test]
+async fn a_request_slo_counts_every_request_its_filter_keeps_in_clickhouse() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let service = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_slo(&pool, project_id, "Checkout requests", "Request Success").await?;
+    measure_service(&pool, slo_id, service).await?;
+    let filter = "name:\"POST /checkout\"";
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "requestFilter" = $2 WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .bind(filter)
+        .execute(&pool)
+        .await?;
+    // Every 100th checkout fails: 2,001 of 200,100. The health checks all fail, and are not
+    // its requests.
+    seed_spans(
+        &ch,
+        (project_id, service),
+        "POST /checkout",
+        200_100,
+        Some(100),
+    )
+    .await?;
+    seed_spans(&ch, (project_id, service), "GET /health", 50, Some(1)).await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, _, fingerprint) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(198_099), Some(200_100)));
+    assert_eq!(
+        fingerprint.as_deref(),
+        Some(
+            ou_domain_platform::slo_evaluator::event_accumulation_fingerprint(
+                "Request Success",
+                &[service.to_string()],
+                None,
+                Some(filter),
+                None,
+            )
+            .as_str()
+        )
+    );
+    let first: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "firstAccumulatedBucketStartAt" FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(first.is_some(), "the start of what it counted is kept");
+    Ok(())
+}
+
+/// A request filter that cannot be read is not ignored - counting every request while the
+/// SLO says it counts some would be a wrong SLI: the SLO is Misconfigured and says why.
+#[tokio::test]
+async fn a_request_filter_that_cannot_be_read_makes_the_slo_misconfigured() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let service = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_slo(&pool, project_id, "Checkout requests", "Request Success").await?;
+    measure_service(&pool, slo_id, service).await?;
+    // `status:` is the explorer's, and what a request SLO decides itself.
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "requestFilter" = $2 WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .bind("@http.route:/checkout* status:error")
+        .execute(&pool)
+        .await?;
+    seed_spans(&ch, (project_id, service), "POST /checkout", 10, None).await?;
+
+    run_job(&deps).await?;
+
+    let (good, total, status, _) = request_counts(&pool, slo_id).await?;
+    assert_eq!(status, "Misconfigured");
+    assert_eq!((good, total), (None, None), "nothing is measured");
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, _, details) = item(&feed, "StatusChanged")?;
+    for words in [
+        "This SLO's request filter cannot be read",
+        "status:error",
+        "is neither. Fix it in Settings, What It Measures.",
+    ] {
+        assert!(details.contains(words), "{words}: {details}");
+    }
+    Ok(())
+}
+
+/// An SLO measuring another service counts its requests again from the start, rather than
+/// carry on adding to the counts of the service it measured before.
+#[tokio::test]
+async fn a_request_slo_whose_services_change_counts_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let checkout = seed_service(&pool, project_id, "Checkout API").await?;
+    let payments = seed_service(&pool, project_id, "Payments API").await?;
+    let slo_id = seed_slo(&pool, project_id, "Requests", "Request Success").await?;
+    measure_service(&pool, slo_id, checkout).await?;
+    seed_spans(&ch, (project_id, checkout), "POST /checkout", 30, None).await?;
+    // Half the payments fail: 5 of 10.
+    seed_spans(&ch, (project_id, payments), "POST /pay", 10, Some(2)).await?;
+
+    run_job(&deps).await?;
+    let (good, total, _, before) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(30), Some(30)));
+
+    measure_service(&pool, slo_id, payments).await?;
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "nextEvaluationAt" = NULL WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .execute(&pool)
+        .await?;
+    run_job(&deps).await?;
+
+    let (good, total, _, after) = request_counts(&pool, slo_id).await?;
+    assert_eq!((good, total), (Some(5), Some(10)), "the payments only");
+    assert_ne!(after, before);
+    Ok(())
+}

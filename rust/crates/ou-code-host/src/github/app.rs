@@ -11,7 +11,10 @@
 //! - a fix pull request's state and CI, read with a token minted for its whole installation
 //!   ([`pull_request_sync`]);
 //! - a comment posted or edited, and a reaction, in an issue or pull request's conversation
-//!   ([`replies`]).
+//!   ([`replies`]);
+//! - a repository's branches and the text of its files ([`code`]), and people and teams asked
+//!   to review a pull request ([`reviewers`]);
+//! - what a commit's failing checks said, with the logs of their jobs ([`failing_checks`]).
 //!
 //! Nothing here answers for GitHub: what GitHub refuses, or does not answer, fails the call
 //! with what it said.
@@ -25,9 +28,12 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
+pub mod code;
 pub mod conversation;
+pub mod failing_checks;
 pub mod pull_request_sync;
 pub mod replies;
+pub mod reviewers;
 
 /// GitHub's REST API.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
