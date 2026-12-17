@@ -5,8 +5,8 @@
 //!   watchlists URL import & expiry, entity risk 7-day decay.
 //! - `#14475`: SecurityCase & 4 other hook-filled NOT NULL models + whole-schema
 //!   guard test, real `declare-incident`, honest AI button refusals, Security > Overview
-//!   metrics, AI hold expiry (`TimeRanOut`), SLA targets, deterministic
-//!   `who_can_read_security_cases`, stale firewall detection, feed fetch purge.
+//!   metrics, AI hold expiry (`TimeRanOut`), deterministic
+//!   `who_can_read_security_cases`, feed fetch purge.
 //! - `#14476`: Playbook real execution, real IP blocking/unblocking & enforcement,
 //!   firewall feed formats (empty placeholder, nftables `flush set`, IPv6 CIDR
 //!   allowlist, legacy+keyed secret fallback).
@@ -33,7 +33,6 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    check_blocklist_feeds_are_read, check_security_case_response_targets,
     evaluate_due_detection_rules, forward_security_events_to_destinations,
     match_threat_intel_indicators, poll_threat_intel_feeds, purge_expired_feed_fetches,
     read_watchlists_from_urls, refresh_entity_risk_scores, remove_expired_watchlist_values,
@@ -825,20 +824,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
             .await?;
     assert_eq!(hold_outcome.as_deref(), Some("TimeRanOut"));
 
-    // 2. SLA target check clears false acknowledgeMissedAt AND marks real containMissedAt!
-    let _ = check_security_case_response_targets(&pool, now).await?;
-    let sla_row = sqlx::query(
-        r#"SELECT "acknowledgeMissedAt", "containMissedAt" FROM "SecurityCase" WHERE "_id" = $1"#,
-    )
-    .bind(case_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(sla_row
-        .try_get::<Option<chrono::DateTime<Utc>>, _>("acknowledgeMissedAt")?
-        .is_none());
-    assert!(sla_row
-        .try_get::<Option<chrono::DateTime<Utc>>, _>("containMissedAt")?
-        .is_some());
+    // 2. The response targets' check, as Node's: `tests/security_case_notifications_pg.rs`.
 
     // 3. Live Axum router backed by PgPlatformStore: Overview, real declare-incident, honest AI refusal
     let cfg = PlatformConfig {
@@ -1083,7 +1069,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .bind(project_id)
     .execute(&pool)
     .await?;
-    assert_eq!(check_blocklist_feeds_are_read(&pool, Utc::now()).await?, 1);
+    // Whether a firewall stopped reading its feed, as Node's: `tests/security_blocklist_feed_health_pg.rs`.
 
     sqlx::query(
         r#"INSERT INTO "SecurityBlocklistFeedFetch" (
