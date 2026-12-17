@@ -398,6 +398,17 @@ pub async fn start_with_auth(
         }),
     );
     executors.register_job(
+        AI_INSIGHT_SCAN_JOB_NAME,
+        Arc::new(AiInsightScanExecutor {
+            scanner: ou_ai::insight_scan::InsightScanner::new(
+                pool.clone(),
+                Some(composition.datastores.clickhouse.clone()),
+                server_products.clone(),
+                Some(Arc::clone(&cache)),
+            ),
+        }),
+    );
+    executors.register_job(
         SYNC_PULL_REQUEST_STATES_JOB_NAME,
         Arc::new(SyncPullRequestStatesExecutor {
             sync: pull_request_sync(composition),
@@ -628,7 +639,14 @@ fn executor_deps_watching(
             Some(Arc::new(composition.datastores.clickhouse.clone())),
             Some(Arc::clone(&cache)),
         )
-        .with_scheduled_jobs(scheduled_jobs),
+        .with_scheduled_jobs(scheduled_jobs)
+        .with_update_source(Some(Arc::new(
+            ou_workers::update_check::HealthUpdates::new(
+                composition.datastores.postgres.clone(),
+                &composition.env,
+                crate::billing_enabled(&composition.env),
+            ),
+        ))),
     );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
@@ -1113,6 +1131,61 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
         Ok(JobExecutionResult {
             records_processed: demoted,
             summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
+        })
+    }
+}
+
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
+        Ok(JobExecutionResult {
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
         })
     }
 }

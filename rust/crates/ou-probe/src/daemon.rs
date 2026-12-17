@@ -2092,7 +2092,9 @@ mod tests {
         SnmpV3AuthProtocol, SnmpV3PrivProtocol, SnmpValue, SnmpVarbind, PDU_TRAP_V2,
     };
     use crate::receivers::snmp_trap::SNMP_TRAP_OID_VARBIND;
-    use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
+    use crate::test_support::{
+        capture_logs, dns_reply, joined, serve, wait_until, FakeDns, FakeResolver,
+    };
     use axum::extract::Path;
     use axum::http::{HeaderValue, StatusCode};
     use axum::response::IntoResponse;
@@ -2155,16 +2157,6 @@ mod tests {
             RuntimeState::new("probe", "OneUptime", "18.7.0", "dev"),
             ShutdownController::new(),
         )
-    }
-
-    /// Polls `done` every few milliseconds, failing after ten seconds instead of hanging.
-    async fn wait_until(done: &dyn Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !done() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
     }
 
     #[derive(Clone, Default)]

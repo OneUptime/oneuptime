@@ -27,11 +27,54 @@
 //! Per process, as the pool it protects is: the bound for a fleet is this times the `app`
 //! replicas.
 
+use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
+
+/// The share of the PostgreSQL pool the work, monitor list and network device lanes may each
+/// hold by default (`PROBE_SCHEDULING_SHARE_OF_POOL`).
+const PROBE_SCHEDULING_SHARE_OF_POOL: f64 = 0.2;
+/// The share of it the Test Monitor lane holds by default, and the most it holds by default
+/// (`MONITOR_TEST_SHARE_OF_POOL`, `DEFAULT_PROBE_SCHEDULING_MONITOR_TEST_REQUESTS`).
+const MONITOR_TEST_SHARE_OF_POOL: f64 = 0.05;
+const DEFAULT_MONITOR_TEST_REQUESTS: usize = 2;
+
+/// How many probe requests a process runs at once, lane by lane (`computeConnectionShares` of
+/// Node's `ConnectionShares.ts`): `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` for the work,
+/// monitor list and network device lanes, `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS`
+/// for Test Monitor, each a share of the PostgreSQL pool unless it is set, and never more than
+/// the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeSchedulingShares {
+    pub requests: usize,
+    pub monitor_tests: usize,
+}
+
+impl ProbeSchedulingShares {
+    /// The shares of a pool of `pool_size` connections, as `env` sets them.
+    pub fn from_env(env: &EnvSource, pool_size: u32, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let pool = usize::try_from(pool_size.max(1)).unwrap_or(1);
+        let share = |of_pool: f64| ((pool as f64 * of_pool).round() as usize).max(1);
+        let mut read = |key: &str, default: usize| -> usize {
+            let fallback = i64::try_from(default).unwrap_or(1);
+            let value = env.parse_int(key, fallback, Some(1), None, warnings);
+            usize::try_from(value).unwrap_or(default).clamp(1, pool)
+        };
+        Self {
+            requests: read(
+                "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
+                share(PROBE_SCHEDULING_SHARE_OF_POOL),
+            ),
+            monitor_tests: read(
+                "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
+                share(MONITOR_TEST_SHARE_OF_POOL).min(DEFAULT_MONITOR_TEST_REQUESTS),
+            ),
+        }
+    }
+}
 
 /// The longest a scheduling request waits for a slot before it is answered busy
 /// (`PROBE_SCHEDULING_MAX_WAIT_MS`).
@@ -472,6 +515,11 @@ impl Default for ProbeSchedulingLimiter {
 }
 
 impl ProbeSchedulingLimiter {
+    /// The lanes of a process with these shares.
+    pub fn of_shares(shares: ProbeSchedulingShares) -> Self {
+        Self::new(shares.requests, shares.requests, shares.monitor_tests)
+    }
+
     /// The lanes of a process that runs `work_cap` work requests, `monitor_list_cap` monitor
     /// list requests and `monitor_test_cap` Test Monitor requests at once. The network device
     /// lane runs as many as the work lane, as Node's did.
@@ -879,5 +927,60 @@ mod tests {
         let held = hold_until_answered(slot);
         assert!(held.is_some());
         Ok(())
+    }
+
+    #[test]
+    fn the_lanes_are_a_share_of_the_pool_unless_set_and_never_more_than_it() {
+        let shares = |pairs: &[(&str, &str)], pool: u32| {
+            let mut warnings = Vec::new();
+            let env = EnvSource::from_pairs(pairs.iter().copied());
+            (
+                ProbeSchedulingShares::from_env(&env, pool, &mut warnings),
+                warnings.len(),
+            )
+        };
+        let of = |requests, monitor_tests| ProbeSchedulingShares {
+            requests,
+            monitor_tests,
+        };
+        // A fifth of the pool, and 2 Test Monitor requests (1 on a pool of fewer than 30).
+        assert_eq!(shares(&[], 20), (of(4, 1), 0));
+        assert_eq!(shares(&[], 50), (of(10, 2), 0));
+        assert_eq!(shares(&[], 300), (of(60, 2), 0));
+        assert_eq!(shares(&[], 1), (of(1, 1), 0));
+        assert_eq!(shares(&[], 0), (of(1, 1), 0));
+        // Set: as set, but never more than the pool.
+        let set = [
+            ("PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS", "8"),
+            ("PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS", "5"),
+        ];
+        assert_eq!(shares(&set, 50), (of(8, 5), 0));
+        assert_eq!(shares(&set, 4), (of(4, 4), 0));
+        // Not a whole number from 1: the default, with a warning.
+        let wrong = [
+            ("PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS", "0"),
+            (
+                "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
+                "many",
+            ),
+        ];
+        assert_eq!(shares(&wrong, 50), (of(10, 2), 2));
+
+        let limiter = ProbeSchedulingLimiter::of_shares(of(6, 3));
+        assert_eq!(limiter.limits(ProbeSchedulingLane::Work).max_running, 6);
+        assert_eq!(
+            limiter.limits(ProbeSchedulingLane::MonitorList).max_running,
+            6
+        );
+        assert_eq!(
+            limiter
+                .limits(ProbeSchedulingLane::NetworkDevices)
+                .max_running,
+            6
+        );
+        assert_eq!(
+            limiter.limits(ProbeSchedulingLane::MonitorTest).max_running,
+            3
+        );
     }
 }
