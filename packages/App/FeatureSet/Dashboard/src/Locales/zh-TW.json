@@ -70258,7 +70258,7 @@
   "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "每個帳戶的使用量與成本，依日、模型、專案、金鑰和人員統計。此伺服器尚不讀取提供者帳戶，因此在這裡連線的帳戶不會傳入任何資料。",
   "What your connected accounts were billed. Not counted on this server yet.": "你已連線帳戶的帳單金額。此伺服器尚未計入。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。此伺服器尚不讀取任何 AI 工具。",
-  "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.": "目前此伺服器只尋找新出現和激增的例外以及錯誤日誌峰值。它尚不尋找變慢、部署或功能旗標造成的回歸、LLM 問題、Web Vitals、使用者受挫、漏斗下滑或漂移。",
+  "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "目前此伺服器只尋找新出現和激增的例外以及錯誤日誌峰值，尚不尋找變慢、回歸、漂移或其他問題。",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "此伺服器尚不檢查日誌中反覆出現的錯誤、未記錄的失敗或雜訊日誌行。",
   "This server does not look for exceptions with no stack trace yet.": "此伺服器尚不尋找沒有堆疊追蹤的例外。",
   "This server does not look for metrics to improve or missing metrics yet.": "此伺服器尚不尋找需要改進的指標或缺少的指標。",
