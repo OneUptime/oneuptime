@@ -287,7 +287,10 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "AIAgent",
             "AuditLogExport",
             "BackupRun",
+            "CloudBudget",
             "CloudConnection",
+            "CloudCostGroup",
+            "CloudCostView",
             "CustomNotificationChannel",
             "DataCheck",
             "DataReconciliation",
@@ -424,13 +427,13 @@ async fn a_person_reads_the_shared_views_and_their_own() -> TestResult {
     assert_eq!(names(&rows), ["a mine", "c shared"]);
     assert!(has(&rows, "createdByUserId") && lacks(&rows, "facets"));
 
-    // A read that names no columns answers each of the same views' `_id` alone, as Node's
-    // `findBy` reads one.
+    // A read that names no columns - what the API hands on for a request that names none -
+    // answers each of the same views' `_id` alone, as Node's `findBy` reads one.
     let ids = |rows: &[PgRow]| -> Vec<Option<Value>> {
         rows.iter().map(|row| row.get("_id").cloned()).collect()
     };
     let named = views(Some(json!({ "_id": true, "name": true })), owner(ADA)).await?;
-    let rows = views(None, owner(ADA)).await?;
+    let rows = views(Some(json!({})), owner(ADA)).await?;
     assert_eq!(ids(&rows), ids(&named));
     assert!(rows
         .iter()
