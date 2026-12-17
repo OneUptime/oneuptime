@@ -631,11 +631,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
     ),
     partial(
-        "Monitor:KeepCurrentStateConsistent",
-        14514,
-        "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    partial(
         "MonitorOwner:SendCreatedResourceEmail",
         14567,
         OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE,

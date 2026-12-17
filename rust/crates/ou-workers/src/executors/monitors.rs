@@ -6,6 +6,7 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::monitor_status_timelines;
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
 use crate::executors::stored_checks::{self, StoredCheckLimits};
 use crate::executors::support::{failed, ExecutorDeps};
@@ -81,7 +82,8 @@ impl DomainJobExecutor for MonitorsExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
             "Monitor:KeepCurrentStateConsistent" => {
-                keep_current_state_consistent(&self.deps, &ctx.deadline).await?
+                return monitor_status_timelines::keep_current_state_consistent(&self.deps, ctx)
+                    .await;
             }
             "Monitor:TrimAgedStoredChecks" => {
                 return stored_checks::trim_aged_stored_checks(
@@ -149,38 +151,6 @@ impl DomainJobExecutor for MonitorsExecutor {
             summary: format!("{}: processed {count} records", spec.name),
         })
     }
-}
-
-/// `Monitor:KeepCurrentStateConsistent` (`run_on_startup: true`): reconciles any
-/// `Monitor.currentMonitorStatusId` that drifted from its latest `MonitorStatusTimeline`.
-async fn keep_current_state_consistent(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let res = sqlx::query(
-        r#"WITH latest AS (
-               SELECT DISTINCT ON ("monitorId")
-                      "monitorId",
-                      "monitorStatusId"
-               FROM "MonitorStatusTimeline"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "monitorId", "startsAt" DESC NULLS LAST, "createdAt" DESC
-           )
-           UPDATE "Monitor" AS m
-           SET "currentMonitorStatusId" = latest."monitorStatusId",
-               "updatedAt" = NOW()
-           FROM latest
-           WHERE m."_id" = latest."monitorId"
-             AND m."deletedAt" IS NULL
-             AND m."currentMonitorStatusId" IS DISTINCT FROM latest."monitorStatusId""#,
-    )
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// Sweeps stale `MonitorTemplateChange` runs:
