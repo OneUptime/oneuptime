@@ -52,6 +52,7 @@ ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
+regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

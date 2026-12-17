@@ -33,6 +33,7 @@ ou-security.workspace = true
 ou-security-rules.workspace = true
 ou-telemetry.workspace = true
 ou-tz.workspace = true
+ou-network-events.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true

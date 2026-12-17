@@ -1049,7 +1049,8 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         1
     );
 
-    // AIAgent heartbeat updates lastAlive and connectionStatus.
+    // An AIAgent's heartbeat updates lastAlive alone: AIAgent:UpdateConnectionStatus marks it
+    // connected, and tells its owners.
     let beat_at = Utc::now();
     assert!(
         store
@@ -1066,12 +1067,10 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         .try_get::<Option<chrono::DateTime<Utc>>, _>("lastAlive")?
         .is_some());
     assert_eq!(
-        agent_row
-            .try_get::<Option<String>, _>("connectionStatus")?
-            .as_deref(),
-        Some("connected")
+        agent_row.try_get::<Option<String>, _>("connectionStatus")?,
+        None
     );
-    assert_eq!(agent_row.try_get::<i32, _>("version")?, 2);
+    assert_eq!(agent_row.try_get::<i32, _>("version")?, 1);
 
     Ok(())
 }
