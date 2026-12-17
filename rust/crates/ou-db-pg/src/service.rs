@@ -11,9 +11,9 @@ use crate::hooks::{
 };
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
-    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    operational_wildcard_for, target_table_of, OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, is_replaced_on_create,
+    is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
+    list_relation_columns, operational_wildcard_for, target_table_of, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -35,6 +35,7 @@ use crate::record_privacy::{
 };
 use crate::related_columns::filter_conditions;
 use crate::relation_id;
+use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
     unique_when_required_spec,
@@ -3746,6 +3747,56 @@ fn writes_any_row(props: &InteractionProps) -> bool {
     props.is_root || props.is_master_admin
 }
 
+/// The columns nobody may set (an empty create list) that a caller's create gives a value:
+/// what OneUptime writes there, a balance, a verified mark, a global flag. Not the columns a
+/// create leaves out or writes itself (server-owned, a slug, a value every create defaults), nor
+/// the project the request names. None for OneUptime itself or a master admin.
+fn server_only_columns_sent(
+    table: &PgTableDescriptor,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Vec<String> {
+    if writes_any_row(props) {
+        return Vec::new();
+    }
+    data.keys()
+        .filter(|column| {
+            find_column(table, column).is_some_and(|col| {
+                effective_column_permissions(table, col, DatabaseRequestType::Create).is_empty()
+                    && !is_server_owned_on_create(col)
+                    && !is_replaced_on_create(table.table_name, col)
+                    && table.tenant_column != Some(col.name)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Node's `checkCreatePermissionsOnRecord`, for the columns nobody may set: a value the caller
+/// gave one is refused once the hooks have had their turn, on the record as it will be written -
+/// a hook may refuse the create first, in its own words, or take the value out, as Node's
+/// hooks take out a project's goals. One a hook wrote over it is refused all the same: the
+/// caller sent it. What a hook writes there of its own is OneUptime's
+/// ([`PgService::check_columns_hook_wrote`]).
+fn refuse_server_only_columns_sent(
+    table: &PgTableDescriptor,
+    sent: &[String],
+    create_by: &CreateBy,
+) -> Result<(), DbError> {
+    match sent
+        .iter()
+        .find(|column| create_by.data.contains_key(column.as_str()))
+    {
+        Some(column) => Err(DbError::BadData(column_write_refusal(
+            DatabaseRequestType::Create.verb(),
+            column,
+            table.singular_name,
+            &[],
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Node's `pinQueryToRows`: holds a write a caller makes through hooks to `ids`, the rows they
 /// may write. A write by one id that is its row's stays as it is; one that names rows otherwise
 /// is held to these by id, as is one of a single row; one of several rows that names none is
@@ -4121,6 +4172,7 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
         // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
@@ -4138,6 +4190,15 @@ impl PgService {
             server_set_columns: PgRow::new(),
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
+        // What the create asks for may stand already (Node's `create` overrides).
+        if let Some(hooks) = hooks {
+            if let Some(record) = hooks.standing_record(ctx, &create_by).await? {
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: create_by.fields_left_out,
+                });
+            }
+        }
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
         // private record only through its owners, and under a parent its creator may read.
@@ -4159,6 +4220,7 @@ impl PgService {
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 // And after them, when they named another parent, or other records.
                 self.check_created_under_private_parent(table, &on_create.create_by, parent)
@@ -4167,7 +4229,10 @@ impl PgService {
                     .await?;
                 on_create
             }
-            None => handed_back.insert(OnCreate::new(create_by)),
+            None => {
+                refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+                handed_back.insert(OnCreate::new(create_by))
+            }
         };
         // Under the parent the hooks left it with, or under none. See the helper.
         self.check_create_parents(
@@ -4360,7 +4425,7 @@ impl PgService {
             .replica_router
             .mark_write(&props, table.table_name);
         *statement = FailedStatement::write(true);
-        let mut persisted = self
+        let inserted = self
             .executor
             .insert(&InsertExecRequest {
                 table,
@@ -4368,7 +4433,24 @@ impl PgService {
                 row: stored_row,
                 m2m_writes,
             })
-            .await?;
+            .await;
+        let mut persisted = match (inserted, hooks) {
+            // Another create made the record first: the create answers with that one.
+            (
+                Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
+                Some(hooks),
+            ) => {
+                let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
+                let Some(record) = standing else {
+                    return Err(taken);
+                };
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
+                });
+            }
+            (inserted, _) => inserted?,
+        };
         *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
@@ -6162,6 +6244,7 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &data, props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &checked.data, props);
         let mut create_by = CreateBy {
             data: checked.data,
             misc_data_props: Map::new(),
@@ -6183,6 +6266,7 @@ impl PgService {
             table,
         };
         project_references::check_create(ctx, None, &mut create_by).await?;
+        refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
         self.check_create_parents(table, &create_by.data, props, Some(&parents))
             .await?;
         self.check_create_scope_of(table, &create_by.data, props, None)

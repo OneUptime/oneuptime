@@ -15,20 +15,26 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_fix::live::CodeTaskLive;
+use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{
-    build_code_task_router, context_not_served_message, CodeTaskApiState,
-    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE,
-    CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
-    CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
-    CODE_TASK_STOP_REFUSED_MESSAGE, CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
-    CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE, CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+    build_code_task_router, context_not_served_message, CodeTaskApiState, RepositoryReaders,
+    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
+    CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
+    CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+    CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::usage::AiUsage;
 use ou_ai::{
-    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger,
+    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger, GitHubApp,
     LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
     LlmType,
 };
@@ -36,13 +42,14 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -120,7 +127,7 @@ async fn seed(pool: &PgPool) -> TestResult {
 
 /// The harness, its Code routes' state as `adjust` leaves it.
 async fn harness_with(
-    adjust: impl FnOnce(CodeTaskApiState, Arc<PgService>) -> CodeTaskApiState,
+    adjust: impl FnOnce(CodeTaskApiState, Arc<PgService>, PgPool) -> CodeTaskApiState,
 ) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
@@ -185,6 +192,7 @@ async fn harness_with(
             billing,
         ),
         service,
+        pool.clone(),
     );
     let pipelines = Arc::new(
         PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
@@ -222,7 +230,254 @@ async fn harness_with(
 }
 
 async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
-    harness_with(|state, _| state).await
+    harness_with(|state, _, _| state).await
+}
+
+/// GitHub's API, with the repository acme/web: its branches, its files at `main` and at the
+/// commit `abc1234`, and everything it was asked.
+#[derive(Clone, Default)]
+struct FakeGitHub {
+    asked: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+
+impl FakeGitHub {
+    /// Serves it, and answers the App that asks it.
+    async fn serve(&self) -> Result<GitHubApp, Box<dyn std::error::Error>> {
+        async fn github(
+            axum::extract::State(github): axum::extract::State<FakeGitHub>,
+            method: Method,
+            uri: axum::http::Uri,
+        ) -> (StatusCode, axum::Json<Value>) {
+            let asked = uri.path_and_query().map_or("", |asked| asked.as_str());
+            github.asked.lock().push(asked.to_string());
+            let found = match (method.as_str(), asked) {
+                ("POST", "/app/installations/4242/access_tokens") => {
+                    json!({ "token": "ghs-code" })
+                }
+                ("GET", "/repos/acme/web/branches?per_page=100") => {
+                    json!([{ "name": "develop" }, { "name": "main" }, { "name": "bad..name" }])
+                }
+                ("GET", "/repos/acme/web/git/matching-refs/heads/release/") => {
+                    json!([{ "ref": "refs/heads/release/2" }])
+                }
+                ("GET", "/repos/acme/web/branches/release%2F2") => {
+                    json!({ "name": "release/2" })
+                }
+                ("GET", "/repos/acme/web/git/trees/main?recursive=1") => json!({
+                    "tree": [
+                        { "type": "blob", "path": "src/cart.ts" },
+                        { "type": "tree", "path": "src" },
+                        { "type": "blob", "path": "src/orders/parser.ts" },
+                    ],
+                }),
+                ("GET", "/repos/acme/web/git/trees/abc1234?recursive=1") => {
+                    json!({ "tree": [{ "type": "blob", "path": "lib/cart.ts" }] })
+                }
+                _ => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(json!({ "message": "Not Found" })),
+                    )
+                }
+            };
+            (StatusCode::OK, axum::Json(found))
+        }
+
+        let router = Router::new().fallback(github).with_state(self.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+            .map_err(|_| "could not make an RSA key")?;
+        let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> =
+            aws_lc_rs::encoding::AsDer::as_der(&key).map_err(|_| "could not encode the key")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der.as_ref())
+        );
+        Ok(GitHubApp::new("10001", pem).with_api_base(format!("http://{address}")))
+    }
+}
+
+#[tokio::test]
+async fn a_repositorys_branches_are_listed_and_a_task_starts_from_one_that_is_there() -> TestResult
+{
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state.with_github_app(Arc::clone(&app))).await?
+    );
+    let branches = format!("/code-task/branches/{REPO_WEB}");
+
+    // The main branch first, and nothing Git would not take as a branch's name.
+    let (status, listed) = h.post(&branches, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed,
+        json!({ "branches": ["main", "develop"], "defaultBranch": "main", "isComplete": true })
+    );
+    let (_, found) = h
+        .post(&branches, &h.owner, json!({ "search": "release/" }))
+        .await?;
+    assert_eq!(
+        found,
+        json!({ "branches": ["release/2"], "defaultBranch": "main", "isComplete": true })
+    );
+    let (status, refused) = h.post(&branches, &h.viewer, json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["error"], json!(CODE_TASK_ASK_REFUSED_MESSAGE));
+
+    // A task starts from a branch that is there, and its Runner is told so; one that is gone
+    // starts nothing.
+    let before = h.count_runs().await?;
+    let ask = |branch: &str| json!({ "repositoryId": REPO_WEB, "message": "Fix the cart", "branch": branch });
+    let (status, gone) = h
+        .post("/code-task/create", &h.owner, ask("release/9"))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(gone["error"], json!(CODE_TASK_BRANCH_NOT_FOUND_MESSAGE));
+    assert_eq!(h.count_runs().await?, before);
+    let (status, started) = h
+        .post("/code-task/create", &h.owner, ask("release/2"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let task_id = started["taskId"].as_str().ok_or("no task")?;
+    let request: Value = sqlx::query_scalar(
+        r#"SELECT "taskContext" -> 'request' FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(request["baseBranch"], json!("release/2"), "{request}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stack_frame_links_to_its_line_in_the_repository_that_holds_it() -> TestResult {
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, _| state.with_github_app(Arc::clone(&app))).await?
+    );
+    let frames = json!([
+        { "fileName": "/app/src/orders/parser.ts", "lineNumber": 14 },
+        { "fileName": "/app/node_modules/express/index.js", "lineNumber": 3 },
+        { "fileName": "/app/src/gone.ts", "lineNumber": 1 },
+    ]);
+    let (status, found) = h
+        .post(
+            "/code-task/source-links",
+            &h.viewer,
+            json!({ "frames": frames }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(
+        found,
+        json!({ "links": [{
+            "fileName": "/app/src/orders/parser.ts",
+            "lineNumber": 14,
+            "repositoryId": REPO_WEB,
+            "repositoryName": "web",
+            "path": "src/orders/parser.ts",
+            "url": "https://github.com/acme/web/blob/main/src/orders/parser.ts#L14",
+        }] })
+    );
+
+    // The commit that runs is read first: the file was elsewhere then.
+    let cart = json!([{ "fileName": "/app/lib/cart.ts" }]);
+    let (_, pinned) = h
+        .post(
+            "/code-task/source-links",
+            &h.viewer,
+            json!({ "frames": cart, "commitSha": "ABC1234" }),
+        )
+        .await?;
+    assert_eq!(
+        pinned["links"][0]["url"],
+        json!("https://github.com/acme/web/blob/abc1234/lib/cart.ts"),
+        "{pinned}"
+    );
+    assert_eq!(pinned["links"][0]["isCommitPinned"], json!(true));
+    // One GitHub does not have is read on the main branch instead, which the link says.
+    let (_, fell_back) = h
+        .post(
+            "/code-task/source-links",
+            &h.viewer,
+            json!({ "frames": frames, "commitSha": "fffffff" }),
+        )
+        .await?;
+    assert_eq!(fell_back["links"][0]["ref"], json!("main"), "{fell_back}");
+    assert_eq!(fell_back["links"][0]["isCommitPinned"], json!(false));
+
+    // A repository's files are read once for an hour, not for every page.
+    let reads = github
+        .asked
+        .lock()
+        .iter()
+        .filter(|asked| asked.contains("/git/trees/main"))
+        .count();
+    assert_eq!(reads, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> TestResult {
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let mut made = None;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            made = Some((service, pool));
+            state
+        })
+        .await?
+    );
+    let (service, pool) = made.ok_or("the harness has a database")?;
+    // Two repositories AI can work in: which one it is takes the trace to tell.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&pool)
+        .await?;
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let readiness = CodeFixReadiness::new(
+        Arc::clone(&service),
+        pool,
+        store.clone(),
+        store.clone(),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        false,
+    );
+    let project = Uuid::parse_str(PROJ)?;
+    let trace = "Error: boom\n    at parse (/app/src/orders/parser.ts:14:2)\n    at run (/app/node_modules/express/index.js:3:1)";
+    let repository_of = |readiness: CodeFixReadiness, trace: &'static str| async move {
+        let (readiness, repository) = readiness
+            .exception_readiness_and_repository(project, Some(trace), None)
+            .await?;
+        let check = readiness
+            .checks
+            .iter()
+            .find(|check| check.id == "repositoryResolved")
+            .cloned()
+            .ok_or("no repository check")?;
+        Ok::<_, Box<dyn std::error::Error>>((repository, check.title, check.detail))
+    };
+
+    // Nothing to read the repositories with: not found, and not said to be in none of them.
+    let (repository, _, detail) = repository_of(readiness.clone(), trace).await?;
+    assert_eq!(repository, None);
+    assert_eq!(detail, REPOSITORY_FILES_NOT_READ_DETAIL);
+
+    let reads = readiness.with_readers(RepositoryReaders::new(service).with_github_app(app));
+    let (repository, title, _) = repository_of(reads.clone(), trace).await?;
+    assert_eq!(repository, Some(Uuid::parse_str(REPO_WEB)?));
+    assert_eq!(title, "Repository resolved: acme/web");
+    let (repository, title, _) =
+        repository_of(reads, "Error: boom\n    at /app/src/gone.ts:1:1").await?;
+    assert_eq!((repository, title.as_str()), (None, "Repository resolved"));
+    drop(h);
+    Ok(())
 }
 
 /// What a request was answered: its status, headers and JSON.
@@ -485,8 +740,8 @@ async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], json!(CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE));
-    // A branch other than the main one is checked on the Git server first, which this
-    // server does not read yet: refused, saying so.
+    // A branch other than the main one is checked on the Git server first, which a server
+    // with no GitHub App cannot ask: refused, saying so.
     let (status, body) = h
         .post(
             "/code-task/create",
@@ -495,7 +750,7 @@ async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], json!(CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE));
+    assert_eq!(body["error"], json!(CODE_TASK_BRANCHES_UNREADABLE_MESSAGE));
     let (status, body) = h
         .post(
             "/code-task/create",
@@ -506,8 +761,17 @@ async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body["error"],
-        json!(context_not_served_message("Exception"))
+        json!("That exception was not found in this project, or you cannot see it.")
     );
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi", "context": [{ "type": "Trace", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736" }] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(context_not_served_message("Trace")));
     let (status, body) = h
         .post(
             "/code-task/create",
@@ -896,14 +1160,20 @@ async fn try_again_asks_a_failed_request_again_in_its_own_words() -> TestResult 
         "{next_attempt:?}"
     );
 
-    // A fix OneUptime started is not asked again by this server yet - saying so.
+    // A fix of nothing this server can find any more is not asked again - saying so.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = gen_random_uuid() WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .execute(&h.pool)
+    .await?;
     let (status, body) = h
         .post(&format!("/code-task/retry/{FIX_TASK}"), &h.owner, json!({}))
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body["error"],
-        json!(CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE)
+        json!(CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE)
     );
     // A task asked in no repository is not continued.
     let (status, body) = h
@@ -929,7 +1199,7 @@ async fn try_again_asks_a_failed_request_again_in_its_own_words() -> TestResult 
     assert_eq!(body["retried"], json!(1));
     assert_eq!(
         body["failed"][0],
-        json!({ "taskId": FIX_TASK, "message": CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE })
+        json!({ "taskId": FIX_TASK, "message": CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE })
     );
     assert_eq!(
         body["failed"][1]["taskId"],
@@ -1020,10 +1290,434 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
     Ok(())
 }
 
+/// Telemetry of the test's own: what it was asked, and as whom. One trace, one log line, and
+/// nothing to a person it is told may read none.
+#[derive(Default)]
+struct FakeTelemetry {
+    asked: parking_lot::Mutex<Vec<(Option<String>, String)>>,
+    refuses: std::sync::atomic::AtomicBool,
+}
+
+impl FakeTelemetry {
+    fn read(&self, props: &InteractionProps, what: String) -> Result<(), DbError> {
+        self.asked.lock().push((props.user_id.clone(), what));
+        match self.refuses.load(std::sync::atomic::Ordering::SeqCst) {
+            true => Err(DbError::NotAuthorized("not for you".to_string())),
+            false => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl TelemetryReads for FakeTelemetry {
+    async fn trace_spans(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        trace_id: &str,
+        _limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        self.read(props, format!("{project_id} trace {trace_id}"))?;
+        if trace_id != "4bf92f3577b34da6a3ce929d0e0e4736" {
+            return Ok(Vec::new());
+        }
+        Ok(vec![TraceSpan {
+            span_id: "a".to_string(),
+            name: "POST /checkout by ada@example.com".to_string(),
+            duration_unix_nano: 2_500_000.0,
+            is_error: true,
+            ..TraceSpan::default()
+        }])
+    }
+
+    async fn log_lines(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        let hours = (search.until - search.since).num_hours();
+        self.read(
+            props,
+            format!(
+                "{project_id} logs {} {hours} {:?}",
+                search.text, search.service_id
+            ),
+        )?;
+        Ok(vec![LogLine {
+            severity: "Error".to_string(),
+            body: "payment declined".to_string(),
+            ..LogLine::default()
+        }])
+    }
+}
+
+#[tokio::test]
+async fn a_trace_and_a_log_search_go_with_a_request_as_the_person_may_read_them() -> TestResult {
+    let telemetry = Arc::new(FakeTelemetry::default());
+    let reads = Arc::clone(&telemetry) as Arc<dyn TelemetryReads>;
+    let h = ou_testkit::or_skip!(
+        harness_with(move |state, _, _| state.with_telemetry(Arc::clone(&reads))).await?
+    );
+    let ask = |context: Value| json!({ "repositoryId": REPO_WEB, "message": "Make it faster", "context": context });
+    let trace = "4BF92F3577B34DA6A3CE929D0E0E4736";
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([
+                { "type": "Trace", "traceId": trace },
+                { "type": "Logs", "search": "declined", "hours": 1 },
+            ])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = h.run(body["taskId"].as_str().ok_or("no taskId")?).await?;
+    let context = json_at(&row, "taskContext")["request"]["context"].clone();
+    assert_eq!(context[0]["label"], json!("Trace 4bf92f35…"));
+    assert_eq!(context[0]["traceId"], json!(trace.to_lowercase()));
+    assert_eq!(
+        context[0]["snapshot"],
+        json!("Trace 4bf92f3577b34da6a3ce929d0e0e4736 (span tree):\n- POST /checkout by [redacted-email] (2.5ms) [ERROR]")
+    );
+    assert_eq!(context[1]["label"], json!("Logs matching \"declined\""));
+    assert_eq!(context[1]["hours"], json!(1));
+    assert_eq!(
+        context[1]["snapshot"],
+        json!("The latest log lines whose body contains \"declined\", from the last 1 hour(s), newest first:\n- severity=Error | body=payment declined")
+    );
+    // Read as the person who asks, never as the server.
+    let asked = telemetry.asked.lock().clone();
+    assert_eq!(
+        asked,
+        vec![
+            (
+                Some(OWNER.to_string()),
+                format!("{PROJ} trace {}", trace.to_lowercase())
+            ),
+            (
+                Some(OWNER.to_string()),
+                format!("{PROJ} logs declined 1 None")
+            ),
+        ]
+    );
+
+    for (context, said) in [
+        (
+            json!([{ "type": "Trace", "traceId": "00000000000000000000000000000001" }]),
+            "No spans were found for that trace ID in this project. It may be mistyped, or older than your trace retention.",
+        ),
+        (
+            json!([{ "type": "Logs", "search": "declined", "hours": 5 }]),
+            "Logs can look back the last hour, day or week.",
+        ),
+    ] {
+        let (status, body) = h.post("/code-task/create", &h.owner, ask(context)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], json!(said));
+    }
+    telemetry
+        .refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Trace", "traceId": trace }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That trace could not be read. You may not have access to traces.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_is_asked_again_with_what_it_carried_while_nothing_may_have_been_written(
+) -> TestResult {
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-0000000000d9";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let run = |sql: &'static str| sqlx::query(sql).execute(&h.pool);
+    run(r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "isResolved")
+           VALUES ('c0de1000-0000-4000-8000-0000000000d9', 1, 'c0de1000-0000-4000-8000-000000000001', gen_random_uuid(), false)"#)
+        .await?;
+    run(r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = 'c0de1000-0000-4000-8000-0000000000d9',
+                              "taskContext" = '{"traceId": "t-1"}', "codeFixTaskType" = NULL,
+                              "carriedIncidentIds" = '["c0de1000-0000-4000-8000-0000000000f1"]'
+           WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c1'"#)
+        .await?;
+    let retry = format!("/code-task/retry/{FIX_TASK}");
+    let refusal = || async {
+        let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let said = body["error"].as_str().unwrap_or_default().to_string();
+        Ok::<String, Box<dyn std::error::Error>>(said)
+    };
+
+    // Not while its exception is resolved or archived.
+    run(r#"UPDATE "TelemetryException" SET "isResolved" = true"#).await?;
+    assert_eq!(
+        refusal().await?,
+        CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE
+    );
+    run(r#"UPDATE "TelemetryException" SET "isResolved" = false, "isArchived" = true"#).await?;
+    assert_eq!(
+        refusal().await?,
+        CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE
+    );
+    run(r#"UPDATE "TelemetryException" SET "isArchived" = false"#).await?;
+
+    // Nor while another task works on the same exception - here a reply someone sent in it,
+    // which names its task alone.
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType", "status", "triggeredByTelemetryExceptionId")
+           VALUES ('c0de1000-0000-4000-8000-0000000000c8', 1, 'c0de1000-0000-4000-8000-000000000001', 'CodeFix', 'FixException', 'Completed', 'c0de1000-0000-4000-8000-0000000000d9')"#)
+        .await?;
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType", "status", "codeTaskId")
+           VALUES ('c0de1000-0000-4000-8000-0000000000c9', 1, 'c0de1000-0000-4000-8000-000000000001', 'CodeFix', 'CodeRequest', 'Running', 'c0de1000-0000-4000-8000-0000000000c8')"#)
+        .await?;
+    assert_eq!(refusal().await?, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE);
+    run(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c9'"#)
+        .await?;
+
+    // Nor when its Runner said it was about to push: the page says so in place of Try again.
+    run(r#"INSERT INTO "AIRunEvent" ("_id", "version", "projectId", "aiRunId", "sequence", "eventType", "resultSummary")
+           VALUES ('c0de1000-0000-4000-8000-0000000000e9', 1, 'c0de1000-0000-4000-8000-000000000001', 'c0de1000-0000-4000-8000-0000000000c1', 0, 'ProgressLog', '{"message": "[INFORMATION] Pushing branch oneuptime-fix..."}')"#)
+        .await?;
+    assert_eq!(
+        refusal().await?,
+        CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE
+    );
+    let page = format!("/code-task/get/{FIX_TASK}");
+    let (_, shown) = h.post(&page, &h.owner, json!({})).await?;
+    assert_eq!(
+        shown["tryAgainRefusal"],
+        json!(CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE)
+    );
+    run(r#"DELETE FROM "AIRunEvent" WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000e9'"#).await?;
+    let (_, shown) = h.post(&page, &h.owner, json!({})).await?;
+    assert_eq!(shown["tryAgainRefusal"], Value::Null);
+
+    // Asked again: a new turn of the task, with everything the first carried.
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again = body["runId"].as_str().ok_or("runId")?.to_string();
+    let row: Value =
+        sqlx::query_scalar(r#"SELECT to_jsonb(run) FROM "AIRun" run WHERE "_id" = $1::uuid"#)
+            .bind(&again)
+            .fetch_one(&h.pool)
+            .await?;
+    for (column, value) in [
+        ("status", json!("Queued")),
+        ("runType", json!("CodeFix")),
+        ("codeFixTaskType", json!("FixException")),
+        ("codeTaskId", json!(FIX_TASK)),
+        ("userId", json!(OWNER)),
+        ("codeRepositoryId", json!(REPO_WEB)),
+        ("triggeredByTelemetryExceptionId", json!(EXCEPTION)),
+        ("taskContext", json!({ "traceId": "t-1" })),
+        ("carriedIncidentIds", json!([INCIDENT_ONE])),
+        ("errorMessage", Value::Null),
+    ] {
+        assert_eq!(row[column], value, "{column}: {row}");
+    }
+    // It is on its way now: not asked once more.
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_investigations_fix_is_asked_again_within_the_days_limit_and_from_the_latest_one_only(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let run = |sql: &'static str| sqlx::query(sql).execute(&h.pool);
+    run(r#"UPDATE "AIRun" SET "codeFixTaskType" = 'FixFromIncident',
+                              "triggeredByIncidentId" = 'c0de1000-0000-4000-8000-0000000000f1',
+                              "taskContext" = '{"sourceInvestigationRunId": "c0de1000-0000-4000-8000-0000000000aa", "sourceInvestigationAnalysisMarkdown": "The pool is too small."}'
+           WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c1'"#)
+        .await?;
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixRecommendation", "triggeredByIncidentId", "taskContext", "createdAt")
+           VALUES ('c0de1000-0000-4000-8000-0000000000aa', 1, 'c0de1000-0000-4000-8000-000000000001', 'Investigation', 'Completed', 'Recommended', 'c0de1000-0000-4000-8000-0000000000f1',
+                   '{"sourceInvestigationRunId": "c0de1000-0000-4000-8000-0000000000aa", "sourceInvestigationAnalysisMarkdown": "The pool is too small."}', now() - interval '5 hours')"#)
+        .await?;
+    let retry = format!("/code-task/retry/{FIX_TASK}");
+
+    // The lane is paused, then full for the day: the fix that failed today counts.
+    run(r#"UPDATE "AIRun" SET "createdAt" = now() WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c1'"#)
+        .await?;
+    for (limit, said) in [
+        (0, "incident AI fix tasks are paused for this project — the \"Daily Incident AI Fix Task Limit\" is set to 0. Raise or unset it under Incidents > AI > Settings to resume."),
+        (1, "The project's incident AI fix task limit has been reached (1 of 1 fix tasks created today, UTC). New fix tasks can be created tomorrow — or raise the \"Daily Incident AI Fix Task Limit\" under Incidents > AI > Settings, or clear it for no limit."),
+    ] {
+        sqlx::query(r#"UPDATE "Project" SET "incidentAiDailyFixTaskLimit" = $1"#)
+            .bind(limit)
+            .execute(&h.pool)
+            .await?;
+        let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], json!(said));
+    }
+    run(r#"UPDATE "Project" SET "incidentAiDailyFixTaskLimit" = NULL"#).await?;
+
+    // Investigated again since: the fix starts from the latest investigation instead.
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "triggeredByIncidentId", "createdAt")
+           VALUES ('c0de1000-0000-4000-8000-0000000000ab', 1, 'c0de1000-0000-4000-8000-000000000001', 'Investigation', 'Running', 'c0de1000-0000-4000-8000-0000000000f1', now())"#)
+        .await?;
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE)
+    );
+    run(r#"DELETE FROM "AIRun" WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000ab'"#).await?;
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_exception_goes_with_a_request_with_its_values_scrubbed() -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-0000000000d7";
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-0000000000d8";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let stack: String = std::iter::once("TypeError: no cart for ada@example.com".to_string())
+        .chain((1..=80).map(|line| format!("    at load (/app/src/cart.ts:{line}:7)")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'checkout', 'checkout-writes')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "exceptionType", "stackTrace", "environment", "occuranceCount", "isResolved")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'no cart for ada@example.com', 'TypeError', $4, 'production', 42, false)"#,
+    )
+    .bind(EXCEPTION)
+    .bind(PROJ)
+    .bind(SERVICE)
+    .bind(&stack)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "Fix this",
+                "context": [{ "type": "Exception", "id": EXCEPTION }],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("no task")?;
+    let item: Value = sqlx::query_scalar(
+        r#"SELECT "taskContext" #> '{request,context,0}' FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(item["type"], json!("Exception"), "{item}");
+    assert_eq!(item["recordId"], json!(EXCEPTION));
+    assert_eq!(item["label"], json!("TypeError: no cart for <EMAIL>"));
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    assert!(
+        snapshot.starts_with("TypeError: no cart for <EMAIL>\n\nService: checkout\nEnvironment: production\nOccurrences: 42\n"),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains("Stack trace:\n"), "{snapshot}");
+    assert!(!snapshot.contains("ada@example.com"), "{snapshot}");
+    // The top of the stack trace alone.
+    assert!(snapshot.contains("cart.ts"), "{snapshot}");
+    assert_eq!(snapshot.matches("cart.ts").count(), 59, "{snapshot}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_pages_open_on_a_task_hear_of_each_step_and_of_its_stop() -> TestResult {
+    let bus = Arc::new(RecordingRealtimeEmitter::default());
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, pool| state.with_live(CodeTaskLive::new(pool, bus.clone())))
+            .await?
+    );
+    // Who heard of what since `from`: the rooms an update was sent in.
+    let heard = |from: usize| -> Vec<String> {
+        bus.events()
+            .split_off(from)
+            .into_iter()
+            .map(|event| {
+                assert_eq!(event.table_name, "AIRun");
+                assert_eq!(event.event_type, "update");
+                assert_eq!(event.tenant_id.as_deref(), Some(PROJ));
+                event.record_id
+            })
+            .collect()
+    };
+    let task = h.create(REPO_WEB, "Fix the login").await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = $1::uuid"#)
+        .bind(&task)
+        .execute(&h.pool)
+        .await?;
+    let (status, body) = h
+        .post(
+            &format!("/code-task/reply/{task}"),
+            &h.owner,
+            json!({ "message": "And the logout" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = body["runId"].as_str().ok_or("runId")?.to_string();
+
+    // A step of the task's own turn is heard in its room, and a reply's in both.
+    let store = PgAiPipelinesStore::new(h.pool.clone())
+        .with_live(CodeTaskLive::new(h.pool.clone(), bus.clone()));
+    let step = |run_id: &str| ou_ai::store::AppendRunEventInput {
+        id: None,
+        project_id: PROJ.to_string(),
+        ai_run_id: run_id.to_string(),
+        event_type: "ProgressLog".to_string(),
+        sequence: None,
+        tool_name: None,
+        tool_arguments: None,
+        result_summary: Some(json!({ "message": "Read src/login.ts" })),
+        content_payload: None,
+        citation_id: None,
+        user_id: None,
+    };
+    let from = bus.events().len();
+    store.append_run_event(step(&task)).await?;
+    assert_eq!(heard(from), vec![task.clone()]);
+    let from = bus.events().len();
+    store.append_run_event(step(&reply)).await?;
+    store.append_run_event(step(&reply)).await?;
+    let both = vec![reply.clone(), task.clone()];
+    assert_eq!(heard(from), [both.clone(), both.clone()].concat());
+
+    // So is a turn someone stops, and nothing when there is none left to stop.
+    let from = bus.events().len();
+    let stop = format!("/code-task/stop/{task}");
+    h.post(&stop, &h.owner, json!({})).await?;
+    assert_eq!(heard(from), both);
+    let from = bus.events().len();
+    h.post(&stop, &h.owner, json!({})).await?;
+    assert!(heard(from).is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn nothing_is_written_while_the_server_has_code_switched_off() -> TestResult {
     let h = ou_testkit::or_skip!(
-        harness_with(|state, service| {
+        harness_with(|state, service, _| {
             // Only Incidents kept on: Code is off.
             state.with_server_products(ServerProducts::new(service, "incidents", false))
         })
@@ -1065,7 +1759,7 @@ async fn nothing_is_written_while_the_server_has_code_switched_off() -> TestResu
 #[tokio::test]
 async fn try_again_is_held_to_thirty_presses_in_fifteen_minutes() -> TestResult {
     let h = ou_testkit::or_skip!(
-        harness_with(|state, _| {
+        harness_with(|state, _, _| {
             state.with_try_again_counters(Arc::new(LocalCacheBackend::new(1_000)))
         })
         .await?
