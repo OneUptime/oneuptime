@@ -1916,3 +1916,27 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
 
     Ok(())
 }
+
+/// A query may hold letters of more than one byte anywhere: it is refused as Prometheus refuses
+/// it, wherever a keyword could stand.
+#[test]
+fn promql_with_other_letters_in_it_is_refused() {
+    for query in [
+        "up €",
+        "up o€",
+        "up an€ up",
+        "up unles€ up",
+        "sum €(up)",
+        "sum b€ (job) (up)",
+        "sum(up) withou€ (job)",
+        "up == boo€ 1",
+        "up * ignorin€ (job) up",
+        "up * on (job) group_lef€ up",
+        "up offse€ 5m",
+        "привет",
+        "é",
+    ] {
+        assert!(parse_promql(query).is_err(), "{query}");
+    }
+    assert!(parse_promql("up{city=\"Zürich\"} > bool 1 or sum by (job) (up)").is_ok());
+}
