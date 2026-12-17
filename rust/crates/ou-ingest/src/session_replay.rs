@@ -2460,14 +2460,16 @@ impl SessionReplaySettings {
                 .map(|header| header.to_ascii_lowercase()),
             // A whole number of seconds of 1 or more (Node's
             // `getProductAnalyticsBatchClaimTtlSeconds`).
-            product_analytics_batch_claim_ttl_seconds: u64::try_from(env.parse_int(
-                "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
-                i64::try_from(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS)
-                    .unwrap_or(i64::MAX),
-                Some(1),
-                None,
-                warnings,
-            ))
+            product_analytics_batch_claim_ttl_seconds: u64::try_from(
+                env.parse_int(
+                    "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
+                    i64::try_from(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS)
+                        .unwrap_or(i64::MAX),
+                    Some(1),
+                    None,
+                    warnings,
+                ),
+            )
             .unwrap_or(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS),
         }
     }

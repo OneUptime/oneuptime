@@ -12,6 +12,7 @@ use fred::prelude::KeysInterface;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::{
     ClickHouseBaseline, ClickHouseClient, ClickHouseError, ClusterTarget, IngestBuffer, WalConfig,
     WalRecord,
@@ -90,10 +91,27 @@ struct Shop {
     _ch_db: ou_testkit::TestClickHouseDatabase,
 }
 
+/// The instance's settings the shop runs under: replay offered, targets signed with [`SECRET`].
+fn shop_settings() -> SessionReplaySettings {
+    SessionReplaySettings {
+        enabled_by_default: true,
+        encryption_secret: SECRET.to_string(),
+        ..SessionReplaySettings::default()
+    }
+}
+
 impl Shop {
     /// An application with replay and product analytics on, and `columns` over
     /// a new one's.
     async fn open(columns: Value) -> Result<Option<Self>, AnyError> {
+        Self::open_with(columns, shop_settings()).await
+    }
+
+    /// The same, on an instance with `settings`.
+    async fn open_with(
+        columns: Value,
+        settings: SessionReplaySettings,
+    ) -> Result<Option<Self>, AnyError> {
         let Some((pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -201,11 +219,7 @@ impl Shop {
             Arc::new(InMemoryApplicationLiveness::new()),
             Some(replay_valkey),
             RecorderArtifacts::new(wal.path()),
-            SessionReplaySettings {
-                enabled_by_default: true,
-                encryption_secret: SECRET.to_string(),
-                ..SessionReplaySettings::default()
-            },
+            settings,
         )
         .with_rum_metrics(Arc::clone(&metrics));
         Ok(Some(Self {
@@ -424,6 +438,52 @@ async fn a_batch_is_filed_under_its_application_and_counted_a_minute_at_a_time()
         ]
     );
     shop.forget(&[shop.claim_of('a')]).await
+}
+
+/// `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`, as Node read it
+/// (`getProductAnalyticsBatchClaimTtlSeconds`): a whole number of seconds of 1
+/// or more, else 10 minutes.
+#[tokio::test]
+async fn a_batch_is_remembered_as_long_as_the_instance_says() -> TestResult {
+    let read = |value: &str| {
+        let mut warnings = Vec::new();
+        let env = EnvSource::from_pairs([("PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS", value)]);
+        let settings = SessionReplaySettings::from_env(&env, SECRET, &mut warnings);
+        let warned: Vec<String> = warnings.into_iter().map(|warning| warning.key).collect();
+        (settings.product_analytics_batch_claim_ttl_seconds, warned)
+    };
+    let warned = vec!["PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS".to_string()];
+    assert_eq!(read("30"), (30, vec![]));
+    assert_eq!(read(""), (600, vec![]));
+    assert_eq!(read("0"), (600, warned.clone()));
+    assert_eq!(read("ten"), (600, warned));
+    assert_eq!(
+        SessionReplaySettings::default().product_analytics_batch_claim_ttl_seconds,
+        600
+    );
+
+    let shop = ou_testkit::or_skip!(
+        Shop::open_with(
+            json!({}),
+            SessionReplaySettings {
+                product_analytics_batch_claim_ttl_seconds: 30,
+                ..shop_settings()
+            },
+        )
+        .await?
+    );
+    assert_eq!(
+        shop.send(&[], &batch('d')).await?,
+        (StatusCode::ACCEPTED, "accepted".to_string())
+    );
+    let remembered: i64 = shop.valkey.client().ttl(&shop.claim_of('d')).await?;
+    assert!((1..=30).contains(&remembered), "{remembered}");
+    // Sent again while it is remembered: filed once.
+    assert_eq!(
+        shop.send(&[], &batch('d')).await?,
+        (StatusCode::ACCEPTED, "duplicate".to_string())
+    );
+    shop.forget(&[shop.claim_of('d')]).await
 }
 
 #[tokio::test]
