@@ -116,7 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea; Node also started a repair of failing CI, kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
     partial(
         "AIAgent:UpdateConnectionStatus",
@@ -372,11 +372,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "InstanceHealth:WeeklyHealthDigest",
         14998,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
-    ),
-    not_run(
-        "Kubernetes:RefreshComplianceSummaries",
-        14503,
-        "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
     ),
     partial(
         "Llm:EvaluateLlmCostBudgets",
@@ -641,7 +636,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
+        "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",

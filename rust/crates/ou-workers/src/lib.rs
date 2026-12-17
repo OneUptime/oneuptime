@@ -14,6 +14,7 @@ pub mod cron;
 pub mod driver;
 pub mod execution;
 pub mod job_failures;
+pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod node_dates;
 pub mod not_ported;

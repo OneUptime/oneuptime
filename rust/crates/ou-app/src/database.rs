@@ -54,6 +54,7 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
     validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
@@ -1182,7 +1183,12 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
 /// resource retention validation hooks via `register_additional` (`#14435` / `#14439`).
 pub fn register_telemetry_validation_hooks(
     registry: &mut PgHookRegistry,
+    pool: Option<PgPool>,
 ) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "TelemetryIngestionTeamLabelBudget",
+        Arc::new(TeamLabelBudgetHooks::new(pool)),
+    )?;
     registry.register_additional(
         "LogScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),
@@ -1286,7 +1292,14 @@ fn register_model_hooks_inner(
     register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
     // Network rules, hidden map nodes and site status history; infrastructure tables.
     ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
-    ou_domain_core::infra_hooks::register_infra_hooks(registry)?;
+    // Probes are told of the work these tables ask for through the app's Valkey.
+    let probe_cache = deps
+        .cache
+        .clone()
+        .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>);
+    ou_domain_core::infra_hooks::register_infra_hooks(registry, probe_cache.clone())?;
+    ou_domain_core::probe_work_hooks::register_probe_work_hooks(registry, probe_cache)?;
+    ou_domain_platform::network_address_names::register_network_address_name_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
@@ -1308,7 +1321,7 @@ fn register_model_hooks_inner(
         .with_dashboard_url(deps.dashboard_url.clone()),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
-    register_telemetry_validation_hooks(registry)?;
+    register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
