@@ -4,6 +4,7 @@
 //! (`AttributeSplitMetrics.ts`). An agent writes them, so each key and value is checked for its
 //! shape and its length.
 
+use chrono::Duration;
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use serde_json::{Map, Value};
 
@@ -22,6 +23,8 @@ const MAX_TREND_BUCKETS: i64 = 49;
 /// How long a bucket is (`AggregationInterval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Interval {
+    /// The whole window, as one.
+    Total,
     Minute,
     FiveMinutes,
     FifteenMinutes,
@@ -37,6 +40,7 @@ impl Interval {
     /// As the aggregate API names it.
     pub(super) const fn name(self) -> &'static str {
         match self {
+            Self::Total => "Total",
             Self::Minute => "Minute",
             Self::FiveMinutes => "FiveMinutes",
             Self::FifteenMinutes => "FifteenMinutes",
@@ -49,10 +53,11 @@ impl Interval {
         }
     }
 
-    /// How long one is, in minutes.
+    /// How long one is, in minutes; none of the whole window.
     const fn minutes(self) -> i64 {
         const DAY: i64 = 24 * 60;
         match self {
+            Self::Total => 0,
             Self::Minute => 1,
             Self::FiveMinutes => 5,
             Self::FifteenMinutes => 15,
@@ -68,6 +73,7 @@ impl Interval {
     /// Its width in words: `5-minute`.
     pub(super) const fn words(self) -> &'static str {
         match self {
+            Self::Total => "whole-window",
             Self::Minute => "1-minute",
             Self::FiveMinutes => "5-minute",
             Self::FifteenMinutes => "15-minute",
@@ -112,10 +118,18 @@ impl Interval {
         .unwrap_or(Self::Day)
     }
 
+    /// How long one is.
+    pub(super) fn length(self) -> Duration {
+        Duration::minutes(self.minutes())
+    }
+
     /// How many buckets a window touches, its partial first and last ones included
     /// (`countBuckets`).
     pub(super) fn buckets_in(self, window: TimeRange) -> i64 {
-        (window.minutes() / self.minutes() as f64).ceil() as i64 + 1
+        match self {
+            Self::Total => 1,
+            _ => (window.minutes() / self.minutes() as f64).ceil() as i64 + 1,
+        }
     }
 
     /// What an agent is told of buckets of whole days, weeks or longer (`describeBucketCalendar`):
@@ -296,7 +310,7 @@ pub(super) fn plan_read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, Utc};
+    use chrono::Utc;
     use serde_json::json;
 
     fn filter(value: Value) -> Result<Option<Value>, String> {

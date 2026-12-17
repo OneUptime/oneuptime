@@ -815,3 +815,63 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     let _ = requeue_falsely_completed_user_erasure_requests(&pool).await?;
     Ok(())
 }
+
+/// A request SLO's filter is kept as Node's service kept it - trimmed - and one the counting
+/// cannot read is refused when the SLO is saved, with what to write instead, rather than
+/// counted as every request (`validateRequestFilter`).
+#[tokio::test]
+async fn an_slo_keeps_its_request_filter_trimmed_and_refuses_one_it_cannot_read() -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool).await?;
+    let deps = build_deps(pool.clone(), None)?;
+    let table = ou_db_pg::find_table("ServiceLevelObjective").ok_or("the SLO table")?;
+    let slo = |filter: &str| {
+        json!({
+            "projectId": project_id.to_string(),
+            "name": "Checkout requests",
+            "sliType": "Request Success",
+            "targetPercentage": 99,
+            "requestFilter": filter,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    };
+    let root = ou_db_pg::InteractionProps::root();
+    let refused = deps
+        .service
+        .create(
+            table,
+            slo("@http.route:/checkout* status:error"),
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(ou_db_pg::DbError::BadData(message))
+                if message == "The request filter takes span attributes and the span's name, such as @http.route:/checkout* or name:\"POST /checkout\". \"status:error\" is neither."
+        ),
+        "{refused:?}"
+    );
+    let created = deps
+        .service
+        .create(table, slo("  name:\"POST /checkout\"  "), &root, Vec::new())
+        .await?;
+    let id = created
+        .record
+        .get("_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the SLO's id")?;
+    let stored: Option<String> = sqlx::query_scalar(
+        r#"SELECT "requestFilter" FROM "ServiceLevelObjective" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored.as_deref(), Some("name:\"POST /checkout\""));
+    Ok(())
+}

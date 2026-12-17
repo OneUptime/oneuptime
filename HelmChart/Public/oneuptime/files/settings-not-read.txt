@@ -5,8 +5,6 @@
 AIRTABLE_API_KEY	Nothing in OneUptime uses Airtable.
 AIRTABLE_BASE_ID	Nothing in OneUptime uses Airtable.
 AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT	OneUptime keeps no recordings of AI investigations, so there is nothing to sample.
-ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN	Nothing in this release of OneUptime reads it.
-ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN	Nothing in this release of OneUptime reads it.
 AUDIT_LOG_WRITE_IN_QUEUE	OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.
 AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES	OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.
 AVERAGE_LOG_ROW_SIZE_IN_BYTES	OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set.
@@ -19,7 +17,6 @@ AVERAGE_SPAN_ROW_SIZE_IN_BYTES	OneUptime meters span usage from ClickHouse's own
 BILLING_METERED_REPORT_CONCURRENCY	OneUptime reports each project's usage to Stripe one at a time, and does not report several at once yet (#14693).
 BILLING_STRIPE_MIN_INTERVAL_MS	OneUptime does not pace its calls to Stripe yet (#14693).
 CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS	OneUptime does not hear cache-generation announcements yet, so it reads the generations again each second (#14065).
-CACHE_GENERATIONS_SHARED_READ_TTL_MS	Nothing in this release of OneUptime reads it.
 CALL_PROVIDER	OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard.
 CLICKHOUSE_COMPRESSION_RESPONSE	OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off.
 CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS	Nothing in this release of OneUptime reads it.
@@ -58,24 +55,18 @@ FLUENT_LOGS_CONCURRENCY	Nothing in OneUptime read it.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	OneUptime does not send billing conversions to Google Analytics yet (#14695).
-GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
-GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
 GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
-GRPC_MAX_CONCURRENT_STREAMS	Nothing in this release of OneUptime reads it.
 INBOUND_EMAIL_PROVIDER	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
-MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG	Nothing in this release of OneUptime reads it.
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET	OneUptime does not create message queues from the spans it receives yet (#14440).
 MESSAGE_QUEUE_MIN_SPANS	OneUptime does not create message queues from the spans it receives yet (#14440).
 MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS	OneUptime does not space out the writes of an unchanged probe result yet (#14693).
 MONITOR_SWEEP_INLINE_ONLY	OneUptime checks the monitors a sweep finds inside the sweep job itself, so there is no fan-out to turn off.
 MQTT_BATCH_MAX_PENDING_MIB	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 MQTT_BATCH_MAX_WAIT_MS	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
-NETWORK_DEVICE_POLL_FETCH_LIMIT	Nothing in this release of OneUptime reads it.
 NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
 NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK	OneUptime does not post feedback on its AI answers to this Slack webhook yet (#14691).
 NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT	OneUptime does not post new projects to this Slack webhook yet (#14691).
@@ -84,17 +75,12 @@ NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT	OneUptime does not post deleted pr
 OPENTELEMETRY_TRACE_PROPAGATION_HOSTS	OneUptime's server sends no traces of its own, so there are no trace headers to propagate.
 OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
 PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS	OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).
-PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS	Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT	OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP	OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT	OneUptime does not limit the invitation emails one address receives yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT	OneUptime does not limit the invitation emails one address receives yet (#14689).
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT	Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP	Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT	Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP	Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP	OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689).
 PUBSUB_BATCH_MAX_PENDING_MIB	OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.
 RECORDING_RULE_CONCURRENCY	OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693).
@@ -111,13 +97,9 @@ REDIS_QUEUE_SENTINEL_PASSWORD	Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_SENTINEL_USERNAME	Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_USERNAME	Nothing in this release of OneUptime reads it.
 SESSION_REPLAY_INLINE_STAGING_MAX_BYTES	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.
-SESSION_REPLAY_TRUSTED_GEO_HEADER	Nothing in this release of OneUptime reads it.
 SESSION_REPLAY_WORKER_CONCURRENCY	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.
 SLO_EVALUATION_CONCURRENCY	OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693).
 SMTP_MAX_TRANSPORTER_POOLS	OneUptime opens an SMTP session for each email and keeps none open between them, so there are no connection pools to cap.
-SOURCE_MAP_MAX_FILES_PER_REQUEST	Nothing in this release of OneUptime reads it.
-SOURCE_MAP_MAX_FILE_SIZE_BYTES	Nothing in this release of OneUptime reads it.
-SOURCE_MAP_MAX_MAPS_PER_RELEASE	Nothing in this release of OneUptime reads it.
 SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB	OneUptime runs one run of each subscriber notification job at a time, so there are no overlapping runs to bound.
 SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT	OneUptime sends a run's notifications one at a time, each to SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY subscribers at once, and does not give each project a share yet (#14693).
 TELEMETRY_BODY_STORE_COMPRESS	OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey.
@@ -134,7 +116,6 @@ TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY	OneUptime inserts each session rep
 TELEMETRY_FANIN_MAX_PENDING_ROWS	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.
 TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.
 TELEMETRY_LOG_FLUSH_BATCH_SIZE	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
-TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT	Nothing in this release of OneUptime reads it.
 TELEMETRY_METRIC_FLUSH_BATCH_SIZE	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
 TELEMETRY_PROFILE_FLUSH_BATCH_SIZE	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
 TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
@@ -161,8 +142,6 @@ WATCHED_TABLES_INCLUDED_PER_PROJECT	OneUptime does not price or limit watched ta
 WATCHED_TABLE_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
 WATCHED_TABLE_VOLUME_PRICE_IN_USD	OneUptime does not price or limit watched tables yet (#14516).
 WATCHED_TABLE_VOLUME_THRESHOLD	OneUptime does not price or limit watched tables yet (#14516).
-WORKFLOW_MAX_LOG_CHARS	Nothing in this release of OneUptime reads it.
-WORKFLOW_MAX_RESUME_DATA_BYTES	Nothing in this release of OneUptime reads it.
 WORKFLOW_QUOTA_CACHE_TTL_SECONDS	OneUptime counts a project's workflow runs in PostgreSQL for each run, and keeps no cached count yet (#14693).
 analytics.googleAnalytics.existingSecret.name	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 analytics.googleAnalytics.measurementProtocolApiSecret	OneUptime does not send billing conversions to Google Analytics yet (#14695).
@@ -179,10 +158,6 @@ billing.watchedTables.includedPerProject	OneUptime does not price or limit watch
 billing.watchedTables.pricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	1
 billing.watchedTables.volumePricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	0.25
 billing.watchedTables.volumeThreshold	OneUptime does not price or limit watched tables yet (#14516).	1000
-cloudMarketplace.googleCloud.existingSecret.name	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-cloudMarketplace.googleCloud.serviceAccountKey	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-cloudMarketplace.googleCloud.serviceName	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
-cloudMarketplace.googleCloud.usageMetric	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
 externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 incomingRequests.maxPendingMegabytesPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).

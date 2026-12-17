@@ -9,7 +9,6 @@
 #[path = "support/identity.rs"]
 mod identity;
 
-use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -20,17 +19,16 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
 use ou_config::EnvSource;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_pg_cloud_marketplace_api_router,
     parse_gcp_pubsub_event, sign_vercel_webhook_payload, CloudMarketplaceKind,
-    CloudMarketplaceState, CompleteClaimError, HttpMarketplacePurchaseResolver, MarketplaceAdapter,
-    MarketplaceError, MarketplacePurchaseResolver, MarketplaceSubscriptionStatus,
-    MarketplaceTokenRefusal, OidcJwtVerifier, OidcVerifyError, PgCloudMarketplaceState,
-    PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageStore,
+    CloudMarketplaceState, CompleteClaimError, HttpMarketplacePurchaseResolver,
+    MarketplacePurchaseResolver, MarketplaceTokenRefusal, OidcJwtVerifier, OidcVerifyError,
+    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageStore,
     AWS_EVENTS_SECRET_HEADER, AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::marketplace_clients::VERCEL_MARKETPLACE_ISSUER;
@@ -171,9 +169,7 @@ impl MarketplacePurchaseResolver for StaticResolver {
         _marketplace: CloudMarketplaceKind,
         _token: &str,
     ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
-        Ok(ResolvedMarketplacePurchase {
-            external_subscription_id: self.0.clone(),
-        })
+        Ok(ResolvedMarketplacePurchase::new(self.0.clone()))
     }
 }
 
@@ -232,6 +228,7 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
                         Json(json!({
                             "CustomerAWSAccountId": "111122223333",
                             "ProductCode": "prod-oneuptime",
+                            "LicenseArn": "arn:aws:license-manager::111122223333:license:l-agmt",
                             "Metadata": { "AgreementId": "agmt-123" }
                         })),
                     ),
@@ -582,30 +579,37 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
     assert!(!dbg.contains("super-az-secret"));
     assert!(!dbg.contains("super-gcp-tok"));
 
-    // AWS resolve cases.
+    // AWS resolve cases: the license is the purchase, metered against the
+    // buyer's account, and read back by its agreement (`registerBuyer`).
     assert_eq!(
         resolver
             .resolve(CloudMarketplaceKind::Aws, "ok-license")
             .await
-            .map_err(|e| format!("{e:?}"))?
-            .external_subscription_id,
-        "arn:aws:license-manager::111122223333:license:l-abc"
+            .map_err(|e| format!("{e:?}"))?,
+        ResolvedMarketplacePurchase {
+            external_subscription_id: "arn:aws:license-manager::111122223333:license:l-abc"
+                .to_string(),
+            external_customer_id: Some("111122223333".to_string()),
+            external_entitlement_id: None,
+        }
     );
     assert_eq!(
         resolver
             .resolve(CloudMarketplaceKind::Aws, "ok-agreement")
             .await
-            .map_err(|e| format!("{e:?}"))?
-            .external_subscription_id,
-        "agmt-123"
+            .map_err(|e| format!("{e:?}"))?,
+        ResolvedMarketplacePurchase {
+            external_subscription_id: "arn:aws:license-manager::111122223333:license:l-agmt"
+                .to_string(),
+            external_customer_id: Some("111122223333".to_string()),
+            external_entitlement_id: Some("agmt-123".to_string()),
+        }
     );
     assert_eq!(
-        resolver
-            .resolve(CloudMarketplaceKind::Aws, "ok-account")
-            .await
-            .map_err(|e| format!("{e:?}"))?
-            .external_subscription_id,
-        "111122223333"
+        resolver.resolve(CloudMarketplaceKind::Aws, "ok-account").await,
+        Err(MarketplaceTokenRefusal::Refused(
+            "AWS did not say which license this purchase is. Open OneUptime from AWS Marketplace again."
+        ))
     );
     assert_eq!(
         resolver
@@ -1117,7 +1121,10 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     );
     // Even if a raced claim token existed for the same subscription, atomic WHERE linkedAt IS NULL refuses with 409!
     let raced_tok = store
-        .record_claim(CloudMarketplaceKind::Aws, "aws-purchase-atomic-1")
+        .record_claim(
+            CloudMarketplaceKind::Aws,
+            &ResolvedMarketplacePurchase::new("aws-purchase-atomic-1"),
+        )
         .await?;
     let raced_cookie: Header = (
         "cookie",
@@ -1141,7 +1148,10 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
 
     // Claiming a new purchase by creating a new project (`newProject` and `projectName`).
     let tok_new = store
-        .record_claim(CloudMarketplaceKind::Azure, "az-sub-new-proj")
+        .record_claim(
+            CloudMarketplaceKind::Azure,
+            &ResolvedMarketplacePurchase::new("az-sub-new-proj"),
+        )
         .await?;
     let cookie_new: Header = (
         "cookie",
@@ -1171,7 +1181,10 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
 
     // Also test empty JSON object `{}` fallback to session project + `projectName` shorthand.
     let tok_pn = store
-        .record_claim(CloudMarketplaceKind::GoogleCloud, "gcp-acct-new-proj")
+        .record_claim(
+            CloudMarketplaceKind::GoogleCloud,
+            &ResolvedMarketplacePurchase::new("gcp-acct-new-proj"),
+        )
         .await?;
     let cookie_pn: Header = (
         "cookie",
@@ -1732,46 +1745,6 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     Ok(())
 }
 
-#[derive(Debug)]
-struct MockAwsAdapter;
-
-#[async_trait]
-impl MarketplaceAdapter for MockAwsAdapter {
-    fn marketplace(&self) -> CloudMarketplaceKind {
-        CloudMarketplaceKind::Aws
-    }
-
-    fn is_configured(&self) -> bool {
-        true
-    }
-
-    async fn activate(&self, _external_id: &str) -> Result<(), MarketplaceError> {
-        Ok(())
-    }
-
-    async fn report_usage(
-        &self,
-        external_id: &str,
-        _dimension: &str,
-        quantity: u64,
-        _period_end: DateTime<Utc>,
-    ) -> Result<String, MarketplaceError> {
-        Ok(format!("rep-{external_id}-{quantity}"))
-    }
-
-    async fn sync_status(
-        &self,
-        external_id: &str,
-    ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError> {
-        Ok(MarketplaceSubscriptionStatus {
-            marketplace: CloudMarketplaceKind::Aws,
-            external_id: external_id.to_string(),
-            status: "Active".to_string(),
-            plan_id: Some("scale".to_string()),
-        })
-    }
-}
-
 #[tokio::test]
 async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -1829,35 +1802,21 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
         .await?;
     }
 
-    // 2. Cover update_subscription_status, sync_purchases_with_adapter, report_cloud_usage_with_adapter,
-    //    unlink_project_subscription, and update_project_plan_on_marketplace.
-    let target_hour = ou_ee::marketplace::marketplace_usage_hour(now);
+    // 2. Cover update_subscription_status, unlink_project_subscription, and
+    //    update_project_plan_on_marketplace.
     let sub_aws_linked = Uuid::new_v4();
-    let sub_aws_unlinked = Uuid::new_v4();
-    let sub_aws_already_filed = Uuid::new_v4();
-    let sub_azure = Uuid::new_v4();
-    let sub_unknown = Uuid::new_v4();
     let sub_vercel = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MarketplaceSubscription"
            (_id, version, marketplace, "externalSubscriptionId", status, "projectId",
             "isUsageMetered", "unreportedUsageInUSD", "usageReportedUntil")
            VALUES
-           ($1, 1, 'AWS', 'aws-sync-linked', 'Active', $7, true, 12.0, NULL),
-           ($2, 1, 'AWS', 'aws-sync-unlinked', 'Pending', NULL, false, 0, NULL),
-           ($3, 1, 'AWS', 'aws-already-filed', 'Active', $7, true, 8.0, $8),
-           ($4, 1, 'Azure', 'az-sub-confirm', 'Active', NULL, false, 0, NULL),
-           ($5, 1, 'unknown_vendor', 'unk-1', 'Active', NULL, false, 0, NULL),
-           ($6, 1, 'Vercel', 'v-sub-status', 'Active', NULL, false, 0, NULL)"#,
+           ($1, 1, 'AWS', 'aws-sync-linked', 'Active', $3, true, 12.0, NULL),
+           ($2, 1, 'Vercel', 'v-sub-status', 'Active', NULL, false, 0, NULL)"#,
     )
     .bind(sub_aws_linked)
-    .bind(sub_aws_unlinked)
-    .bind(sub_aws_already_filed)
-    .bind(sub_azure)
-    .bind(sub_unknown)
     .bind(sub_vercel)
     .bind(proj_linked)
-    .bind(target_hour)
     .execute(&pool)
     .await?;
 
@@ -1870,16 +1829,6 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
         )
         .await?;
     assert_eq!(updated, 1);
-
-    let synced = store
-        .sync_purchases_with_adapter(Some(&MockAwsAdapter))
-        .await?;
-    assert_eq!(synced, 3);
-
-    let filed = store
-        .report_cloud_usage_with_adapter(now, Some(&MockAwsAdapter))
-        .await?;
-    assert_eq!(filed, 1);
 
     let plan_rows = store
         .update_project_plan_on_marketplace(proj_linked, "enterprise")

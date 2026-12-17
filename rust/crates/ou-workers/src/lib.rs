@@ -14,6 +14,7 @@ pub mod cron;
 pub mod driver;
 pub mod execution;
 pub mod job_failures;
+pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod node_dates;
 pub mod not_ported;
@@ -35,6 +36,7 @@ pub mod user_notifications;
 /// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
 /// run, whatever is registered for it.
 pub mod executors {
+    pub mod ai_agent_status;
     pub mod ai_and_platform;
     pub mod code_fix_queue;
     pub mod credentials_at_rest;
@@ -43,6 +45,7 @@ pub mod executors {
     pub mod domain_sweeps;
     pub mod finding_alerts;
     pub mod health_record;
+    pub(crate) mod incident_custom_fields;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;
@@ -71,6 +74,7 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_user_groups;
 }
 
 pub use crate::backlog::{
@@ -82,8 +86,8 @@ pub use crate::cron::{
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
-    BrandingSource, ExecutorDeps, InstallationHealthSource, InvestigationAdmission,
-    OneUptimeBranding, RecordOnCallPolicyStarter,
+    BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
+    RecordOnCallPolicyStarter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;

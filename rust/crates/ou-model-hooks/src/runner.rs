@@ -115,6 +115,26 @@ fn is_kubernetes_agent_name(name: &str) -> bool {
         .starts_with(KUBERNETES_AGENT_NAME_PREFIX)
 }
 
+/// `RunnerService.isKubernetesAgentRunnerRow`: whether a Runner is the one the Kubernetes agent
+/// chart registered, by its name or by the posture it reports (in a cluster it names). It runs
+/// kubectl for its cluster only, and its identity is issued with the project's telemetry
+/// ingestion key, so it is never given a secret, a repository's work or a shell step. Either
+/// mark is enough: the name outlives a heartbeat that drops the posture.
+pub fn is_kubernetes_agent_runner_row(name: Option<&str>, host_info: Option<&Value>) -> bool {
+    let posture = host_info
+        .and_then(Value::as_object)
+        .and_then(|host| host.get("kubernetes"))
+        .and_then(Value::as_object);
+    let names_its_cluster = posture.is_some_and(|posture| {
+        posture.get("inCluster") == Some(&Value::Bool(true))
+            && posture
+                .get("clusterIdentifier")
+                .and_then(Value::as_str)
+                .is_some_and(|cluster| !js::trim(cluster).is_empty())
+    });
+    name.is_some_and(is_kubernetes_agent_name) || names_its_cluster
+}
+
 fn validate_runner_key(raw: &str) -> Result<String, DbError> {
     let trimmed = js::trim(raw);
     if trimmed.is_empty() {
@@ -704,5 +724,37 @@ impl ModelHooks for RunnerHooks {
         let ids_vec: Vec<String> = all_ids.into_iter().collect();
         self.invalidate_auth_cache(&ids_vec).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_kubernetes_agent_runner_is_told_by_its_name_or_its_posture() {
+        assert!(is_kubernetes_agent_runner_row(
+            Some(" Kubernetes-Agent/prod "),
+            None
+        ));
+        assert!(!is_kubernetes_agent_runner_row(
+            Some("kubernetes-agent"),
+            None
+        ));
+        assert!(!is_kubernetes_agent_runner_row(Some("my-runner"), None));
+        let in_cluster = json!({"kubernetes": {"inCluster": true, "clusterIdentifier": "prod"}});
+        assert!(is_kubernetes_agent_runner_row(
+            Some("my-runner"),
+            Some(&in_cluster)
+        ));
+        let blank = json!({"kubernetes": {"inCluster": true, "clusterIdentifier": "  "}});
+        assert!(!is_kubernetes_agent_runner_row(None, Some(&blank)));
+        let outside = json!({"kubernetes": {"inCluster": false, "clusterIdentifier": "prod"}});
+        assert!(!is_kubernetes_agent_runner_row(None, Some(&outside)));
+        let older_markers = json!({"agentPosture": {}, "kind": "kubernetes-agent"});
+        assert!(!is_kubernetes_agent_runner_row(
+            Some("oneuptime-k8s-ai-agent:x"),
+            Some(&older_markers)
+        ));
     }
 }

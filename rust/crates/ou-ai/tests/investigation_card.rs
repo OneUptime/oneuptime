@@ -176,6 +176,62 @@ impl Fixture {
         }
         build_app_pipelines_router(Arc::new(state))
     }
+
+    /// The app with the project's AI service over `providers`, as the server wires both: what
+    /// stops an investigation is read from them.
+    fn app_on_providers(&self, providers: Arc<InMemoryAiStore>) -> axum::Router {
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+        let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+        ));
+        let state = AiState::with_pipeline_store(
+            provider(),
+            billing,
+            Arc::new(ToolCallingLlm::calling("query_monitors")),
+            store,
+        )
+        .with_auth_resolver(Arc::clone(&self.resolver) as Arc<dyn AuthResolver>)
+        .with_server_products(ServerProducts::new(Arc::clone(&self.service), "", false))
+        .with_project_llm(Arc::new(ProvidersOf(Arc::clone(&providers))) as Arc<dyn ProjectLlm>)
+        .with_llm_provider_store(providers as Arc<dyn ou_ai::store::LlmProviderStore>);
+        build_app_pipelines_router(Arc::new(state))
+    }
+}
+
+/// The project's AI service as the card's checks read it, over the providers the test gives:
+/// what stops OneUptime AI is a missing provider, as `AiService` says it. No model is called.
+#[derive(Debug)]
+struct ProvidersOf(Arc<InMemoryAiStore>);
+
+#[async_trait]
+impl ProjectLlm for ProvidersOf {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(
+        &self,
+        _request: AiLogRequest,
+    ) -> Result<AiLogResponse, ou_db_pg::DbError> {
+        Err(ou_db_pg::DbError::BadData(
+            "no model is asked in this test".to_string(),
+        ))
+    }
+
+    async fn automatic_work_blocker(
+        &self,
+        project_id: Uuid,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<Option<&'static str>, ou_db_pg::DbError> {
+        let picked = llm_provider_id.map(|id| id.to_string());
+        let provider =
+            ou_ai::store::provider_for_chat(self.0.as_ref(), project_id, picked.as_deref()).await?;
+        Ok(provider
+            .is_none()
+            .then_some(ou_ai::run_queue::PROVIDER_MISSING))
+    }
 }
 
 /// The LLM providers of a server with one global provider.
@@ -617,6 +673,22 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             .await?;
     assert_eq!(verdict.as_deref(), Some("Confirmed"));
 
+    // Reads every incident, and only the monitors with one label.
+    let partly = caller(&pool, &f.resolver, f.project, "Pat", "ReadProjectIncident").await?;
+    f.resolver.set_user_tenant_permissions(
+        partly.user_id.to_string(),
+        f.project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadProjectMonitor")
+                    .with_labels(vec![Uuid::new_v4().to_string()]),
+            ],
+        },
+        vec![],
+    );
+
     // A citation's rows, as InvestigationEvidenceList asks for them.
     let evidence_body = |citation: &str| {
         json!({
@@ -626,6 +698,17 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             "citationId": citation,
         })
     };
+    // Anyone who may read every monitor may load what the monitors' query returned.
+    for reader in [&f.member, &f.owner] {
+        let (status, rows) = post(
+            &app,
+            "/api/ai-investigation/evidence",
+            Some(reader),
+            evidence_body("C1"),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+    }
     let (status, rows) = post(
         &app,
         "/api/ai-investigation/evidence",
@@ -651,9 +734,9 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             r#"citationId must be a citation marker such as "C1"."#,
         ),
         (
-            &f.member,
+            &partly,
             "C1",
-            "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+            "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         ),
     ] {
         let (status, answer) = post(
@@ -1105,7 +1188,7 @@ async fn try_again_and_investigate_now_queue_their_runs_on_the_investigation_que
 
     // What stops OneUptime AI is said before anything is queued.
     let (status, answer) = post(
-        &f.app(Some(Arc::new(InMemoryAiStore::new())), ""),
+        &f.app_on_providers(Arc::new(InMemoryAiStore::new())),
         "/api/ai-investigation/try-again",
         Some(&f.member),
         subject(incident),
@@ -1514,5 +1597,124 @@ async fn the_conversation_shows_the_questions_asked_under_the_investigation() ->
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(answer["refusalCode"], json!("incident_not_found"));
+    Ok(())
+}
+
+/// A report names other incidents and alerts by number: the card links those its reader may
+/// read, with their title and state, and the page's header shows the report's own summary when
+/// it has no shorter one.
+#[tokio::test]
+async fn a_reports_incidents_and_alerts_are_linked_for_whoever_may_read_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool.clone()).await?;
+    let incident = seed_incident(&pool, f.project, "Checkout API 503 spike", false).await?;
+    let earlier = seed_incident(&pool, f.project, "Checkout slow", false).await?;
+    let private = seed_incident(&pool, f.project, "Payroll leak", true).await?;
+    let alert = seed_alert(&pool, f.project, "Pool at 100%").await?;
+    for (table, number, id) in [
+        ("Incident", 12, earlier),
+        ("Incident", 13, private),
+        ("Alert", 3, alert),
+    ] {
+        let name = table.to_lowercase();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{table}" SET "{name}Number" = $1, "{name}NumberWithPrefix" = $2 WHERE "_id" = $3"#
+        )))
+        .bind(number)
+        .bind(format!("{}-{number}", table[..3].to_uppercase()))
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    }
+    let run = seed_run(
+        &pool,
+        f.project,
+        Some(incident),
+        None,
+        "Completed",
+        Utc::now(),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "completedAt" = now(), "analysisTldr" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r##"INSERT INTO "IncidentFeed" (version, "projectId", "incidentId", "aiRunId", "incidentFeedEventType", "feedInfoInMarkdown", "displayColor")
+           VALUES (1, $1, $2, $3, 'RootCause', $4, '#3B82F6')"##,
+    )
+    .bind(f.project)
+    .bind(incident)
+    .bind(run)
+    .bind("## 🧠 AI — Automated Root Cause Analysis\n\n**Summary**\nThe pool ran dry, as in #12 and #13.\n\n**Root cause**\nSee alert #3, PR #12 and incident #99.")
+    .execute(&pool)
+    .await?;
+    let app = f.app(Some(with_a_provider()), "");
+
+    let card_of = |reader: &'static str| {
+        let (app, f) = (&app, &f);
+        let caller = if reader == "owner" {
+            &f.owner
+        } else {
+            &f.member
+        };
+        post(
+            app,
+            "/api/ai-investigation/incident",
+            Some(caller),
+            json!({ "incidentId": incident.to_string() }),
+        )
+    };
+    let earlier_link = json!({
+        "kind": "incident", "number": 12, "id": earlier.to_string(), "displayNumber": "INC-12",
+        "title": "Checkout slow", "stateName": "Created", "stateColor": "#ef4444",
+    });
+    let (status, card) = card_of("owner").await?;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        card["references"],
+        json!([
+            {
+                "kind": "incident", "number": 13, "id": private.to_string(), "displayNumber": "INC-13",
+                "title": "Payroll leak", "stateName": "Created", "stateColor": "#ef4444",
+            },
+            {
+                "kind": "alert", "number": 3, "id": alert.to_string(), "displayNumber": "ALE-3",
+                "title": "Pool at 100%", "stateName": "Firing", "stateColor": "#ef4444",
+            },
+        ])
+    );
+    // The member does not see the private incident.
+    let (_, card) = card_of("member").await?;
+    let links = card["references"].as_array().ok_or("references")?;
+    assert!(
+        links.iter().all(|link| link["number"] != json!(13)),
+        "{card}"
+    );
+
+    // Without the pull request of the same number, the earlier incident is linked too.
+    sqlx::query(
+        r#"UPDATE "IncidentFeed" SET "feedInfoInMarkdown" = replace("feedInfoInMarkdown", 'PR #12 and ', '') WHERE "aiRunId" = $1"#,
+    )
+    .bind(run)
+    .execute(&pool)
+    .await?;
+    let (_, card) = card_of("member").await?;
+    assert_eq!(card["references"][0], earlier_link, "{card}");
+
+    let (_, summary) = post(
+        &app,
+        "/api/ai-investigation/incident",
+        Some(&f.member),
+        json!({ "incidentId": incident.to_string(), "summaryOnly": true }),
+    )
+    .await?;
+    assert_eq!(
+        summary["reportSummary"],
+        json!("The pool ran dry, as in #12 and #13."),
+        "{summary}"
+    );
     Ok(())
 }

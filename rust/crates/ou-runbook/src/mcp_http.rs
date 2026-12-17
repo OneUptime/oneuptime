@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::Bytes;
+use ou_http_kit::egress::{check_address, ip_literal, BlockedAddress};
 use ou_http_kit::{
     certificate_name_mismatch, certificate_problem, node_tls_config_with, AllowlistEntry,
     CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig, TrustRoots,
@@ -66,150 +67,6 @@ const MAX_TOKEN_LIFETIME_SECS: f64 = 24.0 * 60.0 * 60.0;
 /// How many tokens the Runner keeps before it forgets them all.
 const MAX_CACHED_TOKENS: usize = 500;
 
-/// IPv4 ranges no request reaches, and why (`ALWAYS_BLOCKED_IPV4_RANGE_SPECS`).
-const ALWAYS_BLOCKED_IPV4: &[([u8; 4], u32, &str)] = &[
-    ([127, 0, 0, 0], 8, "loopback address"),
-    (
-        [169, 254, 0, 0],
-        16,
-        "link-local address (cloud metadata range)",
-    ),
-    ([100, 100, 100, 200], 32, "cloud metadata address"),
-    ([168, 63, 129, 16], 32, "cloud platform metadata address"),
-    ([192, 0, 0, 192], 32, "cloud metadata address"),
-    ([0, 0, 0, 0], 8, "unspecified address"),
-    ([224, 0, 0, 0], 4, "multicast address"),
-    ([240, 0, 0, 0], 4, "reserved address"),
-];
-
-/// IPv4 ranges a request reaches only when the call allows private
-/// networks (`PRIVATE_IPV4_RANGE_SPECS`).
-const PRIVATE_IPV4: &[([u8; 4], u32, &str)] = &[
-    ([10, 0, 0, 0], 8, "private network address"),
-    ([172, 16, 0, 0], 12, "private network address"),
-    ([192, 168, 0, 0], 16, "private network address"),
-    ([100, 64, 0, 0], 10, "carrier-grade NAT address"),
-    ([192, 0, 0, 0], 24, "IETF protocol assignment address"),
-    ([198, 18, 0, 0], 15, "benchmarking address"),
-    ([192, 0, 2, 0], 24, "documentation address"),
-    ([198, 51, 100, 0], 24, "documentation address"),
-    ([203, 0, 113, 0], 24, "documentation address"),
-];
-
-/// Why the egress check refuses an address, and whether it is a private
-/// network's (`AddressVerdict`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Verdict {
-    reason: &'static str,
-    private_network: bool,
-}
-
-/// Node's `checkIpv4`.
-fn ipv4_verdict(ip: Ipv4Addr, block_private: bool) -> Option<Verdict> {
-    if ip == Ipv4Addr::BROADCAST {
-        return Some(Verdict {
-            reason: "broadcast address",
-            private_network: false,
-        });
-    }
-    let address = u32::from(ip);
-    let within = |(base, bits, _): &&([u8; 4], u32, &str)| {
-        let mask = u32::MAX << (32 - bits);
-        address & mask == u32::from_be_bytes(*base) & mask
-    };
-    if let Some((_, _, reason)) = ALWAYS_BLOCKED_IPV4.iter().find(within) {
-        return Some(Verdict {
-            reason,
-            private_network: false,
-        });
-    }
-    PRIVATE_IPV4
-        .iter()
-        .filter(|_| block_private)
-        .find(within)
-        .map(|(_, _, reason)| Verdict {
-            reason,
-            private_network: true,
-        })
-}
-
-/// The IPv4 address two groups of an IPv6 one hold.
-fn embedded_ipv4(high: u16, low: u16) -> Ipv4Addr {
-    Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))
-}
-
-/// Node's `checkIpv6`.
-fn ipv6_verdict(ip: Ipv6Addr, block_private: bool) -> Option<Verdict> {
-    let groups = ip.segments();
-    let blocked = |reason| {
-        Some(Verdict {
-            reason,
-            private_network: false,
-        })
-    };
-    let private = |reason| {
-        Some(Verdict {
-            reason,
-            private_network: true,
-        })
-    };
-    if groups[..5] == [0; 5] && groups[5] == 0xffff || groups[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return ipv4_verdict(embedded_ipv4(groups[6], groups[7]), block_private);
-    }
-    if ip == Ipv6Addr::UNSPECIFIED {
-        return blocked("unspecified address");
-    }
-    if ip == Ipv6Addr::LOCALHOST {
-        return blocked("loopback address");
-    }
-    if groups[..2] == [0xfd00, 0x0ec2] || groups == [0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254] {
-        return blocked("cloud metadata address");
-    }
-    if groups[..3] == [0x64, 0xff9b, 1] || groups[..6] == [0, 0, 0, 0, 0xffff, 0] {
-        return blocked("IPv4 translation address");
-    }
-    if groups[..6] == [0; 6] {
-        return ipv4_verdict(embedded_ipv4(groups[6], groups[7]), block_private);
-    }
-    if groups[0] == 0x2002 {
-        return ipv4_verdict(embedded_ipv4(groups[1], groups[2]), block_private);
-    }
-    if groups[..2] == [0x2001, 0] {
-        // Teredo: the server's address, and the client's, inverted.
-        let server = ipv4_verdict(embedded_ipv4(groups[2], groups[3]), block_private);
-        let client = ipv4_verdict(embedded_ipv4(!groups[6], !groups[7]), block_private);
-        let strictest = [server, client]
-            .into_iter()
-            .flatten()
-            .min_by_key(|verdict| verdict.private_network);
-        return strictest;
-    }
-    if groups[0] & 0xffc0 == 0xfe80 {
-        return blocked("link-local address");
-    }
-    if groups[0] & 0xff00 == 0xff00 {
-        return blocked("multicast address");
-    }
-    if !block_private {
-        return None;
-    }
-    if groups[0] & 0xfe00 == 0xfc00 || groups[0] & 0xffc0 == 0xfec0 {
-        return private("private network address");
-    }
-    if groups[..2] == [0x2001, 0x0db8] {
-        return private("documentation address");
-    }
-    None
-}
-
-/// Node's `checkAddress` of an address.
-fn address_verdict(ip: IpAddr, block_private: bool) -> Option<Verdict> {
-    match ip {
-        IpAddr::V4(ip) => ipv4_verdict(ip, block_private),
-        IpAddr::V6(ip) => ipv6_verdict(ip, block_private),
-    }
-}
-
 /// Node's `parseBooleanEnvVar` of a switch that is off by default: on
 /// only when it says true (trimmed and in any case, or exactly so).
 fn switch_on(context: &ProxyContext<'_>, name: &str, exact: bool) -> bool {
@@ -247,11 +104,11 @@ impl<'a> Egress<'a> {
         }
     }
 
-    /// The verdict on `ip`, unless the allowlist lets it through.
-    fn verdict(&self, ip: IpAddr) -> Option<Verdict> {
+    /// Why `ip` is not reached, unless the allowlist lets it through.
+    fn blocked(&self, ip: IpAddr) -> Option<BlockedAddress> {
         match self.allowlist.iter().any(|entry| entry.matches_ip(ip)) {
             true => None,
-            false => address_verdict(ip, self.block_private),
+            false => check_address(ip, self.block_private),
         }
     }
 
@@ -259,13 +116,13 @@ impl<'a> Egress<'a> {
     /// at, all of them allowed.
     async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, McpError> {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = bare.parse::<IpAddr>() {
-            return match self.verdict(ip) {
-                Some(verdict) => Err(McpError::new(
+        if let Some(ip) = ip_literal(bare) {
+            return match self.blocked(ip) {
+                Some(blocked) => Err(McpError::new(
                     FailureKind::AddressNotAllowed,
                     format!(
                         "{TARGET_LABEL} host {bare} is not allowed: {}.",
-                        verdict.reason
+                        blocked.reason
                     ),
                 )),
                 None => Ok(vec![ip]),
@@ -293,14 +150,14 @@ impl<'a> Egress<'a> {
         };
         let refused = addresses
             .iter()
-            .find_map(|ip| self.verdict(*ip).map(|verdict| (ip, verdict)));
+            .find_map(|ip| self.blocked(*ip).map(|blocked| (ip, blocked)));
         match refused {
             Some(_) if !self.include_detail => Err(unreachable()),
-            Some((ip, verdict)) => Err(McpError::new(
+            Some((ip, blocked)) => Err(McpError::new(
                 FailureKind::AddressNotAllowed,
                 format!(
                     "{TARGET_LABEL} host {bare} resolves to {ip}, which is not allowed: {}.",
-                    verdict.reason
+                    blocked.reason
                 ),
             )),
             None => Ok(addresses),
@@ -1936,188 +1793,6 @@ fn js_number_of(text: &str) -> f64 {
 mod tests {
     use super::*;
 
-    /// A refusal's reason, and whether a private network decided it.
-    type Judged = Option<(&'static str, bool)>;
-
-    /// `DataSourceEgressGuard.checkAddress` of each address, blocking
-    /// private networks and not.
-    const NODE_VERDICTS: &[(&str, bool, Judged)] = &[
-        ("255.255.255.255", true, Some(("broadcast address", false))),
-        ("255.255.255.255", false, Some(("broadcast address", false))),
-        ("127.0.0.5", true, Some(("loopback address", false))),
-        ("127.0.0.5", false, Some(("loopback address", false))),
-        (
-            "169.254.10.1",
-            true,
-            Some(("link-local address (cloud metadata range)", false)),
-        ),
-        (
-            "169.254.10.1",
-            false,
-            Some(("link-local address (cloud metadata range)", false)),
-        ),
-        (
-            "100.100.100.200",
-            true,
-            Some(("cloud metadata address", false)),
-        ),
-        (
-            "100.100.100.200",
-            false,
-            Some(("cloud metadata address", false)),
-        ),
-        (
-            "168.63.129.16",
-            true,
-            Some(("cloud platform metadata address", false)),
-        ),
-        (
-            "168.63.129.16",
-            false,
-            Some(("cloud platform metadata address", false)),
-        ),
-        ("192.0.0.192", true, Some(("cloud metadata address", false))),
-        (
-            "192.0.0.192",
-            false,
-            Some(("cloud metadata address", false)),
-        ),
-        ("0.1.2.3", true, Some(("unspecified address", false))),
-        ("0.1.2.3", false, Some(("unspecified address", false))),
-        ("224.0.0.1", true, Some(("multicast address", false))),
-        ("224.0.0.1", false, Some(("multicast address", false))),
-        ("240.0.0.1", true, Some(("reserved address", false))),
-        ("240.0.0.1", false, Some(("reserved address", false))),
-        ("10.9.8.7", true, Some(("private network address", true))),
-        ("10.9.8.7", false, None),
-        ("172.16.0.1", true, Some(("private network address", true))),
-        ("172.16.0.1", false, None),
-        ("172.32.0.1", true, None),
-        ("172.32.0.1", false, None),
-        ("192.168.0.1", true, Some(("private network address", true))),
-        ("192.168.0.1", false, None),
-        (
-            "100.64.0.1",
-            true,
-            Some(("carrier-grade NAT address", true)),
-        ),
-        ("100.64.0.1", false, None),
-        (
-            "192.0.0.7",
-            true,
-            Some(("IETF protocol assignment address", true)),
-        ),
-        ("192.0.0.7", false, None),
-        ("198.18.0.1", true, Some(("benchmarking address", true))),
-        ("198.18.0.1", false, None),
-        ("192.0.2.1", true, Some(("documentation address", true))),
-        ("192.0.2.1", false, None),
-        ("198.51.100.1", true, Some(("documentation address", true))),
-        ("198.51.100.1", false, None),
-        ("203.0.113.1", true, Some(("documentation address", true))),
-        ("203.0.113.1", false, None),
-        ("8.8.8.8", true, None),
-        ("8.8.8.8", false, None),
-        (
-            "::ffff:10.0.0.1",
-            true,
-            Some(("private network address", true)),
-        ),
-        ("::ffff:10.0.0.1", false, None),
-        ("64:ff9b::7f00:1", true, Some(("loopback address", false))),
-        ("64:ff9b::7f00:1", false, Some(("loopback address", false))),
-        ("::", true, Some(("unspecified address", false))),
-        ("::", false, Some(("unspecified address", false))),
-        ("::1", true, Some(("loopback address", false))),
-        ("::1", false, Some(("loopback address", false))),
-        (
-            "fd00:ec2::254",
-            true,
-            Some(("cloud metadata address", false)),
-        ),
-        (
-            "fd00:ec2::254",
-            false,
-            Some(("cloud metadata address", false)),
-        ),
-        (
-            "fd20:ce::254",
-            true,
-            Some(("cloud metadata address", false)),
-        ),
-        (
-            "fd20:ce::254",
-            false,
-            Some(("cloud metadata address", false)),
-        ),
-        (
-            "64:ff9b:1::1",
-            true,
-            Some(("IPv4 translation address", false)),
-        ),
-        (
-            "64:ff9b:1::1",
-            false,
-            Some(("IPv4 translation address", false)),
-        ),
-        (
-            "::ffff:0:a00:1",
-            true,
-            Some(("IPv4 translation address", false)),
-        ),
-        (
-            "::ffff:0:a00:1",
-            false,
-            Some(("IPv4 translation address", false)),
-        ),
-        ("::10.0.0.1", true, Some(("private network address", true))),
-        ("::10.0.0.1", false, None),
-        ("::7f00:1", true, Some(("loopback address", false))),
-        ("::7f00:1", false, Some(("loopback address", false))),
-        (
-            "2002:a00:1::",
-            true,
-            Some(("private network address", true)),
-        ),
-        ("2002:a00:1::", false, None),
-        ("2002:808:808::", true, None),
-        ("2002:808:808::", false, None),
-        (
-            "2001:0:a00:1::f5ff:fffe",
-            true,
-            Some(("private network address", true)),
-        ),
-        ("2001:0:a00:1::f5ff:fffe", false, None),
-        (
-            "2001:0:808:808::80f7:f7f7",
-            true,
-            Some(("loopback address", false)),
-        ),
-        (
-            "2001:0:808:808::80f7:f7f7",
-            false,
-            Some(("loopback address", false)),
-        ),
-        (
-            "2001:0:808:808::f5ff:fffe",
-            true,
-            Some(("private network address", true)),
-        ),
-        ("2001:0:808:808::f5ff:fffe", false, None),
-        ("fe80::1", true, Some(("link-local address", false))),
-        ("fe80::1", false, Some(("link-local address", false))),
-        ("ff02::1", true, Some(("multicast address", false))),
-        ("ff02::1", false, Some(("multicast address", false))),
-        ("fc00::1", true, Some(("private network address", true))),
-        ("fc00::1", false, None),
-        ("fec0::1", true, Some(("private network address", true))),
-        ("fec0::1", false, None),
-        ("2001:db8::1", true, Some(("documentation address", true))),
-        ("2001:db8::1", false, None),
-        ("2606:4700::1111", true, None),
-        ("2606:4700::1111", false, None),
-    ];
-
     #[test]
     fn a_certificate_for_another_host_is_refused_as_nodes_transport_refuses_it(
     ) -> Result<(), rustls::pki_types::InvalidDnsNameError> {
@@ -2134,17 +1809,6 @@ mod tests {
             connection_failure(&wrapped).message,
             "The server's TLS certificate was not accepted (ERR_TLS_CERT_ALTNAME_INVALID)."
         );
-        Ok(())
-    }
-
-    #[test]
-    fn an_address_is_judged_as_nodes_egress_guard_judges_it() -> Result<(), std::net::AddrParseError>
-    {
-        for (address, block_private, expected) in NODE_VERDICTS {
-            let verdict = address_verdict(address.parse()?, *block_private)
-                .map(|verdict| (verdict.reason, verdict.private_network));
-            assert_eq!(verdict, *expected, "{address} {block_private}");
-        }
         Ok(())
     }
 }

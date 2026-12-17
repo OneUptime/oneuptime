@@ -42,7 +42,11 @@
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
+use crate::executors::incident_custom_fields::{
+    dates_in_html, dates_on_page, IncidentCustomFields,
+};
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::node_dates::{date_in_timezone, friendly_server_date};
 use crate::user_notifications::{resolve_url_ips, ChannelDispatcher, NotificationAbout};
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc,
@@ -50,6 +54,8 @@ use chrono::{
 use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_i18n::dates::{write_digits, write_month, DateShape};
+use ou_i18n::figures::{write_duration, write_percent};
 use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
@@ -426,19 +432,6 @@ struct SubscriberBatch {
     last_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct IncidentCustomFieldsPayload {
-    /// Rows for `Partials/IncidentCustomFieldRows.hbs` (only fields marked
-    /// `includeInSubscriberNotifications = true` with a non-empty value).
-    email_rows: Vec<Value>,
-    /// Key/value map for subscriber webhooks (only included fields).
-    webhook_fields: Map<String, Value>,
-    /// Plain-text values keyed by `variableKey` for ALL project custom fields.
-    plain_by_key: Map<String, Value>,
-    /// HTML-rendered values keyed by `variableKey` for ALL project custom fields.
-    html_by_key: Map<String, Value>,
-}
-
 #[derive(Debug, Clone)]
 struct EventNotificationPayload {
     project_id: Uuid,
@@ -457,7 +450,7 @@ struct EventNotificationPayload {
     starts_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
     incident_labels: Vec<String>,
-    incident_custom_fields: IncidentCustomFieldsPayload,
+    incident_custom_fields: IncidentCustomFields,
     /// The monitors of a scheduled event or an announcement, whose pages are
     /// those that list them (or `explicit_page_ids`). An incident or an
     /// episode reaches its pages through `incident_reaches` instead.
@@ -539,61 +532,21 @@ pub fn contrast_text_color(hex: &str) -> &'static str {
     }
 }
 
+/// The time zones a page's subscribers read its dates in (`StatusPage.subscriberTimezones`),
+/// each one once. None when it chose none, and its dates are then written in Node's six.
 fn parse_subscriber_timezones(raw: Option<&Value>) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(Value::Array(arr)) = raw {
-        for item in arr {
-            let candidate = item
-                .as_str()
-                .or_else(|| item.get("value").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let Some(tz_str) = candidate {
-                if tz_str.parse::<Tz>().is_ok() && !out.iter().any(|existing| existing == tz_str) {
-                    out.push(tz_str.to_string());
-                }
-            }
+    let mut out: Vec<String> = Vec::new();
+    for item in raw.and_then(Value::as_array).into_iter().flatten() {
+        let name = item
+            .as_str()
+            .or_else(|| item.get("value").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| name.parse::<Tz>().is_ok());
+        if let Some(name) = name.filter(|name| !out.iter().any(|known| known == name)) {
+            out.push(name.to_string());
         }
     }
-    if out.is_empty() {
-        out.push("UTC".to_string());
-    }
     out
-}
-
-/// Formats `dt` in each configured status-page timezone (`subscriberTimezones`),
-/// matching Node's `OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones`
-/// (HTML `<br/>`-separated) or plain text (` / `-separated).
-pub fn format_datetime_in_timezones(
-    dt: DateTime<Utc>,
-    tz_names: &[String],
-    as_html: bool,
-) -> String {
-    let effective: Vec<&str> = if tz_names.is_empty() {
-        vec!["UTC"]
-    } else {
-        tz_names.iter().map(String::as_str).collect()
-    };
-    let mut formatted = Vec::with_capacity(effective.len());
-    for tz_name in effective {
-        let tz: Tz = tz_name.trim().parse::<Tz>().unwrap_or(ou_tz::UTC);
-        let local = dt.with_timezone(&tz);
-        let label = format!(
-            "{} {}",
-            local.format("%b %-d, %Y, %-I:%M %p"),
-            local.format("%Z")
-        );
-        formatted.push(if as_html {
-            safe_html_escape(&label)
-        } else {
-            label
-        });
-    }
-    if as_html {
-        formatted.join("<br/>")
-    } else {
-        formatted.join(" / ")
-    }
 }
 
 /// Converts standard Markdown to Slack `mrkdwn` syntax (bold, strikethrough,
@@ -696,156 +649,6 @@ fn convert_inline_markdown_to_slack(line: &str) -> String {
     out
 }
 
-/// Formats a single custom field value into plain text and optional HTML.
-fn format_custom_field_value(
-    value: &Value,
-    field_type: Option<&str>,
-    tz_names: &[String],
-) -> Option<(String, Option<String>)> {
-    match value {
-        Value::Null => None,
-        Value::Bool(b) => {
-            let s = if *b { "Yes" } else { "No" }.to_string();
-            Some((s, None))
-        }
-        Value::Number(n) => Some((n.to_string(), None)),
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            match field_type.unwrap_or("") {
-                "Rich Text" | "RichText" | "Markdown" => {
-                    Some((trimmed.to_string(), Some(render_email_markdown(trimmed))))
-                }
-                "Long Text" | "LongText" => {
-                    let html = safe_html_escape(trimmed).replace('\n', "<br/>");
-                    Some((trimmed.to_string(), Some(html)))
-                }
-                "DateTime" | "Date Time" | "Date and Time" => {
-                    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-                        let utc = dt.with_timezone(&Utc);
-                        Some((
-                            format_datetime_in_timezones(utc, tz_names, false),
-                            Some(format_datetime_in_timezones(utc, tz_names, true)),
-                        ))
-                    } else {
-                        Some((trimmed.to_string(), None))
-                    }
-                }
-                _ => Some((trimmed.to_string(), None)),
-            }
-        }
-        Value::Array(arr) => {
-            let joined = arr
-                .iter()
-                .filter_map(value_to_string)
-                .filter(|s| !s.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if joined.is_empty() {
-                None
-            } else {
-                Some((joined, None))
-            }
-        }
-        Value::Object(obj) => obj
-            .get("value")
-            .and_then(|inner| format_custom_field_value(inner, field_type, tz_names)),
-    }
-}
-
-async fn load_incident_custom_fields_payload(
-    pool: &PgPool,
-    project_id: Uuid,
-    raw_custom_fields: Option<&Value>,
-) -> Result<IncidentCustomFieldsPayload, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "name", "variableKey", "customFieldType",
-                  COALESCE("includeInSubscriberNotifications", FALSE) AS "includeInSub"
-           FROM "IncidentCustomField"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "sortOrder" ASC NULLS LAST, "createdAt" ASC, "_id" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
-
-    let mut payload = IncidentCustomFieldsPayload::default();
-    let cf_obj = raw_custom_fields.and_then(Value::as_object);
-    let default_tzs = vec!["UTC".to_string()];
-
-    // Preserve any raw custom field entries even when no IncidentCustomField metadata row exists.
-    if let Some(obj) = cf_obj {
-        for (k, v) in obj {
-            if let Some((plain, html_opt)) = format_custom_field_value(v, None, &default_tzs) {
-                payload.plain_by_key.insert(k.clone(), json!(plain));
-                payload.html_by_key.insert(
-                    k.clone(),
-                    json!(html_opt.unwrap_or_else(|| safe_html_escape(&plain))),
-                );
-            }
-        }
-    }
-
-    for row in rows {
-        let name: String = row.try_get("name").unwrap_or_default();
-        let var_key: Option<String> = row.try_get("variableKey").ok().flatten();
-        let field_type: Option<String> = row.try_get("customFieldType").ok().flatten();
-        let include_in_sub: bool = row.try_get("includeInSub").unwrap_or(false);
-
-        let key_name = var_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(name.as_str());
-
-        let raw_val = cf_obj.and_then(|obj| {
-            obj.get(&name)
-                .or_else(|| var_key.as_deref().and_then(|vk| obj.get(vk)))
-        });
-
-        let formatted =
-            raw_val.and_then(|v| format_custom_field_value(v, field_type.as_deref(), &default_tzs));
-
-        if let Some((plain, html_opt)) = formatted {
-            if !key_name.is_empty() {
-                payload
-                    .plain_by_key
-                    .insert(key_name.to_string(), json!(plain));
-                payload.html_by_key.insert(
-                    key_name.to_string(),
-                    json!(html_opt.clone().unwrap_or_else(|| safe_html_escape(&plain))),
-                );
-            }
-            if include_in_sub {
-                let mut row_map = Map::new();
-                row_map.insert("title".to_string(), json!(name));
-                row_map.insert("plainText".to_string(), json!(plain));
-                if let Some(html) = html_opt {
-                    row_map.insert("renderedHtml".to_string(), json!(html));
-                }
-                payload.email_rows.push(Value::Object(row_map));
-                payload
-                    .webhook_fields
-                    .insert(key_name.to_string(), json!(plain));
-            }
-        } else if !key_name.is_empty() {
-            // Unset project custom fields resolve to empty string in custom templates.
-            payload
-                .plain_by_key
-                .entry(key_name.to_string())
-                .or_insert_with(|| json!(""));
-            payload
-                .html_by_key
-                .entry(key_name.to_string())
-                .or_insert_with(|| json!(""));
-        }
-    }
-
-    Ok(payload)
-}
-
 /// Compiles a plain-text custom subscriber template (`{{ key }}`) without HTML escaping (Node's
 /// `SubscriberNotificationTemplateCompiler.compileTemplate`).
 pub fn compile_plain_template(template: &str, vars: &Map<String, Value>) -> String {
@@ -855,7 +658,7 @@ pub fn compile_plain_template(template: &str, vars: &Map<String, Value>) -> Stri
 /// Compiles a custom email HTML body template (`{{ key }}`), HTML-escaping plain
 /// values while inserting `safe_html_keys` verbatim (matching Node's
 /// `compileEmailBodyTemplate`). The custom fields' values are HTML already: escaped text, or the
-/// HTML a rich text field was rendered to (`IncidentCustomFieldsPayload::html_by_key`).
+/// HTML a rich text field was rendered to (`CustomFieldTemplateValues::html_by_key`).
 pub fn compile_email_body_template(
     template: &str,
     vars: &Map<String, Value>,
@@ -1408,8 +1211,7 @@ async fn load_event_payload(
             .await?;
             let raw_custom_fields: Option<Value> = r.try_get("customFields").ok().flatten();
             let incident_custom_fields =
-                load_incident_custom_fields_payload(pool, project_id, raw_custom_fields.as_ref())
-                    .await?;
+                IncidentCustomFields::load(pool, project_id, raw_custom_fields.as_ref()).await?;
             let title: String = r.try_get("title").unwrap_or_default();
             let description: String = r
                 .try_get::<Option<String>, _>("description")
@@ -1615,7 +1417,7 @@ async fn load_event_payload(
                 starts_at: None,
                 ends_at: None,
                 incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                incident_custom_fields: IncidentCustomFields::default(),
                 monitor_ids: Vec::new(),
                 incident_reaches: Some(members.reaches),
                 explicit_page_ids: None,
@@ -1764,7 +1566,7 @@ async fn load_event_payload(
                 starts_at,
                 ends_at,
                 incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                incident_custom_fields: IncidentCustomFields::default(),
                 monitor_ids: monitors,
                 incident_reaches: None,
                 explicit_page_ids: Some(pages),
@@ -1912,7 +1714,7 @@ async fn load_event_payload(
                 starts_at: None,
                 ends_at: None,
                 incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                incident_custom_fields: IncidentCustomFields::default(),
                 monitor_ids: monitors,
                 incident_reaches: None,
                 explicit_page_ids: Some(pages),
@@ -2655,26 +2457,19 @@ fn build_event_template_vars(
         render_email_markdown(&postmortem_plain)
     };
 
-    let posted_at_plain = payload
-        .posted_at
-        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
-        .unwrap_or_default();
-    let posted_at_html = payload
-        .posted_at
-        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, true))
-        .unwrap_or_default();
-
-    let scheduled_start_plain = payload
+    // When it was posted, starts and ends, on the server's clock; and its start in each of the
+    // page's time zones (`SubscriberTemplateValues.date`, `scheduledAt`).
+    let language = translator.language();
+    let date = |at: Option<DateTime<Utc>>| {
+        at.map(|at| friendly_server_date(at, language))
+            .unwrap_or_default()
+    };
+    let posted_at = date(payload.posted_at);
+    let scheduled_start = date(payload.starts_at);
+    let scheduled_end = date(payload.ends_at);
+    let scheduled_at = payload
         .starts_at
-        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
-        .unwrap_or_default();
-    let scheduled_start_html = payload
-        .starts_at
-        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, true))
-        .unwrap_or_default();
-    let scheduled_end_plain = payload
-        .ends_at
-        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
+        .map(|at| dates_on_page(at, &page.subscriber_timezones, language))
         .unwrap_or_default();
 
     let state_label = payload.state_name.as_deref().unwrap_or("").to_string();
@@ -2749,10 +2544,10 @@ fn build_event_template_vars(
     // Note & postedAt (populated on note events + kept under postedNote alias)
     email_vars.insert("note".to_string(), json!(note_html));
     email_vars.insert("postedNote".to_string(), json!(note_html));
-    email_vars.insert("postedAt".to_string(), json!(posted_at_html));
+    email_vars.insert("postedAt".to_string(), json!(posted_at));
     plain_vars.insert("note".to_string(), json!(note_plain));
     plain_vars.insert("postedNote".to_string(), json!(note_plain));
-    plain_vars.insert("postedAt".to_string(), json!(posted_at_plain));
+    plain_vars.insert("postedAt".to_string(), json!(posted_at));
 
     // Incident fields
     if payload.incident_id.is_some() {
@@ -2786,32 +2581,20 @@ fn build_event_template_vars(
         plain_vars.insert("postmortemNote".to_string(), json!(postmortem_plain));
         plain_vars.insert("incidentPostmortem".to_string(), json!(postmortem_plain));
 
-        if !payload.incident_custom_fields.email_rows.is_empty() {
-            email_vars.insert(
-                "customFieldRows".to_string(),
-                Value::Array(payload.incident_custom_fields.email_rows.clone()),
-            );
+        let custom_fields = &payload.incident_custom_fields;
+        let rows = custom_fields.email_rows(&page.subscriber_timezones);
+        if !rows.is_empty() {
+            email_vars.insert("customFieldRows".to_string(), Value::Array(rows));
         }
-        email_vars.insert(
-            "customFields".to_string(),
-            Value::Object(payload.incident_custom_fields.html_by_key.clone()),
-        );
-        email_vars.insert(
-            "incident".to_string(),
-            json!({
-                "customFields": Value::Object(payload.incident_custom_fields.html_by_key.clone())
-            }),
-        );
-        plain_vars.insert(
-            "customFields".to_string(),
-            Value::Object(payload.incident_custom_fields.plain_by_key.clone()),
-        );
-        plain_vars.insert(
-            "incident".to_string(),
-            json!({
-                "customFields": Value::Object(payload.incident_custom_fields.plain_by_key.clone())
-            }),
-        );
+        let values = custom_fields.template_values(&page.subscriber_timezones, translator);
+        for (vars, by_key) in [
+            (&mut email_vars, values.html_by_key),
+            (&mut plain_vars, values.plain_by_key),
+        ] {
+            let by_key = Value::Object(by_key);
+            vars.insert("incident".to_string(), json!({ "customFields": by_key }));
+            vars.insert("customFields".to_string(), by_key);
+        }
     }
 
     // Episode fields
@@ -2870,12 +2653,12 @@ fn build_event_template_vars(
             json!(desc_html),
         );
         email_vars.insert("scheduledEventDescription".to_string(), json!(desc_html));
-        email_vars.insert("scheduledAt".to_string(), json!(scheduled_start_html));
         email_vars.insert(
-            "scheduledStartTime".to_string(),
-            json!(scheduled_start_plain),
+            "scheduledAt".to_string(),
+            json!(dates_in_html(&scheduled_at)),
         );
-        email_vars.insert("scheduledEndTime".to_string(), json!(scheduled_end_plain));
+        email_vars.insert("scheduledStartTime".to_string(), json!(scheduled_start));
+        email_vars.insert("scheduledEndTime".to_string(), json!(scheduled_end));
 
         plain_vars.insert(
             "eventDescription".to_string(),
@@ -2889,12 +2672,9 @@ fn build_event_template_vars(
             "scheduledEventDescription".to_string(),
             json!(payload.description_markdown),
         );
-        plain_vars.insert("scheduledAt".to_string(), json!(scheduled_start_plain));
-        plain_vars.insert(
-            "scheduledStartTime".to_string(),
-            json!(scheduled_start_plain),
-        );
-        plain_vars.insert("scheduledEndTime".to_string(), json!(scheduled_end_plain));
+        plain_vars.insert("scheduledAt".to_string(), json!(scheduled_at.join(", ")));
+        plain_vars.insert("scheduledStartTime".to_string(), json!(scheduled_start));
+        plain_vars.insert("scheduledEndTime".to_string(), json!(scheduled_end));
     }
 
     // Announcement fields
@@ -3108,9 +2888,22 @@ fn build_localized_default_copy(
     let resources_label = translator.translate_text("Resources Affected:");
     let severity_label = translator.translate_text("Severity:");
     let status_label = translator.translate_text("Status:");
+    // When a scheduled maintenance starts, in its announcement and its reminders.
+    let scheduled_date = payload
+        .starts_at
+        .filter(|_| kind == SubscriberNotificationJobKind::ScheduledMaintenanceCreated)
+        .map(|at| friendly_server_date(at, translator.language()));
+    let date_label = translator.translate_text("Scheduled Date:");
+    // The incident's custom fields marked to be included, one per line.
+    let custom_fields = payload
+        .incident_custom_fields
+        .markdown_lines(&page.subscriber_timezones);
 
     let summary_slack = markdown_to_slack_mrkdwn(&payload.summary_markdown);
     let mut slack_parts = vec![format!("*{}* — {}", page.name, subject_with_prefix)];
+    if let Some(date) = &scheduled_date {
+        slack_parts.push(format!("*{date_label}* {date}"));
+    }
     if !resources_names.is_empty() {
         slack_parts.push(format!("*{resources_label}* {resources_plain}"));
     }
@@ -3130,12 +2923,20 @@ fn build_localized_default_copy(
     if !summary_slack.trim().is_empty() {
         slack_parts.push(summary_slack);
     }
+    slack_parts.extend(
+        custom_fields
+            .iter()
+            .map(|line| markdown_to_slack_mrkdwn(line)),
+    );
     slack_parts.push(format!(
         "<{details_url}|{view_label}> | <{unsubscribe_url}|{unsub_label}>"
     ));
     let slack_text = slack_parts.join("\n");
 
     let mut teams_parts = vec![format!("**{}** — {}", page.name, subject_with_prefix)];
+    if let Some(date) = &scheduled_date {
+        teams_parts.push(format!("**{date_label}** {date}"));
+    }
     if !resources_names.is_empty() {
         teams_parts.push(format!("**{resources_label}** {resources_plain}"));
     }
@@ -3155,6 +2956,7 @@ fn build_localized_default_copy(
     if !payload.summary_markdown.trim().is_empty() {
         teams_parts.push(payload.summary_markdown.clone());
     }
+    teams_parts.extend(custom_fields);
     teams_parts.push(format!(
         "[{view_label}]({details_url}) | [{unsub_label}]({unsubscribe_url})"
     ));
@@ -3200,7 +3002,7 @@ fn build_subscriber_webhook_payload(
         data.insert("resourcesAffected".to_string(), json!(resources_plain));
         data.insert(
             "customFields".to_string(),
-            Value::Object(payload.incident_custom_fields.webhook_fields.clone()),
+            Value::Object(payload.incident_custom_fields.webhook_fields()),
         );
         if let Some(ref pm) = payload.postmortem_markdown {
             data.insert("postmortemNote".to_string(), json!(pm));
@@ -3258,16 +3060,13 @@ fn build_subscriber_webhook_payload(
         if let Some(ref st) = payload.state_name {
             data.insert("scheduledMaintenanceState".to_string(), json!(st));
         }
-        let start_friendly = payload
-            .starts_at
-            .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
-            .unwrap_or_default();
-        let end_friendly = payload
-            .ends_at
-            .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
-            .unwrap_or_default();
-        data.insert("scheduledStartTime".to_string(), json!(start_friendly));
-        data.insert("scheduledEndTime".to_string(), json!(end_friendly));
+        for (name, at) in [
+            ("scheduledStartTime", payload.starts_at),
+            ("scheduledEndTime", payload.ends_at),
+        ] {
+            let date = at.map(|at| friendly_server_date(at, "en"));
+            data.insert(name.to_string(), json!(date.unwrap_or_default()));
+        }
         data.insert(
             "startsAt".to_string(),
             json!(payload.starts_at.map(|d| d.to_rfc3339())),
@@ -3547,16 +3346,24 @@ async fn deliver_event_to_subscribers(
                             .clone()
                             .unwrap_or_else(|| page.default_language.clone());
                         let translator = ServerTranslator::for_reader(Some(&reader_lang));
-                        let (email_vars, plain_vars) = build_event_template_vars(
-                            kind,
-                            page,
-                            payload,
-                            &resources_names,
-                            &affected_status_pages,
-                            &details_url,
-                            &unsubscribe_url,
-                            &translator,
-                        );
+                        let vars_in = |translator: &ServerTranslator| {
+                            build_event_template_vars(
+                                kind,
+                                page,
+                                payload,
+                                &resources_names,
+                                &affected_status_pages,
+                                &details_url,
+                                &unsubscribe_url,
+                                translator,
+                            )
+                        };
+                        // OneUptime's own email is in the subscriber's language. A page's own
+                        // template is one text for all: its values are in the page's language
+                        // (`SubscriberTemplateValues`).
+                        let (email_vars, _) = vars_in(&translator);
+                        let (template_email_vars, template_plain_vars) =
+                            vars_in(&ServerTranslator::for_reader(Some(&page.default_language)));
                         let copy = build_localized_default_copy(
                             kind,
                             page,
@@ -3606,13 +3413,13 @@ async fn deliver_event_to_subscribers(
                                     ]);
                                     let compiled_body = compile_email_body_template(
                                         &tpl.template_body,
-                                        &email_vars,
+                                        &template_email_vars,
                                         &safe_keys,
                                     );
                                     let compiled_subj = tpl
                                         .email_subject
                                         .as_deref()
-                                        .map(|s| compile_plain_template(s, &plain_vars))
+                                        .map(|s| compile_plain_template(s, &template_plain_vars))
                                         .unwrap_or_else(|| copy.email_subject.clone());
                                     let mut blank_vars = Map::new();
                                     blank_vars.insert("body".to_string(), json!(compiled_body));
@@ -3659,7 +3466,7 @@ async fn deliver_event_to_subscribers(
                             };
                             if proceed {
                                 let sms_body = if let Some(ref tpl) = custom_sms_tpl {
-                                    compile_plain_template(&tpl.template_body, &plain_vars)
+                                    compile_plain_template(&tpl.template_body, &template_plain_vars)
                                 } else {
                                     copy.sms_body.clone()
                                 };
@@ -3705,7 +3512,7 @@ async fn deliver_event_to_subscribers(
                             let text = if let Some(ref tpl) = custom_slack_tpl {
                                 markdown_to_slack_mrkdwn(&compile_plain_template(
                                     &tpl.template_body,
-                                    &plain_vars,
+                                    &template_plain_vars,
                                 ))
                             } else {
                                 copy.slack_text.clone()
@@ -3735,7 +3542,7 @@ async fn deliver_event_to_subscribers(
                         // 5. Microsoft Teams Incoming Webhook (never deduped; plain vars)
                         if let Some(ref teams_url) = sub.teams_webhook {
                             let md = if let Some(ref tpl) = custom_teams_tpl {
-                                compile_plain_template(&tpl.template_body, &plain_vars)
+                                compile_plain_template(&tpl.template_body, &template_plain_vars)
                             } else {
                                 copy.teams_markdown.clone()
                             };
@@ -4212,49 +4019,92 @@ pub struct StatusPageReportPeriod {
     pub interval_type: Option<String>,
     /// Calendar interval count when `PreviousCalendarPeriod`.
     pub interval_count: i64,
-    /// Formatted start date in `timezone` (e.g. `"Jul 1, 2026"`).
-    pub report_start_date: String,
-    /// Formatted end date in `timezone` (e.g. `"Jul 31, 2026"`).
-    pub report_end_date: String,
-    /// Formatted date range (e.g. `"Jul 1, 2026 – Jul 31, 2026"`).
-    pub report_dates: String,
-    /// Human-readable English period name (e.g. `"July 2026"` or `"the last 30 days"`).
+}
+
+/// What a report says it covers, in its reader's language (`StatusPageReportPeriodTexts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPageReportPeriodTexts {
+    /// After "your status summary for": "the last 30 days", "July 2026".
     pub period_name: String,
+    /// "30 days (Jun 30, 2026 - Jul 30, 2026)", "Jul 1, 2026 - Jul 31, 2026".
+    pub report_dates: String,
+    /// The first day: "Jul 1, 2026".
+    pub start_date: String,
+    /// The last day: "Jul 31, 2026".
+    pub end_date: String,
 }
 
 impl StatusPageReportPeriod {
-    /// Returns the localized period name for `translator` (matching Node's
-    /// `StatusPageReportText.getPeriodTexts`).
-    pub fn localized_period_name(&self, translator: &ServerTranslator) -> String {
-        if self.period_type == "Rolling" {
-            return if self.number_of_days == 1 {
+    /// The period's name and its dates in `translator`'s language (`getPeriodTexts`): each day
+    /// as the language writes one, read in the period's time zone.
+    pub fn texts(&self, translator: &ServerTranslator) -> StatusPageReportPeriodTexts {
+        let language = translator.language();
+        let day =
+            |at: DateTime<Utc>| date_in_timezone(at, &self.timezone, DateShape::DAY, language);
+        let (start_date, end_date) = (day(self.start_date), day(self.end_date));
+        let dates = [
+            ("startDate", start_date.as_str()),
+            ("endDate", end_date.as_str()),
+        ];
+        let range = translator.translate_template("{{startDate}} - {{endDate}}", &dates);
+        let (period_name, report_dates) = if self.period_type == "PreviousCalendarPeriod" {
+            (self.calendar_name(translator, &start_date, &range), range)
+        } else {
+            // One day is a sentence of its own: Russian's "one" form is for 21 and 31 too, and
+            // names its count.
+            let name = if self.number_of_days == 1 {
                 translator.translate_text("the last day")
             } else {
                 translator.translate_plural(
-                    "the last day",
+                    "the last {{count}} day",
                     "the last {{count}} days",
                     self.number_of_days,
                     &[],
                 )
             };
+            let dates = translator.translate_plural(
+                "{{count}} day ({{startDate}} - {{endDate}})",
+                "{{count}} days ({{startDate}} - {{endDate}})",
+                self.number_of_days,
+                &dates,
+            );
+            (
+                write_digits(&name, language),
+                write_digits(&dates, language),
+            )
+        };
+        StatusPageReportPeriodTexts {
+            period_name,
+            report_dates,
+            start_date,
+            end_date,
         }
-        if self.interval_count == 1 {
-            let tz: Tz = self.timezone.parse::<Tz>().unwrap_or(ou_tz::UTC);
-            let local_start = self.start_date.with_timezone(&tz);
-            match self.interval_type.as_deref() {
-                Some("Month" | "Months") => return local_start.format("%B %Y").to_string(),
-                Some("Year" | "Years") => return local_start.format("%Y").to_string(),
-                Some("Week" | "Weeks") => {
-                    return translator.translate_template(
-                        "the week of {{date}}",
-                        &[("date", &self.report_start_date)],
-                    );
-                }
-                Some("Day" | "Days") => return self.report_start_date.clone(),
-                _ => {}
+    }
+
+    /// A calendar period's name (`getCalendarPeriodName`). Only a single unit has one a reader
+    /// already knows ("July 2026"); anything longer reads clearer as its dates.
+    fn calendar_name(
+        &self,
+        translator: &ServerTranslator,
+        start_date: &str,
+        range: &str,
+    ) -> String {
+        let unit = self
+            .interval_type
+            .as_deref()
+            .filter(|_| self.interval_count == 1);
+        let zone = self.timezone.parse::<Tz>().unwrap_or(ou_tz::UTC);
+        let start = self.start_date.with_timezone(&zone).naive_local();
+        let language = translator.language();
+        match unit {
+            Some("Month" | "Months") => write_month(start, language),
+            Some("Year" | "Years") => write_digits(&start.year().to_string(), language),
+            Some("Week" | "Weeks") => {
+                translator.translate_template("the week of {{date}}", &[("date", start_date)])
             }
+            Some("Day" | "Days") => start_date.to_string(),
+            _ => range.to_string(),
         }
-        self.report_dates.clone()
     }
 }
 
@@ -4362,13 +4212,7 @@ pub fn resolve_status_page_report_period(
             (start_utc, sent_at, days, "Rolling".to_string(), None, 1)
         };
 
-    let report_start_date = start_date
-        .with_timezone(&tz)
-        .format("%b %-d, %Y")
-        .to_string();
-    let report_end_date = end_date.with_timezone(&tz).format("%b %-d, %Y").to_string();
-    let report_dates = format!("{report_start_date} \u{2013} {report_end_date}");
-    let mut period = StatusPageReportPeriod {
+    StatusPageReportPeriod {
         start_date,
         end_date,
         number_of_days,
@@ -4376,14 +4220,7 @@ pub fn resolve_status_page_report_period(
         period_type,
         interval_type,
         interval_count,
-        report_start_date,
-        report_end_date,
-        report_dates,
-        period_name: String::new(),
-    };
-    let en = ServerTranslator::for_reader(Some("en"));
-    period.period_name = period.localized_period_name(&en);
-    period
+    }
 }
 
 /// Computes the union duration in seconds of possibly overlapping `[start, end]` intervals.
@@ -4438,34 +4275,9 @@ fn format_uptime_percent(pct: f64, decimals: usize) -> String {
     format!("{pct:.decimals$}%")
 }
 
-fn downtime_minutes_ceil(downtime_secs: f64) -> i64 {
+fn downtime_minutes_ceil(downtime_secs: f64) -> u64 {
     let ms = (downtime_secs.max(0.0) * 1000.0).round();
-    (ms / 60_000.0).ceil() as i64
-}
-
-fn format_downtime_minutes(total_minutes: i64) -> String {
-    let mins_clamped = total_minutes.max(0);
-    let days = mins_clamped / (24 * 60);
-    let hours = (mins_clamped % (24 * 60)) / 60;
-    let mins = mins_clamped % 60;
-    let mut parts = Vec::new();
-    if days > 0 {
-        parts.push(format!(
-            "{days}\u{00a0}{}",
-            if days == 1 { "day" } else { "days" }
-        ));
-    }
-    if hours > 0 {
-        parts.push(format!(
-            "{hours}\u{00a0}{}",
-            if hours == 1 { "hour" } else { "hours" }
-        ));
-    }
-    parts.push(format!(
-        "{mins}\u{00a0}{}",
-        if mins == 1 { "minute" } else { "minutes" }
-    ));
-    parts.join(", ")
+    (ms / 60_000.0).ceil() as u64
 }
 
 #[derive(Debug, Clone)]
@@ -4481,9 +4293,11 @@ struct ReportResourceData {
     status_page_group_id: Option<Uuid>,
     monitor_ids: Vec<Uuid>,
     uptime_percent: Option<f64>,
+    /// In English, "99.95%", or a dash for none.
     uptime_percent_as_string: String,
     downtime_secs: f64,
-    downtime_display: String,
+    /// How long it was down, in whole minutes; `None` where nothing was measured.
+    downtime_minutes: Option<u64>,
     total_incident_count: i64,
     not_monitored_key: Option<&'static str>,
 }
@@ -4622,6 +4436,9 @@ pub async fn send_status_page_reports(
             None
         };
 
+        // What each email says, by its reader's language. The values of a page's own template,
+        // one text for all, are in the page's language (`getReportInLanguage`).
+        let is_own_template = custom_tpl.is_some();
         let mut report_vars_by_lang: HashMap<String, (Map<String, Value>, String)> = HashMap::new();
         let mut after_id: Option<Uuid> = None;
 
@@ -4648,13 +4465,7 @@ pub async fn send_status_page_reports(
                     .clone()
                     .unwrap_or_else(|| page.default_language.clone());
                 report_vars_by_lang.entry(lang.clone()).or_insert_with(|| {
-                    let translator = ServerTranslator::for_reader(Some(&lang));
-                    let vars = report_data.to_template_vars(page, &period, &translator);
-                    let subj = translator.translate_template(
-                        "[Report] {{statusPageName}}",
-                        &[("statusPageName", &page.name)],
-                    );
-                    (vars, subj)
+                    report_email_words(page, &period, &report_data, &lang, is_own_template)
                 });
             }
 
@@ -4692,13 +4503,12 @@ pub async fn send_status_page_reports(
                             .unwrap_or_else(|| page.default_language.clone());
                         let (mut vars, default_subject) =
                             lang_cache.get(&lang).cloned().unwrap_or_else(|| {
-                                let tr = ServerTranslator::for_reader(Some(&lang));
-                                (
-                                    report_data.to_template_vars(page, &period, &tr),
-                                    tr.translate_template(
-                                        "[Report] {{statusPageName}}",
-                                        &[("statusPageName", &page.name)],
-                                    ),
+                                report_email_words(
+                                    page,
+                                    &period,
+                                    &report_data,
+                                    &lang,
+                                    is_own_template,
                                 )
                             });
                         vars.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
@@ -4726,6 +4536,29 @@ pub async fn send_status_page_reports(
     }
 
     Ok(processed)
+}
+
+/// A report's values and OneUptime's own subject, for a reader of `language`. The values of a
+/// page's own template are in the page's language: everyone it goes to reads the same text.
+fn report_email_words(
+    page: &LoadedStatusPage,
+    period: &StatusPageReportPeriod,
+    report: &ComputedStatusPageReport,
+    language: &str,
+    is_own_template: bool,
+) -> (Map<String, Value>, String) {
+    let reader = ServerTranslator::for_reader(Some(language));
+    let vars = if is_own_template {
+        let page_language = ServerTranslator::for_reader(Some(&page.default_language));
+        report.to_template_vars(page, period, &page_language)
+    } else {
+        report.to_template_vars(page, period, &reader)
+    };
+    let subject = reader.translate_template(
+        "[Report] {{statusPageName}}",
+        &[("statusPageName", &page.name)],
+    );
+    (vars, subject)
 }
 
 /// A report's email (Node's `sendEmailReport`'s `sendEmail`): the page's custom report template
@@ -4862,13 +4695,9 @@ pub async fn build_test_status_page_report(
     };
 
     let language = page.default_language.clone();
-    let translator = ServerTranslator::for_reader(Some(&language));
-    let mut vars = report_data.to_template_vars(page, &period, &translator);
+    let (mut vars, subject) =
+        report_email_words(page, &period, &report_data, &language, custom_tpl.is_some());
     vars.insert("unsubscribeUrl".to_string(), json!(""));
-    let subject = translator.translate_template(
-        "[Report] {{statusPageName}}",
-        &[("statusPageName", &page.name)],
-    );
     let envelope = report_email_envelope(custom_tpl.as_ref(), vars, subject, language);
     Ok(Ok(TestStatusPageReport {
         email: OutgoingEmail {
@@ -4916,7 +4745,7 @@ struct ComputedStatusPageReport {
     total_incidents: i64,
     has_uptime: bool,
     average_uptime_percent: String,
-    total_downtime_display: String,
+    total_downtime_minutes: Option<u64>,
     has_groups: bool,
     resources: Vec<ReportResourceData>,
     groups: Vec<ReportGroupRow>,
@@ -4927,8 +4756,17 @@ struct ComputedStatusPageReport {
 struct ComputedGroupMetrics {
     total_resources: usize,
     uptime_percent_as_string: String,
-    downtime_display: String,
+    downtime_minutes: Option<u64>,
     total_incident_count: i64,
+}
+
+/// A report's downtime in `language`: "4 hours, 39 minutes", or a dash where nothing was
+/// measured.
+fn write_downtime(minutes: Option<u64>, language: &str) -> String {
+    minutes.map_or_else(
+        || EMPTY_VALUE_MARK.to_string(),
+        |minutes| write_duration(minutes, language),
+    )
 }
 
 impl ComputedStatusPageReport {
@@ -4938,6 +4776,7 @@ impl ComputedStatusPageReport {
         period: &StatusPageReportPeriod,
         translator: &ServerTranslator,
     ) -> Map<String, Value> {
+        let language = translator.language();
         let mut resource_values = Vec::with_capacity(self.resources.len());
         let mut group_by_id: HashMap<Uuid, &ReportGroupRow> = HashMap::new();
         for g in &self.groups {
@@ -4962,11 +4801,11 @@ impl ComputedStatusPageReport {
             item.insert("indentInPixels".to_string(), json!(0));
             item.insert(
                 "uptimePercentAsString".to_string(),
-                json!(res.uptime_percent_as_string),
+                json!(write_percent(&res.uptime_percent_as_string, language)),
             );
             item.insert(
                 "downtimeInHoursAndMinutes".to_string(),
-                json!(res.downtime_display),
+                json!(write_downtime(res.downtime_minutes, language)),
             );
             item.insert(
                 "totalIncidentCount".to_string(),
@@ -5009,6 +4848,7 @@ impl ComputedStatusPageReport {
             children_by_parent: &HashMap<Option<Uuid>, Vec<Uuid>>,
             visited: &mut HashSet<Uuid>,
             rows: &mut Vec<Value>,
+            language: &str,
         ) {
             if !visited.insert(gid) {
                 return;
@@ -5023,8 +4863,12 @@ impl ComputedStatusPageReport {
                 "depth": depth,
                 "indentInPixels": depth * REPORT_GROUP_INDENT_PX,
                 "totalResources": metrics.map_or(0, |m| m.total_resources),
-                "uptimePercentAsString": metrics.map_or(EMPTY_VALUE_MARK, |m| m.uptime_percent_as_string.as_str()),
-                "downtimeInHoursAndMinutes": metrics.map_or(EMPTY_VALUE_MARK, |m| m.downtime_display.as_str()),
+                "uptimePercentAsString": metrics.map_or_else(
+                    || EMPTY_VALUE_MARK.to_string(),
+                    |m| write_percent(&m.uptime_percent_as_string, language),
+                ),
+                "downtimeInHoursAndMinutes":
+                    write_downtime(metrics.and_then(|m| m.downtime_minutes), language),
                 "totalIncidentCount": metrics.map_or(0, |m| m.total_incident_count),
             }));
             if let Some(group_res) = resources_by_group.get(&gid) {
@@ -5051,6 +4895,7 @@ impl ComputedStatusPageReport {
                         children_by_parent,
                         visited,
                         rows,
+                        language,
                     );
                 }
             }
@@ -5067,6 +4912,7 @@ impl ComputedStatusPageReport {
                     &children_by_parent,
                     &mut visited,
                     &mut rows,
+                    language,
                 );
             }
         }
@@ -5082,18 +4928,17 @@ impl ComputedStatusPageReport {
                     &children_by_parent,
                     &mut visited,
                     &mut rows,
+                    language,
                 );
             }
         }
 
-        let period_name = period.localized_period_name(translator);
         let mut vars = build_status_page_report_template_vars(
             page,
-            &period_name,
-            &period.report_start_date,
-            &period.report_end_date,
-            &self.average_uptime_percent,
-            &self.total_downtime_display,
+            &period.texts(translator),
+            &period.timezone,
+            &write_percent(&self.average_uptime_percent, language),
+            &write_downtime(self.total_downtime_minutes, language),
             self.total_incidents,
             self.total_resources > 0,
             self.has_uptime,
@@ -5101,8 +4946,6 @@ impl ComputedStatusPageReport {
             rows,
         );
         if let Some(Value::Object(ref mut rep)) = vars.get_mut("report") {
-            rep.insert("reportDates".to_string(), json!(period.report_dates));
-            rep.insert("reportTimezone".to_string(), json!(period.timezone));
             rep.insert("hasGroups".to_string(), json!(self.has_groups));
         }
         vars
@@ -5144,7 +4987,7 @@ async fn build_status_page_report_data(
             total_incidents: 0,
             has_uptime: false,
             average_uptime_percent: EMPTY_VALUE_MARK.to_string(),
-            total_downtime_display: EMPTY_VALUE_MARK.to_string(),
+            total_downtime_minutes: None,
             has_groups: false,
             resources: Vec::new(),
             groups: Vec::new(),
@@ -5447,12 +5290,12 @@ async fn build_status_page_report_data(
         let uptime_percent = round_uptime_percent(covered_secs, downtime_secs, decimals);
         let inc_count = incident_count_for(mids);
 
-        let (uptime_str, downtime_display, not_monitored_key, effective_down) =
+        let (uptime_str, downtime_minutes, not_monitored_key, effective_down) =
             if let Some(pct) = uptime_percent {
                 measured_uptimes.push(pct);
                 (
                     format_uptime_percent(pct, decimals),
-                    format_downtime_minutes(downtime_minutes_ceil(downtime_secs)),
+                    Some(downtime_minutes_ceil(downtime_secs)),
                     None,
                     downtime_secs,
                 )
@@ -5469,12 +5312,7 @@ async fn build_status_page_report_data(
                         Some("Not monitored yet")
                     }
                 };
-                (
-                    EMPTY_VALUE_MARK.to_string(),
-                    EMPTY_VALUE_MARK.to_string(),
-                    not_monitored,
-                    0.0,
-                )
+                (EMPTY_VALUE_MARK.to_string(), None, not_monitored, 0.0)
             };
 
         resource_downtimes.push(effective_down);
@@ -5485,7 +5323,7 @@ async fn build_status_page_report_data(
             uptime_percent,
             uptime_percent_as_string: uptime_str,
             downtime_secs: effective_down,
-            downtime_display,
+            downtime_minutes,
             total_incident_count: inc_count,
             not_monitored_key,
         });
@@ -5504,11 +5342,7 @@ async fn build_status_page_report_data(
         .iter()
         .copied()
         .fold(merged_page_down, f64::max);
-    let total_downtime_display = if has_uptime {
-        format_downtime_minutes(downtime_minutes_ceil(page_down_secs))
-    } else {
-        EMPTY_VALUE_MARK.to_string()
-    };
+    let total_downtime_minutes = has_uptime.then(|| downtime_minutes_ceil(page_down_secs));
 
     // Compute rolled-up metrics for every StatusPageGroup (including descendants).
     let mut children_map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
@@ -5561,18 +5395,14 @@ async fn build_status_page_report_data(
         } else {
             EMPTY_VALUE_MARK.to_string()
         };
-        let group_down_display = if group_has_uptime {
-            format_downtime_minutes(downtime_minutes_ceil(group_down))
-        } else {
-            EMPTY_VALUE_MARK.to_string()
-        };
+        let downtime_minutes = group_has_uptime.then(|| downtime_minutes_ceil(group_down));
 
         group_metrics.insert(
             g.id,
             ComputedGroupMetrics {
                 total_resources: sub_res_count,
                 uptime_percent_as_string: group_uptime_str,
-                downtime_display: group_down_display,
+                downtime_minutes,
                 total_incident_count: incident_count_for(&sub_monitors),
             },
         );
@@ -5583,7 +5413,7 @@ async fn build_status_page_report_data(
         total_incidents: page_incidents.len() as i64,
         has_uptime,
         average_uptime_percent,
-        total_downtime_display,
+        total_downtime_minutes,
         has_groups: !groups.is_empty(),
         resources,
         groups,
@@ -5594,9 +5424,8 @@ async fn build_status_page_report_data(
 #[allow(clippy::too_many_arguments)]
 fn build_status_page_report_template_vars(
     page: &LoadedStatusPage,
-    report_period_name: &str,
-    report_start_date: &str,
-    report_end_date: &str,
+    period: &StatusPageReportPeriodTexts,
+    report_timezone: &str,
     average_uptime_percent: &str,
     total_downtime_in_hours_and_minutes: &str,
     total_incidents: i64,
@@ -5606,7 +5435,6 @@ fn build_status_page_report_template_vars(
     report_rows: Vec<Value>,
 ) -> Map<String, Value> {
     let total_resources = report_resources.len();
-    let report_dates = format!("{report_start_date} \u{2013} {report_end_date}");
     let mut vars = Map::new();
     vars.insert("statusPageName".to_string(), json!(page.name));
     vars.insert("statusPageUrl".to_string(), json!(page.url));
@@ -5629,16 +5457,16 @@ fn build_status_page_report_template_vars(
         "subscriberEmailNotificationFooterText".to_string(),
         json!(page.footer_text),
     );
-    vars.insert("reportPeriod".to_string(), json!(report_period_name));
+    vars.insert("reportPeriod".to_string(), json!(period.period_name));
     vars.insert(
         "report".to_string(),
         json!({
-            "reportDates": report_dates,
-            "reportPeriodName": report_period_name,
+            "reportDates": period.report_dates,
+            "reportPeriodName": period.period_name,
             "averageUptimePercent": average_uptime_percent,
-            "reportStartDate": report_start_date,
-            "reportEndDate": report_end_date,
-            "reportTimezone": "UTC",
+            "reportStartDate": period.start_date,
+            "reportEndDate": period.end_date,
+            "reportTimezone": report_timezone,
             "totalDowntimeInHoursAndMinutes": total_downtime_in_hours_and_minutes,
             "totalIncidents": total_incidents,
             "totalResources": total_resources,
@@ -6115,6 +5943,7 @@ async fn finalize_rollup_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executors::incident_custom_fields::IncidentCustomField;
     use chrono::TimeZone;
     use ou_notifications::email_templates::render_email_template;
 
@@ -6785,9 +6614,13 @@ mod tests {
         });
         let vars = build_status_page_report_template_vars(
             &page,
-            "Apr 1, 2026 \u{2013} Apr 8, 2026",
-            "Apr 1, 2026",
-            "Apr 8, 2026",
+            &StatusPageReportPeriodTexts {
+                period_name: "the last 7 days".to_string(),
+                report_dates: "7 days (Apr 1, 2026 - Apr 8, 2026)".to_string(),
+                start_date: "Apr 1, 2026".to_string(),
+                end_date: "Apr 8, 2026".to_string(),
+            },
+            "UTC",
             "99.92%",
             "0h 15m",
             2,
@@ -6926,20 +6759,13 @@ mod tests {
         let en = ServerTranslator::for_reader(Some("en"));
         let resources = vec!["API Gateway".to_string(), "Checkout".to_string()];
 
-        let mut cf_payload = IncidentCustomFieldsPayload::default();
-        cf_payload.email_rows.push(json!({
-            "title": "Customer Impact",
-            "plainText": "EU region only",
-        }));
-        cf_payload
-            .webhook_fields
-            .insert("region".to_string(), json!("eu-west-1"));
-        cf_payload
-            .plain_by_key
-            .insert("region".to_string(), json!("eu-west-1"));
-        cf_payload
-            .html_by_key
-            .insert("region".to_string(), json!("eu-west-1"));
+        let cf_payload = IncidentCustomFields(vec![IncidentCustomField {
+            name: "Customer Impact".to_string(),
+            variable_key: Some("region".to_string()),
+            field_type: Some("Text".to_string()),
+            is_included: true,
+            value: Some(json!("EU region only")),
+        }]);
 
         let cases: Vec<(
             SubscriberNotificationJobKind,
@@ -7135,7 +6961,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7166,7 +6992,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7197,7 +7023,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7228,7 +7054,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7259,7 +7085,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: Some(dt + ChronoDuration::hours(2)),
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7290,7 +7116,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7321,7 +7147,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7352,7 +7178,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7383,7 +7209,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7414,7 +7240,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7482,6 +7308,192 @@ mod tests {
         Ok(())
     }
 
+    /// A page in English whose subscribers read its dates in `zones`.
+    fn page_dated_in(zones: &Value) -> LoadedStatusPage {
+        LoadedStatusPage {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            name: "Acme Status".to_string(),
+            is_public: true,
+            url: "https://status.acme.test".to_string(),
+            logo_url: String::new(),
+            footer_text: String::new(),
+            default_language: "en".to_string(),
+            smtp_config_id: None,
+            call_sms_config_id: None,
+            send_subscriber_notifications: true,
+            allow_choose_resources: false,
+            allow_choose_event_types: false,
+            limit_to_private_users: false,
+            allowed_email_domains: Vec::new(),
+            subscriber_timezones: parse_subscriber_timezones(Some(zones)),
+            only_show_scoped_incidents: false,
+        }
+    }
+
+    /// A page's own report template is one text for all (#14698): its values are in the page's
+    /// language, OneUptime's own report and its subject in the reader's.
+    #[test]
+    fn a_report_in_a_page_s_own_template_is_written_in_the_page_s_language(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sent_at = Utc
+            .with_ymd_and_hms(2026, 8, 1, 10, 0, 0)
+            .single()
+            .ok_or("no such time")?;
+        let period =
+            resolve_status_page_report_period(Some("Rolling"), None, Some(7), None, sent_at);
+        let report = ComputedStatusPageReport {
+            total_resources: 0,
+            total_incidents: 0,
+            has_uptime: false,
+            average_uptime_percent: EMPTY_VALUE_MARK.to_string(),
+            total_downtime_minutes: None,
+            has_groups: false,
+            resources: Vec::new(),
+            groups: Vec::new(),
+            group_metrics: HashMap::new(),
+        };
+        let page = page_dated_in(&json!([]));
+        let in_german = |is_own_template: bool| {
+            let (vars, subject) =
+                report_email_words(&page, &period, &report, "de", is_own_template);
+            (vars["report"]["reportPeriodName"].clone(), subject)
+        };
+        let subject = "[Bericht] Acme Status".to_string();
+        assert_eq!(in_german(true), (json!("the last 7 days"), subject.clone()));
+        assert_eq!(in_german(false), (json!("die letzten 7 Tage"), subject));
+        Ok(())
+    }
+
+    /// A maintenance's dates (#14871): in OneUptime's own message in its reader's language, and
+    /// its start in each of the page's time zones - or in Node's six when it chose none.
+    #[test]
+    fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let starts_at = Utc
+            .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
+            .single()
+            .ok_or("no such time")?;
+        let event = EventNotificationPayload {
+            project_id: Uuid::new_v4(),
+            title: "Database upgrade".to_string(),
+            description_markdown: String::new(),
+            summary_markdown: String::new(),
+            details_path: "/scheduled-events/1".to_string(),
+            incident_number: String::new(),
+            severity_name: None,
+            severity_color: None,
+            state_name: None,
+            state_color: None,
+            note_markdown: None,
+            postmortem_markdown: None,
+            posted_at: Some(starts_at),
+            starts_at: Some(starts_at),
+            ends_at: None,
+            incident_labels: Vec::new(),
+            incident_custom_fields: IncidentCustomFields::default(),
+            monitor_ids: Vec::new(),
+            incident_reaches: None,
+            explicit_page_ids: None,
+            already_notified_pages: HashSet::new(),
+            incident_id: None,
+            episode_id: None,
+            scheduled_maintenance_id: Some(Uuid::new_v4()),
+            announcement_id: None,
+        };
+        let kind = SubscriberNotificationJobKind::ScheduledMaintenanceCreated;
+        let vars = |page: &LoadedStatusPage, event: &EventNotificationPayload, language: &str| {
+            let translator = ServerTranslator::for_reader(Some(language));
+            build_event_template_vars(kind, page, event, &[], "", "", "", &translator)
+        };
+
+        // A page that chose two zones, one of them twice, and one that is none.
+        let two = page_dated_in(&json!([
+            "America/New_York",
+            "Asia/Tokyo",
+            "Nowhere/Else",
+            "Asia/Tokyo"
+        ]));
+        let (html, text) = vars(&two, &event, "de");
+        assert_eq!(
+            html["scheduledAt"],
+            "19. Dez. 2026, 9:00 PM EST<br/>20. Dez. 2026, 11:00 AM JST"
+        );
+        assert_eq!(
+            text["scheduledAt"],
+            "19. Dez. 2026, 9:00 PM EST, 20. Dez. 2026, 11:00 AM JST"
+        );
+        assert_eq!(text["scheduledStartTime"], "20. Dez. 2026, 2:00 AM UTC");
+        assert_eq!(text["scheduledEndTime"], "");
+        assert_eq!(html["postedAt"], "20. Dez. 2026, 2:00 AM UTC");
+
+        // One that chose none: Node's six.
+        let none = page_dated_in(&json!([]));
+        let (html, _) = vars(&none, &event, "en");
+        assert_eq!(
+            html["scheduledAt"],
+            "Dec 20, 2026, 2:00 AM UTC<br/>Dec 20, 2026, 2:00 AM GMT<br/>\
+             Dec 19, 2026, 9:00 PM EST<br/>Dec 19, 2026, 6:00 PM PST<br/>\
+             Dec 20, 2026, 7:30 AM IST<br/>Dec 20, 2026, 1:00 PM AEDT"
+        );
+
+        // Slack and Teams say when it starts.
+        let copy = build_localized_default_copy(
+            kind,
+            &two,
+            &event,
+            &[],
+            "",
+            "",
+            &ServerTranslator::for_reader(Some("de")),
+            false,
+        );
+        let line = "Geplanter Termin:* 20. Dez. 2026, 2:00 AM UTC";
+        assert!(copy.slack_text.contains(line), "{}", copy.slack_text);
+        let line = "Geplanter Termin:** 20. Dez. 2026, 2:00 AM UTC";
+        assert!(
+            copy.teams_markdown.contains(line),
+            "{}",
+            copy.teams_markdown
+        );
+
+        // So does an incident's date and time field, on a line of its own.
+        let incident = EventNotificationPayload {
+            incident_id: Some(Uuid::new_v4()),
+            scheduled_maintenance_id: None,
+            incident_custom_fields: IncidentCustomFields(vec![IncidentCustomField {
+                name: "Next update".to_string(),
+                variable_key: Some("nextUpdate".to_string()),
+                field_type: Some("DateTime".to_string()),
+                is_included: true,
+                value: Some(json!("2026-12-20T02:00:00.000Z")),
+            }]),
+            ..event
+        };
+        let copy = build_localized_default_copy(
+            SubscriberNotificationJobKind::IncidentCreated,
+            &two,
+            &incident,
+            &[],
+            "",
+            "",
+            &ServerTranslator::for_reader(Some("de")),
+            false,
+        );
+        let dates = "Dec 19, 2026, 9:00 PM EST, Dec 20, 2026, 11:00 AM JST";
+        let (slack, teams) = (
+            format!("\n*Next update:* {dates}\n"),
+            format!("\n**Next update:** {dates}\n"),
+        );
+        assert!(copy.slack_text.contains(&slack), "{}", copy.slack_text);
+        assert!(
+            copy.teams_markdown.contains(&teams),
+            "{}",
+            copy.teams_markdown
+        );
+        Ok(())
+    }
+
     #[test]
     fn webhook_payloads_match_node_documented_contract_golden(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -7504,9 +7516,13 @@ mod tests {
             subscriber_timezones: vec!["UTC".to_string()],
             only_show_scoped_incidents: false,
         };
-        let mut cf = IncidentCustomFieldsPayload::default();
-        cf.webhook_fields
-            .insert("region".to_string(), json!("us-east-1"));
+        let cf = IncidentCustomFields(vec![IncidentCustomField {
+            name: "Region".to_string(),
+            variable_key: Some("region".to_string()),
+            field_type: Some("Text".to_string()),
+            is_included: true,
+            value: Some(json!("us-east-1")),
+        }]);
 
         let inc_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222")?;
         let inc_payload = EventNotificationPayload {
@@ -7553,7 +7569,10 @@ mod tests {
         assert_eq!(wh["data"]["incidentState"], "Investigating");
         assert_eq!(wh["data"]["resourcesAffected"], "Checkout API");
         assert_eq!(wh["data"]["postmortemNote"], "Postmortem details");
-        assert_eq!(wh["data"]["customFields"]["region"], "us-east-1");
+        assert_eq!(
+            wh["data"]["customFields"]["region"],
+            json!({ "name": "Region", "type": "Text", "value": "us-east-1" })
+        );
         assert_eq!(
             wh["data"]["detailsUrl"],
             "https://status.acme.test/incidents/22222222-2222-4222-8222-222222222222"
@@ -7661,13 +7680,14 @@ mod tests {
             Some("America/New_York"),
             aug1_morning_utc,
         );
-        assert_eq!(period.period_name, "July 2026");
-        assert_eq!(period.report_start_date, "Jul 1, 2026");
-        assert_eq!(period.report_end_date, "Jul 31, 2026");
-        assert_eq!(period.report_dates, "Jul 1, 2026 \u{2013} Jul 31, 2026");
+        let english = period.texts(&ServerTranslator::for_reader(Some("en")));
+        assert_eq!(english.period_name, "July 2026");
+        assert_eq!(english.start_date, "Jul 1, 2026");
+        assert_eq!(english.end_date, "Jul 31, 2026");
+        assert_eq!(english.report_dates, "Jul 1, 2026 - Jul 31, 2026");
         assert_eq!(period.timezone, "America/New_York");
 
-        // 3. French translation of rolling period + Slack mrkdwn conversion
+        // 3. Each period's name and dates in its reader's language + Slack mrkdwn conversion
         let rolling = resolve_status_page_report_period(
             Some("Rolling"),
             None,
@@ -7675,12 +7695,59 @@ mod tests {
             Some("Europe/Paris"),
             aug1_morning_utc,
         );
-        let fr = ServerTranslator::for_reader(Some("fr"));
-        let fr_period = rolling.localized_period_name(&fr);
-        assert_ne!(
-            fr_period, "the last 7 days",
-            "French period should translate: {fr_period}"
+        let calendar = |unit: &str, count: i64| {
+            let interval = json!({ "intervalType": unit, "intervalCount": { "value": count } });
+            resolve_status_page_report_period(
+                Some("PreviousCalendarPeriod"),
+                Some(&interval),
+                None,
+                Some("Europe/Paris"),
+                aug1_morning_utc,
+            )
+        };
+        let (week, year, quarter) = (
+            calendar("Week", 1),
+            calendar("Year", 1),
+            calendar("Month", 3),
         );
+        for (period, language, name, dates) in [
+            (
+                &rolling,
+                "en",
+                "the last 7 days",
+                "7 days (Jul 25, 2026 - Aug 1, 2026)",
+            ),
+            (
+                &rolling,
+                "de",
+                "die letzten 7 Tage",
+                "7 Tage (25. Juli 2026 – 1. Aug. 2026)",
+            ),
+            (&period, "de", "Juli 2026", "1. Juli 2026 – 31. Juli 2026"),
+            (&period, "ja", "2026年7月", "2026年7月1日～2026年7月31日"),
+            (
+                &week,
+                "en",
+                "the week of Jul 20, 2026",
+                "Jul 20, 2026 - Jul 26, 2026",
+            ),
+            // A day of a report has the month's short name, as Node's "MMM D, YYYY" asked
+            // Intl for: Persian's has no ezafe, where its long name, "ژانویهٔ", has one.
+            (&year, "fa", "۲۰۲۵", "۱ ژانویه ۲۰۲۵ تا ۳۱ دسامبر ۲۰۲۵"),
+            (
+                &quarter,
+                "en",
+                "May 1, 2026 - Jul 31, 2026",
+                "May 1, 2026 - Jul 31, 2026",
+            ),
+        ] {
+            let texts = period.texts(&ServerTranslator::plain(Some(language)));
+            assert_eq!(
+                (texts.period_name.as_str(), texts.report_dates.as_str()),
+                (name, dates),
+                "{language}"
+            );
+        }
         assert_eq!(
             markdown_to_slack_mrkdwn("## Outage\nSee [status](https://status.acme.test) **now**."),
             "*Outage*\nSee <https://status.acme.test|status> *now*."
@@ -7989,13 +8056,7 @@ mod tests {
             "per-resource incident count must count incidents on monitor group members"
         );
         // Merged downtime of [now-120m, now-60m] U [now-90m, now-30m] = 90 minutes = 1 hour, 30 minutes
-        assert!(
-            computed.resources[0]
-                .downtime_display
-                .contains("1\u{00a0}hour, 30\u{00a0}minutes"),
-            "expected merged 90m downtime, got {}",
-            computed.resources[0].downtime_display
-        );
+        assert_eq!(computed.resources[0].downtime_minutes, Some(90));
 
         let tr = ServerTranslator::for_reader(Some("en"));
         let vars = computed.to_template_vars(&loaded[0], &period, &tr);
@@ -8013,6 +8074,31 @@ mod tests {
         assert_eq!(rows[1]["isGroup"], false);
         assert_eq!(rows[1]["depth"], 1);
         assert_eq!(rows[1]["indentInPixels"], 16);
+
+        // Its figures are in its reader's language (#14902), the page's, a group's and a
+        // resource's.
+        let german = ServerTranslator::for_reader(Some("de"));
+        let written = computed.to_template_vars(&loaded[0], &period, &german);
+        let report = &written["report"];
+        assert_eq!(
+            report["totalDowntimeInHoursAndMinutes"],
+            "1\u{00a0}Stunde, 30\u{00a0}Minuten"
+        );
+        let english = vars["report"]["averageUptimePercent"].as_str();
+        let percent = english.map(|text| text.replace('.', ",").replace('%', "\u{00a0}%"));
+        assert_eq!(report["averageUptimePercent"].as_str(), percent.as_deref());
+        for row in [&report["rows"][0], &report["rows"][1]] {
+            assert_eq!(
+                row["downtimeInHoursAndMinutes"],
+                "1\u{00a0}Stunde, 30\u{00a0}Minuten"
+            );
+            assert!(
+                row["uptimePercentAsString"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(',') && text.ends_with("\u{00a0}%")),
+                "{row}"
+            );
+        }
 
         let rendered =
             render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
