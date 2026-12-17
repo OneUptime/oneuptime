@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod crowdstrike_falcon;
 mod microsoft;
 pub mod microsoft_defender_xdr;
+pub mod microsoft_entra_id;
 pub mod microsoft_sentinel;
 pub mod okta;
 mod ordered_read;
@@ -43,6 +44,7 @@ pub const fn is_read_by_this_server(provider: Provider) -> bool {
         Provider::OktaSystemLog
             | Provider::CrowdStrikeFalcon
             | Provider::MicrosoftDefenderXdr
+            | Provider::MicrosoftEntraId
             | Provider::MicrosoftSentinel
     )
 }
@@ -65,6 +67,9 @@ pub fn connector(
         Provider::MicrosoftDefenderXdr => Arc::new(
             microsoft_defender_xdr::MicrosoftDefenderXdrConnector::new(transport),
         ),
+        Provider::MicrosoftEntraId => {
+            Arc::new(microsoft_entra_id::MicrosoftEntraIdConnector::new(transport))
+        }
         Provider::MicrosoftSentinel => {
             Arc::new(microsoft_sentinel::MicrosoftSentinelConnector::new(transport))
         }

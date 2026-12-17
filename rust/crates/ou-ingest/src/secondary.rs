@@ -12,9 +12,7 @@ use crate::auth::{
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
-use crate::dsym::{
-    self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
-};
+use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
@@ -5234,7 +5232,7 @@ async fn dsyms_upload(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ct = header_str(&headers, "content-type").unwrap_or("");
     let upload = if ct.to_ascii_lowercase().contains("multipart/form-data") {
-        let mp = parse_multipart_form(ct, &decoded, MAX_DSYM_FILES_PER_REQUEST)
+        let mp = parse_multipart_form(ct, &decoded, state.upload_max_files_per_request)
             .map_err(map_wire_codec_error)?;
         // Text fields alone hold no symbol files: Node reads them as a body without any.
         if mp.files.is_empty() {

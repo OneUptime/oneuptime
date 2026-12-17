@@ -10,13 +10,13 @@ use super::common::{id_of, select, SecurityDataHookDeps};
 use super::data_rows::project_ids_of;
 use super::data_security_jobs::{queue_data_security_evaluation, queue_data_security_evaluations};
 use super::data_security_residency_rule::is_data_category;
-use super::linear_pattern::{
-    check_scrub_rule_custom_regex, describe_pattern_problem_reason, PatternCheck,
-};
 use crate::data_observability::js::js_trim;
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+};
+use ou_model_hooks::linear_pattern::{
+    check_scrub_rule_custom_regex, describe_pattern_problem_reason, PatternCheck,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -255,7 +255,7 @@ impl ModelHooks for DataSecurityCustomDataTypeHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security_data_hooks::linear_pattern::PatternProblemReason;
+    use ou_model_hooks::linear_pattern::PatternProblemReason;
     use serde_json::{json, Map};
 
     fn refusal(result: Result<(), DbError>) -> String {
