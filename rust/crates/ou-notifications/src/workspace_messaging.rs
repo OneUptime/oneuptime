@@ -1754,13 +1754,9 @@ fn rule_invites(
     use WorkspaceEventType as Kind;
     let gives_roles = matches!(event_type, Kind::Incident | Kind::IncidentEpisode);
     let pages = gives_roles || matches!(event_type, Kind::Alert | Kind::AlertEpisode);
-    let owners = event_type.has_record_channels()
-        && rule_bool(rule, &["shouldInviteOwnersToNewChannel"]);
-    let on_call = pages
-        && rule_bool(
-            rule,
-            &["shouldAutomaticallyInviteOnCallUsersToNewChannel"],
-        );
+    let owners =
+        event_type.has_record_channels() && rule_bool(rule, &["shouldInviteOwnersToNewChannel"]);
+    let on_call = pages && rule_bool(rule, &["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
     match reason {
         WorkspaceInviteReason::Owners => owners,
         WorkspaceInviteReason::OnCall => on_call,
@@ -2521,7 +2517,8 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             return;
         }
         let rules = self.load_rules(&record.project_id, record.event_type).await;
-        let channels = channels_inviting(&rules, &snap.existing_channels, record.event_type, reason);
+        let channels =
+            channels_inviting(&rules, &snap.existing_channels, record.event_type, reason);
         if channels.is_empty() {
             return;
         }
