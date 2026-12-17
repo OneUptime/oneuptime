@@ -560,11 +560,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
-    not_run(
-        "IncomingEmailMonitor:CheckOnlineStatus",
-        14514,
-        "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
-    ),
     partial(
         "InstanceHealth:RecordFindings",
         14399,

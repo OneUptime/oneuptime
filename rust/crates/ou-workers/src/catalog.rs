@@ -537,6 +537,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "IncomingEmailMonitor:CheckOnlineStatus",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "Slo:EvaluateSlos",
     "TelemetryUsage:MeterTelemetryUsage",

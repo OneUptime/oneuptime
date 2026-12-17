@@ -128,7 +128,10 @@ impl DomainJobExecutor for MonitorsExecutor {
                 check_incoming_request_heartbeat(&self.deps, &ctx.deadline).await?
             }
             "IncomingEmailMonitor:CheckOnlineStatus" => {
-                check_incoming_email_online_status(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_monitor's incoming email sweep (ou_monitor::incoming_email_sweep), which this process did not register.",
+                    spec.name
+                )));
             }
             "ServerMonitor:CheckOnlineStatus" => {
                 check_server_monitor_online_status(&self.deps, &ctx.deadline).await?
@@ -2610,40 +2613,6 @@ async fn check_incoming_request_heartbeat(
                  AND "disableActiveMonitoringBecauseOfManualIncident" = FALSE
                  AND "isArchived" = FALSE
                ORDER BY "incomingRequestMonitorHeartbeatCheckedAt" ASC NULLS FIRST
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Checks active incoming-email monitors and updates their heartbeat check timestamps.
-async fn check_incoming_email_online_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "incomingEmailMonitorHeartbeatCheckedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = 'Incoming Email'
-                 AND "disableActiveMonitoring" = FALSE
-                 AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND "disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND "isArchived" = FALSE
-               ORDER BY "incomingEmailMonitorHeartbeatCheckedAt" ASC NULLS FIRST
                LIMIT $2
            )"#,
     )
