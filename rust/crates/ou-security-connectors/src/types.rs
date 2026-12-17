@@ -321,6 +321,7 @@ pub struct FetchFailureSummary {
 pub struct ConnectorError {
     message: String,
     status: Option<u16>,
+    code: Option<String>,
     checks: Vec<ConnectorCheck>,
     summary: Option<Box<FetchFailureSummary>>,
 }
@@ -331,6 +332,7 @@ impl ConnectorError {
         Self {
             message: redaction::redact_text(message.as_ref()),
             status: None,
+            code: None,
             checks: Vec::new(),
             summary: None,
         }
@@ -340,6 +342,13 @@ impl ConnectorError {
     #[must_use]
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
+        self
+    }
+
+    /// The same, for an answer that names its error `code`.
+    #[must_use]
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
         self
     }
 
@@ -366,6 +375,11 @@ impl ConnectorError {
     /// The status the product answered, when it answered.
     pub fn status(&self) -> Option<u16> {
         self.status
+    }
+
+    /// What the product's API calls the error, when it says.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
     }
 
     /// The checks of the passes that ran.

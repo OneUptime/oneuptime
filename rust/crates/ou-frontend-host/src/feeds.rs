@@ -156,10 +156,14 @@ pub fn format_rfc2822_utc(date: DateTime<Utc>) -> String {
     date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
+/// The longest history a status page reads, in days: a hundred years, so a number typed for "all of
+/// it" stays a date.
+pub const MAX_STATUS_PAGE_HISTORY_IN_DAYS: i64 = 36_500;
+
 /// Normalizes a configured history window in days (`getStatusPageHistoryInDays`).
 pub fn status_page_history_in_days(configured: Option<i32>) -> i64 {
     match configured {
-        Some(days) if days >= 1 => i64::from(days),
+        Some(days) if days >= 1 => i64::from(days).min(MAX_STATUS_PAGE_HISTORY_IN_DAYS),
         _ => DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS,
     }
 }
