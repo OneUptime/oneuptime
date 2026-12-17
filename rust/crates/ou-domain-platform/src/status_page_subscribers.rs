@@ -33,7 +33,9 @@ use ou_db_pg::{
     AuditEvent, PgService, PgServiceConfig, RealtimeEvent, SqlxPgExecutor, WorkflowTriggerEvent,
 };
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier, SsrfPolicy};
+use ou_http_kit::ssrf::{
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
+};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
@@ -372,7 +374,7 @@ impl LiveSubscriberNotifier {
             return;
         };
         let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-        if is_forbidden_hostname(host_unbracketed) {
+        if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
             return;
         }
         let port = parsed.port_or_known_default().unwrap_or(443);
@@ -753,7 +755,7 @@ async fn validate_public_subscriber_webhook(raw: &str) -> Result<(), PlatformErr
         ));
     };
     let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) {
+    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
         return Err(PlatformError::BadData(
             "Webhook URL is not allowed.".to_string(),
         ));

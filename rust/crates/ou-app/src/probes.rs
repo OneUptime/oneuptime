@@ -82,9 +82,14 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
         pending_hints,
     );
     let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
-    let replica_name = env
-        .get_non_empty("HOSTNAME")
-        .unwrap_or_else(|| "oneuptime-app".to_string());
+    // Each App replica writes its probe scheduling view under its own name, its host and
+    // process as Node's (`${os.hostname()}:${process.pid}`), so no two replicas share one.
+    let replica_name = format!(
+        "{}:{}",
+        env.get_non_empty("HOSTNAME")
+            .unwrap_or_else(|| "oneuptime-app".to_string()),
+        std::process::id()
+    );
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
@@ -94,7 +99,9 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_work_store(work_store)
     .with_clickhouse(datastores.clickhouse.clone())
     .with_billing_enabled(crate::billing_enabled(env))
-    .with_scheduling_metrics(ProbeSchedulingMetrics::new(replica_name))
+    .with_scheduling_metrics(
+        ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
+    )
     // The probes' requests for work hold their share of the pool at most (#14723).
     .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(
         &datastores.connection_shares(env),

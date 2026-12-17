@@ -60,7 +60,7 @@ use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyError, ValkeyReplay};
 use ou_ingest::secondary;
 pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
-use ou_ingest::secondary_stores;
+use ou_ingest::secondary_stores::{self, DataPipelineFirstSeen};
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
@@ -808,6 +808,33 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
     Arc::new(store)
 }
 
+/// The project's data pipeline owner rules, applied to each pipeline the ingest records for the
+/// first time, as OneUptime, through the app's shared service - whose hooks the owners it adds
+/// run (`DataPipelineService.onCreateSuccess`, #14522).
+#[derive(Debug)]
+pub struct DataPipelineOwnerRules {
+    service: Arc<ou_db_pg::PgService>,
+}
+
+impl DataPipelineOwnerRules {
+    /// The rules, applied through `service`.
+    pub fn new(service: Arc<ou_db_pg::PgService>) -> Self {
+        Self { service }
+    }
+}
+
+#[async_trait::async_trait]
+impl DataPipelineFirstSeen for DataPipelineOwnerRules {
+    async fn first_seen(&self, project_id: &str, pipeline_id: &str) {
+        ou_model_hooks::data_pipeline_owner_rules::apply_rules_to_data_pipeline(
+            &self.service,
+            project_id,
+            pipeline_id,
+        )
+        .await;
+    }
+}
+
 fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     let key_store = telemetry_key_store(context);
     let shedding = Arc::new(SheddingController::new());
@@ -843,7 +870,10 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
         context
             .env
             .get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET"),
-    );
+    )
+    .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
+        context.database.service(),
+    )));
     if let Some(runtime) = context.otlp {
         state = state
             .with_otlp_service(Arc::clone(&runtime.service))

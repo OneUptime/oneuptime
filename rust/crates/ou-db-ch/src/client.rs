@@ -7,7 +7,7 @@ use crate::settings::{
     ClickHouseInsertSettings, InsertCompression, QuerySettings,
     DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
 };
-use crate::statement::Statement;
+use crate::statement::{bare_identifier, Statement};
 use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -1329,6 +1329,12 @@ impl ClickHouseClient {
         &self.config.database
     }
 
+    /// The insert settings this client sends with every insert, for a caller that asks for
+    /// some of them differently.
+    pub fn insert_settings(&self) -> &ClickHouseInsertSettings {
+        &self.config.insert_settings
+    }
+
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         let req = req.header("X-ClickHouse-User", &self.config.username);
         if self.config.password.is_empty() {
@@ -1427,6 +1433,29 @@ impl ClickHouseClient {
     ) -> Result<Vec<Value>, ClickHouseError> {
         self.query_statement_rows::<Value>(statement, settings)
             .await
+    }
+
+    /// [`Self::query_statement_json_values`] for a statement a job runs for a
+    /// project: ClickHouse holds it to reading (`readonly=2`, under which the
+    /// statement's own `SETTINGS` still apply).
+    pub async fn query_readonly_statement_json_values(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<Vec<Value>, ClickHouseError> {
+        let text = self
+            .execute_statement_with_format(
+                statement,
+                settings,
+                Some("JSONEachRow"),
+                &[("readonly", "2")],
+            )
+            .await?;
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(deserialize_clickhouse_json_row)
+            .collect()
     }
 
     /// Executes a row deletion trying lightweight `DELETE FROM ...Local` first
@@ -1681,6 +1710,11 @@ impl ClickHouseClient {
         ndjson_bytes: &[u8],
         insert_settings: &ClickHouseInsertSettings,
     ) -> Result<(), ClickHouseError> {
+        // `table` or `database.table`: a name alone, so the statement inserts
+        // into that table and does nothing else.
+        for part in table.splitn(2, '.') {
+            bare_identifier(part)?;
+        }
         let compression = self.config.insert_compression;
         let body = compress_insert_body(ndjson_bytes, compression)?;
 
