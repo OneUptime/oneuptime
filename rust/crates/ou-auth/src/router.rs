@@ -7199,6 +7199,16 @@ async fn complete_global_sso_login(
         .iter()
         .filter(|a| a.is_enabled && !a.valid_team_ids.is_empty())
     {
+        // Somebody already in the project, or invited to it, keeps the teams they have there
+        // (`GlobalSsoProvisioning.addToAttachedProjects`): a sign-in never gives back a team
+        // somebody was taken out of, nor accepts an invitation for them.
+        if state
+            .store
+            .has_any_project_membership(&att.project_id, &user.id)
+            .await?
+        {
+            continue;
+        }
         let _ = state
             .store
             .add_user_to_project_teams(&att.project_id, &user.id, &att.valid_team_ids)

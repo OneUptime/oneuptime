@@ -9,6 +9,7 @@ use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_auth::router::IdentityStore;
+use ou_auth::store::InvitationRecord;
 use ou_auth::saml::{GlobalSsoAttachment, SamlServiceProvider};
 use ou_auth::HttpProtocol;
 use serde_json::{json, Value};
@@ -125,8 +126,59 @@ async fn a_sign_in_whose_permissions_cannot_be_built_makes_no_session() -> TestR
     Ok(())
 }
 
+/// The server's provider adds somebody to the teams of the projects it is attached to only when
+/// they are in none of them yet (`GlobalSsoProvisioning.addToAttachedProjects`): whoever is in
+/// the project already, or invited to it, keeps what they have there, at every sign-in.
+async fn a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    let kept_team = Uuid::new_v4().to_string();
+    app.store.seed_project(
+        ATTACHED,
+        vec![ATTACHED_TEAM.to_string(), kept_team.clone()],
+        Some(10),
+    );
+    let global = Uuid::new_v4().to_string();
+    let mut global_provider = saml_provider(&global, &idp, &[]);
+    global_provider.owner_id = None;
+    global_provider.global_attachments = vec![GlobalSsoAttachment {
+        project_id: ATTACHED.to_string(),
+        is_enabled: true,
+        valid_team_ids: vec![ATTACHED_TEAM.to_string()],
+    }];
+    app.store.seed_saml_provider(global_provider);
+    let invited = app
+        .store
+        .upsert_user(user("bo@example.com", &password())?)
+        .await?;
+    app.store.seed_invitation(InvitationRecord {
+        token: Uuid::new_v4().to_string(),
+        project_id: ATTACHED.to_string(),
+        team_id: kept_team,
+        email: "bo@example.com".to_string(),
+        accepted: false,
+    });
+    let newcomer = app
+        .store
+        .upsert_user(user("cy@example.com", &password())?)
+        .await?;
+
+    let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &global);
+    let acs = format!("/api/identity/global-idp-login/{global}");
+    for email in ["bo@example.com", "cy@example.com"] {
+        let response = STANDARD.encode(idp.response(&sp, email)?);
+        let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+        assert_eq!(status, StatusCode::FOUND, "{email}");
+    }
+    // Bo's invitation waits for Bo; Cy, in no team of the project, joins the provider's.
+    assert!(!app.store.user_projects(&invited.id).await?.contains(ATTACHED));
+    assert!(app.store.user_projects(&newcomer.id).await?.contains(ATTACHED));
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_password_sign_in_builds_its_persons_permissions_once_proved,
     a_single_sign_on_builds_its_persons_permissions_once_they_joined,
     a_sign_in_whose_permissions_cannot_be_built_makes_no_session,
+    a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are,
 );
