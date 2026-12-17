@@ -257,13 +257,22 @@ async fn build_stateless_docs_server(
     Ok((router, None))
 }
 
+/// How long the server waits for its datastores as it is put together: for
+/// Valkey as it is composed, and for each datastore as its boot steps run.
+#[derive(Debug, Clone, Copy)]
+struct DatastoreWaits {
+    /// The composition's own wait for Valkey.
+    valkey: Duration,
+    /// Each datastore's wait as the server boots.
+    boot: DatastoreWait,
+}
+
 async fn build_app_server_with_context(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
     enterprise: Enterprise,
-    datastore_wait: Duration,
-    boot_wait: DatastoreWait,
+    waits: DatastoreWaits,
     shutdown_signal: ShutdownSignal,
     fatal_tx: Option<watch::Sender<Option<String>>>,
 ) -> Result<(Router, Option<ou_app::Routes>), String> {
@@ -281,11 +290,11 @@ async fn build_app_server_with_context(
     }
     // Every role reads PostgreSQL first, and most ClickHouse: until each
     // answers, the log and `/status/ready` say why not.
-    let mut boot_steps = vec![datastores::postgres_step(env, boot_wait, fatal_tx.clone())];
+    let mut boot_steps = vec![datastores::postgres_step(env, waits.boot, fatal_tx.clone())];
     if datastores::waits_for_clickhouse(config, env) {
         boot_steps.push(datastores::clickhouse_step(
             env,
-            boot_wait,
+            waits.boot,
             fatal_tx.clone(),
         ));
     }
@@ -404,7 +413,7 @@ async fn build_app_server_with_context(
         files: ou_app::AppFiles::from_env(env),
         boot_steps,
         boot_policy: ou_app::BootPolicy::default(),
-        datastore_wait,
+        datastore_wait: waits.valkey,
         health_interval: std::time::Duration::from_secs(5),
         // None from the Community build, which nothing in ee/ is linked
         // into: it runs the Community Edition, and refuses to start where
@@ -431,8 +440,10 @@ async fn build_app_server_for_serve(
             env,
             state,
             enterprise,
-            Duration::from_secs(1),
-            DatastoreWait::from_env(env),
+            DatastoreWaits {
+                valkey: Duration::from_secs(1),
+                boot: DatastoreWait::from_env(env),
+            },
             shutdown_signal,
             Some(fatal_tx),
         )
@@ -466,8 +477,10 @@ async fn build_app_server_for_serve(
                 env,
                 state.clone(),
                 enterprise.clone(),
-                Duration::from_secs(10),
-                boot_wait,
+                DatastoreWaits {
+                    valkey: Duration::from_secs(10),
+                    boot: boot_wait,
+                },
                 shutdown_signal.clone(),
                 Some(fatal_tx.clone()),
             ) => res,
@@ -536,8 +549,10 @@ pub async fn build_app_router(
         env,
         state,
         enterprise,
-        std::time::Duration::from_secs(300),
-        DatastoreWait::from_env(env),
+        DatastoreWaits {
+            valkey: std::time::Duration::from_secs(300),
+            boot: DatastoreWait::from_env(env),
+        },
         signal,
         None,
     )
