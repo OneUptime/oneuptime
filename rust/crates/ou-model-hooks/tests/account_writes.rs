@@ -482,7 +482,12 @@ async fn an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed
     assert_eq!(deleted.status, StatusCode::OK, "{deleted:?}");
     assert!(world.heard.heard_account_changed(&person.id));
     let again = world
-        .ask(&person, Method::POST, "user-session/get-list", json!({}))
+        .ask(
+            &person,
+            Method::POST,
+            &format!("{path}/get-item"),
+            json!({ "select": { "name": true } }),
+        )
         .await?;
     assert_ne!(again.status, StatusCode::OK, "{again:?}");
     Ok(())
