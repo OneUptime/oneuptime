@@ -2619,6 +2619,20 @@ async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects()
         ]
     );
 
+    // Clears that leave nobody to record - somebody in no project that records audit logs, and
+    // a clear that removed nothing - write no entry.
+    let nobody = [cleared(outsider, &removed), cleared(olive, &json!([]))];
+    assert_eq!(
+        recorder
+            .record_people_s_sign_in_settings_cleared(&nobody, Utc::now())
+            .await?,
+        0
+    );
+    let after: Vec<Value> = ch
+        .query_json_rows("SELECT toString(resourceId) AS resourceId FROM AuditLogV2")
+        .await?;
+    assert_eq!(after.len(), rows.len());
+
     // A database that cannot be read costs the clear nothing: it is logged.
     pool.close().await;
     emitter.record_sign_in_settings_cleared(&events).await;
@@ -2713,7 +2727,8 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     .await?;
 
     // 3. PgAuditLogRecorder edge paths:
-    //    - record_user_session_event with 0 eligible projects -> hits write_audit_rows(&[]) (829)!
+    //    - record_user_session_event with 0 eligible projects -> 0, before any row is built (the
+    //      empty write is sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects')
     //    - exempt table (881), excluded op (885), empty update changes (916)
     //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
     let license = make_license_provider(true, false)?;
