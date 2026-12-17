@@ -71,16 +71,20 @@ async fn a_credential_profile_holds_what_its_protocol_logs_in_with() -> TestResu
     assert_eq!(row["isPasswordSet"], json!(true));
     assert_eq!(row["isSshPrivateKeySet"], json!(false));
     assert!(row["credentialsUpdatedAt"].is_string(), "{row}");
-    api.refuses_updates(PROFILES, &id, &[
-        (
-            json!({ "password": "" }),
-            "Password is required for WinRM authentication.",
-        ),
-        (
-            json!({ "username": " " }),
-            "Username is required for WinRM authentication.",
-        ),
-    ])
+    api.refuses_updates(
+        PROFILES,
+        &id,
+        &[
+            (
+                json!({ "password": "" }),
+                "Password is required for WinRM authentication.",
+            ),
+            (
+                json!({ "username": " " }),
+                "Username is required for WinRM authentication.",
+            ),
+        ],
+    )
     .await?;
 
     // New credentials resume the hosts their probe halted on the old ones.
@@ -291,7 +295,10 @@ async fn a_host_test_is_filled_in_from_the_saved_host_and_profile() -> TestResul
     assert!(hints.told(probe, "hostCollection").await?, "the host's own");
     // A test of the saved host, as the Settings page asks for it.
     let created = ok(api
-        .create(TESTS, json!({ "hostId": host, "probeId": probe, "protocol": "SSH", "address": "" }))
+        .create(
+            TESTS,
+            json!({ "hostId": host, "probeId": probe, "protocol": "SSH", "address": "" }),
+        )
         .await?);
     let row = api.saved("HostConnectionTest", &id_of(&created)).await?;
     assert_eq!(row["address"], json!("web-01.internal"));

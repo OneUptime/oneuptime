@@ -11,9 +11,9 @@
 //! every write of a test gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
-    fingerprint_setting, id_in, is_given, presented_fingerprint, project_of, read_address,
-    read_one, refuse, text, wake, what_moved, AddressFault, Moved, SecretBinding,
+    check_active_tests, fingerprint_setting, id_in, is_given, presented_fingerprint, project_of,
+    read_address, read_one, refuse, text, wake, what_moved, AddressFault, Moved, SecretBinding,
+    MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
 };
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
@@ -44,7 +44,6 @@ pub(super) const SECRET_COLUMNS: &[&str] = &["openMetricsSecret", "apiToken", "p
 
 const PROBE_KEYS: &[&str] = &["probeId", "probe"];
 const CONNECTION_KEYS: &[&str] = &["xcpNgConnectionId", "xcpNgConnection"];
-
 
 /// What an address refusal says, in the words of what is connected (`AddressWords`).
 struct AddressWords {
@@ -106,11 +105,13 @@ pub fn normalize_address(input: &str, connection_type: &str) -> Result<XcpNgAddr
     if raw.chars().any(js::is_space) {
         return Err(words.invalid);
     }
-    let in_words = |fault: AddressFault| match fault {
+    let in_words = |fault: AddressFault| {
+        match fault {
         AddressFault::Http => "Use https://. A probe reads XCP-ng over HTTPS only, and OneUptime never sends a secret unencrypted.",
         AddressFault::Empty | AddressFault::Invalid => words.invalid,
         AddressFault::Credentials => "Leave the user name, password and secrets out of the address. They have fields of their own.",
         AddressFault::Forbidden => words.forbidden,
+    }
     };
     // A fragment never reaches the server: Xen Orchestra 5's pages live behind one.
     let sent = raw.split_once('#').map_or(raw, |(sent, _)| sent);
@@ -440,7 +441,9 @@ mod tests {
         );
         assert_eq!(
             url("10.0.0.10/v6", XAPI),
-            Err("Enter only the pool master's address, without a path - such as https://10.0.0.10.")
+            Err(
+                "Enter only the pool master's address, without a path - such as https://10.0.0.10."
+            )
         );
         assert_eq!(
             url("http://xo.example.com", XEN_ORCHESTRA),
@@ -458,8 +461,18 @@ mod tests {
 
     #[test]
     fn a_saved_secret_is_asked_for_again_in_the_types_words() {
-        let saved = binding(Some("https://xo.example.com"), XEN_ORCHESTRA, Some("p"), None);
-        let moved = binding(Some("https://xo2.example.com"), XEN_ORCHESTRA, Some("p"), None);
+        let saved = binding(
+            Some("https://xo.example.com"),
+            XEN_ORCHESTRA,
+            Some("p"),
+            None,
+        );
+        let moved = binding(
+            Some("https://xo2.example.com"),
+            XEN_ORCHESTRA,
+            Some("p"),
+            None,
+        );
         assert_eq!(
             rebind_refusal(&saved, &moved, None, required_secret_name(XEN_ORCHESTRA)),
             Some("Enter the OpenMetrics secret again: a saved secret is only sent to the address it was entered for.".to_string())

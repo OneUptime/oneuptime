@@ -63,7 +63,8 @@ pub struct KeystoneAddress {
 /// without the version on its end, which the probe adds itself. Unlike a vCenter, Keystone often
 /// lives under a path, so a path stays.
 pub fn normalize_auth_url(input: &str) -> Result<KeystoneAddress, &'static str> {
-    let words = |fault: AddressFault| match fault {
+    let words = |fault: AddressFault| {
+        match fault {
         AddressFault::Empty => {
             "Enter Keystone's address, such as https://keystone.example.com:5000/v3."
         }
@@ -73,6 +74,7 @@ pub fn normalize_auth_url(input: &str) -> Result<KeystoneAddress, &'static str> 
             "Leave the user name and password out of the address. They have fields of their own."
         }
         AddressFault::Forbidden => "Loopback, link-local and cloud metadata addresses are never used. Enter Keystone's own host name or IP address.",
+    }
     };
     let address = read_address(input).map_err(words)?;
     address.check_host().map_err(words)?;
@@ -189,7 +191,9 @@ fn is_recon_address(address: &str) -> bool {
                     .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
         }
         None => {
-            host.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            host.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
                 && host
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
@@ -269,7 +273,9 @@ pub(super) fn normalize_options(value: &Value) -> Result<Value, DbError> {
         .iter()
         .any(|address| !address.is_empty() && !is_recon_address(address))
     {
-        return Err(refuse("Name each of Swift's storage servers as a host and port, such as 10.0.0.5:6200."));
+        return Err(refuse(
+            "Name each of Swift's storage servers as a host and port, such as 10.0.0.5:6200.",
+        ));
     }
     let addresses = distinct(addresses);
     if addresses.len() > MAX_RECON_ADDRESSES {
@@ -565,18 +571,36 @@ mod tests {
         );
         assert_eq!(normalize_options(&Value::Null), Ok(json!({})));
         for (options, refusal) in [
-            (json!([]), "The collection options are not in the form they should be."),
-            (json!({ "portNetworkIds": "n1" }), "Name ports' networks and projects by their IDs."),
-            (json!({ "swiftReconAddresses": ["10.0.0.5"] }), "Name each of Swift's storage servers as a host and port, such as 10.0.0.5:6200."),
-            (json!({ "swiftReconAddresses": [5] }), "Name Swift's storage servers as host:port."),
+            (
+                json!([]),
+                "The collection options are not in the form they should be.",
+            ),
+            (
+                json!({ "portNetworkIds": "n1" }),
+                "Name ports' networks and projects by their IDs.",
+            ),
+            (
+                json!({ "swiftReconAddresses": ["10.0.0.5"] }),
+                "Name each of Swift's storage servers as a host and port, such as 10.0.0.5:6200.",
+            ),
+            (
+                json!({ "swiftReconAddresses": [5] }),
+                "Name Swift's storage servers as host:port.",
+            ),
         ] {
-            assert_eq!(normalize_options(&options), Err(refuse(refusal)), "{options}");
+            assert_eq!(
+                normalize_options(&options),
+                Err(refuse(refusal)),
+                "{options}"
+            );
         }
     }
 
     #[test]
     fn the_kind_written_wins_then_the_one_saved() {
-        let saved = row(json!({ "credentialKind": "password", "keystoneUsername": "ops", "projectName": "admin" }));
+        let saved = row(
+            json!({ "credentialKind": "password", "keystoneUsername": "ops", "projectName": "admin" }),
+        );
         let nothing = PgRow::new();
         let read = |written: Value, saved: &PgRow, secret: &str| {
             read_credential(
@@ -634,7 +658,10 @@ mod tests {
         };
         assert!(keeps(of("https://k:5000", "p", json!([first])), None));
         assert!(keeps(of("https://k:5000", "p", json!([])), None));
-        assert!(!keeps(of("https://k:5000/other", "p", json!([first])), None));
+        assert!(!keeps(
+            of("https://k:5000/other", "p", json!([first])),
+            None
+        ));
         assert!(!keeps(of("https://k:5000", "q", json!([first])), None));
         assert!(!keeps(of("https://k:5000", "p", json!([second])), None));
         let trusting = of("https://k:5000", "p", json!([first, second]));

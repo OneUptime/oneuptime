@@ -13,9 +13,9 @@ pub mod naming;
 pub mod patterns;
 pub mod scan_targets;
 
+use crate::monitors_parity::assert_device_template_steps;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
-use crate::monitors_parity::assert_device_template_steps;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,

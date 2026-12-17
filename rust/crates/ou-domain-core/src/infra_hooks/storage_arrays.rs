@@ -19,11 +19,11 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
-    as_text, collect_again, fingerprint_setting, id_in, interval_setting, is_given, is_true,
-    presented_fingerprint, project_of, read_address, read_one, refuse, select_of, text, uuid_in,
-    wake, wake_probe_of, what_moved, write_server_columns, AddressFault, Moved, SecretBinding,
-    ServerValue, COLLECTION_PROBE_KEYS,
+    as_text, check_active_tests, collect_again, fingerprint_setting, id_in, interval_setting,
+    is_given, is_true, presented_fingerprint, project_of, read_address, read_one, refuse,
+    select_of, text, uuid_in, wake, wake_probe_of, what_moved, write_server_columns, AddressFault,
+    Moved, SecretBinding, ServerValue, COLLECTION_PROBE_KEYS, MAX_ACTIVE_TESTS_PER_PROJECT,
+    TOO_MANY_TESTS_MESSAGE,
 };
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
@@ -208,7 +208,8 @@ pub fn normalize_address(
     input: &str,
     collector: &StorageCollector,
 ) -> Result<StorageAddress, &'static str> {
-    let words = |fault: AddressFault| match fault {
+    let words = |fault: AddressFault| {
+        match fault {
         AddressFault::Empty => {
             "Enter the server's address, such as unisphere.example.com or https://10.0.0.20:8443."
         }
@@ -218,6 +219,7 @@ pub fn normalize_address(
             "Leave the user name and password out of the address. They have fields of their own."
         }
         AddressFault::Forbidden => "Loopback, link-local and cloud metadata addresses are never used. Enter the server's own host name or IP address.",
+    }
     };
     let address = read_address(input).map_err(words)?;
     let path = address.path.to_lowercase();
@@ -442,10 +444,7 @@ impl ModelHooks for StorageArrayConnectionHooks {
             let host = text(data, "address")
                 .and_then(|address| normalize_address(address, collector).ok())
                 .map(|address| address.host);
-            data.insert(
-                "name".to_string(),
-                host.map_or(Value::Null, Value::String),
-            );
+            data.insert("name".to_string(), host.map_or(Value::Null, Value::String));
         }
         for column in SERVER_COLUMNS {
             data.remove(*column);
@@ -523,8 +522,7 @@ impl ModelHooks for StorageArrayConnectionHooks {
         if !is_password_given {
             update.remove("password");
         }
-        let project =
-            id_in(&saved, "projectId").or_else(|| update_by.props.normalized_tenant_id());
+        let project = id_in(&saved, "projectId").or_else(|| update_by.props.normalized_tenant_id());
         let update = &mut update_by.data;
         let pick = |key: &str| update.get(key).cloned().or_else(|| saved.get(key).cloned());
         let mut next = Map::new();
@@ -545,7 +543,10 @@ impl ModelHooks for StorageArrayConnectionHooks {
             saved_probe.clone()
         };
         if let Some(probe) = &next_probe {
-            next.insert("collectionProbeId".to_string(), Value::String(probe.clone()));
+            next.insert(
+                "collectionProbeId".to_string(),
+                Value::String(probe.clone()),
+            );
         }
         require_settings(&next, is_true(&saved, "isPasswordSet"), collector)?;
         if project.is_none() {
@@ -731,16 +732,15 @@ impl ModelHooks for StorageArrayConnectionTestHooks {
             "trustedCertificateFingerprint".to_string(),
             fingerprint.clone(),
         );
-        let probe = relation_id::read_into_id_column(data, TEST_PROBE_KEYS, "Probe")?
-            .ok_or_else(|| {
+        let probe =
+            relation_id::read_into_id_column(data, TEST_PROBE_KEYS, "Probe")?.ok_or_else(|| {
                 refuse(format!(
                     "Pick the probe to test from: one in a network that reaches {} on TCP {}.",
                     collector.server_short_name, collector.default_port
                 ))
             })?;
         let is_password_given = is_given(data.get("password"));
-        if text(data, "password")
-            .is_some_and(|password| js::length(password) > MAX_PASSWORD_LENGTH)
+        if text(data, "password").is_some_and(|password| js::length(password) > MAX_PASSWORD_LENGTH)
         {
             return Err(refuse(format!(
                 "The password may be at most {MAX_PASSWORD_LENGTH} characters."
@@ -851,9 +851,18 @@ mod tests {
             url("169.254.169.254", POWERMAX),
             Err("Loopback, link-local and cloud metadata addresses are never used. Enter the server's own host name or IP address.")
         );
-        assert_eq!(url("ftp://unisphere", POWERMAX), Err(INVALID_ADDRESS_MESSAGE));
-        assert_eq!(url("unisphere.example.com?x=1", POWERMAX), Err(INVALID_ADDRESS_MESSAGE));
-        assert_eq!(url("unisphere example", POWERMAX), Err(INVALID_ADDRESS_MESSAGE));
+        assert_eq!(
+            url("ftp://unisphere", POWERMAX),
+            Err(INVALID_ADDRESS_MESSAGE)
+        );
+        assert_eq!(
+            url("unisphere.example.com?x=1", POWERMAX),
+            Err(INVALID_ADDRESS_MESSAGE)
+        );
+        assert_eq!(
+            url("unisphere example", POWERMAX),
+            Err(INVALID_ADDRESS_MESSAGE)
+        );
         assert_eq!(
             url("  ", POWERMAX),
             Err("Enter the server's address, such as unisphere.example.com or https://10.0.0.20:8443.")
@@ -891,7 +900,10 @@ mod tests {
             rebind_refusal(&saved, &trusting, None),
             Some("Enter the password again: a saved password is only sent to the certificate that was trusted when it was entered.")
         );
-        assert_eq!(rebind_refusal(&saved, &trusting, Some(&fingerprint.to_lowercase())), None);
+        assert_eq!(
+            rebind_refusal(&saved, &trusting, Some(&fingerprint.to_lowercase())),
+            None
+        );
     }
 
     #[test]

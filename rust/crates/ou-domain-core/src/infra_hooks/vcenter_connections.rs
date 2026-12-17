@@ -224,10 +224,7 @@ fn prepare_create(create_by: &mut CreateBy) -> Result<Option<Change>, DbError> {
         let host = text(data, "vcenterUrl")
             .and_then(|url| normalize_vcenter_address(url).ok())
             .map(|address| address.host);
-        data.insert(
-            "name".to_string(),
-            host.map_or(Value::Null, Value::String),
-        );
+        data.insert("name".to_string(), host.map_or(Value::Null, Value::String));
     }
     Ok(Some(Change {
         project,
@@ -301,7 +298,10 @@ fn prepare_update(update_by: &mut UpdateBy, saved: &PgRow) -> Result<Change, DbE
         saved_probe.clone()
     };
     if let Some(probe) = &next_probe {
-        next.insert("collectionProbeId".to_string(), Value::String(probe.clone()));
+        next.insert(
+            "collectionProbeId".to_string(),
+            Value::String(probe.clone()),
+        );
     }
     require_probe_settings(
         &next,
@@ -363,11 +363,7 @@ fn prepare_update(update_by: &mut UpdateBy, saved: &PgRow) -> Result<Change, DbE
     }
     if is_username_changed {
         let username = text(&next, "vcenterUsername").unwrap_or_default();
-        lines.push(line_about(
-            "Its vCenter account changed to ",
-            username,
-            ".",
-        ));
+        lines.push(line_about("Its vCenter account changed to ", username, "."));
     } else if is_password_given {
         lines.push(line("Its vCenter password changed."));
     }

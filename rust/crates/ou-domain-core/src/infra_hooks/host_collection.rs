@@ -13,8 +13,8 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    id_in, is_given, normalize_fingerprint, project_of, read_one, refuse, select_of, text,
-    uuid_in, wake, words_in, write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
+    id_in, is_given, normalize_fingerprint, project_of, read_one, refuse, select_of, text, uuid_in,
+    wake, words_in, write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
 };
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
@@ -43,7 +43,8 @@ const PORT_MESSAGE: &str = "Port must be a whole number between 1 and 65535.";
 const FINGERPRINT_MESSAGE: &str = "Trusted identity fingerprint must be a valid SHA-256 fingerprint (hex pairs like AB:CD:... or OpenSSH SHA256:...).";
 // A no-break space: the figure and its unit stay on one line.
 const INTERVAL_MESSAGE: &str = "Collect every 1 to 60\u{a0}minutes, in whole minutes.";
-const PROTOCOL_MESSAGE: &str = "Collection protocol is required for agentless host monitoring (SSH, WinRM, SNMP, or Redfish).";
+const PROTOCOL_MESSAGE: &str =
+    "Collection protocol is required for agentless host monitoring (SSH, WinRM, SNMP, or Redfish).";
 /// `HOST_COLLECTION_INTERVAL` bounds, and its default.
 const INTERVAL_BOUNDS: (i64, i64) = (1, 60);
 const DEFAULT_INTERVAL: i64 = 1;
@@ -175,8 +176,7 @@ fn is_ipv6(value: &str) -> bool {
     let Some((last, others)) = groups.split_last() else {
         return false;
     };
-    let is_hextet =
-        |group: &str| group.len() <= 4 && group.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_hextet = |group: &str| group.len() <= 4 && group.bytes().all(|b| b.is_ascii_hexdigit());
     groups.len() <= 8
         && others.iter().all(|group| is_hextet(group))
         && (is_hextet(last) || is_ipv4(last))
@@ -411,22 +411,50 @@ pub(super) fn check_credentials(
     let names = |column: &str| !js::is_falsy(credentials.get(column));
     let has_username = !words_in(credentials.get("username")).is_empty();
     let missing = match auth_method {
-        "SnmpV2c" => [(holds("snmpCommunity"), "SNMP community string is required for SNMPv2c authentication.")].to_vec(),
+        "SnmpV2c" => [(
+            holds("snmpCommunity"),
+            "SNMP community string is required for SNMPv2c authentication.",
+        )]
+        .to_vec(),
         "SshKey" => vec![
-            (has_username, "Username is required for SSH key authentication."),
-            (holds("sshPrivateKey"), "SSH private key is required for SSH key authentication."),
+            (
+                has_username,
+                "Username is required for SSH key authentication.",
+            ),
+            (
+                holds("sshPrivateKey"),
+                "SSH private key is required for SSH key authentication.",
+            ),
         ],
         "SshPassword" => vec![
-            (has_username, "Username is required for SSH password authentication."),
-            (holds("password"), "Password is required for SSH password authentication."),
+            (
+                has_username,
+                "Username is required for SSH password authentication.",
+            ),
+            (
+                holds("password"),
+                "Password is required for SSH password authentication.",
+            ),
         ],
         "WinRmNtlm" | "WinRmBasic" => vec![
-            (has_username, "Username is required for WinRM authentication."),
-            (holds("password"), "Password is required for WinRM authentication."),
+            (
+                has_username,
+                "Username is required for WinRM authentication.",
+            ),
+            (
+                holds("password"),
+                "Password is required for WinRM authentication.",
+            ),
         ],
         "RedfishBasic" => vec![
-            (has_username, "Username is required for Redfish authentication."),
-            (holds("password"), "Password is required for Redfish authentication."),
+            (
+                has_username,
+                "Username is required for Redfish authentication.",
+            ),
+            (
+                holds("password"),
+                "Password is required for Redfish authentication.",
+            ),
         ],
         _ => {
             let level = Some(words_in(credentials.get("snmpV3SecurityLevel")))
@@ -435,7 +463,10 @@ pub(super) fn check_credentials(
             let authenticates = ["authNoPriv", "authPriv"].contains(&level);
             let encrypts = level == "authPriv";
             vec![
-                (has_username, "Username is required for SNMPv3 authentication."),
+                (
+                    has_username,
+                    "Username is required for SNMPv3 authentication.",
+                ),
                 (
                     !authenticates || names("snmpV3AuthProtocol"),
                     "SNMPv3 authentication protocol is required for this security level.",
@@ -477,7 +508,9 @@ pub(super) async fn read_profile_for(
         &["_id", "protocol", "authMethod"],
     )
     .await?
-    .ok_or_else(|| refuse("The selected host credential profile does not exist in this project."))?;
+    .ok_or_else(|| {
+        refuse("The selected host credential profile does not exist in this project.")
+    })?;
     let theirs = text(&profile, "protocol").unwrap_or_default();
     let ours = protocol.as_str();
     if theirs != ours {
@@ -578,8 +611,8 @@ async fn check_create(
     }
     let project = project
         .ok_or_else(|| refuse("Project ID is required to configure agentless host collection."))?;
-    let protocol = Protocol::read(data.get("collectionProtocol"))
-        .ok_or_else(|| refuse(PROTOCOL_MESSAGE))?;
+    let protocol =
+        Protocol::read(data.get("collectionProtocol")).ok_or_else(|| refuse(PROTOCOL_MESSAGE))?;
     let address = read_host_address(
         text(data, "collectionAddress").unwrap_or_default(),
         protocol,
@@ -591,14 +624,12 @@ async fn check_create(
         data.insert("hostIdentifier".to_string(), json!(address.address));
     }
     write_address(data, &address);
-    let probe =
-        relation_id::read_into_id_column(data, COLLECTION_PROBE_KEYS, "collection probe")?
-            .ok_or_else(|| refuse("A probe is required for agentless host monitoring."))?;
-    let profile =
-        relation_id::read_into_id_column(data, PROFILE_KEYS, "host credential profile")?
-            .ok_or_else(|| {
-                refuse("A host credential profile is required for agentless host monitoring.")
-            })?;
+    let probe = relation_id::read_into_id_column(data, COLLECTION_PROBE_KEYS, "collection probe")?
+        .ok_or_else(|| refuse("A probe is required for agentless host monitoring."))?;
+    let profile = relation_id::read_into_id_column(data, PROFILE_KEYS, "host credential profile")?
+        .ok_or_else(|| {
+            refuse("A host credential profile is required for agentless host monitoring.")
+        })?;
     read_profile_for(ctx, &profile, &project, protocol).await?;
     let minutes = data
         .get("collectionIntervalInMinutes")
@@ -904,31 +935,95 @@ mod tests {
     #[test]
     fn an_address_is_read_as_the_protocols() {
         let is = |address: &str, port: u16, tls: bool| Ok((address.to_string(), port, tls));
-        assert_eq!(read(" Web-01.internal ", Protocol::Ssh), is("web-01.internal", 22, false));
-        assert_eq!(read("ssh://10.0.1.25:2222/", Protocol::Ssh), is("10.0.1.25", 2222, false));
+        assert_eq!(
+            read(" Web-01.internal ", Protocol::Ssh),
+            is("web-01.internal", 22, false)
+        );
+        assert_eq!(
+            read("ssh://10.0.1.25:2222/", Protocol::Ssh),
+            is("10.0.1.25", 2222, false)
+        );
         assert_eq!(read("web-01", Protocol::WinRm), is("web-01", 5986, true));
-        assert_eq!(read("http://web-01", Protocol::WinRm), is("web-01", 5985, false));
-        assert_eq!(read("2001:DB8::1", Protocol::Snmp), is("2001:db8::1", 161, false));
-        assert_eq!(read("[2001:db8::1]:8443", Protocol::Redfish), is("2001:db8::1", 8443, true));
+        assert_eq!(
+            read("http://web-01", Protocol::WinRm),
+            is("web-01", 5985, false)
+        );
+        assert_eq!(
+            read("2001:DB8::1", Protocol::Snmp),
+            is("2001:db8::1", 161, false)
+        );
+        assert_eq!(
+            read("[2001:db8::1]:8443", Protocol::Redfish),
+            is("2001:db8::1", 8443, true)
+        );
         // What the write sets beside the address wins.
         assert_eq!(
-            read_host_address("web-01:22", Protocol::WinRm, Some(&json!(6000)), Some(&json!(false))),
-            Ok(HostAddress { address: "web-01".to_string(), port: 6000, use_tls: false })
+            read_host_address(
+                "web-01:22",
+                Protocol::WinRm,
+                Some(&json!(6000)),
+                Some(&json!(false))
+            ),
+            Ok(HostAddress {
+                address: "web-01".to_string(),
+                port: 6000,
+                use_tls: false
+            })
         );
         for (raw, protocol, refusal) in [
             ("", Protocol::Ssh, "Host address is required."),
-            ("a b", Protocol::Ssh, "Host address must not contain spaces or control characters."),
-            ("ftp://a", Protocol::Ssh, "Unsupported address scheme \"ftp://\". Enter a hostname or IP address."),
-            ("http://bmc", Protocol::Redfish, "Redfish requires HTTPS. Enter a hostname, IP address, or https:// address."),
-            ("root@web-01", Protocol::Ssh, "Enter only a hostname or IP address (no credentials, path, or query string)."),
-            ("web-01/redfish", Protocol::Redfish, "Enter only a hostname or IP address (no credentials, path, or query string)."),
-            ("[2001:db8::1", Protocol::Ssh, "Invalid IPv6 address: missing closing bracket ']'."),
-            ("[2001:db8::1]22", Protocol::Ssh, "Invalid address after IPv6 bracket."),
+            (
+                "a b",
+                Protocol::Ssh,
+                "Host address must not contain spaces or control characters.",
+            ),
+            (
+                "ftp://a",
+                Protocol::Ssh,
+                "Unsupported address scheme \"ftp://\". Enter a hostname or IP address.",
+            ),
+            (
+                "http://bmc",
+                Protocol::Redfish,
+                "Redfish requires HTTPS. Enter a hostname, IP address, or https:// address.",
+            ),
+            (
+                "root@web-01",
+                Protocol::Ssh,
+                "Enter only a hostname or IP address (no credentials, path, or query string).",
+            ),
+            (
+                "web-01/redfish",
+                Protocol::Redfish,
+                "Enter only a hostname or IP address (no credentials, path, or query string).",
+            ),
+            (
+                "[2001:db8::1",
+                Protocol::Ssh,
+                "Invalid IPv6 address: missing closing bracket ']'.",
+            ),
+            (
+                "[2001:db8::1]22",
+                Protocol::Ssh,
+                "Invalid address after IPv6 bracket.",
+            ),
             ("web-01:0", Protocol::Ssh, PORT_MESSAGE),
             ("web-01:", Protocol::Ssh, PORT_MESSAGE),
-            ("web_01", Protocol::Ssh, "Enter a valid hostname, IPv4 address, or IPv6 address."),
-            ("web-01.", Protocol::Ssh, "Enter a valid hostname, IPv4 address, or IPv6 address."),
-            ("1::2::3", Protocol::Ssh, "Enter a valid hostname, IPv4 address, or IPv6 address."),
+            (
+                "web_01",
+                Protocol::Ssh,
+                "Enter a valid hostname, IPv4 address, or IPv6 address.",
+            ),
+            (
+                "web-01.",
+                Protocol::Ssh,
+                "Enter a valid hostname, IPv4 address, or IPv6 address.",
+            ),
+            (
+                "1::2::3",
+                Protocol::Ssh,
+                "Enter a valid hostname, IPv4 address, or IPv6 address.",
+            ),
         ] {
             assert_eq!(read(raw, protocol), Err(refuse(refusal)), "{raw}");
         }
@@ -948,18 +1043,25 @@ mod tests {
         assert_eq!(normalize_identity("SHA256:short"), None);
         assert_eq!(normalize_identity("MD5:aa:bb"), None);
         assert_eq!(identity_setting(&json!("  ")), Ok(Value::Null));
-        assert_eq!(identity_setting(&json!("x")), Err(refuse(FINGERPRINT_MESSAGE)));
+        assert_eq!(
+            identity_setting(&json!("x")),
+            Err(refuse(FINGERPRINT_MESSAGE))
+        );
     }
 
     #[test]
     fn each_method_has_what_it_logs_in_with() {
         let check = |protocol: Protocol, method: &str, credentials: Value| {
             let credentials = credentials.as_object().cloned().unwrap_or_default();
-            check_credentials(protocol, method, &credentials, |column| column == "password")
+            check_credentials(protocol, method, &credentials, |column| {
+                column == "password"
+            })
         };
         assert_eq!(
             check(Protocol::Ssh, "WinRmNtlm", json!({})),
-            Err(refuse("Authentication method \"WinRmNtlm\" is not supported for protocol \"SSH\"."))
+            Err(refuse(
+                "Authentication method \"WinRmNtlm\" is not supported for protocol \"SSH\"."
+            ))
         );
         assert_eq!(
             check(Protocol::Ssh, "SshKey", json!({ "username": " " })),
@@ -967,29 +1069,60 @@ mod tests {
         );
         assert_eq!(
             check(Protocol::Ssh, "SshKey", json!({ "username": "root" })),
-            Err(refuse("SSH private key is required for SSH key authentication."))
+            Err(refuse(
+                "SSH private key is required for SSH key authentication."
+            ))
         );
         // The password saved, and one the write clears.
-        assert_eq!(check(Protocol::Redfish, "RedfishBasic", json!({ "username": "admin" })), Ok(()));
         assert_eq!(
-            check(Protocol::Redfish, "RedfishBasic", json!({ "username": "admin", "password": "" })),
+            check(
+                Protocol::Redfish,
+                "RedfishBasic",
+                json!({ "username": "admin" })
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check(
+                Protocol::Redfish,
+                "RedfishBasic",
+                json!({ "username": "admin", "password": "" })
+            ),
             Err(refuse("Password is required for Redfish authentication."))
         );
         assert_eq!(
             check(Protocol::Snmp, "SnmpV3", json!({ "username": "ops" })),
-            Err(refuse("SNMPv3 authentication protocol is required for this security level."))
+            Err(refuse(
+                "SNMPv3 authentication protocol is required for this security level."
+            ))
         );
         assert_eq!(
-            check(Protocol::Snmp, "SnmpV3", json!({ "username": "ops", "snmpV3SecurityLevel": "noAuthNoPriv" })),
+            check(
+                Protocol::Snmp,
+                "SnmpV3",
+                json!({ "username": "ops", "snmpV3SecurityLevel": "noAuthNoPriv" })
+            ),
             Ok(())
         );
         assert_eq!(
-            check(Protocol::Snmp, "SnmpV3", json!({ "username": "ops", "snmpV3AuthProtocol": "SHA", "snmpV3AuthKey": "k" })),
-            Err(refuse("SNMPv3 privacy protocol is required for authPriv security level."))
+            check(
+                Protocol::Snmp,
+                "SnmpV3",
+                json!({ "username": "ops", "snmpV3AuthProtocol": "SHA", "snmpV3AuthKey": "k" })
+            ),
+            Err(refuse(
+                "SNMPv3 privacy protocol is required for authPriv security level."
+            ))
         );
         assert_eq!(
-            check(Protocol::Snmp, "SnmpV2c", json!({ "snmpCommunity": "c".repeat(513) })),
-            Err(refuse("SNMP community string must be at most 512 characters."))
+            check(
+                Protocol::Snmp,
+                "SnmpV2c",
+                json!({ "snmpCommunity": "c".repeat(513) })
+            ),
+            Err(refuse(
+                "SNMP community string must be at most 512 characters."
+            ))
         );
     }
 

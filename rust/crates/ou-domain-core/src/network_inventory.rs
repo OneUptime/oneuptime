@@ -16,6 +16,10 @@ use crate::cloud_parity::{
 };
 use crate::infra_inventory::{self, HostRetry, InventoryPlatform, KubernetesView};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
+use crate::network_controller_device_add::{
+    ask, assert_may_add, is_probe_attachable, AskRefusal, DeviceAddRequest,
+    DEVICE_ADD_PROBE_NOT_ATTACHABLE,
+};
 use crate::network_parity::{
     discovery_import_row_to_view, evaluate_naming_rules_for_candidate,
     has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, load_discovery_import_view,
@@ -43,10 +47,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crate::network_controller_device_add::{
-    ask, assert_may_add, is_probe_attachable, AskRefusal, DeviceAddRequest,
-    DEVICE_ADD_PROBE_NOT_ATTACHABLE,
-};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::table_permission::{
@@ -3424,7 +3424,8 @@ async fn controller_connection_add_devices(
     let (pid, conn_uuid) = (
         Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid tenantId".to_string()))?,
-        Uuid::parse_str(&cid).map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?,
+        Uuid::parse_str(&cid)
+            .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?,
     );
     // `assertResourceBelongsToProject`: a connection of another project, or none, is refused.
     let belongs: bool = sqlx::query_scalar(

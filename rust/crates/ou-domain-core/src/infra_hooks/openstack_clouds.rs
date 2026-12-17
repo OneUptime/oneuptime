@@ -263,7 +263,9 @@ fn require_probe_settings(data: &PgRow, has_saved_secret: bool) -> Result<(), Db
         ));
     }
     if relation_id::read_consistent(data, COLLECTION_PROBE_KEYS, "Collection Probe")?.is_none() {
-        return Err(refuse("Pick the probe that collects this cloud: one in a network that can reach its APIs."));
+        return Err(refuse(
+            "Pick the probe that collects this cloud: one in a network that can reach its APIs.",
+        ));
     }
     Ok(())
 }
@@ -315,10 +317,7 @@ fn prepare_create(create_by: &mut CreateBy) -> Result<Option<Change>, DbError> {
         let host = text(data, "authUrl")
             .and_then(|url| normalize_auth_url(url).ok())
             .map(|address| address.host);
-        data.insert(
-            "name".to_string(),
-            host.map_or(Value::Null, Value::String),
-        );
+        data.insert("name".to_string(), host.map_or(Value::Null, Value::String));
     }
     Ok(Some(Change {
         project,
@@ -393,7 +392,10 @@ fn prepare_update(update_by: &mut UpdateBy, saved: &PgRow) -> Result<Change, DbE
         saved_probe.clone()
     };
     if let Some(probe) = &next_probe {
-        next.insert("collectionProbeId".to_string(), Value::String(probe.clone()));
+        next.insert(
+            "collectionProbeId".to_string(),
+            Value::String(probe.clone()),
+        );
     }
     require_probe_settings(
         &next,
@@ -759,8 +761,14 @@ mod tests {
             );
         }
         for (options, refusal) in [
-            (json!([]), "The instance metrics options are not in the right form."),
-            (json!({ "mode": "some" }), "Choose automatic, all, selected or off."),
+            (
+                json!([]),
+                "The instance metrics options are not in the right form.",
+            ),
+            (
+                json!({ "mode": "some" }),
+                "Choose automatic, all, selected or off.",
+            ),
             (
                 json!({ "mode": "selected", "aggregates": "gold" }),
                 "Name projects by their IDs and aggregates by their names.",

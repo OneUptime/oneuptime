@@ -8,8 +8,8 @@
 //! write of a test gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
-    id_in, is_given, is_true, presented_fingerprint, project_of, read_one, refuse, text, wake,
+    check_active_tests, id_in, is_given, is_true, presented_fingerprint, project_of, read_one,
+    refuse, text, wake, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
 };
 use super::openstack_settings::{
     is_endpoint_interface, normalize_auth_url, normalize_fingerprints, normalize_regions,
@@ -49,10 +49,7 @@ const SAVED_COLUMNS: &[&str] = &[
 
 /// `useSavedCredential`: a test of a saved cloud may use its saved credential, under the rule an
 /// update keeps it by.
-fn use_saved_credential(
-    saved: &PgRow,
-    next: &CredentialBinding,
-) -> Result<Credential, DbError> {
+fn use_saved_credential(saved: &PgRow, next: &CredentialBinding) -> Result<Credential, DbError> {
     let credential = saved_credential(saved)
         .filter(|_| {
             text(saved, "collectionMethod") == Some(PROBE) && is_true(saved, "isCredentialSet")
@@ -145,8 +142,9 @@ impl ModelHooks for OpenStackCloudConnectionTestHooks {
         }
         let regions = normalize_regions(data.get("collectionRegions"))?;
         data.insert("collectionRegions".to_string(), json!(regions));
-        let fingerprints =
-            json!(normalize_fingerprints(data.get("trustedCertificateFingerprints"))?);
+        let fingerprints = json!(normalize_fingerprints(
+            data.get("trustedCertificateFingerprints")
+        )?);
         data.insert(
             "trustedCertificateFingerprints".to_string(),
             fingerprints.clone(),

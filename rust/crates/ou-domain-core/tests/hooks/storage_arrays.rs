@@ -138,7 +138,10 @@ async fn a_storage_array_test_uses_the_saved_password_only_where_it_was_entered_
         )
         .await?);
     let connection = id_of(&connection);
-    assert!(hints.told(probe, "storageArray").await?, "the connection's own");
+    assert!(
+        hints.told(probe, "storageArray").await?,
+        "the connection's own"
+    );
     let path = "storage-array-connection-test";
 
     api.refuses_creates(path, &[

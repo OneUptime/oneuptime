@@ -77,7 +77,10 @@ async fn networks(
     Path(org): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    meraki.requests.lock().push(format!("/organizations/{org}/networks"));
+    meraki
+        .requests
+        .lock()
+        .push(format!("/organizations/{org}/networks"));
     if !allowed(&headers) {
         return refused();
     }
@@ -115,7 +118,14 @@ async fn devices(
                 // A device here already: matched by its serial number.
                 device("Q2AA-0001", "hq-core", "switch", "10.0.0.1", "", "N1"),
                 // Its name is taken here: it is added as "core-sw (Branch)", in a new site.
-                device("Q2AA-0002", "core-sw", "switch", "10.0.0.2", "AA-BB-CC-00-00-02", "N2"),
+                device(
+                    "Q2AA-0002",
+                    "core-sw",
+                    "switch",
+                    "10.0.0.2",
+                    "AA-BB-CC-00-00-02",
+                    "N2"
+                ),
                 device("Q2AA-0003", "ap-1", "wireless", "10.0.0.3", "", "N1"),
                 // No address to poll it at.
                 device("Q2AA-0004", "sw-no-ip", "switch", "", "", "N1"),
@@ -127,7 +137,14 @@ async fn devices(
         // A device here has its address.
         device("Q2AA-0005", "sw-taken", "switch", "10.0.0.5", "", "N1"),
         // An archived device here has its MAC.
-        device("Q2AA-0006", "sw-archived", "switch", "10.0.0.6", "aa:bb:cc:00:00:06", "N1"),
+        device(
+            "Q2AA-0006",
+            "sw-archived",
+            "switch",
+            "10.0.0.6",
+            "aa:bb:cc:00:00:06",
+            "N1"
+        ),
         device("Q2AA-0007", "sensor-1", "sensor", "10.0.0.7", "", "N1"),
         // A kind not asked for.
         device("Q2AA-0008", "cam-1", "camera", "10.0.0.8", "", "N1"),
@@ -272,11 +289,28 @@ async fn fleet(db: &TestPgDatabase, member: bool) -> Result<Fleet, AnyError> {
     .bind(project)
     .fetch_one(&mut conn)
     .await?;
-    insert_device(&mut conn, project, "hq-core-old", "10.9.0.1", Some("q2aa-0001"), None, false).await?;
+    insert_device(
+        &mut conn,
+        project,
+        "hq-core-old",
+        "10.9.0.1",
+        Some("q2aa-0001"),
+        None,
+        false,
+    )
+    .await?;
     insert_device(&mut conn, project, "core-sw", "10.9.0.2", None, None, false).await?;
     insert_device(&mut conn, project, "holder", "10.0.0.5", None, None, false).await?;
-    insert_device(&mut conn, project, "old-sw", "10.9.0.6", None, Some("aa:bb:cc:00:00:06"), true)
-        .await?;
+    insert_device(
+        &mut conn,
+        project,
+        "old-sw",
+        "10.9.0.6",
+        None,
+        Some("aa:bb:cc:00:00:06"),
+        true,
+    )
+    .await?;
     for (name, hostname) in [
         ("dup", "10.9.1.1"),
         ("dup (Lab)", "10.9.1.2"),
@@ -354,12 +388,14 @@ async fn the_job_is_node_s() -> TestResult {
 }
 
 #[tokio::test]
-async fn the_devices_that_are_no_device_here_are_added_as_the_person_into_their_sites(
-) -> TestResult {
+async fn the_devices_that_are_no_device_here_are_added_as_the_person_into_their_sites() -> TestResult
+{
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let meraki = fake_meraki().await?;
     let fleet = fleet(&db, true).await?;
-    ou_jobs::PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let service = service(&pool)?;
     let state = run(&pool, &service, &meraki, fleet.connection).await?;
 
@@ -380,16 +416,17 @@ async fn the_devices_that_are_no_device_here_are_added_as_the_person_into_their_
     // "Branch" was added; "Lab", added for a device that could not be, went again.
     assert_eq!(state.created_site_count, 1);
     assert_eq!(state.failure_reasons.len(), 1);
-    assert_eq!(state.failure_reasons[0].reason, DEVICE_ADD_NAME_TAKEN_REASON);
+    assert_eq!(
+        state.failure_reasons[0].reason,
+        DEVICE_ADD_NAME_TAKEN_REASON
+    );
     assert_eq!(state.failure_reasons[0].names, vec!["dup (Q2AA-0009)"]);
     assert!(state.finished_at.is_some());
 
     // Both pages of the device list were read with the connection's key.
     let requests = meraki.requests.lock().clone();
     assert!(
-        requests.contains(&format!(
-            "/organizations/{ORGANIZATION}/devices?Q2AA-0004"
-        )),
+        requests.contains(&format!("/organizations/{ORGANIZATION}/devices?Q2AA-0004")),
         "{requests:?}"
     );
 
@@ -427,7 +464,10 @@ async fn the_devices_that_are_no_device_here_are_added_as_the_person_into_their_
         core.try_get::<Option<Uuid>, _>("networkDeviceRoleId")?,
         Some(fleet.switch_role)
     );
-    assert_eq!(core.try_get::<Option<Uuid>, _>("probeId")?, Some(fleet.probe));
+    assert_eq!(
+        core.try_get::<Option<Uuid>, _>("probeId")?,
+        Some(fleet.probe)
+    );
     assert_eq!(
         core.try_get::<Option<String>, _>("macAddress")?.as_deref(),
         Some("aa:bb:cc:00:00:02")
@@ -494,10 +534,13 @@ async fn the_devices_that_are_no_device_here_are_added_as_the_person_into_their_
 }
 
 #[tokio::test]
-async fn an_ask_of_a_person_no_longer_a_member_or_a_key_meraki_refuses_adds_nothing() -> TestResult {
+async fn an_ask_of_a_person_no_longer_a_member_or_a_key_meraki_refuses_adds_nothing() -> TestResult
+{
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let meraki = fake_meraki().await?;
-    ou_jobs::PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let service = service(&pool)?;
 
     let gone = fleet(&db, false).await?;
@@ -536,7 +579,9 @@ async fn an_ask_of_a_person_no_longer_a_member_or_a_key_meraki_refuses_adds_noth
 async fn an_ask_is_recorded_and_queued_and_one_under_way_is_not_asked_again() -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let fleet = fleet(&db, true).await?;
-    ou_jobs::PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     // The fleet's ask is done.
     sqlx::query(
         r#"UPDATE "NetworkControllerConnection" SET "lastDeviceAdd" = jsonb_set("lastDeviceAdd", '{status}', '"done"')

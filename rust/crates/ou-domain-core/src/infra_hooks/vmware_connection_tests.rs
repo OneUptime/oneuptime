@@ -6,9 +6,9 @@
 //! entered for; a few tests at a time per project; and the probe woken.
 
 use super::connection_rules::{
-    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
-    fingerprint_setting, id_in, is_given, is_true, presented_fingerprint, project_of, read_address,
-    read_one, refuse, text, wake, what_moved, AddressFault, Moved, SecretBinding,
+    check_active_tests, fingerprint_setting, id_in, is_given, is_true, presented_fingerprint,
+    project_of, read_address, read_one, refuse, text, wake, what_moved, AddressFault, Moved,
+    SecretBinding, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
 };
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
@@ -39,7 +39,8 @@ pub struct VCenterAddress {
 
 /// `VMwareVCenterAddress.normalize`: the address as it is kept, or what to write instead.
 pub fn normalize_vcenter_address(input: &str) -> Result<VCenterAddress, &'static str> {
-    let words = |fault: AddressFault| match fault {
+    let words = |fault: AddressFault| {
+        match fault {
         AddressFault::Empty => {
             "Enter vCenter's address, such as vcsa.example.com or https://10.0.0.20."
         }
@@ -49,6 +50,7 @@ pub fn normalize_vcenter_address(input: &str) -> Result<VCenterAddress, &'static
             "Leave the user name and password out of the address. They have fields of their own."
         }
         AddressFault::Forbidden => "Loopback, link-local and cloud metadata addresses are never used. Enter vCenter's own host name or IP address.",
+    }
     };
     let address = read_address(input).map_err(words)?;
     let path = address.path.to_lowercase();
@@ -123,8 +125,8 @@ async fn saved_password(
         return Ok(None);
     }
     let password = text(&saved, "vcenterPassword").filter(|password| !password.is_empty());
-    let is_usable =
-        text(&saved, "collectionMethod") == Some("Probe") && is_true(&saved, "isVCenterPasswordSet");
+    let is_usable = text(&saved, "collectionMethod") == Some("Probe")
+        && is_true(&saved, "isVCenterPasswordSet");
     let (true, Some(password)) = (is_usable, password) else {
         return Err(refuse("Enter the vCenter password."));
     };
@@ -216,8 +218,7 @@ impl ModelHooks for VMwareVCenterConnectionTestHooks {
         )?;
         match vcenter {
             Some(vcenter) => {
-                let next =
-                    vcenter_binding(Some(&address.url), Some(&probe), fingerprint.as_str());
+                let next = vcenter_binding(Some(&address.url), Some(&probe), fingerprint.as_str());
                 let saved =
                     saved_password(ctx, &vcenter, &project, !is_password_given, &next).await?;
                 if let Some(saved) = saved {
