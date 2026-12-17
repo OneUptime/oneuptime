@@ -36,8 +36,8 @@ use ou_db_pg::unique_constraints::{
     unique_when_required_spec,
 };
 use ou_db_pg::{
-    find_column, find_table, quote_ident, quote_table_ident, InteractionProps, PermissionScope,
-    PgService, PgServiceConfig, SqlxPgExecutor,
+    find_column, find_table, quote_ident, quote_table_ident, InteractionProps,
+    PermissionRefresher as _, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
@@ -307,6 +307,7 @@ pub(crate) async fn remove_user_memberships_in_project(
         removed += usize::from(state.store.delete_team_member(&id).await?);
     }
     if removed > 0 {
+        refresh_permissions_of_leaver(state, target_user_id, project_id).await;
         if let Some(pool) = state.store.pg_pool() {
             for team_id in &team_ids {
                 crate::project_defaults::end_on_call_time_logs_for_team(
@@ -322,6 +323,31 @@ pub(crate) async fn remove_user_memberships_in_project(
         }
     }
     Ok(removed)
+}
+
+/// Builds `user_id`'s permissions in `project_id` again once a route here ended a membership of
+/// theirs, before anything else of their leaving (`TeamMemberService.refreshTokens`, as the
+/// membership's own delete hook does): what they may do there ends now, on every server, and not
+/// when the set kept of them runs out hours later. When that fails, the sets kept of them are
+/// dropped instead, to be built from their memberships at their next request; the membership
+/// stays removed either way.
+async fn refresh_permissions_of_leaver(state: &CoreDomainState, user_id: &str, project_id: &str) {
+    if let Err(err) = state
+        .permissions
+        .refresh_permissions_in_project(user_id, project_id)
+        .await
+    {
+        tracing::warn!(
+            project_id,
+            user_id,
+            error = %err,
+            "failed to build permissions again after a membership was removed: dropping the kept ones"
+        );
+        state
+            .permissions
+            .forget_permissions_in_projects(&[(user_id, project_id)])
+            .await;
+    }
 }
 
 // ============================================================================
@@ -3690,6 +3716,7 @@ async fn leave_team(
     enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
     let deleted = state.store.delete_team_member(&member.id).await?;
     if deleted {
+        refresh_permissions_of_leaver(&state, &caller_id, &member.project_id).await;
         if let Some(pool) = state.store.pg_pool() {
             if !member.team_id.is_empty() {
                 crate::project_defaults::end_on_call_time_logs_for_team(

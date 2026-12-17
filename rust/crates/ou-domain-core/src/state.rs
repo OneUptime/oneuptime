@@ -25,7 +25,7 @@ use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionP
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{InteractionProps, PlanType};
+use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
     InMemoryRateLimitStore, SystemClock,
@@ -7058,6 +7058,10 @@ pub struct CoreDomainState {
     /// do - a schedule's stop it could not start again - as the step job tells them.
     /// `None` until a deployment wires its mail.
     pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// What builds a person's permissions again once a route here ends a membership of
+    /// theirs (`TeamMemberService.refreshTokens`), as the membership's own delete hook does:
+    /// filled by the app with the resolver that keeps them. Unfilled, nothing is built again.
+    pub permissions: PermissionRefreshRelay,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7181,6 +7185,7 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
+            permissions: PermissionRefreshRelay::new(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7335,6 +7340,7 @@ impl CoreDomainState {
             monitor_locks: cache,
             clouds,
             savings_mail: None,
+            permissions: PermissionRefreshRelay::new(),
         }
     }
 
