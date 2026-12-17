@@ -523,8 +523,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// OneUptime AI's pull requests from their code hosts, `ou_domain_core`'s cloud budgets and
 /// commitments raise alerts from the costs read, its cloud cost reports read each reader's
 /// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
-/// resizes, clean-ups), its network jobs roll sites up, import and age out what discovery
-/// found and provision alert policies' monitors through the services' hooks,
+/// resizes, clean-ups), its network jobs roll sites up, add a Meraki organization's devices,
+/// import and age out what discovery found and provision alert policies' monitors through the
+/// services' hooks,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, and
 /// `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
@@ -541,6 +542,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "NetworkAlertPolicy:ReconcilePolicies",
+    "NetworkControllerConnection:AddDevices",
     "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
     "NetworkDeviceDiscovery:ProcessAutoImportRules",
     "NetworkDeviceDiscovery:RequeueRecurringScans",

@@ -228,6 +228,15 @@ const LIST_EMPTY_SITES: &str = concat!(
     r#" ORDER BY s."name" ASC, s."_id" ASC LIMIT 10000"#
 );
 
+/// Whether site `$1` of project `$2` is one nothing uses (`NetworkSiteUsage.findSitesInUse`):
+/// none of the 7 tables above names it.
+pub(crate) const SITE_IS_UNUSED: &str = concat!(
+    r#"SELECT EXISTS (SELECT 1 FROM "NetworkSite" s
+       WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL"#,
+    site_not_in_use_clauses!(),
+    ")"
+);
+
 /// Soft-deletes empty network sites among `$1` in project `$2` (`#14160`).
 const SOFT_DELETE_EMPTY_SITES: &str = concat!(
     r#"UPDATE "NetworkSite" s

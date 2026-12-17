@@ -2240,20 +2240,41 @@ async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> T
     Ok(())
 }
 
-/// Adding a controller connection's devices enforces controller & device-create
-/// permissions and creates devices when supplied (`#14429`).
+/// Adding a connection's devices is asked as Node asks it: only who may operate the
+/// controllers and create network devices may ask, the ask is checked, and it needs the
+/// database, where it is recorded and its job queued (the job adds the devices).
 #[tokio::test]
-async fn adding_a_connections_devices_enforces_permissions_and_adds_devices() -> TestResult {
+async fn adding_a_connections_devices_is_asked_by_who_may_and_needs_the_database() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
-    let body = json!({
-        "productTypes": ["switch"],
-        "devices": [{ "name": "meraki-sw-1", "serial": "Q2XX-1111", "lanIp": "10.10.0.1" }],
-    });
-    let ok = fx.post(&uri).by_owner().json(body.clone()).send().await?;
-    ok.assert_ok();
-    assert_eq!(ok.json["devicesAdded"], 1);
-    assert_eq!(fx.store.list_network_devices(PROJECT).await?.len(), 1);
+    let body = json!({ "productTypes": ["switch"] });
+    fx.post(&uri)
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Pick at least one kind of Meraki device to add.",
+        );
+    fx.post(&uri)
+        .by_owner()
+        .json(json!({ "productTypes": ["sensor"] }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Pick the kinds of device from the list: switch, wireless, appliance, cellularGateway, wirelessController, campusGateway or camera.",
+        );
+    fx.post(&uri)
+        .by_owner()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Adding a Meraki organization's devices needs the database.",
+        );
     fx.post(&uri)
         .by_member()
         .json(body.clone())

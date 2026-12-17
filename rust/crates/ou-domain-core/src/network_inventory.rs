@@ -41,6 +41,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crate::network_controller_device_add::{
+    ask, assert_may_add, is_probe_attachable, AskRefusal, DeviceAddRequest,
+    DEVICE_ADD_PROBE_NOT_ATTACHABLE,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::table_permission::{
@@ -3391,8 +3395,11 @@ fn assert_can_operate_controllers(
     )
 }
 
-/// Adds a controller/Meraki organization's devices into `NetworkDevice` (`#14429`),
-/// enforcing `assert_can_operate_controllers` and `CreateNetworkDevice`.
+/// Asks for the connection's Meraki devices that are no network device here to be added
+/// (Node's `NetworkControllerConnectionAPI` `add-devices`): `{ productTypes, groupBySite?,
+/// probeId? }`, checked, recorded on the connection and its job queued
+/// (`NetworkControllerDeviceAddRunner.ask`). Answers the connection's `lastDeviceAdd`; the job
+/// adds the devices as the person who asked.
 async fn controller_connection_add_devices(
     State(state): State<Arc<CoreDomainState>>,
     Path(connection_id): Path<String>,
@@ -3404,274 +3411,61 @@ async fn controller_connection_add_devices(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_controllers(&props, &project_id)?;
-    let create = DatabaseRequestType::Create;
-    refused_as(
-        check_model_permissions(&NETWORK_DEVICE, &props, create),
-        ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE,
-    )?;
-
-    let product_types: HashSet<String> = payload
-        .get("productTypes")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let requested_devices: Vec<Value> = payload
-        .get("devices")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    if let (Some(pool), Ok(pid), Ok(conn_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&cid),
-    ) {
-        let conn_row = sqlx::query(
-            r#"SELECT "_id", "name", "provider", "pullState"
-               FROM "NetworkControllerConnection"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    let request = DeviceAddRequest::read(&payload)
+        .map_err(|message| DomainError::BadData(message.to_string()))?;
+    assert_may_add(&props, &request).map_err(ask_refusal)?;
+    let pool = state.store.pg_pool().ok_or_else(|| {
+        DomainError::ServiceUnavailable(
+            "Adding a Meraki organization's devices needs the database.".to_string(),
         )
-        .bind(conn_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading controller connection: {e}")))?
-        .ok_or_else(|| {
-            DomainError::NotFound("Network controller connection not found.".to_string())
-        })?;
-
-        let source_devices: Vec<Value> = if !requested_devices.is_empty() {
-            requested_devices
-        } else {
-            conn_row
-                .try_get::<Option<Value>, _>("pullState")
-                .ok()
-                .flatten()
-                .and_then(|ps| ps.get("devices").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
-        };
-
-        let existing_serials: HashSet<String> = sqlx::query_scalar::<_, Option<String>>(
-            r#"SELECT "serialNumber" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "serialNumber" IS NOT NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading existing devices: {e}")))?
-        .into_iter()
-        .flatten()
-        .map(|s| s.trim().to_ascii_uppercase())
-        .collect();
-
-        let naming_rules = load_enabled_naming_rules(pool, pid)
+    })?;
+    let (pid, conn_uuid) = (
+        Uuid::parse_str(&project_id)
+            .map_err(|_| DomainError::BadData("Invalid tenantId".to_string()))?,
+        Uuid::parse_str(&cid).map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?,
+    );
+    // `assertResourceBelongsToProject`: a connection of another project, or none, is refused.
+    let belongs: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "NetworkControllerConnection"
+             WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#,
+    )
+    .bind(conn_uuid)
+    .bind(pid)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("Failed reading controller connection: {e}")))?;
+    if !belongs {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    }
+    if let Some(probe) = request.probe_id.as_deref() {
+        let attachable = is_probe_attachable(pool, probe, pid)
             .await
-            .unwrap_or_default();
-        let mut taken_names: HashSet<String> = sqlx::query_scalar::<_, String>(
-            r#"SELECT "name" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|n| n.to_ascii_lowercase())
-        .collect();
-
-        let mut added = 0usize;
-        let mut skipped = 0usize;
-        let mut failed = 0usize;
-        let mut created_ids: Vec<String> = Vec::new();
-        let default_site_id = payload
-            .get("siteId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        let default_probe_id = payload
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-
-        for dev in source_devices {
-            if !product_types.is_empty() {
-                let pt = dev
-                    .get("productType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                if !pt.is_empty() && !product_types.contains(&pt) {
-                    continue;
-                }
-            }
-            let serial = dev
-                .get("serial")
-                .or_else(|| dev.get("serialNumber"))
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_uppercase())
-                .filter(|s| !s.is_empty());
-            if let Some(ref s) = serial {
-                if existing_serials.contains(s) {
-                    skipped += 1;
-                    continue;
-                }
-            }
-            let raw_name = dev
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or(serial.as_deref())
-                .unwrap_or("Controller Device");
-            let host = dev
-                .get("lanIp")
-                .or_else(|| dev.get("wan1Ip"))
-                .or_else(|| dev.get("hostname"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(raw_name);
-            let mac = dev
-                .get("mac")
-                .or_else(|| dev.get("macAddress"))
-                .and_then(Value::as_str)
-                .and_then(|m| normalize_mac_address(m).ok());
-            let model = dev
-                .get("model")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let vendor = dev
-                .get("vendor")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| Some("Cisco Meraki".to_string()));
-
-            let cand = NamingCandidate {
-                key: serial.clone().unwrap_or_else(|| host.to_string()),
-                current_name: String::new(),
-                discovered_name: raw_name.to_string(),
-                hostname: host.to_string(),
-                ip_address: host.to_string(),
-                mac_address: mac.clone(),
-                vendor: vendor.clone(),
-                model: model.clone(),
-                serial_number: serial.clone(),
-                site_id: default_site_id,
-                ..NamingCandidate::default()
-            };
-            let eval = evaluate_naming_rules_for_candidate(&naming_rules, &cand, &taken_names);
-            let chosen_name: String = eval
-                .proposed_name
-                .filter(|_| eval.outcome == "Named")
-                .unwrap_or_else(|| raw_name.to_string())
-                .chars()
-                .take(MAX_NETWORK_DEVICE_NAME_LEN)
-                .collect();
-
-            let dev_id = Uuid::new_v4();
-            let slug = format!("ctrl-{}", &dev_id.to_string()[..12]);
-            match sqlx::query(
-                r#"INSERT INTO "NetworkDevice" (
-                       "_id", "projectId", "name", "slug", "hostname",
-                       "probeId", "siteId", "macAddress", "vendor",
-                       "deviceModel", "serialNumber", "discoveredName",
-                       "isPollingEnabled", "nextPollAt",
-                       "version", "createdByActorType", "createdAt", "updatedAt"
-                   ) VALUES (
-                       $1, $2, $3, $4, $5,
-                       $6, $7, $8, $9,
-                       $10, $11, $12,
-                       $13, NOW(),
-                       1, 'User', NOW(), NOW()
-                   )"#,
-            )
-            .bind(dev_id)
-            .bind(pid)
-            .bind(&chosen_name)
-            .bind(&slug)
-            .bind(host)
-            .bind(default_probe_id)
-            .bind(default_site_id)
-            .bind(&mac)
-            .bind(&vendor)
-            .bind(&model)
-            .bind(&serial)
-            .bind(raw_name)
-            .bind(default_probe_id.is_some())
-            .execute(pool)
-            .await
-            {
-                Ok(_) => {
-                    taken_names.insert(chosen_name.to_ascii_lowercase());
-                    added += 1;
-                    created_ids.push(dev_id.to_string());
-                }
-                Err(_) => {
-                    failed += 1;
-                }
-            }
+            .map_err(|e| DomainError::Internal(format!("Failed reading the probe: {e}")))?;
+        if !attachable {
+            return Err(DomainError::BadData(
+                DEVICE_ADD_PROBE_NOT_ATTACHABLE.to_string(),
+            ));
         }
-
-        return Ok(Json(json!({
-            "connectionId": cid,
-            "devicesAdded": added,
-            "devicesSkipped": skipped,
-            "devicesFailed": failed,
-            "deviceIds": created_ids,
-        })));
     }
+    let user_id = props
+        .user_id
+        .clone()
+        .ok_or_else(|| DomainError::NotAuthenticated("Sign in to add devices.".to_string()))?;
+    let asked = ask(pool, pid, conn_uuid, &user_id, request, Utc::now())
+        .await
+        .map_err(|e| DomainError::Internal(format!("Failed recording the ask: {e}")))?
+        .map_err(ask_refusal)?;
+    Ok(Json(json!({ "lastDeviceAdd": asked.to_json() })))
+}
 
-    // In-memory store fallback.
-    let mut added = 0usize;
-    let mut created_ids = Vec::new();
-    for dev in requested_devices {
-        let name = dev
-            .get("name")
-            .or_else(|| dev.get("serial"))
-            .and_then(Value::as_str)
-            .unwrap_or("Controller Device")
-            .to_string();
-        let ip = dev
-            .get("lanIp")
-            .or_else(|| dev.get("hostname"))
-            .and_then(Value::as_str)
-            .unwrap_or("0.0.0.0")
-            .to_string();
-        let id = Uuid::new_v4().to_string();
-        state
-            .store
-            .upsert_network_device(crate::state::NetworkDeviceRecord {
-                id: id.clone(),
-                project_id: project_id.clone(),
-                name,
-                ip_address: ip,
-                site_id: None,
-                status: "Up".to_string(),
-                latency_ms: 0.0,
-                neighbor_device_ids: Vec::new(),
-                serial_number: dev
-                    .get("serial")
-                    .and_then(Value::as_str)
-                    .map(|s| s.to_ascii_uppercase()),
-            })
-            .await?;
-        added += 1;
-        created_ids.push(id);
+/// An ask's refusal, as the API answers it.
+fn ask_refusal(refusal: AskRefusal) -> DomainError {
+    match refusal {
+        AskRefusal::BadData(message) => DomainError::BadData(message),
+        AskRefusal::NotAuthorized(message) => DomainError::NotAuthorized(message),
     }
-    Ok(Json(json!({
-        "connectionId": cid,
-        "devicesAdded": added,
-        "devicesSkipped": 0,
-        "devicesFailed": 0,
-        "deviceIds": created_ids,
-    })))
 }
 
 async fn traffic_usage_appliances(
