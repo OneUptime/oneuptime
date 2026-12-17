@@ -11,6 +11,7 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod account_writes;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
@@ -142,6 +143,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            account_writes::USER_TABLE,
+            Arc::new(account_writes::AccountWriteHooks::new(
+                deps.cache.clone(),
+                deps.access_changes.clone(),
+            )),
         ),
         (
             "ApiKeyPermission",
@@ -443,6 +451,14 @@ pub fn register_model_hooks(
             Arc::new(email_rollup::ServerWritesOnlyHooks::new(refusal)),
         )?;
     }
+    for table in account_writes::CONFIRMED_BY_MASTER_ADMIN_TABLES {
+        registry.register_additional(
+            table,
+            Arc::new(account_writes::ConfirmedByMasterAdminHooks::new(
+                deps.cache.clone(),
+            )),
+        )?;
+    }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
     notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
@@ -490,6 +506,9 @@ mod tests {
             "MonitorProbe",
             "UserTotpAuth",
             "UserWebAuthn",
+            "User",
+            "GlobalSSO",
+            "GlobalOIDC",
             "Dashboard",
             "DashboardPlaylist",
             "Form",
