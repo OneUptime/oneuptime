@@ -23,6 +23,11 @@ pub fn forgejo_token() -> String {
     ["forgejo", "good", "token", "0002"].join("-")
 }
 
+/// The project access token GitLab makes when asked.
+pub fn minted_gitlab_token() -> String {
+    ["glpat", "minted", "token", "0004"].join("-")
+}
+
 /// The password Git takes, for `ada`.
 pub fn git_password() -> String {
     ["git", "good", "password", "0003"].join("-")
@@ -49,6 +54,11 @@ pub struct FakeGit {
     pub gitlab_open_merge_requests: Arc<Mutex<Vec<Value>>>,
     /// Whether a pull or merge request of the branch is there already (409).
     pub is_pull_request_there: Arc<Mutex<bool>>,
+    /// What GitLab answers when asked to make a project access token, when not the token
+    /// it made: its status and body.
+    pub gitlab_access_token_refusal: Arc<Mutex<Option<(u16, Value)>>>,
+    /// Whether GitLab refuses to revoke project access tokens (403).
+    pub is_revoking_refused: Arc<Mutex<bool>>,
 }
 
 impl FakeGit {
@@ -205,6 +215,37 @@ async fn answer(
                     StatusCode::CREATED,
                     json!({"id": 5007, "iid": 7, "state": "opened", "web_url": format!("{base}/acme/backend/api/-/merge_requests/7")}),
                 )
+            }
+            ("POST", "/projects/101/access_tokens") => {
+                let refusal = fake
+                    .gitlab_access_token_refusal
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some((status, body)) = refusal {
+                    return json_answer(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
+                        body,
+                    );
+                }
+                let asked: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                json_answer(
+                    StatusCode::CREATED,
+                    json!({"id": 77, "name": asked["name"], "scopes": asked["scopes"], "access_level": asked["access_level"], "expires_at": asked["expires_at"], "token": minted_gitlab_token()}),
+                )
+            }
+            ("DELETE", token) if token.starts_with("/projects/101/access_tokens/") => {
+                if *fake
+                    .is_revoking_refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                {
+                    return json_answer(StatusCode::FORBIDDEN, json!({"message": "403 Forbidden"}));
+                }
+                if token.ends_with("/404") {
+                    return json_answer(StatusCode::NOT_FOUND, json!({"message": "404 Not Found"}));
+                }
+                StatusCode::NO_CONTENT.into_response()
             }
             ("GET", "/projects/101/merge_requests") => json_answer(
                 StatusCode::OK,
