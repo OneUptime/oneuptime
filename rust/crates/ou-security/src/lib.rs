@@ -9,6 +9,7 @@ pub mod event_normalizer;
 pub mod http_guards;
 pub mod log_parsers;
 pub mod malware_scan;
+pub mod mitre;
 mod node_env;
 mod node_text;
 pub mod normalized_event;

@@ -37,6 +37,9 @@ use ou_admin::{
     AdminState, HealthSettings,
 };
 use ou_ai::code_task::readiness::{build_ai_readiness_router, CodeFixReadiness};
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::PgExternalMcpServerStore;
+use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -1919,12 +1922,7 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
-    let mut warnings = Vec::new();
-    let external_mcp_settings =
-        ou_ai::external_mcp::check::ExternalMcpSettings::from_env(context.env, &mut warnings);
-    for warning in &warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
+    let external_mcp = external_mcp_access(context.env, context.datastores, context.database);
     let mut state_builder = ou_ai::AiState::with_pipeline_store(
         default_provider,
         pipeline_billing,
@@ -1945,17 +1943,9 @@ fn ai(
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
     )))
-    // Test connection reaches the projects' own MCP servers, directly or through their
-    // Runners (#14466).
-    .with_external_mcp_servers(
-        Arc::new(ou_ai::external_mcp::store::PgExternalMcpServerStore::new(
-            context.datastores.postgres.clone(),
-            context.database.service(),
-            keys::encryption_secret(context.env),
-            context.env.previous_encryption_secret(),
-        )),
-        external_mcp_settings,
-    )
+    // Test connection and Ask AI reach the projects' own MCP servers, directly or through
+    // their Runners (#14466).
+    .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
@@ -2093,6 +2083,29 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
     }
 }
 
+/// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
+/// this deployment's key, under its timeouts and its rules for outgoing requests.
+pub(crate) fn external_mcp_access(
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+) -> ExternalMcpAccess {
+    let mut warnings = Vec::new();
+    let settings = ExternalMcpSettings::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    ExternalMcpAccess {
+        store: Arc::new(PgExternalMcpServerStore::new(
+            datastores.postgres.clone(),
+            database.service(),
+            keys::encryption_secret(env),
+            env.previous_encryption_secret(),
+        )),
+        settings,
+    }
+}
+
 /// Builds the live HTTP ClickHouse query client used by AI toolbox queries
 /// (`query_logs`, `query_metrics`, `query_traces`, `query_exceptions`, `#14463` Finding 3).
 pub(crate) fn ai_clickhouse_query_client(
@@ -2155,10 +2168,26 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
     }
 }
 
-/// The ClickHouse models' API, its aggregates cached in Valkey (HA mode) or
-/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`. Under /api,
-/// where Node's BaseAPI mounts TelemetryAPI, the analytics models, PrometheusAPI
-/// and LokiAPI.
+/// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
+/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
+/// tells apart.
+fn analytics_state(
+    context: &Context<'_>,
+    resolver: Arc<dyn AuthResolver>,
+) -> Arc<AnalyticsApiState> {
+    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
+    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    Arc::new(
+        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
+            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
+            .with_pg_pool(context.datastores.postgres.clone())
+            .with_encryption_secret(keys::encryption_secret(context.env))
+            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
+    )
+}
+
+/// The ClickHouse models' API. Under /api, where Node's BaseAPI mounts TelemetryAPI, the
+/// analytics models, PrometheusAPI and LokiAPI.
 fn analytics(
     context: &Context<'_>,
     builder: &mut Builder,
@@ -2166,15 +2195,7 @@ fn analytics(
     exception_ai: ExceptionAi,
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
-    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
-    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
-    let state = Arc::new(
-        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
-            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
-            .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env))
-            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
-    );
+    let state = analytics_state(context, resolver);
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     for warning in &warnings {
@@ -2324,6 +2345,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         read_only: env.parse_switch("MCP_READ_ONLY", false, false, &mut warnings),
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
+    let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -2346,8 +2368,12 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     let mut backend =
         PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
             .with_api_client(Arc::new(builder.app.clone()))
-            // What record_deployment links what it recorded to (`DashboardClientUrl`).
-            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()));
+            // What the tools link what they read or recorded to (`DashboardClientUrl`).
+            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()))
+            // A tool of a product switched off on this server is refused.
+            .with_server_products(server_products)
+            // What is normal for a metric is read where no route answers it.
+            .with_analytics(analytics_state(context, Arc::clone(&resolver)));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
@@ -3125,10 +3151,25 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         "runbook:",
         context.datastores.cache_backend(),
     );
-    let wiring = vec![(
-        "answers_raised_log_levels",
-        pg_runbook.server_state().has_raised_log_levels(),
-    )];
+    // A Database Agent's databases, handed out and their collections recorded (#11148).
+    pg_runbook.server_state().set_data_observability(Arc::new(
+        crate::data_observability_desk::DataObservabilityDesk::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            context.datastores.clickhouse.clone(),
+            context.datastores.cache.clone(),
+        ),
+    ));
+    let wiring = vec![
+        (
+            "answers_raised_log_levels",
+            pg_runbook.server_state().has_raised_log_levels(),
+        ),
+        (
+            "serves_data_observability",
+            pg_runbook.server_state().serves_data_observability(),
+        ),
+    ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);
 }

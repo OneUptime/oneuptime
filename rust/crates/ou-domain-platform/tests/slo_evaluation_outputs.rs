@@ -29,12 +29,17 @@ use ou_db_ch::{
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_record_hooks, IncidentsHookDeps,
+};
 use ou_domain_platform::public_dashboard::get_slo_history_metric_name;
 use ou_domain_platform::slo_metrics::{
     SLO_BURN_RATE_METRIC, SLO_ERROR_BUDGET_REMAINING_PERCENT_METRIC,
     SLO_ERROR_BUDGET_REMAINING_SECONDS_METRIC, SLO_METRICS, SLO_SLI_PERCENT_METRIC,
     SLO_STATUS_METRIC, SLO_TARGET_PERCENT_METRIC,
 };
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -99,20 +104,39 @@ async fn fresh_ch() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClie
     Ok(Some((db, ch)))
 }
 
-fn deps_for(pool: &PgPool, ch: &ClickHouseClient) -> ExecutorDeps {
-    let service = Arc::new(PgService::new(
+/// The records' service as the server composes it for what the job writes: the base model
+/// hooks and the incidents' and alerts' own - their number, first state, owners, label and
+/// owner rules, feed, on-call pages and follow-up job, which goes to the job queue.
+async fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_record_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::default()
+            .with_postgres(pool.clone())
+            .with_encryption_secret(ENCRYPTION_SECRET),
+    )?;
+    Ok(Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
-            hooks: PgHookRegistry::new(),
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            hooks,
             ..PgServiceConfig::default()
         },
-    ));
-    ExecutorDeps::new(
+    )))
+}
+
+async fn deps_for(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDeps> {
+    Ok(ExecutorDeps::new(
         pool.clone(),
-        service,
+        hooked_service(pool).await?,
         Arc::new(LocalCacheBackend::new(1024)),
     )
-    .with_clickhouse(ch.clone())
+    .with_clickhouse(ch.clone()))
 }
 
 /// Runs the job as the worker does: `ou-workers`' executors, then this crate's.
@@ -369,7 +393,7 @@ fn close(actual: f64, expected: f64) -> bool {
 async fn an_evaluation_writes_the_history_and_metrics_its_readers_read() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
-    let deps = deps_for(&pool, &ch);
+    let deps = deps_for(&pool, &ch).await?;
     let now = Utc::now();
     let project_id = seed_project(&pool).await?;
     let statuses = seed_monitor_statuses(&pool, project_id).await?;
@@ -550,7 +574,7 @@ async fn an_evaluation_writes_the_history_and_metrics_its_readers_read() -> Test
 async fn a_guard_posts_the_target_alone() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
-    let deps = deps_for(&pool, &ch);
+    let deps = deps_for(&pool, &ch).await?;
     let now = Utc::now();
     let project_id = seed_project(&pool).await?;
     let slo_id = seed_slo(&pool, project_id, "No monitors yet", "Monitor Uptime").await?;
@@ -675,14 +699,7 @@ struct Team {
 }
 
 async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: ENCRYPTION_SECRET.to_string(),
-            hooks: PgHookRegistry::new(),
-            ..PgServiceConfig::default()
-        },
-    ));
+    let service = hooked_service(pool).await?;
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
            VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
@@ -1069,7 +1086,7 @@ async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -
 async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
-    let deps = deps_for(&pool, &ch);
+    let deps = deps_for(&pool, &ch).await?;
     let now = Utc::now();
     let project_id = seed_project(&pool).await?;
     let severity_id = seed_alert_states(&pool, project_id).await?;
@@ -1132,6 +1149,20 @@ async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResul
             .await?;
     assert_eq!(status, "Paused");
     assert_eq!(open_alerts().await?, 0, "the rule's alert is resolved");
+    // Through the state timeline's service, in the words Node's guard path used.
+    let root_cause: Option<String> = sqlx::query_scalar(
+        r#"SELECT t."rootCause" FROM "AlertStateTimeline" t
+           JOIN "AlertState" s ON s."_id" = t."alertStateId"
+           JOIN "Alert" a ON a."_id" = t."alertId"
+           WHERE a."seriesFingerprint" = $1 AND s."isResolvedState" = true"#,
+    )
+    .bind(&fingerprint)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        root_cause.as_deref(),
+        Some("Auto-resolved because the Service Level Objective was disabled or deleted.")
+    );
     let feed = slo_feed(&pool, slo_id).await?;
     let paused: Vec<&(String, String, String)> = feed
         .iter()
@@ -1155,5 +1186,768 @@ async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResul
         "{}",
         paused[0].2
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the burn rate rules and the error budget policy's tiers raise (#14514).
+// ---------------------------------------------------------------------------------------------
+
+/// `value`, an object, as a record's data.
+fn object(value: Value) -> TestResult<serde_json::Map<String, Value>> {
+    value.as_object().cloned().ok_or_else(|| "an object".into())
+}
+
+fn id_of(record: &serde_json::Map<String, Value>) -> TestResult<Uuid> {
+    Ok(Uuid::parse_str(
+        record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("a created record's _id")?,
+    )?)
+}
+
+async fn seed_team_row(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("team-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(team_id)
+}
+
+/// A user of the project, an accepted member of `team_id`.
+async fn seed_member(
+    pool: &PgPool,
+    project_id: Uuid,
+    team_id: Uuid,
+    name: &str,
+) -> TestResult<Uuid> {
+    let user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(user_id)
+    .bind(format!("{}@acme.test", user_id.simple()))
+    .bind(name)
+    .bind(format!("user-{}", user_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(user_id)
+}
+
+/// The project's incident states and two severities: an archived one first in the list, then
+/// the one a default falls back to, which this returns after the archived one.
+async fn seed_incident_states(pool: &PgPool, project_id: Uuid) -> TestResult<(Uuid, Uuid)> {
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (
+               "_id", "version", "projectId", "name", "slug", "color", "isCreatedState",
+               "isResolvedState", "order", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES
+           ($1, 1, $3, 'Identified', 'identified', '#ef4444', true, false, 1, 'System', NOW(), NOW()),
+           ($2, 1, $3, 'Resolved', 'resolved', '#22c55e', false, true, 2, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let (archived, severity) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (
+               "_id", "version", "projectId", "name", "slug", "color", "order", "isArchived",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES
+           ($1, 1, $3, 'Retired', 'retired', '#000000', 1, true, 'System', NOW(), NOW()),
+           ($2, 1, $3, 'High', 'high', '#ef4444', 2, false, 'System', NOW(), NOW())"#,
+    )
+    .bind(archived)
+    .bind(severity)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok((archived, severity))
+}
+
+async fn seed_on_call_policy(pool: &PgPool, project_id: Uuid) -> TestResult<Uuid> {
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Checkout on call', $3)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("ocp-{}", policy_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(policy_id)
+}
+
+/// An SLO of 99% over a day whose one monitor has been down for the last hour: its budget is
+/// spent, and it burns 100x over any window of the last hour.
+async fn seed_burning_slo(pool: &PgPool, project_id: Uuid) -> TestResult<(Uuid, Uuid, Uuid)> {
+    let (operational, offline) = seed_monitor_statuses(pool, project_id).await?;
+    let monitor_id =
+        seed_monitor_down_for_the_last_hour(pool, project_id, (operational, offline), Utc::now())
+            .await?;
+    let slo_id = seed_slo(pool, project_id, "Checkout availability", "Monitor Uptime").await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(monitor_id)
+    .execute(pool)
+    .await?;
+    Ok((slo_id, monitor_id, operational))
+}
+
+/// The monitor was up all along after all, and the SLO is evaluated again at once.
+async fn recover(pool: &PgPool, slo_id: Uuid, monitor_id: Uuid, operational: Uuid) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "MonitorStatusTimeline" SET "monitorStatusId" = $2 WHERE "monitorId" = $1"#,
+    )
+    .bind(monitor_id)
+    .bind(operational)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2 WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .bind(operational)
+        .execute(pool)
+        .await?;
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "nextEvaluationAt" = NULL WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The `target` ids `join_table` holds for `record_id` under `column`.
+async fn joined(
+    pool: &PgPool,
+    join_table: &str,
+    column: &str,
+    target: &str,
+    record_id: Uuid,
+) -> TestResult<Vec<Uuid>> {
+    let sql = format!(
+        r#"SELECT "{target}" FROM "{join_table}" WHERE "{column}" = $1 ORDER BY "{target}""#
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// The owners `table` holds of `record_id` (`AlertOwnerUser`, ...), with whether each was
+/// told yet.
+async fn owners(
+    pool: &PgPool,
+    table: &str,
+    record_column: &str,
+    owner_column: &str,
+    record_id: Uuid,
+) -> TestResult<Vec<(Uuid, bool)>> {
+    let sql = format!(
+        r#"SELECT "{owner_column}", COALESCE("isOwnerNotified", false)
+           FROM "{table}" WHERE "{record_column}" = $1 AND "deletedAt" IS NULL
+           ORDER BY "{owner_column}""#
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// The `table` records (`Alert`, `Incident`) of the project raised with `fingerprint`.
+async fn raised(
+    pool: &PgPool,
+    table: &str,
+    project_id: Uuid,
+    fingerprint: &str,
+) -> TestResult<Vec<Uuid>> {
+    let sql = format!(
+        r#"SELECT "_id" FROM "{table}" WHERE "projectId" = $1 AND "seriesFingerprint" = $2"#
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project_id)
+        .bind(fingerprint)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// A source's lifecycle stamps: last alert created, last incident created, last alert
+/// resolved, last incident resolved.
+type Stamps = [Option<DateTime<Utc>>; 4];
+
+async fn rule_stamps(pool: &PgPool, rule_id: Uuid) -> TestResult<Stamps> {
+    let row = sqlx::query(
+        r#"SELECT "lastAlertCreatedAt", "lastIncidentCreatedAt", "lastAlertResolvedAt", "lastIncidentResolvedAt"
+           FROM "ServiceLevelObjectiveBurnRateRule" WHERE "_id" = $1"#,
+    )
+    .bind(rule_id)
+    .fetch_one(pool)
+    .await?;
+    Ok([
+        row.try_get("lastAlertCreatedAt")?,
+        row.try_get("lastIncidentCreatedAt")?,
+        row.try_get("lastAlertResolvedAt")?,
+        row.try_get("lastIncidentResolvedAt")?,
+    ])
+}
+
+/// The root cause of the row that moved the record into a resolved state, `None` while it is
+/// not resolved.
+async fn resolved_with(pool: &PgPool, kind: &str, record_id: Uuid) -> TestResult<Option<String>> {
+    let sql = format!(
+        r#"SELECT t."rootCause" FROM "{kind}" r
+           JOIN "{kind}State" s ON s."_id" = r."current{kind}StateId" AND s."isResolvedState" = true
+           JOIN "{kind}StateTimeline" t ON t."{lower}Id" = r."_id" AND t."{lower}StateId" = s."_id"
+           WHERE r."_id" = $1"#,
+        lower = kind.to_lowercase()
+    );
+    let found: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(record_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(found.map(Option::unwrap_or_default))
+}
+
+/// A burn rate rule as the Dashboard saves it - its templates (the alert's description the
+/// built-in one the form fills in), remediation notes, privacy, labels, on-call policies and
+/// owners, with the SLO's owners asked for - raises its alert and its incident through the
+/// records' service: numbered and in the project's first state by their hooks, in the rule's
+/// words, with its root cause, the labels and policy the project has, the owners (a member of
+/// an owner team not twice) and the SLO as their resource, never the SLO's monitor; the
+/// incident shown on no status page, and its severity never an archived one. While automatic
+/// creation is switched off nothing is raised; once the burn recovers, both are resolved
+/// through the state timeline's service, saying why.
+#[tokio::test]
+async fn a_burn_rate_rule_raises_its_records_in_its_own_words_through_the_records_service(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let alert_severity = seed_alert_states(&pool, project_id).await?;
+    let (archived_severity, incident_severity) = seed_incident_states(&pool, project_id).await?;
+    let (slo_id, monitor_id, operational) = seed_burning_slo(&pool, project_id).await?;
+    // Ana owns the rule's alerts, with the Payments team; Bob owns the SLO and is in Payments.
+    let everyone = seed_team_row(&pool, project_id, "Everyone").await?;
+    let payments = seed_team_row(&pool, project_id, "Payments").await?;
+    let ana = seed_member(&pool, project_id, everyone, "Ana").await?;
+    let bob = seed_member(&pool, project_id, payments, "Bob").await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveOwnerUser" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "userId", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(slo_id)
+    .bind(bob)
+    .execute(&pool)
+    .await?;
+    let label = seed_label(&pool, project_id, "checkout").await?;
+    let other_project = seed_project(&pool).await?;
+    let foreign_label = seed_label(&pool, other_project, "elsewhere").await?;
+    let policy = seed_on_call_policy(&pool, project_id).await?;
+
+    let rule_table = find_table("ServiceLevelObjectiveBurnRateRule").ok_or("the rule table")?;
+    let rule = deps
+        .service
+        .create(
+            rule_table,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "name": "Fast burn",
+                "burnRateThreshold": 5,
+                "longWindowInMinutes": 60,
+                "shortWindowInMinutes": 5,
+                "isEnabled": true,
+                "shouldCreateAlert": true,
+                "alertSeverityId": alert_severity.to_string(),
+                "alertTitleTemplate": "{{sloName}} burns {{ longWindowBurnRate }}x ({{ruleName}})\n{{nobody}}",
+                "alertDescriptionTemplate": "SLO \"{{sloName}}\" is burning its error budget too fast. Rule \"{{ruleName}}\": burn rate over the last {{longWindowInMinutes}} minutes is {{longWindowBurnRate}}x and over the last {{shortWindowInMinutes}} minutes is {{shortWindowBurnRate}}x — both at or above the threshold of {{burnRateThreshold}}x. Error budget remaining: {{errorBudgetRemainingPercentage}}% ({{errorBudgetRemainingMinutes}} minutes).",
+                "alertRemediationNotes": "Roll back the last deploy of {{sloName}}.",
+                "isAlertPrivate": true,
+                "alertLabels": [{ "_id": label.to_string() }],
+                "alertOwnerUsers": [{ "_id": ana.to_string() }],
+                "alertOwnerTeams": [{ "_id": payments.to_string() }],
+                "onCallDutyPolicies": [{ "_id": policy.to_string() }],
+                "shouldCreateIncident": true,
+                "incidentTitleTemplate": "",
+                "incidentLabels": [{ "_id": label.to_string() }],
+                "incidentOnCallDutyPolicies": [{ "_id": policy.to_string() }],
+                "addSloOwnersAsOwners": true
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let rule_id = id_of(&rule.record)?;
+    // A label of another project, saved before the rule's own check refused one.
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRuleAlertLabel" ("serviceLevelObjectiveBurnRateRuleId", "labelId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(rule_id)
+    .bind(foreign_label)
+    .execute(&pool)
+    .await?;
+    let fingerprint = format!("slo:{slo_id}:burn-rule:{rule_id}");
+
+    // Switched off, nothing is raised, and the rule records nothing.
+    let switched_off = deps.clone().with_env(Arc::new(EnvSource::from_pairs([
+        ("DISABLE_AUTOMATIC_ALERT_CREATION", "true"),
+        ("DISABLE_AUTOMATIC_INCIDENT_CREATION", " TRUE "),
+    ])));
+    run_job(&switched_off).await?;
+    assert!(raised(&pool, "Alert", project_id, &fingerprint)
+        .await?
+        .is_empty());
+    assert!(raised(&pool, "Incident", project_id, &fingerprint)
+        .await?
+        .is_empty());
+    assert_eq!(rule_stamps(&pool, rule_id).await?, [None; 4]);
+
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "nextEvaluationAt" = NULL WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .execute(&pool)
+        .await?;
+    run_job(&deps).await?;
+
+    // The alert, in the rule's words.
+    let alerts = raised(&pool, "Alert", project_id, &fingerprint).await?;
+    let [alert_id] = alerts[..] else {
+        return Err(format!("one alert: {alerts:?}").into());
+    };
+    let alert = sqlx::query(
+        r#"SELECT a."title", a."description", a."remediationNotes", a."rootCause",
+                  COALESCE(a."isPrivate", false) AS "isPrivate", a."isCreatedAutomatically",
+                  a."alertSeverityId", a."alertNumber", a."alertNumberWithPrefix", a."monitorId",
+                  a."onCallPoliciesStartedAt" IS NOT NULL AS "paged", s."isCreatedState"
+           FROM "Alert" a JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
+           WHERE a."_id" = $1"#,
+    )
+    .bind(alert_id)
+    .fetch_one(&pool)
+    .await?;
+    // Its title is one line, and a name that is no variable is left as written.
+    assert_eq!(
+        alert.try_get::<String, _>("title")?,
+        "Checkout availability burns 100x (Fast burn) {{nobody}}"
+    );
+    let description: String = alert.try_get("description")?;
+    assert!(
+        description.starts_with("SLO \"Checkout availability\" is burning its error budget too fast. Rule \"Fast burn\": burn rate over the last 60 minutes is 100x and over the last 5 minutes is 100x — both at or above the threshold of 5x. Error budget remaining: -3"),
+        "{description}"
+    );
+    assert!(description.ends_with(" minutes)."), "{description}");
+    assert_eq!(
+        alert
+            .try_get::<Option<String>, _>("remediationNotes")?
+            .as_deref(),
+        Some("Roll back the last deploy of Checkout availability.")
+    );
+    let root_cause =
+        "Error budget burn rate breached the \"Fast burn\" rule of SLO \"Checkout availability\".";
+    assert_eq!(
+        alert.try_get::<Option<String>, _>("rootCause")?.as_deref(),
+        Some(root_cause)
+    );
+    assert!(alert.try_get::<bool, _>("isPrivate")?);
+    assert_eq!(
+        alert.try_get::<Option<bool>, _>("isCreatedAutomatically")?,
+        Some(true)
+    );
+    assert_eq!(alert.try_get::<Uuid, _>("alertSeverityId")?, alert_severity);
+    // Numbered, in the project's first state and paging its policy: the hooks'.
+    assert!(alert.try_get::<bool, _>("isCreatedState")?);
+    assert_eq!(alert.try_get::<Option<i32>, _>("alertNumber")?, Some(1));
+    assert_eq!(
+        alert
+            .try_get::<Option<String>, _>("alertNumberWithPrefix")?
+            .as_deref(),
+        Some("#1")
+    );
+    assert!(alert.try_get::<bool, _>("paged")?);
+    // The SLO is its resource, never the SLO's monitor.
+    assert_eq!(alert.try_get::<Option<Uuid>, _>("monitorId")?, None);
+    assert_eq!(
+        joined(
+            &pool,
+            "AlertServiceLevelObjective",
+            "alertId",
+            "serviceLevelObjectiveId",
+            alert_id
+        )
+        .await?,
+        vec![slo_id]
+    );
+    // The label of another project is left out.
+    assert_eq!(
+        joined(&pool, "AlertLabel", "alertId", "labelId", alert_id).await?,
+        vec![label]
+    );
+    assert_eq!(
+        joined(
+            &pool,
+            "AlertOnCallDutyPolicy",
+            "alertId",
+            "onCallDutyPolicyId",
+            alert_id
+        )
+        .await?,
+        vec![policy]
+    );
+    // Ana and Payments, not yet told; Bob, the SLO's owner, through Payments only.
+    assert_eq!(
+        owners(&pool, "AlertOwnerUser", "alertId", "userId", alert_id).await?,
+        vec![(ana, false)]
+    );
+    assert_eq!(
+        owners(&pool, "AlertOwnerTeam", "alertId", "teamId", alert_id).await?,
+        vec![(payments, false)]
+    );
+
+    // The incident, in the built-in words.
+    let incidents = raised(&pool, "Incident", project_id, &fingerprint).await?;
+    let [incident_id] = incidents[..] else {
+        return Err(format!("one incident: {incidents:?}").into());
+    };
+    let incident = sqlx::query(
+        r#"SELECT "title", "description", "remediationNotes", "rootCause",
+                  COALESCE("isPrivate", false) AS "isPrivate", "incidentSeverityId",
+                  "incidentNumber", "isVisibleOnStatusPage",
+                  "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+                  "subscriberNotificationStatusOnIncidentCreated"
+           FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        incident.try_get::<String, _>("title")?,
+        "SLO burn rate: Checkout availability — Fast burn"
+    );
+    assert_eq!(
+        incident.try_get::<Option<String>, _>("description")?,
+        Some(description)
+    );
+    assert_eq!(
+        incident.try_get::<Option<String>, _>("remediationNotes")?,
+        None
+    );
+    assert_eq!(
+        incident
+            .try_get::<Option<String>, _>("rootCause")?
+            .as_deref(),
+        Some(root_cause)
+    );
+    assert!(!incident.try_get::<bool, _>("isPrivate")?);
+    let severity: Uuid = incident.try_get("incidentSeverityId")?;
+    assert_ne!(severity, archived_severity, "never an archived severity");
+    assert_eq!(severity, incident_severity);
+    assert_eq!(
+        incident.try_get::<Option<i32>, _>("incidentNumber")?,
+        Some(1)
+    );
+    assert_eq!(
+        incident.try_get::<Option<bool>, _>("isVisibleOnStatusPage")?,
+        Some(false)
+    );
+    assert_eq!(
+        incident
+            .try_get::<Option<bool>, _>("shouldStatusPageSubscribersBeNotifiedOnIncidentCreated")?,
+        Some(false)
+    );
+    assert_eq!(
+        incident
+            .try_get::<Option<String>, _>("subscriberNotificationStatusOnIncidentCreated")?
+            .as_deref(),
+        Some("Skipped")
+    );
+    assert_eq!(
+        joined(
+            &pool,
+            "IncidentServiceLevelObjective",
+            "incidentId",
+            "serviceLevelObjectiveId",
+            incident_id
+        )
+        .await?,
+        vec![slo_id]
+    );
+    assert!(joined(
+        &pool,
+        "IncidentMonitor",
+        "incidentId",
+        "monitorId",
+        incident_id
+    )
+    .await?
+    .is_empty());
+    assert_eq!(
+        joined(&pool, "IncidentLabel", "incidentId", "labelId", incident_id).await?,
+        vec![label]
+    );
+    assert_eq!(
+        joined(
+            &pool,
+            "IncidentOnCallDutyPolicy",
+            "incidentId",
+            "onCallDutyPolicyId",
+            incident_id
+        )
+        .await?,
+        vec![policy]
+    );
+    // The incident has no owners of its own, so the SLO's own: Bob.
+    assert_eq!(
+        owners(
+            &pool,
+            "IncidentOwnerUser",
+            "incidentId",
+            "userId",
+            incident_id
+        )
+        .await?,
+        vec![(bob, false)]
+    );
+    assert!(owners(
+        &pool,
+        "IncidentOwnerTeam",
+        "incidentId",
+        "teamId",
+        incident_id
+    )
+    .await?
+    .is_empty());
+
+    // On the SLO's feed: the private alert redacted, the incident linked.
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, alert_line, alert_details) = item(&feed, "BurnRateAlertRaised")?;
+    assert_eq!(
+        alert_line,
+        "Burn rate rule **Fast burn** raised a private alert."
+    );
+    assert!(
+        alert_details.starts_with(
+            "- **Visibility:** Private - only its owners and Project Admins can see this alert."
+        ),
+        "{alert_details}"
+    );
+    assert!(
+        alert_details.contains("- **Burn rate over the last 5 minutes:** 100x"),
+        "{alert_details}"
+    );
+    assert!(!alert_details.contains("burns 100x"), "{alert_details}");
+    let (_, incident_line, incident_details) = item(&feed, "BurnRateIncidentDeclared")?;
+    assert_eq!(
+        incident_line,
+        &format!("Burn rate rule **Fast burn** declared [Incident #1](http://localhost/dashboard/{project_id}/incidents/{incident_id}).")
+    );
+    assert!(
+        incident_details
+            .starts_with("- **Title:** SLO burn rate: Checkout availability — Fast burn"),
+        "{incident_details}"
+    );
+    let [alert_stamp, incident_stamp, _, _] = rule_stamps(&pool, rule_id).await?;
+    assert!(alert_stamp.is_some() && incident_stamp.is_some());
+
+    // The burn recovers: both are resolved through the state timeline's service, saying why.
+    recover(&pool, slo_id, monitor_id, operational).await?;
+    run_job(&deps).await?;
+    assert_eq!(
+        resolved_with(&pool, "Alert", alert_id).await?.as_deref(),
+        Some("Burn rate dropped below threshold.")
+    );
+    assert_eq!(
+        resolved_with(&pool, "Incident", incident_id)
+            .await?
+            .as_deref(),
+        Some("Burn rate dropped below threshold.")
+    );
+    let [_, _, alert_resolved, incident_resolved] = rule_stamps(&pool, rule_id).await?;
+    assert!(alert_resolved.is_some() && incident_resolved.is_some());
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, resolved_line, _) = item(&feed, "BurnRateIncidentResolved")?;
+    assert_eq!(
+        resolved_line,
+        "The incident declared by burn rate rule **Fast burn** was resolved."
+    );
+    item(&feed, "BurnRateAlertResolved")?;
+    Ok(())
+}
+
+/// A tier of the error budget policy as the Dashboard saves it raises its alert once the SLO
+/// is in it, in its own words - the tier's name, threshold and agreement filled in - with its
+/// root cause, label, owner team, on-call policy and the SLO as its resource; once the budget
+/// recovers out of the tier, the alert is resolved through the state timeline's service,
+/// saying so.
+#[tokio::test]
+async fn an_error_budget_policy_tier_raises_its_alert_in_its_own_words_and_resolves_it_on_leaving(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    let project_id = seed_project(&pool).await?;
+    let severity = seed_alert_states(&pool, project_id).await?;
+    let (slo_id, monitor_id, operational) = seed_burning_slo(&pool, project_id).await?;
+    let team = seed_team_row(&pool, project_id, "Reliability").await?;
+    let label = seed_label(&pool, project_id, "budget").await?;
+    let policy = seed_on_call_policy(&pool, project_id).await?;
+    let tier = deps
+        .service
+        .create(
+            find_table("ServiceLevelObjectiveErrorBudgetPolicyTier").ok_or("the tier table")?,
+            object(json!({
+                "projectId": project_id.to_string(),
+                "serviceLevelObjectiveId": slo_id.to_string(),
+                "name": "Freeze",
+                "thresholdPercentage": 0,
+                "whatWeDo": "Only reliability work ships.",
+                "freezesDeployments": true,
+                "isEnabled": true,
+                "shouldCreateAlert": true,
+                "alertSeverityId": severity.to_string(),
+                "alertTitleTemplate": "{{policyTier}} tier: {{sloName}} ({{policyTierThresholdPercentage}}% or less left{{ruleName}})",
+                "alertRemediationNotes": "{{policyTierWhatWeDo}}",
+                "alertLabels": [{ "_id": label.to_string() }],
+                "alertOwnerTeams": [{ "_id": team.to_string() }],
+                "onCallDutyPolicies": [{ "_id": policy.to_string() }]
+            }))?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let tier_id = id_of(&tier.record)?;
+
+    run_job(&deps).await?;
+
+    let alert_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert" WHERE "projectId" = $1 AND "seriesFingerprint" = $2"#,
+    )
+    .bind(project_id)
+    .bind(format!("slo:{slo_id}:policy-tier:{tier_id}"))
+    .fetch_one(&pool)
+    .await?;
+    let alert = sqlx::query(
+        r#"SELECT "title", "description", "remediationNotes", "rootCause"
+           FROM "Alert" WHERE "_id" = $1"#,
+    )
+    .bind(alert_id)
+    .fetch_one(&pool)
+    .await?;
+    // A rule's variables are empty for a tier.
+    assert_eq!(
+        alert.try_get::<String, _>("title")?,
+        "Freeze tier: Checkout availability (0% or less left)"
+    );
+    let description: String = alert.try_get("description")?;
+    assert!(
+        description.starts_with("SLO \"Checkout availability\" is in the \"Freeze\" tier of its error budget policy: -3"),
+        "{description}"
+    );
+    assert!(
+        description.ends_with(
+            ", at or below the tier's 0%.\n\n**What we do:** Only reliability work ships."
+        ),
+        "{description}"
+    );
+    assert_eq!(
+        alert
+            .try_get::<Option<String>, _>("remediationNotes")?
+            .as_deref(),
+        Some("Only reliability work ships.")
+    );
+    assert_eq!(
+        alert.try_get::<Option<String>, _>("rootCause")?.as_deref(),
+        Some("The error budget left of SLO \"Checkout availability\" is at or below 0%, the \"Freeze\" tier of its error budget policy.")
+    );
+    assert_eq!(
+        joined(&pool, "AlertLabel", "alertId", "labelId", alert_id).await?,
+        vec![label]
+    );
+    assert_eq!(
+        joined(
+            &pool,
+            "AlertOnCallDutyPolicy",
+            "alertId",
+            "onCallDutyPolicyId",
+            alert_id
+        )
+        .await?,
+        vec![policy]
+    );
+    assert_eq!(
+        joined(
+            &pool,
+            "AlertServiceLevelObjective",
+            "alertId",
+            "serviceLevelObjectiveId",
+            alert_id
+        )
+        .await?,
+        vec![slo_id]
+    );
+    assert_eq!(
+        owners(&pool, "AlertOwnerTeam", "alertId", "teamId", alert_id).await?,
+        vec![(team, false)]
+    );
+    assert!(
+        owners(&pool, "AlertOwnerUser", "alertId", "userId", alert_id)
+            .await?
+            .is_empty()
+    );
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, line, details) = item(&feed, "ErrorBudgetPolicyAlertRaised")?;
+    assert_eq!(
+        line,
+        &format!("Error budget policy tier **Freeze** raised [Alert #1](http://localhost/dashboard/{project_id}/alerts/{alert_id}).")
+    );
+    assert!(
+        details.contains("- **Tier applies while:** the error budget left is at or below 0%"),
+        "{details}"
+    );
+
+    // The budget recovers out of the tier: its alert is resolved, saying so.
+    recover(&pool, slo_id, monitor_id, operational).await?;
+    run_job(&deps).await?;
+    assert_eq!(
+        resolved_with(&pool, "Alert", alert_id).await?.as_deref(),
+        Some("The error budget of SLO \"Checkout availability\" recovered out of the \"Freeze\" tier of its error budget policy.")
+    );
+    let resolved_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "lastAlertResolvedAt" FROM "ServiceLevelObjectiveErrorBudgetPolicyTier" WHERE "_id" = $1"#,
+    )
+    .bind(tier_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(resolved_at.is_some());
+    item(
+        &slo_feed(&pool, slo_id).await?,
+        "ErrorBudgetPolicyAlertResolved",
+    )?;
     Ok(())
 }

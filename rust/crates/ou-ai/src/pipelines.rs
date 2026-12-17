@@ -40,6 +40,7 @@ use crate::code_fix::runner_token::{
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
+use crate::external_mcp::toolkit::ExternalMcpAccess;
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
@@ -52,6 +53,7 @@ use crate::investigation::{
     release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
 };
 use crate::investigation_card;
+use crate::investigation_thread;
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmError, LlmType,
@@ -898,6 +900,15 @@ impl AiState {
         self.external_mcp_store = Some(store);
         self.external_mcp_settings = settings;
         self
+    }
+
+    /// What the projects' own MCP servers are reached with, when the server was given their
+    /// store; host names are looked up with [`AiState::with_dns_lookup`]'s resolver.
+    pub(crate) fn external_mcp_access(&self) -> Option<ExternalMcpAccess> {
+        let store = self.external_mcp_store.clone()?;
+        let mut settings = self.external_mcp_settings.clone();
+        settings.egress.dns = Arc::clone(&self.dns_lookup);
+        Some(ExternalMcpAccess { store, settings })
     }
 
     /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.
@@ -2050,15 +2061,15 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/conversation/send-message",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_send_message),
         )
         .route(
             "/ai-investigation/conversation/respond-to-approval",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_respond_to_approval),
         )
         .route(
             "/ai-investigation/conversation/cancel-run",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_cancel_run),
         )
         .route(
             "/ai-first-responder/page-now",
@@ -2356,15 +2367,15 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/conversation/send-message",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_send_message),
         )
         .route(
             "/ai-investigation/conversation/respond-to-approval",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_respond_to_approval),
         )
         .route(
             "/ai-investigation/conversation/cancel-run",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_cancel_run),
         )
         .route(
             "/ai-first-responder/page-now",
@@ -5943,6 +5954,7 @@ async fn code_fix_run_telemetry_tool(
                 ai_run_id: run.as_ref().and_then(|r| Uuid::parse_str(&r.id).ok()),
                 allow_mutations: false,
                 allowed_label_ids: Vec::new(),
+                shared_report_of: None,
             },
         );
         exec.execute_observability_tool(&project_id, tool_name, &arguments)
