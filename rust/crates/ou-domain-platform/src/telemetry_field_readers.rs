@@ -2124,7 +2124,7 @@ pub fn exception_saved_view_field_references(query: &Value) -> Vec<FieldReferenc
         .attributes
         .iter()
         .flat_map(|(key, values)| {
-            exception_references(services, Some(key), FieldUse::Filter, values)
+            exception_references(services, Some(key.as_str()), FieldUse::Filter, values)
         })
         .collect();
     for token in view_search(state, &EXCEPTION_SEARCH_FIELDS) {
@@ -2144,7 +2144,7 @@ pub fn exception_saved_view_field_references(query: &Value) -> Vec<FieldReferenc
                 if EXCEPTION_SEARCH_FIELDS.contains(&token.key.to_lowercase().as_str()) => {}
             _ => references.extend(exception_references(
                 services,
-                Some(&token.key),
+                Some(token.key.as_str()),
                 use_of_predicate(&token.predicate),
                 &predicate_texts(&token.predicate),
             )),
