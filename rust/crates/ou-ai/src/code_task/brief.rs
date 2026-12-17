@@ -93,7 +93,7 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// `sanitizeExceptionMessage`.
-fn sanitize_exception_message(message: &str) -> String {
+pub(super) fn sanitize_exception_message(message: &str) -> String {
     if message.is_empty() {
         return String::new();
     }
@@ -103,7 +103,7 @@ fn sanitize_exception_message(message: &str) -> String {
 /// `sanitizeStackTrace`: the header and message lines normalized as an exception's message
 /// is, the frames kept as they are (their file:line references are what the AI needs), and
 /// every line's secrets hidden.
-fn sanitize_stack_trace(stack_trace: &str) -> String {
+pub(super) fn sanitize_stack_trace(stack_trace: &str) -> String {
     if stack_trace.is_empty() {
         return String::new();
     }

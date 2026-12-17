@@ -1984,3 +1984,48 @@ async fn metric_aggregate_resolves_and_caches_metric_point_type_for_histograms(
 
     Ok(())
 }
+
+/// A chart's exemplars are looked for among the rows of the host it is filtered to, by the
+/// host's indexed key - and among the rows written before there was one - while any other list
+/// of metrics is read as it was asked.
+#[tokio::test]
+async fn a_list_of_a_hosts_exemplars_is_kept_to_the_hosts_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[]))).await?;
+    let router = mock.router()?;
+    let mut statements = Vec::new();
+    for trace in [
+        Some(json!({ "_type": "NotEqual", "value": "" })),
+        Some(json!("4bf92f3577b34da6a3ce929d0e0e4736")),
+        None,
+    ] {
+        let mut query = json!({
+            "name": "system.cpu.utilization",
+            "attributes": { "resource.host.name": "web-1" },
+        });
+        if let Some(trace) = trace {
+            query["traceId"] = trace;
+        }
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/metrics/get-list?limit=10",
+            &owner_headers(),
+            Some(json!({ "query": query, "select": { "time": true, "traceId": true } })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = mock.requests.lock().pop().ok_or("a statement")?;
+        statements.push(inlined_statement(&sent));
+    }
+    let key = ou_db_ch::rollup::key_for_host(TEST_TENANT_ID, "web-1");
+    assert!(
+        statements[0].contains("hostEntityKey") && statements[0].contains(&key),
+        "{}",
+        statements[0]
+    );
+    for other in &statements[1..] {
+        assert!(!other.contains("hostEntityKey"), "{other}");
+    }
+    Ok(())
+}

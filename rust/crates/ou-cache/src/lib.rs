@@ -1023,6 +1023,49 @@ impl ValkeyCacheBackend {
         Ok(u64::try_from(removed).unwrap_or(0))
     }
 
+    /// Pushes `value` to the front of the list at `key`, keeps its first
+    /// `keep` items, and the list to expire `ttl` after (`LPUSH`, `LTRIM`
+    /// and `EXPIRE`, at once).
+    pub async fn list_push_front_kept(
+        &self,
+        key: &str,
+        value: &str,
+        keep: usize,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                LPUSH_TRIM_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![
+                    value.to_string(),
+                    keep.saturating_sub(1).to_string(),
+                    ttl.as_secs().max(1).to_string(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The items of the list at `key` from `start` to `stop`, both kept, as
+    /// `LRANGE` counts them; none when no list is there.
+    pub async fn list_range(
+        &self,
+        key: &str,
+        start: i64,
+        stop: i64,
+    ) -> Result<Vec<String>, CacheError> {
+        Ok(self
+            .client
+            .eval(
+                LRANGE_LUA,
+                vec![key.to_string()],
+                vec![start.to_string(), stop.to_string()],
+            )
+            .await?)
+    }
+
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
@@ -1072,6 +1115,15 @@ const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
 const HSET_EXPIRE_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1";
+
+/// `LPUSH KEYS[1] ARGV[1]`, `LTRIM KEYS[1] 0 ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
+const LPUSH_TRIM_EXPIRE_LUA: &str = "redis.call('LPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], 0, ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1";
+
+/// `LRANGE KEYS[1] ARGV[1] ARGV[2]`.
+const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])";
 
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";

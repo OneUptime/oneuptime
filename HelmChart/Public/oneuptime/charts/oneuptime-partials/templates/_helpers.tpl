@@ -3678,6 +3678,23 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 - name: GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).providerId) | quote }}
+- name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
+  {{- if ((($.Values.cloudMarketplace).googleCloud).existingSecret) }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $.Values.cloudMarketplace.googleCloud.existingSecret.name | quote }}
+      key: {{ $.Values.cloudMarketplace.googleCloud.existingSecret.serviceAccountKeyKey | quote }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).serviceAccountKey) | quote }}
+  {{- end }}
+  {{- end }}
+- name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME
+  value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).serviceName) | quote }}
+- name: GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC
+  value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).usageMetric) | quote }}
 - name: GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).pubSubServiceAccountEmail) | quote }}
 - name: GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE

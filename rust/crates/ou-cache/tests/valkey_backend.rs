@@ -795,6 +795,36 @@ async fn a_hash_is_read_whole_and_the_server_says_its_release() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_list_keeps_its_newest_items_first_with_its_expiry() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("a_list_keeps_its_newest_items_first_with_its_expiry").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let key = scratch.name("process-registry-boots");
+
+    assert!(valkey.list_range(&key, 0, -1).await?.is_empty());
+    for item in ["1", "2", "3", "4"] {
+        valkey.list_push_front_kept(&key, item, 3, KEY_TTL).await?;
+    }
+    // The newest first, at most three.
+    assert_eq!(valkey.list_range(&key, 0, -1).await?, vec!["4", "3", "2"]);
+    assert_eq!(valkey.list_range(&key, 0, 0).await?, vec!["4"]);
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!(ttl > 0 && ttl <= KEY_TTL.as_secs() as i64, "{ttl}");
+
+    // A key of another kind is no list.
+    let text = scratch.name("text");
+    valkey.set(&text, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey.list_range(&text, 0, -1).await.is_err());
+
+    valkey.delete(&key).await?;
+    valkey.delete(&text).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out() -> TestResult {
     let Some(scratch) =
         Scratch::connect("a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out").await?

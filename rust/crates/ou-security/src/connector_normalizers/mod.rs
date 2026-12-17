@@ -9,6 +9,10 @@
 //! so a test there holds each module's to the catalog's.
 
 pub mod crowdstrike_falcon;
+pub mod microsoft_365_audit;
+pub mod microsoft_defender_xdr;
+pub mod microsoft_entra_id;
+pub mod microsoft_sentinel;
 pub mod okta;
 
 use crate::log_parsers::ocsf::{ocsf_category_for_class_uid, OcsfSeverity};
