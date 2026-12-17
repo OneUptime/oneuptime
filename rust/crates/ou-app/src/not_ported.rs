@@ -559,13 +559,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "AIRun",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
-    },
-    NotPortedHook {
         table: "Alert",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,

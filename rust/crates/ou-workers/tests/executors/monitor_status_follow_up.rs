@@ -11,8 +11,8 @@ use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
-    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceSaidOfMany,
+    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel,
 };
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{FnJobHandler, WorkerJobContext};
@@ -52,7 +52,7 @@ const JOB: &str = "MonitorStatusTimeline:FollowUpStatusChanges";
 #[derive(Debug, Default)]
 struct Channels {
     posted: Mutex<Vec<WorkspaceMessage>>,
-    posted_together: Mutex<Vec<Vec<WorkspaceMessageOfMany>>>,
+    posted_together: Mutex<Vec<WorkspaceMessagesOfMany>>,
 }
 
 #[async_trait]
@@ -85,8 +85,8 @@ impl WorkspaceMessaging for Channels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
-        self.posted_together.lock().push(messages.to_vec());
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
+        self.posted_together.lock().push(messages.clone());
     }
 
     async fn invite_users(
@@ -594,14 +594,17 @@ async fn status_changes_made_together_are_each_filed_and_posted_in_one_go() -> T
     assert!(channels.posted.lock().is_empty(), "none is said on its own");
     let together = channels.posted_together.lock().clone();
     assert_eq!(together.len(), 1);
-    let about: Vec<&str> = together[0]
+    // Every channel that hears of them: each monitor's own, and those its rules name.
+    assert!(!together[0].shared_channels_only);
+    assert!(together[0].except_where_heard.is_none());
+    let together: Vec<&WorkspaceMessageOfMany> = together[0].messages.iter().collect();
+    let about: Vec<&str> = together
         .iter()
         .map(|said| said.message.record.id.as_str())
         .collect();
     assert_eq!(about, [seeded.monitor.to_string(), web.to_string()]);
-    let both: Vec<&WorkspaceSaidOfMany> = together[0].iter().map(|said| &said.of_many).collect();
     assert_eq!(
-        WorkspaceSaidOfMany::markdown_of(&both),
+        WorkspaceMessageOfMany::markdown_of(&together),
         format!(
             "🔴 Changed the State of **2 Monitors** to **Offline**:\n\
              - [API \\*prod\\*](https://app.example.com/dashboard/{project}/monitors/{})\n\
@@ -610,7 +613,7 @@ async fn status_changes_made_together_are_each_filed_and_posted_in_one_go() -> T
             project = seeded.project,
         )
     );
-    for said in &together[0] {
+    for said in &together {
         assert_eq!(said.say_together_as, seeded.offline.to_string());
         assert_eq!(said.message.author_user_id, Some(seeded.user.to_string()));
     }

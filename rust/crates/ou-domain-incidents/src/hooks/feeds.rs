@@ -15,9 +15,11 @@
 //! - Releasing monitors paused by a deleted `ScheduledMaintenance` event (and recording
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
-use super::lifecycle;
 use super::records::add_owners;
-use super::{columns, find_rows, id_of, is_set, object, project_of, refuse, IncidentsHookDeps};
+use super::{
+    columns, find_rows, id_of, is_set, lifecycle, moved_together, object, project_of, refuse,
+    IncidentsHookDeps,
+};
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
 use crate::rules::{
@@ -28,27 +30,31 @@ use crate::state::EpisodeKind;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read as read_id;
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
+};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
-use ou_model_hooks::alert_episode_feed::{
-    create_alert_episode_feed_item, AlertEpisodeFeedEventType, AlertEpisodeFeedItem,
-};
-use ou_model_hooks::alert_feed::{create_alert_feed_item, AlertFeedEventType, AlertFeedItem};
+use ou_markdown::MarkdownArg;
+use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;
+use ou_model_hooks::alert_feed::ALERT_FEED;
+use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
-    create_feed_item, FeedItem, BLUE_500, GRAY_500, ON_CALL_DUTY_POLICY_FEED, RED_500,
-    SCHEDULED_MAINTENANCE_FEED,
+    create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, BLUE_500,
+    GRAY_500, ON_CALL_DUTY_POLICY_FEED, RED_500, SCHEDULED_MAINTENANCE_FEED,
 };
-use ou_model_hooks::incident_episode_feed::{
-    create_incident_episode_feed_item, IncidentEpisodeFeedEventType, IncidentEpisodeFeedItem,
-};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, FeedApiKeyActor, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
+use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
+use ou_model_hooks::note_entries::{NoteKind, NoteTable, NOTE_TABLES};
+use ou_model_hooks::owner_feeds::OwnerKind;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::state_changes::{in_background, StateChange};
+use ou_model_hooks::{card_facts, record_follow_up};
 use ou_workers::consumers::record_created_follow_up::{
-    EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+    EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
@@ -63,20 +69,19 @@ pub(super) fn register(
     registry: &mut PgHookRegistry,
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
-    // Private / internal notes: default `postedAt` AND post `PrivateNote` feed entry.
-    for kind in [
-        InternalNoteKind::Incident,
-        InternalNoteKind::Alert,
-        InternalNoteKind::IncidentEpisode,
-        InternalNoteKind::AlertEpisode,
-        InternalNoteKind::ScheduledMaintenance,
-    ] {
-        registry.register_additional(kind.table(), Arc::new(InternalNoteHooks { kind }))?;
+    // Private / internal notes: default `postedAt` and tell of them in their records' feeds and
+    // channels.
+    for of in NOTE_TABLES {
+        if of.kind == NoteKind::Private {
+            let feeds = deps.feeds();
+            registry.register_additional(of.table, Arc::new(InternalNoteHooks { of, feeds }))?;
+        }
     }
 
-    // Owner tables: post OwnerUserAdded/Removed and OwnerTeamAdded/Removed feed entries.
-    for spec in OWNER_FEED_SPECS {
-        registry.register_additional(spec.table, Arc::new(OwnerFeedHooks { spec }))?;
+    // Owner tables: tell of owners added and removed, and add them to the record's channels.
+    for of in OWNER_TABLES {
+        let feeds = deps.feeds();
+        registry.register_additional(of.table, Arc::new(OwnerFeedHooks { of, feeds }))?;
     }
 
     // Episode member tables: post IncidentAdded/Removed and AlertAdded/Removed feed entries
@@ -86,6 +91,7 @@ pub(super) fn register(
         Arc::new(EpisodeMemberFeedHooks {
             is_incident: true,
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         }),
     )?;
     registry.register_additional(
@@ -93,6 +99,7 @@ pub(super) fn register(
         Arc::new(EpisodeMemberFeedHooks {
             is_incident: false,
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         }),
     )?;
 
@@ -102,6 +109,7 @@ pub(super) fn register(
         "ScheduledMaintenance",
         Arc::new(ScheduledMaintenanceLifecycleHooks {
             postgres: deps.postgres.clone(),
+            feeds: deps.feeds(),
         }),
     )?;
 
@@ -139,80 +147,66 @@ async fn enqueue_follow_up_job(pool: &PgPool, job_name: &str, data: Value, idemp
     }
 }
 
-/// Enqueues `RecordCreatedFollowUp` onto `QueueName::RecordCreatedFollowUp`.
-pub(crate) async fn enqueue_record_created_follow_up(
+/// Writes in a record's feed that it moved into another state, and tells its channels: the updates
+/// it was posted as, none when it was not posted.
+///
+/// A record that moves along with another is told with the rest of them
+/// ([`super::moved_together`]). A writer that may not wait for a workspace - a monitor's evaluation
+/// - has it posted by the record's follow-up queue (`deferStateChangeFeed`).
+pub(crate) async fn tell_state_changed(
+    ctx: HookContext<'_>,
+    feeds: &RecordFeeds,
     pool: Option<&PgPool>,
-    record_type: &str,
-    record_id: &str,
-) {
-    let Some(pool) = pool else {
-        return;
-    };
-    let key = format!(
-        "record-created-follow-up:{record_type}:{}",
-        record_id.to_ascii_lowercase()
-    );
-    enqueue_follow_up_job(
-        pool,
-        RECORD_CREATED_FOLLOW_UP_JOB,
-        json!({
-            "recordType": record_type,
-            "recordId": record_id,
-        }),
-        &key,
-    )
-    .await;
-}
-
-/// Enqueues `RecordStateChangeFollowUp` onto `QueueName::RecordCreatedFollowUp`.
-pub(crate) async fn enqueue_record_state_change_follow_up(
-    pool: Option<&PgPool>,
-    record_type: &str,
-    record_id: &str,
-    project_id: &str,
+    misc_data_props: &PgRow,
     state_change_id: &str,
-    feed_info_in_markdown: &str,
-    display_color: &str,
-) {
-    let Some(pool) = pool else {
-        return;
-    };
-    let key = format!(
-        "record-state-change-follow-up:{record_type}:{}:{}",
-        record_id.to_ascii_lowercase(),
-        state_change_id.to_ascii_lowercase()
-    );
-    enqueue_follow_up_job(
-        pool,
-        RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
-        json!({
-            "recordType": record_type,
-            "recordId": record_id,
-            "projectId": project_id,
-            "post": {
-                "feedInfoInMarkdown": feed_info_in_markdown,
-                "displayColor": display_color,
-                "postedAt": Utc::now().to_rfc3339(),
-            },
-        }),
-        &key,
-    )
-    .await;
+    change: &StateChange<'_>,
+) -> Option<Vec<WorkspaceUpdateKind>> {
+    feeds.show_state(change).await;
+    let mut post = feeds.state_change_post(ctx.service, change).await?;
+    if moved_together::is_along(change) {
+        post = post.for_its_feed_alone();
+    }
+    let posted_as = post.posted_as();
+    let defers =
+        change.props.is_root && misc_data_props.get("deferStateChangeFeed") == Some(&json!(true));
+    match (pool, change.record.event_type.table()) {
+        (Some(pool), Some(table)) if defers => {
+            let record = &change.record;
+            let key = format!(
+                "record-state-change-follow-up:{table}:{}:{}",
+                record.id.to_ascii_lowercase(),
+                state_change_id.to_ascii_lowercase()
+            );
+            let job = json!({
+                "recordType": table,
+                "recordId": record.id,
+                "projectId": record.project_id,
+                "post": post.to_json(),
+            });
+            enqueue_follow_up_job(pool, RECORD_STATE_CHANGE_FOLLOW_UP_JOB, job, &key).await;
+        }
+        _ => {
+            feeds
+                .post_state_change(ctx.service, &change.record, post)
+                .await;
+        }
+    }
+    posted_as
 }
 
-/// Enqueues `EpisodeMembersAddedPost` onto `QueueName::RecordCreatedFollowUp`.
+/// Has the follow-up queue tell of the records `added_by` added to an episode at once: its feed and
+/// channels, and each record's own feed (`EpisodeMembersAddedPost`).
 pub(crate) async fn enqueue_episode_members_added_post(
     pool: Option<&PgPool>,
+    project_id: &str,
     member_type: &str,
     episode_id: &str,
     record_ids: &[String],
+    added_by: Option<&str>,
 ) {
-    let Some(pool) = pool else {
+    let (Some(pool), false) = (pool, record_ids.is_empty()) else {
         return;
     };
-    if record_ids.is_empty() {
-        return;
-    }
     let key = format!(
         "episode-members-added-post:{member_type}:{}:{}",
         episode_id.to_ascii_lowercase(),
@@ -222,9 +216,11 @@ pub(crate) async fn enqueue_episode_members_added_post(
         pool,
         EPISODE_MEMBERS_ADDED_POST_JOB,
         json!({
+            "projectId": project_id,
             "memberType": member_type,
             "episodeId": episode_id,
             "recordIds": record_ids,
+            "addedByUserId": added_by,
         }),
         &key,
     )
@@ -246,6 +242,20 @@ pub(crate) enum FeedRecordKind {
     OnCallDutyPolicy,
 }
 
+impl FeedRecordKind {
+    const fn feed(self) -> FeedTable {
+        match self {
+            Self::Incident => INCIDENT_FEED,
+            Self::Alert => ALERT_FEED,
+            Self::IncidentEpisode => INCIDENT_EPISODE_FEED,
+            Self::AlertEpisode => ALERT_EPISODE_FEED,
+            Self::ScheduledMaintenance => SCHEDULED_MAINTENANCE_FEED,
+            Self::OnCallDutyPolicy => ON_CALL_DUTY_POLICY_FEED,
+        }
+    }
+}
+
+/// Writes an entry of a record's feed that its channels do not hear of.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn write_feed_entry(
     service: &PgService,
@@ -261,240 +271,29 @@ pub(crate) async fn write_feed_entry(
     if project_id.is_empty() || record_id.is_empty() {
         return;
     }
-    let markdown = markdown.into();
-    let actor_user = props.user_id.as_deref().filter(|id| !id.is_empty());
+    let user_id = props.user_id.clone().filter(|id| !id.is_empty());
+    let mut extra = PgRow::new();
     let api_key = FeedApiKeyActor::from_props(props);
-    match kind {
-        FeedRecordKind::Incident => {
-            let mut item = IncidentFeedItem::new(
-                record_id,
-                project_id,
-                incident_event_type(event_type),
-                markdown,
-            );
-            if let Some(more) = more_info.filter(|s| !s.is_empty()) {
-                item = item.more_information(more);
-            }
-            if let Some(color) = display_color.filter(|s| !s.is_empty()) {
-                item = item.display_color(color);
-            }
-            if let Some(uid) = actor_user {
-                item = item.user(uid);
-            } else if api_key.api_key_id.is_some() {
-                item = item.api_key(api_key);
-            }
-            let _ = create_incident_feed_item(service, item).await;
-        }
-        FeedRecordKind::Alert => {
-            let mut item = AlertFeedItem::new(
-                record_id,
-                project_id,
-                alert_event_type(event_type),
-                markdown,
-            );
-            if let Some(more) = more_info.filter(|s| !s.is_empty()) {
-                item = item.more_information(more);
-            }
-            if let Some(color) = display_color.filter(|s| !s.is_empty()) {
-                item = item.display_color(color);
-            }
-            if let Some(uid) = actor_user {
-                item = item.user(uid);
-            }
-            let _ = create_alert_feed_item(service, item).await;
-        }
-        FeedRecordKind::IncidentEpisode => {
-            let mut item = IncidentEpisodeFeedItem::new(
-                record_id,
-                project_id,
-                incident_episode_event_type(event_type),
-                markdown,
-            );
-            if let Some(more) = more_info.filter(|s| !s.is_empty()) {
-                item = item.more_information(more);
-            }
-            if let Some(color) = display_color.filter(|s| !s.is_empty()) {
-                item = item.display_color(color);
-            }
-            if let Some(uid) = actor_user {
-                item = item.user(uid);
-            }
-            let _ = create_incident_episode_feed_item(service, item).await;
-        }
-        FeedRecordKind::AlertEpisode => {
-            let mut item = AlertEpisodeFeedItem::new(
-                record_id,
-                project_id,
-                alert_episode_event_type(event_type),
-                markdown,
-            );
-            if let Some(more) = more_info.filter(|s| !s.is_empty()) {
-                item = item.more_information(more);
-            }
-            if let Some(color) = display_color.filter(|s| !s.is_empty()) {
-                item = item.display_color(color);
-            }
-            if let Some(uid) = actor_user {
-                item = item.user(uid);
-            }
-            let _ = create_alert_episode_feed_item(service, item).await;
-        }
-        FeedRecordKind::ScheduledMaintenance => {
-            let item = FeedItem {
-                record_id: record_id.to_string(),
-                project_id: project_id.to_string(),
-                event_type: event_type.to_string(),
-                feed_info_in_markdown: markdown,
-                more_information_in_markdown: more_info.filter(|s| !s.is_empty()),
-                display_color: display_color.filter(|s| !s.is_empty()),
-                user_id: actor_user.map(str::to_string),
-                posted_at: None,
-                extra: Default::default(),
-            };
-            let _ = create_feed_item(service, SCHEDULED_MAINTENANCE_FEED, item).await;
-        }
-        FeedRecordKind::OnCallDutyPolicy => {
-            let item = FeedItem {
-                record_id: record_id.to_string(),
-                project_id: project_id.to_string(),
-                event_type: event_type.to_string(),
-                feed_info_in_markdown: markdown,
-                more_information_in_markdown: more_info.filter(|s| !s.is_empty()),
-                display_color: display_color.filter(|s| !s.is_empty()),
-                user_id: actor_user.map(str::to_string),
-                posted_at: None,
-                extra: Default::default(),
-            };
-            let _ = create_feed_item(service, ON_CALL_DUTY_POLICY_FEED, item).await;
-        }
+    // Only an incident's feed keeps which API key made a change.
+    if let Some(key) = api_key
+        .api_key_id
+        .filter(|_| kind == FeedRecordKind::Incident && user_id.is_none())
+    {
+        extra.insert("apiKeyId".to_string(), json!(key));
+        extra.insert("apiKeyName".to_string(), json!(api_key.api_key_name));
     }
-}
-
-fn incident_event_type(name: &str) -> IncidentFeedEventType {
-    match name {
-        "IncidentCreated" => IncidentFeedEventType::INCIDENT_CREATED,
-        "IncidentStateChanged" => IncidentFeedEventType::INCIDENT_STATE_CHANGED,
-        "IncidentUpdated" => IncidentFeedEventType::INCIDENT_UPDATED,
-        "RootCause" => IncidentFeedEventType::ROOT_CAUSE,
-        "RemediationNotes" => IncidentFeedEventType::REMEDIATION_NOTES,
-        "PostmortemNote" => IncidentFeedEventType::POSTMORTEM_NOTE,
-        "PublicNote" => IncidentFeedEventType::PUBLIC_NOTE,
-        "PrivateNote" => IncidentFeedEventType::PRIVATE_NOTE,
-        "PublicNoteApproval" => IncidentFeedEventType::PUBLIC_NOTE_APPROVAL,
-        "OwnerUserAdded" => IncidentFeedEventType::OWNER_USER_ADDED,
-        "OwnerUserRemoved" => IncidentFeedEventType::OWNER_USER_REMOVED,
-        "OwnerTeamAdded" => IncidentFeedEventType::OWNER_TEAM_ADDED,
-        "OwnerTeamRemoved" => IncidentFeedEventType::OWNER_TEAM_REMOVED,
-        "IncidentMemberAdded" => IncidentFeedEventType::INCIDENT_MEMBER_ADDED,
-        "IncidentMemberRemoved" => IncidentFeedEventType::INCIDENT_MEMBER_REMOVED,
-        "AlertLinked" => IncidentFeedEventType::ALERT_LINKED,
-        "AlertUnlinked" => IncidentFeedEventType::ALERT_UNLINKED,
-        "OnCallPolicy" => IncidentFeedEventType::ON_CALL_POLICY,
-        _ => IncidentFeedEventType::INCIDENT_UPDATED,
-    }
-}
-
-fn alert_event_type(name: &str) -> AlertFeedEventType {
-    match name {
-        "AlertCreated" => AlertFeedEventType::ALERT_CREATED,
-        "AlertStateChanged" => AlertFeedEventType::ALERT_STATE_CHANGED,
-        "AlertUpdated" => AlertFeedEventType::ALERT_UPDATED,
-        "RootCause" => AlertFeedEventType::ROOT_CAUSE,
-        "RemediationNotes" => AlertFeedEventType::REMEDIATION_NOTES,
-        "PrivateNote" => AlertFeedEventType::PRIVATE_NOTE,
-        "OwnerUserAdded" => AlertFeedEventType::OWNER_USER_ADDED,
-        "OwnerUserRemoved" => AlertFeedEventType::OWNER_USER_REMOVED,
-        "OwnerTeamAdded" => AlertFeedEventType::OWNER_TEAM_ADDED,
-        "OwnerTeamRemoved" => AlertFeedEventType::OWNER_TEAM_REMOVED,
-        "AddedToEpisode" => AlertFeedEventType::ADDED_TO_EPISODE,
-        "RemovedFromEpisode" => AlertFeedEventType::REMOVED_FROM_EPISODE,
-        "LinkedToIncident" => AlertFeedEventType::LINKED_TO_INCIDENT,
-        "UnlinkedFromIncident" => AlertFeedEventType::UNLINKED_FROM_INCIDENT,
-        "OnCallPolicy" => AlertFeedEventType::ON_CALL_POLICY,
-        _ => AlertFeedEventType::ALERT_UPDATED,
-    }
-}
-
-fn incident_episode_event_type(name: &str) -> IncidentEpisodeFeedEventType {
-    match name {
-        "EpisodeCreated" => IncidentEpisodeFeedEventType::EPISODE_CREATED,
-        "EpisodeStateChanged" => IncidentEpisodeFeedEventType::EPISODE_STATE_CHANGED,
-        "EpisodeUpdated" => IncidentEpisodeFeedEventType::EPISODE_UPDATED,
-        "IncidentAdded" => IncidentEpisodeFeedEventType::INCIDENT_ADDED,
-        "IncidentRemoved" => IncidentEpisodeFeedEventType::INCIDENT_REMOVED,
-        "PublicNote" => IncidentEpisodeFeedEventType::PUBLIC_NOTE,
-        "PrivateNote" => IncidentEpisodeFeedEventType::PRIVATE_NOTE,
-        "PublicNoteApproval" => IncidentEpisodeFeedEventType::PUBLIC_NOTE_APPROVAL,
-        "RootCause" => IncidentEpisodeFeedEventType::ROOT_CAUSE,
-        "RemediationNotes" => IncidentEpisodeFeedEventType::REMEDIATION_NOTES,
-        "PostmortemNote" => IncidentEpisodeFeedEventType::POSTMORTEM_NOTE,
-        "OwnerUserAdded" => IncidentEpisodeFeedEventType::OWNER_USER_ADDED,
-        "OwnerUserRemoved" => IncidentEpisodeFeedEventType::OWNER_USER_REMOVED,
-        "OwnerTeamAdded" => IncidentEpisodeFeedEventType::OWNER_TEAM_ADDED,
-        "OwnerTeamRemoved" => IncidentEpisodeFeedEventType::OWNER_TEAM_REMOVED,
-        "SeverityChanged" => IncidentEpisodeFeedEventType::SEVERITY_CHANGED,
-        _ => IncidentEpisodeFeedEventType::EPISODE_UPDATED,
-    }
-}
-
-fn alert_episode_event_type(name: &str) -> AlertEpisodeFeedEventType {
-    match name {
-        "EpisodeCreated" => AlertEpisodeFeedEventType::EPISODE_CREATED,
-        "EpisodeStateChanged" => AlertEpisodeFeedEventType::EPISODE_STATE_CHANGED,
-        "EpisodeUpdated" => AlertEpisodeFeedEventType::EPISODE_UPDATED,
-        "AlertAdded" => AlertEpisodeFeedEventType::ALERT_ADDED,
-        "AlertRemoved" => AlertEpisodeFeedEventType::ALERT_REMOVED,
-        "PrivateNote" => AlertEpisodeFeedEventType::PRIVATE_NOTE,
-        "RootCause" => AlertEpisodeFeedEventType::ROOT_CAUSE,
-        "OwnerUserAdded" => AlertEpisodeFeedEventType::OWNER_USER_ADDED,
-        "OwnerUserRemoved" => AlertEpisodeFeedEventType::OWNER_USER_REMOVED,
-        "OwnerTeamAdded" => AlertEpisodeFeedEventType::OWNER_TEAM_ADDED,
-        "OwnerTeamRemoved" => AlertEpisodeFeedEventType::OWNER_TEAM_REMOVED,
-        "SeverityChanged" => AlertEpisodeFeedEventType::SEVERITY_CHANGED,
-        _ => AlertEpisodeFeedEventType::EPISODE_UPDATED,
-    }
-}
-
-/// Reads a state row's `(name, color)` for composing a state-change feed line.
-pub(crate) async fn read_state_name_and_color(
-    ctx: HookContext<'_>,
-    state_table: &str,
-    state_id: &str,
-) -> (String, String) {
-    if state_id.is_empty() {
-        return ("Unknown".to_string(), BLUE_500.to_string());
-    }
-    let rows = find_rows(
-        ctx,
-        state_table,
-        object([("_id", json!(state_id))]),
-        columns(&["name", "color"]),
-        None,
-        1,
-    )
-    .await
-    .unwrap_or_default();
-    let Some(row) = rows.first() else {
-        return ("Unknown".to_string(), BLUE_500.to_string());
+    let item = FeedItem {
+        record_id: record_id.to_string(),
+        project_id: project_id.to_string(),
+        event_type: event_type.to_string(),
+        feed_info_in_markdown: markdown.into(),
+        more_information_in_markdown: more_info,
+        display_color,
+        user_id,
+        posted_at: None,
+        extra,
     };
-    let name = row
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown")
-        .to_string();
-    let color = extract_color_hex(row.get("color")).unwrap_or_else(|| BLUE_500.to_string());
-    (name, color)
-}
-
-fn extract_color_hex(value: Option<&Value>) -> Option<String> {
-    let raw = match value? {
-        Value::String(s) => s.as_str(),
-        Value::Object(obj) => obj.get("value").and_then(Value::as_str)?,
-        _ => return None,
-    };
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    let _ = create_feed_item(service, kind.feed(), item).await;
 }
 
 /// Reads a user's display name (never an email address) for feed entries.
@@ -561,49 +360,10 @@ pub(crate) async fn read_team_name(ctx: HookContext<'_>, team_id: &str) -> Strin
 // Internal / Private Note Hooks (`#14421` Findings 3 & 6)
 // ============================================================================
 
-#[derive(Debug, Clone, Copy)]
-enum InternalNoteKind {
-    Incident,
-    Alert,
-    IncidentEpisode,
-    AlertEpisode,
-    ScheduledMaintenance,
-}
-
-impl InternalNoteKind {
-    const fn table(self) -> &'static str {
-        match self {
-            Self::Incident => "IncidentInternalNote",
-            Self::Alert => "AlertInternalNote",
-            Self::IncidentEpisode => "IncidentEpisodeInternalNote",
-            Self::AlertEpisode => "AlertEpisodeInternalNote",
-            Self::ScheduledMaintenance => "ScheduledMaintenanceInternalNote",
-        }
-    }
-
-    const fn parent_column(self) -> &'static str {
-        match self {
-            Self::Incident => "incidentId",
-            Self::Alert => "alertId",
-            Self::IncidentEpisode => "incidentEpisodeId",
-            Self::AlertEpisode => "alertEpisodeId",
-            Self::ScheduledMaintenance => "scheduledMaintenanceId",
-        }
-    }
-
-    const fn feed_kind(self) -> FeedRecordKind {
-        match self {
-            Self::Incident => FeedRecordKind::Incident,
-            Self::Alert => FeedRecordKind::Alert,
-            Self::IncidentEpisode => FeedRecordKind::IncidentEpisode,
-            Self::AlertEpisode => FeedRecordKind::AlertEpisode,
-            Self::ScheduledMaintenance => FeedRecordKind::ScheduledMaintenance,
-        }
-    }
-}
-
+/// The hooks of one table of notes only the project's people read.
 struct InternalNoteHooks {
-    kind: InternalNoteKind,
+    of: NoteTable,
+    feeds: RecordFeeds,
 }
 
 #[async_trait]
@@ -627,126 +387,217 @@ impl ModelHooks for InternalNoteHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let project_id = id_of(&created, "projectId");
-        let parent_id = id_of(&created, self.kind.parent_column());
-        let note_text = created
-            .get("note")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        if !project_id.is_empty() && !parent_id.is_empty() {
-            write_feed_entry(
+        self.feeds
+            .tell_note_posted(
                 ctx.service,
-                self.kind.feed_kind(),
-                &project_id,
-                &parent_id,
-                "PrivateNote",
-                "A private note was posted.",
-                note_text,
-                Some(GRAY_500.to_string()),
+                self.of,
+                &created,
+                &[],
                 &on_create.create_by.props,
             )
             .await;
-        }
         Ok(created)
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if is_set(&on_update.update_by.data, "note") {
+            for &note_id in updated_ids {
+                let props = &on_update.update_by.props;
+                self.feeds
+                    .tell_note_updated(ctx.service, self.of, note_id, &[], props)
+                    .await;
+            }
+        }
+        Ok(())
     }
 }
 
 // ============================================================================
-// Owner Added / Removed Feed Hooks (all 12 owner tables)
+// Owners added and removed (all 12 owner tables)
 // ============================================================================
 
+/// A table of the owners of one kind of record.
 #[derive(Debug, Clone, Copy)]
-struct OwnerFeedSpec {
+struct OwnerTable {
     table: &'static str,
+    record_type: WorkspaceEventType,
     record_column: &'static str,
-    is_team: bool,
-    feed_kind: FeedRecordKind,
+    owner: OwnerKind,
 }
 
-const OWNER_FEED_SPECS: [OwnerFeedSpec; 12] = [
-    OwnerFeedSpec {
-        table: "IncidentOwnerUser",
-        record_column: "incidentId",
-        is_team: false,
-        feed_kind: FeedRecordKind::Incident,
-    },
-    OwnerFeedSpec {
-        table: "IncidentOwnerTeam",
-        record_column: "incidentId",
-        is_team: true,
-        feed_kind: FeedRecordKind::Incident,
-    },
-    OwnerFeedSpec {
-        table: "AlertOwnerUser",
-        record_column: "alertId",
-        is_team: false,
-        feed_kind: FeedRecordKind::Alert,
-    },
-    OwnerFeedSpec {
-        table: "AlertOwnerTeam",
-        record_column: "alertId",
-        is_team: true,
-        feed_kind: FeedRecordKind::Alert,
-    },
-    OwnerFeedSpec {
-        table: "IncidentEpisodeOwnerUser",
-        record_column: "incidentEpisodeId",
-        is_team: false,
-        feed_kind: FeedRecordKind::IncidentEpisode,
-    },
-    OwnerFeedSpec {
-        table: "IncidentEpisodeOwnerTeam",
-        record_column: "incidentEpisodeId",
-        is_team: true,
-        feed_kind: FeedRecordKind::IncidentEpisode,
-    },
-    OwnerFeedSpec {
-        table: "AlertEpisodeOwnerUser",
-        record_column: "alertEpisodeId",
-        is_team: false,
-        feed_kind: FeedRecordKind::AlertEpisode,
-    },
-    OwnerFeedSpec {
-        table: "AlertEpisodeOwnerTeam",
-        record_column: "alertEpisodeId",
-        is_team: true,
-        feed_kind: FeedRecordKind::AlertEpisode,
-    },
-    OwnerFeedSpec {
-        table: "ScheduledMaintenanceOwnerUser",
-        record_column: "scheduledMaintenanceId",
-        is_team: false,
-        feed_kind: FeedRecordKind::ScheduledMaintenance,
-    },
-    OwnerFeedSpec {
-        table: "ScheduledMaintenanceOwnerTeam",
-        record_column: "scheduledMaintenanceId",
-        is_team: true,
-        feed_kind: FeedRecordKind::ScheduledMaintenance,
-    },
-    OwnerFeedSpec {
-        table: "OnCallDutyPolicyOwnerUser",
-        record_column: "onCallDutyPolicyId",
-        is_team: false,
-        feed_kind: FeedRecordKind::OnCallDutyPolicy,
-    },
-    OwnerFeedSpec {
-        table: "OnCallDutyPolicyOwnerTeam",
-        record_column: "onCallDutyPolicyId",
-        is_team: true,
-        feed_kind: FeedRecordKind::OnCallDutyPolicy,
-    },
-];
+const OWNER_TABLES: [OwnerTable; 12] = {
+    use OwnerKind::{Team, User};
+    use WorkspaceEventType as Record;
+    const fn of(
+        table: &'static str,
+        record_type: Record,
+        record_column: &'static str,
+        owner: OwnerKind,
+    ) -> OwnerTable {
+        OwnerTable {
+            table,
+            record_type,
+            record_column,
+            owner,
+        }
+    }
+    [
+        of("IncidentOwnerUser", Record::Incident, "incidentId", User),
+        of("IncidentOwnerTeam", Record::Incident, "incidentId", Team),
+        of("AlertOwnerUser", Record::Alert, "alertId", User),
+        of("AlertOwnerTeam", Record::Alert, "alertId", Team),
+        of(
+            "IncidentEpisodeOwnerUser",
+            Record::IncidentEpisode,
+            "incidentEpisodeId",
+            User,
+        ),
+        of(
+            "IncidentEpisodeOwnerTeam",
+            Record::IncidentEpisode,
+            "incidentEpisodeId",
+            Team,
+        ),
+        of(
+            "AlertEpisodeOwnerUser",
+            Record::AlertEpisode,
+            "alertEpisodeId",
+            User,
+        ),
+        of(
+            "AlertEpisodeOwnerTeam",
+            Record::AlertEpisode,
+            "alertEpisodeId",
+            Team,
+        ),
+        of(
+            "ScheduledMaintenanceOwnerUser",
+            Record::ScheduledMaintenance,
+            "scheduledMaintenanceId",
+            User,
+        ),
+        of(
+            "ScheduledMaintenanceOwnerTeam",
+            Record::ScheduledMaintenance,
+            "scheduledMaintenanceId",
+            Team,
+        ),
+        of(
+            "OnCallDutyPolicyOwnerUser",
+            Record::OnCallDutyPolicy,
+            "onCallDutyPolicyId",
+            User,
+        ),
+        of(
+            "OnCallDutyPolicyOwnerTeam",
+            Record::OnCallDutyPolicy,
+            "onCallDutyPolicyId",
+            Team,
+        ),
+    ]
+};
 
 struct OwnerFeedHooks {
-    spec: OwnerFeedSpec,
+    of: OwnerTable,
+    feeds: RecordFeeds,
 }
 
 #[derive(Debug)]
 struct DeletedOwnerRows {
     rows: Vec<PgRow>,
+}
+
+impl OwnerFeedHooks {
+    /// Writes in a record's feed that the owner of `row` was added to it or removed from it, and
+    /// posts it in the record's channels. An owner nobody can name is not written about.
+    async fn tell(
+        &self,
+        service: &PgService,
+        row: &PgRow,
+        is_removed: bool,
+        made_by: Option<&str>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let OwnerTable {
+            record_type,
+            record_column,
+            owner,
+            ..
+        } = self.of;
+        let record = WorkspaceRecord::new(
+            id_of(row, "projectId"),
+            record_type,
+            id_of(row, record_column),
+        );
+        let owner_id = id_of(row, owner.column());
+        if record.project_id.is_empty() || record.id.is_empty() || owner_id.is_empty() {
+            return Ok(());
+        }
+        let (named, fact) = match owner {
+            OwnerKind::User => {
+                let dashboard = &self.feeds.dashboard_url;
+                let project = Some(record.project_id.as_str());
+                let user = user_markdown(service, dashboard, &owner_id, project).await?;
+                (user, card_facts::owner_user(&owner_id))
+            }
+            OwnerKind::Team => {
+                let team = team_name(service, &owner_id).await?.unwrap_or_default();
+                (text_markdown(&team), card_facts::owner_team(&owner_id))
+            }
+        };
+        if named.is_empty() {
+            return Ok(());
+        }
+        let name = self.feeds.name(service, &record).await?.markdown();
+        let said = owner_changed(owner, is_removed, MarkdownArg::Markdown(&named), &name);
+        let entry = if is_removed {
+            RecordEntry::new(owner.removed_event_type(), said).color(RED_500)
+        } else {
+            RecordEntry::new(owner.added_event_type(), said)
+                .color(GRAY_500)
+                .shown_on_card_as(vec![fact])
+        };
+        let entry = entry.made_by(made_by, props).posted_with_author();
+        self.feeds.write(service, &record, entry).await;
+        Ok(())
+    }
+
+    /// Adds a new owner to the record's channels whose rules add its owners, in the background.
+    async fn invite(&self, row: &PgRow) {
+        let messaging = Arc::clone(&self.feeds.workspace_messaging);
+        let record = WorkspaceRecord::new(
+            id_of(row, "projectId"),
+            self.of.record_type,
+            id_of(row, self.of.record_column),
+        );
+        let owners = vec![id_of(row, self.of.owner.column())];
+        let owner = self.of.owner;
+        in_background(async move {
+            match owner {
+                OwnerKind::User => {
+                    let reason = WorkspaceInviteReason::Owners;
+                    messaging.invite_users(&record, &owners, reason).await;
+                }
+                OwnerKind::Team => messaging.invite_teams(&record, &owners).await,
+            }
+        })
+        .await;
+    }
+
+    fn log_failure(&self, told: Result<(), DbError>) {
+        if let Err(err) = told {
+            error!(
+                table = self.of.table,
+                error = %err,
+                "an owner added or removed could not be written in its record's feed"
+            );
+        }
+    }
 }
 
 #[async_trait]
@@ -757,32 +608,13 @@ impl ModelHooks for OwnerFeedHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let project_id = id_of(&created, "projectId");
-        let record_id = id_of(&created, self.spec.record_column);
-        if project_id.is_empty() || record_id.is_empty() {
-            return Ok(created);
-        }
-        let (event_type, markdown) = if self.spec.is_team {
-            let team_id = id_of(&created, "teamId");
-            let name = read_team_name(ctx, &team_id).await;
-            ("OwnerTeamAdded", format!("Added team **{name}** as owner."))
-        } else {
-            let user_id = id_of(&created, "userId");
-            let name = read_user_display_name(ctx, &user_id).await;
-            ("OwnerUserAdded", format!("Added **{name}** as owner."))
-        };
-        write_feed_entry(
-            ctx.service,
-            self.spec.feed_kind,
-            &project_id,
-            &record_id,
-            event_type,
-            markdown,
-            None,
-            Some(BLUE_500.to_string()),
-            &on_create.create_by.props,
-        )
-        .await;
+        let made_by = created.get("createdByUserId").and_then(Value::as_str);
+        let props = &on_create.create_by.props;
+        self.log_failure(
+            self.tell(ctx.service, &created, false, made_by, props)
+                .await,
+        );
+        self.invite(&created).await;
         Ok(created)
     }
 
@@ -791,12 +623,12 @@ impl ModelHooks for OwnerFeedHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let target_col = if self.spec.is_team {
-            "teamId"
-        } else {
-            "userId"
-        };
-        let select = columns(&["_id", "projectId", self.spec.record_column, target_col]);
+        let select = columns(&[
+            "_id",
+            "projectId",
+            self.of.record_column,
+            self.of.owner.column(),
+        ]);
         let rows = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
@@ -813,49 +645,18 @@ impl ModelHooks for OwnerFeedHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if deleted_ids.is_empty() {
-            return Ok(());
-        }
         let Some(carried) = on_delete.carry_forward.take::<DeletedOwnerRows>() else {
             return Ok(());
         };
-        let deleted_set: HashSet<String> = deleted_ids
-            .iter()
-            .map(|id| id.to_string().to_ascii_lowercase())
-            .collect();
+        let props = &on_delete.delete_by.props;
         for row in carried.rows {
-            if !deleted_set.contains(&id_of(&row, "_id").to_ascii_lowercase()) {
-                continue;
+            let id = id_of(&row, "_id");
+            if deleted_ids
+                .iter()
+                .any(|deleted| deleted.to_string().eq_ignore_ascii_case(&id))
+            {
+                self.log_failure(self.tell(ctx.service, &row, true, None, props).await);
             }
-            let project_id = id_of(&row, "projectId");
-            let record_id = id_of(&row, self.spec.record_column);
-            if project_id.is_empty() || record_id.is_empty() {
-                continue;
-            }
-            let (event_type, markdown) = if self.spec.is_team {
-                let team_id = id_of(&row, "teamId");
-                let name = read_team_name(ctx, &team_id).await;
-                (
-                    "OwnerTeamRemoved",
-                    format!("Removed team **{name}** as owner."),
-                )
-            } else {
-                let user_id = id_of(&row, "userId");
-                let name = read_user_display_name(ctx, &user_id).await;
-                ("OwnerUserRemoved", format!("Removed **{name}** as owner."))
-            };
-            write_feed_entry(
-                ctx.service,
-                self.spec.feed_kind,
-                &project_id,
-                &record_id,
-                event_type,
-                markdown,
-                None,
-                Some(RED_500.to_string()),
-                &on_delete.delete_by.props,
-            )
-            .await;
         }
         Ok(())
     }
@@ -868,6 +669,28 @@ impl ModelHooks for OwnerFeedHooks {
 struct EpisodeMemberFeedHooks {
     is_incident: bool,
     postgres: Option<PgPool>,
+    feeds: RecordFeeds,
+}
+
+impl EpisodeMemberFeedHooks {
+    /// The columns a member names its episode and its record by.
+    const fn columns(&self) -> (&'static str, &'static str) {
+        if self.is_incident {
+            ("incidentEpisodeId", "incidentId")
+        } else {
+            ("alertEpisodeId", "alertId")
+        }
+    }
+
+    /// The episode as its channels know it.
+    fn episode(&self, project_id: &str, episode_id: &str) -> WorkspaceRecord {
+        let kind = if self.is_incident {
+            WorkspaceEventType::IncidentEpisode
+        } else {
+            WorkspaceEventType::AlertEpisode
+        };
+        WorkspaceRecord::new(project_id, kind, episode_id)
+    }
 }
 
 #[derive(Debug)]
@@ -1195,25 +1018,7 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         let project_id = id_of(&created, "projectId");
-        let (ep_col, rec_col, member_type, feed_kind, event_type, noun) = if self.is_incident {
-            (
-                "incidentEpisodeId",
-                "incidentId",
-                "Incident",
-                FeedRecordKind::IncidentEpisode,
-                "IncidentAdded",
-                "incident",
-            )
-        } else {
-            (
-                "alertEpisodeId",
-                "alertId",
-                "Alert",
-                FeedRecordKind::AlertEpisode,
-                "AlertAdded",
-                "alert",
-            )
-        };
+        let (ep_col, rec_col) = self.columns();
         let ep_id = id_of(&created, ep_col);
         let rec_id = id_of(&created, rec_col);
         if project_id.is_empty() || ep_id.is_empty() || rec_id.is_empty() {
@@ -1245,37 +1050,23 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             }
         }
 
-        let misc = &on_create.create_by.misc_data_props;
         // One of several records added at once (`EpisodeMembersBatch`): whoever added them
         // writes the one entry that names them all.
+        let misc = &on_create.create_by.misc_data_props;
         if on_create.create_by.props.is_root
             && misc.get(EPISODE_MEMBERS_ADDED_TOGETHER) == Some(&Value::Bool(true))
         {
             return Ok(created);
         }
-        let defer = misc.get("deferEpisodeMembersAddedPost") == Some(&Value::Bool(true));
-        if defer {
-            enqueue_episode_members_added_post(
-                self.postgres.as_ref(),
-                member_type,
-                &ep_id,
-                &[rec_id],
-            )
-            .await;
-        } else {
-            write_feed_entry(
+        self.feeds
+            .tell_members_added(
                 ctx.service,
-                feed_kind,
-                &project_id,
-                &ep_id,
-                event_type,
-                format!("Added {noun} to this episode."),
-                None,
-                Some(BLUE_500.to_string()),
+                &self.episode(&project_id, &ep_id),
+                &[rec_id],
+                created.get("addedByUserId").and_then(Value::as_str),
                 &on_create.create_by.props,
             )
             .await;
-        }
         Ok(created)
     }
 
@@ -1284,11 +1075,7 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let (ep_col, rec_col) = if self.is_incident {
-            ("incidentEpisodeId", "incidentId")
-        } else {
-            ("alertEpisodeId", "alertId")
-        };
+        let (ep_col, rec_col) = self.columns();
         let select = columns(&["_id", "projectId", ep_col, rec_col]);
         let rows = ctx
             .service
@@ -1312,23 +1099,7 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         let Some(carried) = on_delete.carry_forward.take::<DeletedEpisodeMembers>() else {
             return Ok(());
         };
-        let (ep_col, rec_col, feed_kind, event_type, noun) = if self.is_incident {
-            (
-                "incidentEpisodeId",
-                "incidentId",
-                FeedRecordKind::IncidentEpisode,
-                "IncidentRemoved",
-                "incident",
-            )
-        } else {
-            (
-                "alertEpisodeId",
-                "alertId",
-                FeedRecordKind::AlertEpisode,
-                "AlertRemoved",
-                "alert",
-            )
-        };
+        let (ep_col, rec_col) = self.columns();
         let deleted_set: HashSet<String> = deleted_ids
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
@@ -1367,18 +1138,14 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                     );
                 }
             }
-            write_feed_entry(
-                ctx.service,
-                feed_kind,
-                &project_id,
-                &ep_id,
-                event_type,
-                format!("Removed {noun} from this episode."),
-                None,
-                Some(RED_500.to_string()),
-                &on_delete.delete_by.props,
-            )
-            .await;
+            self.feeds
+                .tell_member_removed(
+                    ctx.service,
+                    &self.episode(&project_id, &ep_id),
+                    &rec_id,
+                    &on_delete.delete_by.props,
+                )
+                .await;
         }
         Ok(())
     }
@@ -1396,6 +1163,7 @@ const SCHEDULED_MAINTENANCE_OWNER_PICKS: OwnerPicks<'static> = OwnerPicks {
 
 struct ScheduledMaintenanceLifecycleHooks {
     postgres: Option<PgPool>,
+    feeds: RecordFeeds,
 }
 
 #[derive(Debug)]
@@ -1452,6 +1220,13 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         let event_id = id_of(&created, "_id");
 
         if !project_id.is_empty() && !event_id.is_empty() {
+            let record = WorkspaceRecord::new(
+                project_id.as_str(),
+                WorkspaceEventType::ScheduledMaintenance,
+                event_id.as_str(),
+            );
+            // What the create says about the event waits for its Created message in its channels.
+            record_follow_up::hold(self.postgres.as_ref(), &record).await;
             let misc = &on_create.create_by.misc_data_props;
             let notifies =
                 on_create.create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
@@ -1523,22 +1298,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 }
             }
 
-            let title = created
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("Scheduled Maintenance");
-            write_feed_entry(
-                ctx.service,
-                FeedRecordKind::ScheduledMaintenance,
-                &project_id,
-                &event_id,
-                "ScheduledMaintenanceCreated",
-                format!("Scheduled maintenance event **{title}** was created."),
-                None,
-                Some(BLUE_500.to_string()),
-                &on_create.create_by.props,
-            )
-            .await;
+            self.feeds
+                .write_created(ctx.service, &record, &on_create.create_by.props)
+                .await;
+            record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
         }
         Ok(created)
     }

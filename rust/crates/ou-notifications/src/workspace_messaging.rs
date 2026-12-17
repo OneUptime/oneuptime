@@ -18,8 +18,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceSaidOfMany,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
@@ -353,6 +353,24 @@ impl LiveWorkspaceMessaging {
             policy_changes: record.slo_changes.policy_changes.clone(),
             status_change: record.slo_changes.status_change.iter().cloned().collect(),
         })
+    }
+
+    /// Where a message about `record`, an update of `kinds`, goes (Node's
+    /// `getDestinationKeysOfPost`): the post that moved the records a message of many is about
+    /// says so there already. None where the record's workspaces cannot be read.
+    async fn where_heard(
+        &self,
+        record: &WorkspaceRecord,
+        kinds: &[WorkspaceUpdateKind],
+    ) -> HashSet<(WorkspaceType, String)> {
+        let rules = self.load_rules(&record.project_id, record.event_type).await;
+        let snap = self.load_record_snapshot(record).await;
+        let mut message = WorkspaceMessage::new(record.clone(), "");
+        message.update_kinds = Some(kinds.to_vec());
+        message_destinations_wanting(&rules, snap.as_ref(), &message)
+            .into_iter()
+            .map(|(workspace_type, channel_id, ..)| (workspace_type, channel_id))
+            .collect()
     }
 
     /// Loads a lightweight snapshot of the target record from Postgres for rule matching,
@@ -2113,6 +2131,29 @@ fn hear<'a>(
     }
 }
 
+/// Whether a message is one line said the same way in every channel, by its author: what
+/// can be said with others about other records (Node's `maySayTogether`). Anything more is
+/// posted alone. Which updates it is only says where it goes.
+fn may_say_together(message: &WorkspaceMessage) -> bool {
+    message.markdown_by_workspace_type.is_empty()
+        && message.mentions_by_workspace_type.is_empty()
+        && message.blocks.is_empty()
+        && message.keep_posts_as.is_none()
+        && message.except_channel.is_none()
+        && !message.only_record_channels
+        && message
+            .also_wanted_update_kinds
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+        && message
+            .not_wanted_update_kinds
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+        && message.mentioning.is_none()
+        && !message.announces_record
+        && !message.broadcast_in_thread
+}
+
 /// Every place a message of `kinds` about a record goes (Node's
 /// `WorkspaceNotificationRuleService.getMessageDestinations`): the channels OneUptime opened
 /// for the record that a rule they were opened for wants it in ([`record_channel_wants`]),
@@ -2902,11 +2943,23 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         .await
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_messages_together(&self, told: &WorkspaceMessagesOfMany) {
         // Each project's rules and workspaces, read once for all its messages.
         let mut projects: HashMap<(String, WorkspaceEventType), ProjectWorkspaces> = HashMap::new();
+        // Where the post that made the change goes: those places are not told again.
+        let heard_already = match &told.except_where_heard {
+            Some((record, kinds)) => self.where_heard(record, kinds).await,
+            None => HashSet::new(),
+        };
         let mut heard: Vec<HeardTogether<'_>> = Vec::new();
-        for said in messages {
+        // This engine holds no message back for a record's Created message (the record channels
+        // that would post it are not opened yet), so no record is being announced: none is left
+        // out for it (`skips_records_not_announced`), and none waits for it.
+        for said in &told.messages {
+            if !may_say_together(&said.message) {
+                let _ = self.post_message(&said.message).await;
+                continue;
+            }
             let record = &said.message.record;
             let key = (record.project_id.clone(), record.event_type);
             if !projects.contains_key(&key) {
@@ -2922,10 +2975,20 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             else {
                 continue;
             };
-            let snap = self.load_record_snapshot(record).await;
+            let mut snap = self.load_record_snapshot(record).await;
+            if told.shared_channels_only {
+                // Only the channels and chats its rules name: the channels OneUptime opened for
+                // the record are told apart.
+                if let Some(snap) = snap.as_mut() {
+                    snap.existing_channels.clear();
+                }
+            }
             let destinations =
                 message_destinations_wanting(&project.rules, snap.as_ref(), &said.message);
             for destination in destinations {
+                if heard_already.contains(&(destination.0, destination.1.clone())) {
+                    continue;
+                }
                 hear(&mut heard, said, destination);
             }
         }
@@ -2946,27 +3009,15 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 continue;
             };
             let (workspace_type, channel_id, channel_name, team_id, is_chat) = destination;
-            // A channel that hears of one record alone reads that record's own message, in its
-            // workspace's words and with whom it mentions there; one that hears of several
-            // reads them said together.
-            let (markdown, mentions) = if said.len() == 1 {
-                let message = &first.message;
-                let markdown = message
-                    .markdown_by_workspace_type
-                    .iter()
-                    .find(|(wt, _)| *wt == workspace_type)
-                    .map_or(message.markdown.as_str(), |(_, text)| text.as_str());
-                let mentions = message
-                    .mentions_by_workspace_type
-                    .iter()
-                    .find(|(wt, _)| *wt == workspace_type)
-                    .map_or(&[][..], |(_, mentions)| mentions.as_slice());
-                (markdown.to_owned(), mentions)
+            // A channel that hears of one record alone reads that record's own message; one that
+            // hears of several reads them said together. Neither mentions anyone: a message that
+            // does is posted alone ([`may_say_together`]).
+            let markdown = if said.len() == 1 {
+                first.message.markdown.clone()
             } else {
-                let of_many: Vec<&WorkspaceSaidOfMany> =
-                    said.iter().map(|said| &said.of_many).collect();
-                (WorkspaceSaidOfMany::markdown_of(&of_many), &[][..])
+                WorkspaceMessageOfMany::markdown_of(&said)
             };
+            let mentions: &[WorkspaceMention] = &[];
             // As a log shows it: whom it mentions by name, its moments in UTC.
             let logged =
                 workspace_message_time::to_plain_text(&without_mentions(&markdown, mentions));

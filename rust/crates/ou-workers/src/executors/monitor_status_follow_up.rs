@@ -33,8 +33,8 @@ use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceRecord,
-    WorkspaceSaidOfMany,
+    WorkspaceEventType, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
+    WorkspaceRecord,
 };
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -329,19 +329,22 @@ impl StatusChangeText {
         )
     }
 
-    /// The same as one of many one change made (`MonitorStatusChangeMessage.ofMany`):
-    /// `🔴 Changed the State of **3 Monitors** to **Offline**:` and a link to each.
-    pub fn of_many(&self) -> WorkspaceSaidOfMany {
-        WorkspaceSaidOfMany {
-            before_count: format!("{} Changed the State of **", self.state_emoji),
-            after_count: FeedMarkdown::template(
-                &[" Monitors** to **", "**:"],
-                &[MarkdownArg::Text(&self.state_name)],
-            )
-            .into_string(),
-            item: FeedMarkdown::link(MarkdownArg::Text(&self.monitor_name), &self.monitor_link)
-                .into_string(),
-        }
+    /// What a message about several of the monitors one change put in this status opens with
+    /// (`MonitorStatusChangeMessage.ofMany`): `🔴 Changed the State of **3 Monitors** to
+    /// **Offline**:`, `{count}` where it counts them. A link to each follows
+    /// ([`Self::line_of_many`]).
+    pub fn heading_of_many(&self) -> String {
+        let opening = format!(
+            "{} Changed the State of **{{count}} Monitors** to **",
+            self.state_emoji
+        );
+        FeedMarkdown::template(&[&opening, "**:"], &[MarkdownArg::Text(&self.state_name)])
+            .into_string()
+    }
+
+    /// The monitor's line in a message about several: a link to it.
+    pub fn line_of_many(&self) -> String {
+        FeedMarkdown::link(MarkdownArg::Text(&self.monitor_name), &self.monitor_link).into_string()
     }
 }
 
@@ -483,12 +486,16 @@ async fn follow_up_together(
             messages.push(WorkspaceMessageOfMany {
                 message: status_change_message(change, text),
                 say_together_as: change.monitor_status_id.to_string(),
-                of_many: text.of_many(),
+                heading: text.heading_of_many(),
+                line: text.line_of_many(),
             });
         }
     }
     deps.workspace_messaging
-        .post_messages_together(&messages)
+        .post_messages_together(&WorkspaceMessagesOfMany {
+            messages,
+            ..WorkspaceMessagesOfMany::default()
+        })
         .await;
     Ok(said.len() as u64)
 }
