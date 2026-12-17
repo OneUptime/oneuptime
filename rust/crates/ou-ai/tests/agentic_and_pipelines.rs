@@ -576,31 +576,9 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert_eq!(
         send_json(
             &app,
-            Method::POST,
-            "/telemetry-exception/ai-explanation/ex-1",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
             Method::GET,
             "/telemetry-exception/get-ai-agent-task/ex-1",
             None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/telemetry-exception/ai-digest",
-            Some(json!({"projectId": "proj-1"}))
         )
         .await?
         .0,

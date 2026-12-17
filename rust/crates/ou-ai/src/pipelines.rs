@@ -2111,14 +2111,9 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_create_task),
         )
         .route(
-            "/telemetry-exception/ai-explanation/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
         )
-        .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2397,14 +2392,9 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_create_task),
         )
         .route(
-            "/telemetry-exception/ai-explanation/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
         )
-        .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -3019,28 +3009,6 @@ async fn exception_create_task(
     Ok(Json(json!({ "exceptionId": id, "task": saved })))
 }
 
-async fn exception_ai_explanation(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let explanation = state
-        .generate_text(
-            &project_id,
-            "Telemetry Exception Explanation",
-            &format!("Explain telemetry exception {id}"),
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(
-        json!({ "exceptionId": id, "explanation": explanation }),
-    ))
-}
-
 async fn exception_get_task(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -3061,25 +3029,6 @@ async fn exception_get_task(
         )?;
     }
     Ok(Json(json!({ "exceptionId": id, "task": found })))
-}
-
-async fn exception_summary(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
-    let summary = state
-        .generate_text(
-            &project_id,
-            "Telemetry Exception Digest",
-            "Summarize top telemetry exceptions",
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(json!({ "summary": summary })))
 }
 
 // --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
