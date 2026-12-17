@@ -212,7 +212,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
             }
             "ShownImages:RecordMissedDuringUpgrade" => {
-                platform_jobs::record_missed_shown_images(&self.deps, &ctx.deadline).await?
+                super::shown_images::record_missed_shown_images(&self.deps, &ctx.deadline).await?
             }
             "InstanceUpdate:CheckForNewVersion" => {
                 crate::update_check::check_for_updates(&self.deps, &ctx.deadline).await?
