@@ -4276,10 +4276,7 @@ async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
         .get(&format!("/on-call-readiness/user/{VIEWER}"), Who::Admin)
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        message_of(&body),
-        "User is not a member of this project"
-    );
+    assert_eq!(message_of(&body), "User is not a member of this project");
     Ok(())
 }
 

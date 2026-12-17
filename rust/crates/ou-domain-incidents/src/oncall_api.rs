@@ -67,8 +67,7 @@ use crate::state::{
     DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
     OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderKeepCard, PagingLadderSaveStep,
     PagingLadderStep, ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser,
-    TeamRecord,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    TeamRecord, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
