@@ -34,16 +34,17 @@ use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
 use crate::host_readings::run_batch_host_enrichment;
+use crate::inventory::{LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
-    CodecError, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest, OtlpProfilesRequest,
-    OtlpResource, OtlpTracesRequest, RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
-    TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
-    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
-    TABLE_SPAN_V3,
+    CodecError, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest,
+    OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, RowMaterializeContext,
+    TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3,
+    TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1,
+    TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
     is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
@@ -90,6 +91,20 @@ pub fn is_log_exception_extraction_enabled() -> bool {
 fn k8s_snapshot_dedup_cache() -> &'static K8sSnapshotDedupCache {
     static CACHE: OnceLock<K8sSnapshotDedupCache> = OnceLock::new();
     CACHE.get_or_init(K8sSnapshotDedupCache::new)
+}
+
+/// When the inventories saw what a log record says: the record's own time, else when it
+/// arrived. Never its observed time: the agents' snapshots send only that, off the
+/// agent's clock, while the stale sweeps measure by the server's (Node's
+/// `inventorySeenAt`).
+fn inventory_seen_at(rec: &OtlpLogRecord, now: DateTime<Utc>) -> DateTime<Utc> {
+    if rec.time_unix_nano == 0 {
+        return now;
+    }
+    i64::try_from(rec.time_unix_nano)
+        .ok()
+        .map(DateTime::<Utc>::from_timestamp_nanos)
+        .unwrap_or(now)
 }
 
 /// Retry-After seconds returned on `503 Service Unavailable` (fail-closed scrub or WAL full).
@@ -386,6 +401,7 @@ impl OtlpIngestService {
         );
         let extract_exceptions = is_log_exception_extraction_enabled();
         let snapshot_dedup = k8s_snapshot_dedup_cache();
+        let mut log_inventory = LogInventoryBatch::new();
 
         let mut log_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
@@ -413,6 +429,19 @@ impl OtlpIngestService {
                     // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
                     apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+
+                    // The inventories read every record an agent's snapshot sends, before
+                    // the unchanged-snapshot skip and the drop filters (Node's inventory
+                    // hooks ran before them), so an object only seen again stays seen.
+                    if let Some(body) = row.body.as_deref() {
+                        let seen_at = inventory_seen_at(rec, now);
+                        log_inventory.observe_log(
+                            &resolved.infra_ids,
+                            &row.attributes,
+                            body,
+                            seen_at,
+                        );
+                    }
 
                     if let Some(body) = row.body.as_deref() {
                         if snapshot_dedup.should_skip_unchanged(project_id, &row.attributes, body) {
@@ -492,6 +521,12 @@ impl OtlpIngestService {
                         "Failed to upsert TelemetryException issues from OTLP logs"
                     );
                 }
+            }
+        }
+        // Once the batch's log rows are stored, as Node wrote its inventories.
+        if !log_inventory.is_empty() {
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                log_inventory.flush(pool, project_id).await;
             }
         }
         Ok(stats)
@@ -655,9 +690,10 @@ impl OtlpIngestService {
         let mut cloud_collector = CloudMonitoredResources::new();
         let mut metric_rows = Vec::new();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
+        let mut metric_inventory = MetricInventoryBatch::new();
 
         for rm in &req.resource_metrics {
-            let (ctx, _) = self
+            let (ctx, resolved) = self
                 .row_context(
                     project_id,
                     rm.resource.as_ref(),
@@ -667,6 +703,7 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
+            metric_inventory.observe_resource_metrics(&resolved.infra_ids, rm, now);
 
             let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
                 && !ctx.primary_entity_id.is_empty())
@@ -788,6 +825,9 @@ impl OtlpIngestService {
                 now,
             )
             .await;
+            if !metric_inventory.is_empty() {
+                metric_inventory.flush(pool, project_id).await;
+            }
         }
         Ok(stats)
     }

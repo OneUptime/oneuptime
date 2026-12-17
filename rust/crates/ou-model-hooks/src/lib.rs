@@ -14,6 +14,7 @@
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
+pub mod api_key_permission;
 pub mod archivable_value_guard;
 pub mod archivable_values;
 pub mod backup_setting;
@@ -38,6 +39,7 @@ pub mod monitor_probe;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
 pub mod off_hours;
+pub mod owner_feeds;
 pub mod owner_picks;
 pub mod recommendation;
 pub mod report_schedule;
@@ -103,6 +105,12 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "ApiKeyPermission",
+            Arc::new(api_key_permission::ApiKeyPermissionHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "GlobalConfig",
@@ -310,6 +318,7 @@ pub fn register_model_hooks(
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
+    owner_feeds::register_owner_feed_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -333,6 +342,7 @@ mod tests {
             "RecommendationDismissal",
             // Core hooks
             "ApiKey",
+            "ApiKeyPermission",
             "GlobalConfig",
             "Runner",
             "Workflow",
@@ -397,6 +407,7 @@ mod tests {
         );
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
+        tables.extend(owner_feeds::owner_hook_tables());
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

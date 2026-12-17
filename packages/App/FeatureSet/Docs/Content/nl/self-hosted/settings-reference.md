@@ -298,7 +298,6 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `VALKEY_PORT` |  | a whole number |  | `externalValkey.port` | npm start / helm upgrade |
 | `VALKEY_DB` |  | a whole number, 0 or more | `0` | `externalValkey.database` | npm start / helm upgrade |
 | `VALKEY_USERNAME` |  | a secret |  | `externalValkey.username` | npm start / helm upgrade |
-| `VALKEY_IP_FAMILY` |  | 4, 6 or 0 | `4` | `externalValkey.ipFamily` | npm start / helm upgrade |
 | `VALKEY_TLS_CA` |  | a secret |  | `externalValkey.tls.ca` | npm start / helm upgrade |
 | `VALKEY_TLS_SENTINEL_MODE` |  | true or false | `false` | `externalValkey.tls.sentinelMode` | npm start / helm upgrade |
 | `VALKEY_TLS_ENABLED` |  | true or false | `false` | `externalValkey.tls.enabled` | npm start / helm upgrade |
@@ -360,7 +359,6 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `REDIS_CONNECT_TIMEOUT_MS` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_DB` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_HOST` |  | text |  |  | npm start / helm upgrade |
-| `REDIS_IP_FAMILY` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_PORT` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_QUEUE_DB` |  | text |  |  | npm start / helm upgrade |
@@ -474,8 +472,6 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `GLOBAL_PROBE_2_ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | As probe-1's. | text |  |  | npm start / helm upgrade |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |  | text |  |  | npm start / helm upgrade |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SHM_SIZE` | Size of /dev/shm for this probe's container (Docker's default is 64MB). | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PORT` |  | text |  |  | npm start / helm upgrade |
@@ -838,6 +834,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `CACHE_GENERATIONS_PUBSUB_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
 | `CACHE_GENERATIONS_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `GRPC_MAX_CONCURRENT_STREAMS` |  | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
+| `INGEST_SNAPSHOT_THROTTLE_MS` |  | text |  |  | npm start / helm upgrade |
 | `MONITOR_INGEST_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
 | `MQTT_MAX_CONNECTIONS` |  | a whole number, 1 or more | `5000` |  | npm start / helm upgrade |
 | `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
@@ -1130,6 +1127,8 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `EXIT_ON_UNCAUGHT_EXCEPTION` | OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again. |  | 18.7.0 |
 | `EXIT_ON_UNHANDLED_REJECTION` | OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on. |  | 18.7.0 |
 | `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap. |  | 18.7.0 |
 | `GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET` | OneUptime does not send billing conversions to Google Analytics yet (#14695). | `analytics.googleAnalytics.measurementProtocolApiSecret`, `analytics.googleAnalytics.existingSecret.name` | 18.7.0 |
 | `GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY` | OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512). | `cloudMarketplace.googleCloud.serviceAccountKey`, `cloudMarketplace.googleCloud.existingSecret.name` | 18.7.0 |
 | `GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME` | OneUptime does not report usage to Google Cloud Marketplace yet (#14512). | `cloudMarketplace.googleCloud.serviceName` | 18.7.0 |
@@ -1139,7 +1138,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |
-| `INGEST_SNAPSHOT_THROTTLE_MS` | OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440). |  | 18.7.0 |
 | `MESSAGE_QUEUE_AUTO_CREATE_BUDGET` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MESSAGE_QUEUE_MIN_SPANS` | OneUptime does not create message queues from the spans it receives yet (#14440). |  | 18.7.0 |
 | `MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS` | OneUptime does not space out the writes of an unchanged probe result yet (#14693). |  | 18.7.0 |
@@ -1164,6 +1162,7 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |
 | `RECORD_CREATED_FOLLOW_UP_IN_QUEUE` | OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch. |  | 18.7.0 |
+| `REDIS_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. |  | 18.7.0 |
 | `SESSION_REPLAY_INLINE_STAGING_MAX_BYTES` | OneUptime stores each session replay chunk while it answers the request, so no replay body is staged. | `sessionReplay.inlineStagingMaxBytes` | 18.7.0 |
 | `SESSION_REPLAY_WORKER_CONCURRENCY` | OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size. | `sessionReplay.workerConcurrency` | 18.7.0 |
 | `SLO_EVALUATION_CONCURRENCY` | OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693). |  | 18.7.0 |
@@ -1190,6 +1189,7 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `TELEMETRY_TRACE_FLUSH_BATCH_SIZE` | OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse. |  | 18.7.0 |
 | `TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN` | OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead. |  | 18.7.0 |
 | `TELEMETRY_USAGE_TRACKER_FLUSH_MS` | OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517). |  | 18.7.0 |
+| `VALKEY_IP_FAMILY` | OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose. | `externalValkey.ipFamily`, `valkey.ipFamily` | 18.7.0 |
 | `WATCHED_TABLES_INCLUDED_PER_PROJECT` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.includedPerProject` | 18.7.0 |
 | `WATCHED_TABLE_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.pricePerTableInUSD` | 18.7.0 |
 | `WATCHED_TABLE_VOLUME_PRICE_IN_USD` | OneUptime does not price or limit watched tables yet (#14516). | `billing.watchedTables.volumePricePerTableInUSD` | 18.7.0 |

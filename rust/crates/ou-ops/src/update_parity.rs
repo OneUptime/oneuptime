@@ -258,7 +258,7 @@ struct ChangedDefaultSpec {
     tell_why: Option<&'static str>,
 }
 
-const CHANGED_DEFAULTS: [ChangedDefaultSpec; 15] = [
+const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
     ChangedDefaultSpec {
         key: "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
         old_shipped: &["false"],
@@ -383,17 +383,6 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 15] = [
     ChangedDefaultSpec {
         key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
         old_shipped: &["4"],
-        reads_as_old: &[],
-        new_default: "",
-        last_shipped_in: "18.4.0",
-        why: PROBE2_BUDGET_WHY,
-        migrate: MigrateMode::Auto,
-        tell_when: TellCondition::None,
-        tell_why: None,
-    },
-    ChangedDefaultSpec {
-        key: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
-        old_shipped: &["1610612736"],
         reads_as_old: &[],
         new_default: "",
         last_shipped_in: "18.4.0",

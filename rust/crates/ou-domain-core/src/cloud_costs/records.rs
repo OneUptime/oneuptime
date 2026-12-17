@@ -255,6 +255,11 @@ impl ReadBudget {
             .is_ok()
     }
 
+    /// The time left (`getRemainingMs`).
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
     /// The requests taken.
     pub fn used(&self) -> u32 {
         self.used.load(Ordering::SeqCst)

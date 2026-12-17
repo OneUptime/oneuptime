@@ -59,8 +59,8 @@ EXTERNAL_MCP_CONNECT_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 EXTERNAL_MCP_LIST_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 FLUENT_LOGS_CONCURRENCY	Nothing in OneUptime read it.
-GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Nothing in this release of OneUptime reads it.
-GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Nothing in this release of OneUptime reads it.
+GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
+GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
 GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
@@ -72,7 +72,6 @@ INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incomi
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
-INGEST_SNAPSHOT_THROTTLE_MS	OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).
 MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG	Nothing in this release of OneUptime reads it.
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET	OneUptime does not create message queues from the spans it receives yet (#14440).
 MESSAGE_QUEUE_MIN_SPANS	OneUptime does not create message queues from the spans it receives yet (#14440).
@@ -108,7 +107,7 @@ RECORDING_RULE_CONCURRENCY	OneUptime computes recording rules one at a time, and
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.
 REDIS_COMMAND_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 REDIS_CONNECT_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
-REDIS_IP_FAMILY	Nothing in this release of OneUptime reads it.
+REDIS_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 REDIS_QUEUE_DB	Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_PASSWORD	Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_PORT	Nothing in this release of OneUptime reads it.
@@ -157,7 +156,7 @@ TELEMETRY_WRITER_REQUEST_TIMEOUT_MS	Nothing in this release of OneUptime reads i
 TELEMETRY_WRITER_URL	Nothing in this release of OneUptime reads it.
 VALKEY_COMMAND_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 VALKEY_CONNECT_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
-VALKEY_IP_FAMILY	Nothing in this release of OneUptime reads it.
+VALKEY_IP_FAMILY	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 VALKEY_QUEUE_DB	Nothing in this release of OneUptime reads it.
 VALKEY_QUEUE_PORT	Nothing in this release of OneUptime reads it.
 VALKEY_QUEUE_SENTINELS	Nothing in this release of OneUptime reads it.
@@ -190,6 +189,7 @@ cloudMarketplace.googleCloud.existingSecret.name	OneUptime does not approve Goog
 cloudMarketplace.googleCloud.serviceAccountKey	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
 cloudMarketplace.googleCloud.serviceName	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
 cloudMarketplace.googleCloud.usageMetric	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
+externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 incomingRequests.maxPendingMegabytesPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 incomingRequests.maxPendingRequestsPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
@@ -206,6 +206,7 @@ telemetryWriter.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it h
 telemetryWriter.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6
 testServer.disableTelemetryCollection	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
 testServer.enableProfiling	The test server has no profiler, so there is nothing to turn on.	false
+valkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 worker.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 worker.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
 worker.telemetryFanInRetryMaxAttempts	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6
