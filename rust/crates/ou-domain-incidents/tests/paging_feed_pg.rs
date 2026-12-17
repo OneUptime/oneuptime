@@ -17,6 +17,7 @@ use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::custom_channel_actions::{
     CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, CUSTOM_CHANNEL_INVALID_LINK_MESSAGE,
     CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
@@ -51,6 +52,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::{
     record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM,
 };
+use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::router::{NotificationDataStore, PgNotificationDataStore};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -1226,6 +1228,80 @@ async fn a_custom_channels_resolve_link_resolves_the_incident_as_its_person() ->
                 "message": "This incident was already resolved.",
             })
         )
+    );
+    Ok(())
+}
+
+/// On the server, a key pressed on a call another provider placed is answered by the incidents
+/// domain as one pressed on Twilio's call: Ada's 1 on a call still ringing acknowledges her page,
+/// and the incident's feed says she did; Grace's 2 on hers passes the page on.
+#[tokio::test]
+async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_does() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Calling", Utc::now()).await?;
+    let answers = OnCallKeypadAnswersRelay::default();
+    assert!(answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&w.state)))));
+    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
+        .with_keypad_answers(answers);
+
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    assert_eq!(
+        answered(&w.pool, call).await?,
+        (Some("Acknowledged".to_string()), Some(true), true)
+    );
+    let feed = w.feed().await?;
+    assert_eq!(
+        feed.last(),
+        Some(&(
+            format!(
+                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
+                person("Ada Lovelace", ADA),
+                policy_link()
+            ),
+            GREEN.to_string()
+        )),
+        "{feed:?}"
+    );
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    Ok(())
+}
+
+/// Ada's 2 on a call another provider placed passes her page on, as on Twilio's call: Grace,
+/// at the next level, is paged now.
+#[tokio::test]
+async fn a_two_pressed_on_another_providers_call_passes_the_page_on() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Sent", Utc::now()).await?;
+    let answers = OnCallKeypadAnswersRelay::default();
+    assert!(answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&w.state)))));
+    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
+        .with_keypad_answers(answers);
+    assert_eq!(w.transports.sent.lock().len(), 1, "Ada's email");
+
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&call.to_string(), "2")
+            .await?
+    );
+    assert_eq!(w.transports.sent.lock().len(), 2, "Grace's email went out");
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "2")
+            .await?
     );
     Ok(())
 }

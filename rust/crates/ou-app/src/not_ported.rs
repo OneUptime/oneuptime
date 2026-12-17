@@ -727,13 +727,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
     },
     NotPortedHook {
-        table: "UserOnCallLogTimeline",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Drew the run's chat message and the step's channel list again when a page was answered on an alternative phone provider's keypad or by a custom channel's button: those answers are written straight to the table.",
-    },
-    NotPortedHook {
         table: "UserSession",
         when: &[When::Update, When::Delete],
         gap: Gap::Partial,

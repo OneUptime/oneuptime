@@ -21,12 +21,17 @@ use crate::twilio::{
     find_twilio_account_that_signed, is_js_whitespace, js_trim, values_of, TwilioCallbackKey,
     TwilioSignatureCheck, TwilioWebhookRequest, KEYPAD_CALLBACK,
 };
+use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Timelike, Utc};
+use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
+use ou_notifications::on_call_answers::OnCallKeypadAnswers;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
 
 /// What a call's keypad token is for (`ON_CALL_KEYPAD_TOKEN_PURPOSE`).
 pub const KEYPAD_TOKEN_PURPOSE: &str = "on-call-keypad";
@@ -1030,4 +1035,84 @@ pub async fn answer_keypad_press(
         call_answer(&keypad.answers, digit),
         voice,
     )))
+}
+
+/// Answers an on-call page from a key pressed on a call another provider than Twilio placed -
+/// Sinch, Azure Communication Services, a SIP voice gateway - as a key pressed on Twilio's call
+/// is answered: the notification at most once, then the run and the record through the
+/// escalation engine, credited to the person; a pass-on through the engine's own. The server
+/// fills the notification stores' relay with it once the domain is built.
+#[derive(Debug)]
+pub struct DomainKeypadAnswers {
+    state: Arc<IncidentsDomainState>,
+}
+
+impl DomainKeypadAnswers {
+    /// The answers of `state`'s escalation engine and on-call store.
+    pub fn new(state: Arc<IncidentsDomainState>) -> Self {
+        Self { state }
+    }
+
+    async fn notification(
+        &self,
+        timeline_id: Uuid,
+    ) -> Result<Option<UserOnCallLogTimelineRecord>, DbError> {
+        self.state
+            .oncall_store
+            .get_user_on_call_log_timeline(&timeline_id.to_string())
+            .await
+            .map_err(keypad_db_error)
+    }
+}
+
+/// A domain error, as the notification stores report one.
+fn keypad_db_error(error: DomainError) -> DbError {
+    DbError::Database(error.to_string())
+}
+
+#[async_trait]
+impl OnCallKeypadAnswers for DomainKeypadAnswers {
+    async fn acknowledge(
+        &self,
+        timeline_id: Uuid,
+        moves_on_from: &[&str],
+        status_message: &str,
+    ) -> Result<bool, DbError> {
+        let Some(item) = self.notification(timeline_id).await? else {
+            return Ok(false);
+        };
+        let claimed = self
+            .state
+            .oncall_store
+            .claim_user_on_call_log_timeline_acknowledge(
+                &item.id,
+                moves_on_from,
+                self.state.clock.now(),
+                status_message,
+            )
+            .await
+            .map_err(keypad_db_error)?;
+        if !claimed {
+            return Ok(false);
+        }
+        self.state
+            .escalation_engine
+            .acknowledge_execution(&item.execution_log_id, &item.user_id)
+            .await
+            .map_err(keypad_db_error)?;
+        Ok(true)
+    }
+
+    async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
+        let Some(item) = self.notification(timeline_id).await? else {
+            return Ok(false);
+        };
+        let outcome = self
+            .state
+            .escalation_engine
+            .pass_on_execution(&item.execution_log_id, &item.user_id, None)
+            .await
+            .map_err(keypad_db_error)?;
+        Ok(outcome.passed_on)
+    }
 }

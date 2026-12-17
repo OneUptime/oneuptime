@@ -21,8 +21,10 @@ use uuid::Uuid;
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
 use crate::notification_records::{
-    record_keypad_answer, record_provider_report, KeypadAnswer, PROVIDER_REPORT_MOVES_ON_FROM,
+    record_keypad_answer, record_provider_report, KeypadAnswer,
+    KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM, PROVIDER_REPORT_MOVES_ON_FROM,
 };
+use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -627,6 +629,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 pub struct PgNotificationDataStore {
     pool: PgPool,
     service: Arc<PgService>,
+    keypad_answers: OnCallKeypadAnswersRelay,
 }
 
 impl fmt::Debug for PgNotificationDataStore {
@@ -639,7 +642,19 @@ impl fmt::Debug for PgNotificationDataStore {
 impl PgNotificationDataStore {
     /// Creates a new PostgreSQL store sharing `pool` and `service`.
     pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
-        Self { pool, service }
+        Self {
+            pool,
+            service,
+            keypad_answers: OnCallKeypadAnswersRelay::default(),
+        }
+    }
+
+    /// The same, answering a key pressed on another provider's call through `answers` once
+    /// the server fills it: as a key pressed on Twilio's call is answered.
+    #[must_use]
+    pub fn with_keypad_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
+        self.keypad_answers = answers;
+        self
     }
 
     /// Underlying PostgreSQL pool.
@@ -2164,6 +2179,23 @@ impl NotificationDataStore for PgNotificationDataStore {
         let user_log_id: Option<Uuid> = row.get("userNotificationLogId");
         let exec_log_id: Option<Uuid> = row.get("onCallDutyPolicyExecutionLogId");
         let trimmed = digit.trim();
+        // The server's incidents domain answers it as a key pressed on Twilio's call: the
+        // notification, then the run and the record, credited to the person.
+        if let Some(answers) = self.keypad_answers.get() {
+            return match trimmed {
+                "1" => {
+                    answers
+                        .acknowledge(
+                            uuid,
+                            &KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM,
+                            "Acknowledged via phone keypad.",
+                        )
+                        .await
+                }
+                "2" | "3" => answers.pass_on(uuid).await,
+                _ => Ok(false),
+            };
+        }
         if trimmed == "1" {
             // Written through the records' service, so the run's chat message and the step's
             // channel list are drawn again, as for a key pressed on Twilio's call.
