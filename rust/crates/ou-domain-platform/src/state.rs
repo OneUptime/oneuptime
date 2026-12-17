@@ -208,6 +208,9 @@ pub struct PlatformConfig {
     pub subscription_plans: Vec<SubscriptionPlan>,
     /// hCaptcha verifier (`CAPTCHA_ENABLED` + `CAPTCHA_SECRET_KEY`).
     pub captcha: CaptchaVerifier,
+    /// How many checked monitors a project on the Free plan may have
+    /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, 10).
+    pub free_plan_active_monitor_limit: u64,
 }
 
 impl Default for PlatformConfig {
@@ -235,6 +238,7 @@ impl Default for PlatformConfig {
             clickhouse: None,
             subscription_plans: Vec::new(),
             captcha: CaptchaVerifier::new(false, None),
+            free_plan_active_monitor_limit: 10,
         }
     }
 }
@@ -301,6 +305,7 @@ impl PlatformConfig {
             )),
             subscription_plans: subscription_plans_from_env(env),
             captcha: CaptchaVerifier::from_env(env),
+            free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(env),
             ..Self::default()
         }
     }
@@ -341,6 +346,22 @@ impl PlatformConfig {
     pub fn is_calendar_feed_disabled(&self) -> bool {
         self.disable_on_call_calendar_feed.load(Ordering::SeqCst)
     }
+}
+
+/// How many checked monitors a project on the Free plan may have
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), as the server reads it: an
+/// integer from 0, and 10 when it is not set or is not one. The server's own
+/// configuration warns of a value that is not one when it starts.
+pub fn free_plan_active_monitor_limit_from_env(env: &EnvSource) -> u64 {
+    const DEFAULT: i64 = 10;
+    let limit = env.parse_int(
+        "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
+        DEFAULT,
+        Some(0),
+        None,
+        &mut Vec::new(),
+    );
+    u64::try_from(limit).unwrap_or(10)
 }
 
 /// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
@@ -2060,194 +2081,6 @@ pub struct ShortLinkRecord {
     pub created_at: DateTime<Utc>,
 }
 
-/// All 11 supported external ToolImport sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ToolImportSource {
-    /// Atlassian Opsgenie.
-    OpsGenie,
-    /// PagerDuty.
-    PagerDuty,
-    /// incident.io.
-    IncidentIo,
-    /// Splunk On-Call (VictorOps).
-    SplunkOnCall,
-    /// Grafana OnCall.
-    GrafanaOnCall,
-    /// UptimeRobot.
-    UptimeRobot,
-    /// Atlassian Statuspage.
-    AtlassianStatuspage,
-    /// Better Stack.
-    BetterStack,
-    /// Pingdom.
-    Pingdom,
-    /// StatusCake.
-    StatusCake,
-    /// Uptime Kuma (file upload).
-    UptimeKuma,
-}
-
-impl ToolImportSource {
-    /// Parses exact source name.
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "OpsGenie" => Some(Self::OpsGenie),
-            "PagerDuty" => Some(Self::PagerDuty),
-            "IncidentIo" => Some(Self::IncidentIo),
-            "SplunkOnCall" => Some(Self::SplunkOnCall),
-            "GrafanaOnCall" => Some(Self::GrafanaOnCall),
-            "UptimeRobot" => Some(Self::UptimeRobot),
-            "AtlassianStatuspage" => Some(Self::AtlassianStatuspage),
-            "BetterStack" => Some(Self::BetterStack),
-            "Pingdom" => Some(Self::Pingdom),
-            "StatusCake" => Some(Self::StatusCake),
-            "UptimeKuma" => Some(Self::UptimeKuma),
-            _ => None,
-        }
-    }
-
-    /// Returns `true` if this source is file-upload based (`UptimeKuma`).
-    pub const fn is_upload_source(self) -> bool {
-        matches!(self, Self::UptimeKuma)
-    }
-
-    /// Display title matching Node's `ToolImportCatalog`.
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::OpsGenie => "Opsgenie",
-            Self::PagerDuty => "PagerDuty",
-            Self::IncidentIo => "incident.io",
-            Self::SplunkOnCall => "Splunk On-Call",
-            Self::GrafanaOnCall => "Grafana OnCall",
-            Self::UptimeRobot => "UptimeRobot",
-            Self::AtlassianStatuspage => "Atlassian Statuspage",
-            Self::BetterStack => "Better Stack",
-            Self::Pingdom => "Pingdom",
-            Self::StatusCake => "StatusCake",
-            Self::UptimeKuma => "Uptime Kuma",
-        }
-    }
-
-    /// Returns `true` when this source requires `apiKeyId` (`SplunkOnCall`).
-    pub const fn requires_api_key_id(self) -> bool {
-        matches!(self, Self::SplunkOnCall)
-    }
-
-    /// Returns `true` when this source requires `apiUrl` (`GrafanaOnCall`).
-    pub const fn requires_api_url(self) -> bool {
-        matches!(self, Self::GrafanaOnCall)
-    }
-
-    /// Resource kinds this source can import.
-    pub const fn resource_kinds(self) -> &'static [&'static str] {
-        match self {
-            Self::OpsGenie
-            | Self::PagerDuty
-            | Self::IncidentIo
-            | Self::SplunkOnCall
-            | Self::GrafanaOnCall => &["team", "onCallPolicy", "onCallSchedule", "escalationRule"],
-            Self::UptimeRobot
-            | Self::BetterStack
-            | Self::Pingdom
-            | Self::StatusCake
-            | Self::UptimeKuma => &["monitor", "statusPage"],
-            Self::AtlassianStatuspage => {
-                &["statusPage", "statusPageResource", "statusPageSubscriber"]
-            }
-        }
-    }
-}
-
-/// Lifecycle state machine of a ToolImport run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToolImportRunStatus {
-    /// Actively reading from external tool API / file.
-    Reading,
-    /// Preview ready; awaiting creator to start or cancel.
-    ReadyToReview,
-    /// Actively importing selected resources into OneUptime.
-    Importing,
-    /// Import finished successfully.
-    Completed,
-    /// Read or import failed.
-    Failed,
-    /// Cancelled by creator.
-    Cancelled,
-    /// Preview expired before starting.
-    Expired,
-}
-
-impl ToolImportRunStatus {
-    /// Returns `true` when the run is actively executing (`Reading` or `Importing`).
-    pub const fn is_active(self) -> bool {
-        matches!(self, Self::Reading | Self::Importing)
-    }
-}
-
-/// Progress snapshot on a ToolImport run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportProgress {
-    /// Items processed so far.
-    pub done: u64,
-    /// Total items planned.
-    pub total: u64,
-    /// Optional active resource kind.
-    pub kind: Option<String>,
-}
-
-/// Outcome summary counts on a completed ToolImport report.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportOutcomeCounts {
-    /// Created items.
-    pub created: u64,
-    /// Skipped items.
-    pub skipped: u64,
-    /// Failed items.
-    pub failed: u64,
-}
-
-/// Stored ToolImport run row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportRunRecord {
-    /// Run UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Creator user UUID.
-    pub created_by_user_id: String,
-    /// Creator display name.
-    pub created_by_user_name: Option<String>,
-    /// External tool source.
-    pub source: ToolImportSource,
-    /// Optional region (e.g., `"US"`, `"EU"`).
-    pub region: Option<String>,
-    /// Write-only API key: held transiently only during `Reading`, ALWAYS purged (`None`)
-    /// once read finishes and NEVER serialized into API responses.
-    #[serde(skip_serializing)]
-    pub transient_api_key: Option<String>,
-    /// Current state.
-    pub status: ToolImportRunStatus,
-    /// Optional detected account name.
-    pub account_name: Option<String>,
-    /// Progress indicator.
-    pub progress: Option<ToolImportProgress>,
-    /// Preview plan (present while `ReadyToReview`, cleared on cancel/complete).
-    pub preview: Option<Value>,
-    /// Final import report.
-    pub report: Option<Value>,
-    /// Final outcome counts.
-    pub counts: Option<ToolImportOutcomeCounts>,
-    /// Error message when `Failed`.
-    pub error: Option<String>,
-    /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
-    /// Completion timestamp.
-    pub completed_at: Option<DateTime<Utc>>,
-}
-
 // ============================================================================
 // Provider & Storage Traits
 // ============================================================================
@@ -2342,18 +2175,6 @@ pub trait HealthProbe: Send + Sync + fmt::Debug {
     async fn check_global_cache(&self) -> Result<(), String>;
     /// ClickHouse analytics probe (`/status/analytics-database`).
     async fn check_analytics_database(&self) -> Result<(), String>;
-}
-
-/// Preview payload produced by reading an external tool or uploaded export file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolImportReadOutput {
-    /// Account / organization name detected in external tool.
-    pub account_name: String,
-    /// Selectable items preview.
-    pub preview: Value,
-    /// Total items discovered.
-    pub total_items: u64,
 }
 
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
@@ -2744,22 +2565,6 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Deletes a short link by `short_id`.
     async fn delete_short_link(&self, short_id: &str) -> StoreResult<()>;
 
-    // -- ToolImport ---------------------------------------------------------
-    /// Lists latest ToolImport runs for a project (newest first, capped at `limit`).
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>>;
-    /// Gets a ToolImport run by project & ID.
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>>;
-    /// Upserts a ToolImport run.
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()>;
-
     // -- Topology (`/api/telemetry/topology/*`) -----------------------------
     /// Computes the Service Map payload (`POST /telemetry/topology/service-map`).
     async fn topology_service_map(
@@ -2955,7 +2760,6 @@ pub struct InMemoryPlatformStore {
     calendar_feeds: RwLock<HashMap<String, CalendarFeedRecord>>,
     calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
     short_links: RwLock<HashMap<String, ShortLinkRecord>>,
-    tool_import_runs: RwLock<HashMap<(String, String), ToolImportRunRecord>>,
     inventory_items: RwLock<Vec<TopologyInventoryItemRecord>>,
     inventory_relationships: RwLock<Vec<TopologyInventoryRelationshipRecord>>,
 }
@@ -4031,42 +3835,6 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(())
     }
 
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        let mut runs: Vec<ToolImportRunRecord> = self
-            .tool_import_runs
-            .read()
-            .values()
-            .filter(|r| r.project_id == project_id)
-            .cloned()
-            .collect();
-        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        runs.truncate(limit);
-        Ok(runs)
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>> {
-        Ok(self
-            .tool_import_runs
-            .read()
-            .get(&(project_id.to_string(), run_id.to_string()))
-            .cloned())
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
-        self.tool_import_runs
-            .write()
-            .insert((record.project_id.clone(), record.id.clone()), record);
-        Ok(())
-    }
-
     async fn topology_service_map(
         &self,
         project_id: &str,
@@ -4461,6 +4229,10 @@ pub struct PlatformDomainState {
     /// (`workspace-ask-to-connect-run-*`), and whether a server is asking
     /// (`workspace-ask-to-connect-lock-*`). Valkey on a server.
     pub workspace_cache: Arc<dyn CacheBackend>,
+    /// The same cache as [`Self::workspace_cache`], for the changes that
+    /// happen in one step: taking and giving back the lock of an ask of a
+    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`).
+    pub workspace_lock_cache: Arc<dyn AtomicCacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
     /// hooks, as Node's services do - writes with. `None` where no server
@@ -4510,6 +4282,7 @@ impl PlatformDomainState {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
         let receiving_coverage = store.pg_pool().cloned().map(ReceivingCoverage::new);
+        let workspace_cache = Arc::new(LocalCacheBackend::new(4096));
         Self {
             config,
             store,
@@ -4538,7 +4311,8 @@ impl PlatformDomainState {
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             oauth_states_in_valkey: false,
-            workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
+            workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
+            workspace_lock_cache: workspace_cache,
             hooked_service: None,
             receiving_coverage,
             import_query_converter: None,
@@ -4644,8 +4418,12 @@ impl PlatformDomainState {
 
     /// Keeps what the workspace routes keep in Node's `GlobalCache` in
     /// `cache` (Valkey on a server, so every replica reads the same).
-    pub fn with_workspace_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
-        self.workspace_cache = cache;
+    pub fn with_workspace_cache<C>(mut self, cache: Arc<C>) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
+        self.workspace_cache = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        self.workspace_lock_cache = cache;
         self
     }
 

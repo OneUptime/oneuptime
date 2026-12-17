@@ -263,8 +263,6 @@ Haz clic en una dirección, o búscala, y la página se limita a ella, con una t
 
 ### Nombres DNS desde la sonda
 
-La sonda de esta versión aún no consulta las direcciones en DNS: hasta que lo haga, los flujos llegan sin nombres DNS, una dirección que nada más nombra no muestra ninguno y las variables de abajo no tienen efecto.
-
 Los nombres DNS los consulta la sonda que recibió los flujos, con el resolvedor que usa su host: dentro de tu red, donde las direcciones privadas tienen nombre. La sonda solo guarda un nombre cuando los propios registros A o AAAA del nombre apuntan a la dirección, así que un registro inverso obsoleto o falsificado no nombra nada, y un nombre del archivo hosts del host de la sonda se usa tal cual. Envía los nombres con los flujos, y se guardan con ellos: un intervalo muestra los nombres que sus direcciones tenían entonces.
 
 Las consultas nunca retienen los flujos. Las direcciones más activas se consultan primero, como mucho 300 por minuto y ocho a la vez; un nombre se guarda una hora, una dirección sin nombre 30 minutos, y una consulta que falló se repite a los 5 minutos. Las direcciones de bucle invertido, de enlace local, multicast y broadcast nunca se consultan. Las sondas globales de un OneUptime alojado, que comparten todas las cuentas, solo consultan direcciones públicas; tus propias sondas, y las de tu propia instalación de OneUptime, consultan también las privadas.
@@ -305,7 +303,8 @@ Si la página de Tráfico sigue mostrando sus pasos de configuración:
 Si una dirección no muestra ningún nombre:
 
 - **Dale uno.** Haz clic en ella y luego en **Poner nombre a esta dirección** en la tarjeta sobre las cifras.
-- **Nombres DNS.** La sonda de esta versión aún no consulta las direcciones en DNS, así que ni un registro DNS ni `PROBE_FLOW_NAME_DNS_SERVERS` dan nombre a una dirección: dale un nombre como se indica arriba.
+- **Sus nombres DNS.** El registro A o AAAA del propio nombre debe apuntar a la dirección; un registro inverso solo no basta. Un nombre que se añade al DNS nombra los flujos que llegan después.
+- **El resolvedor de la sonda.** Si el host de la sonda no ve tu DNS interno, establece `PROBE_FLOW_NAME_DNS_SERVERS` en un servidor DNS que tenga tus zonas inversas.
 
 Si una conexión de Meraki dice que no puede leer:
 
