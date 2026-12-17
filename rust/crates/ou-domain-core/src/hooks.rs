@@ -30,8 +30,8 @@ use ou_billing::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::metadata::find_table;
 use ou_db_pg::grant_ceiling::{self, PermissionHolder};
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
@@ -2206,8 +2206,9 @@ async fn assert_remover_may_lift_blocks(
             .or_default()
             .push(member.id.clone());
     }
-    let members_table = find_table("TeamMember")
-        .ok_or_else(|| DbError::Database("The TeamMember table is not in the schema.".to_string()))?;
+    let members_table = find_table("TeamMember").ok_or_else(|| {
+        DbError::Database("The TeamMember table is not in the schema.".to_string())
+    })?;
     let mut keeps_membership: HashMap<(String, String), bool> = HashMap::new();
     // The teams whose blocks are lifted from someone, by project and by whether that someone
     // is the remover, leaving.
@@ -2255,13 +2256,22 @@ async fn assert_remover_may_lift_blocks(
         let teams = lifted
             .entry((member.project_id.clone(), leaves))
             .or_default();
-        if !teams.iter().any(|known| known.eq_ignore_ascii_case(team_id)) {
+        if !teams
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(team_id))
+        {
             teams.push(team_id.to_string());
         }
     }
     for ((project_id, leaves), team_ids) in lifted {
-        grant_ceiling::assert_can_lift_team_blocks(ctx.service, &team_ids, &project_id, props, leaves)
-            .await?;
+        grant_ceiling::assert_can_lift_team_blocks(
+            ctx.service,
+            &team_ids,
+            &project_id,
+            props,
+            leaves,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -3467,7 +3477,6 @@ impl ModelHooks for TeamOwnerBuiltInGuardHooks {
     }
 }
 
-
 /// `TeamPermission`'s hooks: enforces `Team.isPermissionsEditable` and invalidates cached
 /// project permission snapshots for members of any affected team whenever team permissions
 /// are added, updated, or deleted (`TeamPermissionService`).
@@ -3568,14 +3577,26 @@ async fn team_of_project(
         .ok_or_else(|| DbError::Database("The Team table is not in the schema.".to_string()))?;
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(team_id.to_string()));
-    query.insert("projectId".to_string(), Value::String(project_id.to_string()));
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     select.insert("name".to_string(), Value::Bool(true));
     select.insert("isPermissionsEditable".to_string(), Value::Bool(true));
     Ok(ctx
         .service
-        .find_by(teams, query, Some(&select), None, 0, 1, &InteractionProps::root(), false)
+        .find_by(
+            teams,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
         .await?
         .rows
         .into_iter()
@@ -3622,8 +3643,13 @@ fn assert_no_team_role_copies(rows: &[PgRow], props: &InteractionProps) -> Resul
         return Ok(());
     }
     let copy = rows.iter().find(|row| {
-        row.get("teamCustomRoleId").and_then(relation_id::read).is_some()
-            || row.get("customRoleId").and_then(relation_id::read).is_some()
+        row.get("teamCustomRoleId")
+            .and_then(relation_id::read)
+            .is_some()
+            || row
+                .get("customRoleId")
+                .and_then(relation_id::read)
+                .is_some()
     });
     match copy {
         Some(copy) => Err(DbError::BadData(
@@ -3655,14 +3681,15 @@ impl ModelHooks for TeamPermissionHooks {
     ) -> Result<OnCreate, DbError> {
         let props = create_by.props.clone();
         let team_id = relation_id::read_consistent(&create_by.data, &["teamId", "team"], "Team")?
-            .ok_or_else(|| DbError::BadData("Team Id is required to create permission".to_string()))?;
-        let project_id = relation_id::read_consistent(
-            &create_by.data,
-            &["projectId", "project"],
-            "Project",
-        )?
-        .or_else(|| props.normalized_tenant_id())
-        .ok_or_else(|| DbError::BadData("Project Id is required to create permission".to_string()))?;
+            .ok_or_else(|| {
+            DbError::BadData("Team Id is required to create permission".to_string())
+        })?;
+        let project_id =
+            relation_id::read_consistent(&create_by.data, &["projectId", "project"], "Project")?
+                .or_else(|| props.normalized_tenant_id())
+                .ok_or_else(|| {
+                    DbError::BadData("Project Id is required to create permission".to_string())
+                })?;
         let permission = create_by
             .data
             .get("permission")
@@ -3691,13 +3718,19 @@ impl ModelHooks for TeamPermissionHooks {
             }
         }
         relation_id::stamp(&mut create_by.data, &["teamId", "team"], Some(&team_id));
-        relation_id::stamp(&mut create_by.data, &["projectId", "project"], Some(&project_id));
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
 
         // The team and the project together: a team id of another project attaches nothing.
         let team = team_of_project(&ctx, &team_id, &project_id)
             .await?
             .ok_or_else(|| DbError::BadData("Invalid Team ID".to_string()))?;
-        if !props.is_root && team.get("isPermissionsEditable").and_then(Value::as_bool) == Some(false) {
+        if !props.is_root
+            && team.get("isPermissionsEditable").and_then(Value::as_bool) == Some(false)
+        {
             return Err(DbError::BadData(
                 "You cannot create new permissions for this team because this team is not editable"
                     .to_string(),
@@ -3712,7 +3745,11 @@ impl ModelHooks for TeamPermissionHooks {
             None,
         )?;
 
-        let is_block = create_by.data.get("isBlockPermission").and_then(Value::as_bool) == Some(true);
+        let is_block = create_by
+            .data
+            .get("isBlockPermission")
+            .and_then(Value::as_bool)
+            == Some(true);
         // Only the team's own rows count: a copy of a custom role's permission is the role's.
         if !own_team_rows(&ctx, &team_id, &project_id, &permission_text, is_block)
             .await?
@@ -3723,12 +3760,17 @@ impl ModelHooks for TeamPermissionHooks {
             ));
         }
         if !labels.is_empty() {
-            if let Some(other) = own_team_rows(&ctx, &team_id, &project_id, &permission_text, !is_block)
-                .await?
-                .first()
+            if let Some(other) =
+                own_team_rows(&ctx, &team_id, &project_id, &permission_text, !is_block)
+                    .await?
+                    .first()
             {
                 if !stored_labels(other).is_empty() {
-                    let kind = if is_block_row(other) { "block" } else { "allow" };
+                    let kind = if is_block_row(other) {
+                        "block"
+                    } else {
+                        "allow"
+                    };
                     return Err(DbError::BadData(format!(
                         "Restriction labels are already assigned to this permission in the {kind} permission list. To assign restriction labels to this permission, remove the restriction labels from the {kind} permission"
                     )));
@@ -3789,7 +3831,10 @@ impl ModelHooks for TeamPermissionHooks {
         assert_no_team_role_copies(&rows, &props)?;
         let data = update_by.data.clone();
         for row in &rows {
-            let project_id = row.get("projectId").and_then(relation_id::read).unwrap_or_default();
+            let project_id = row
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
             grant_ceiling::assert_project_is_tenant(
                 &project_id,
                 &props,
@@ -3877,7 +3922,11 @@ impl ModelHooks for TeamPermissionHooks {
                 .first()
                 {
                     if !stored_labels(other).is_empty() {
-                        let kind = if is_block_row(other) { "block" } else { "allow" };
+                        let kind = if is_block_row(other) {
+                            "block"
+                        } else {
+                            "allow"
+                        };
                         return Err(DbError::BadData(format!(
                             "Restriction labels are already assigned to {stored_permission} in the {kind} permission list. To assign restriction labels to this permission, remove the restriction labels from the {kind} list."
                         )));
@@ -3947,7 +3996,10 @@ impl ModelHooks for TeamPermissionHooks {
         let props = delete_by.props.clone();
         assert_no_team_role_copies(&rows, &props)?;
         for row in &rows {
-            let project_id = row.get("projectId").and_then(relation_id::read).unwrap_or_default();
+            let project_id = row
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
             grant_ceiling::assert_project_is_tenant(
                 &project_id,
                 &props,
@@ -3967,7 +4019,9 @@ impl ModelHooks for TeamPermissionHooks {
             if is_block_row(row) {
                 grant_ceiling::assert_can_grant_team_permission(
                     &props,
-                    row.get("permission").and_then(Value::as_str).unwrap_or_default(),
+                    row.get("permission")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
                     grant_ceiling::scope_of(row.get("scope")),
                     &stored_labels(row),
                     None,
