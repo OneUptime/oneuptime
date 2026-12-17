@@ -64,8 +64,6 @@ fn allow(permission: &'static str) -> Row {
     }
 }
 
-}
-
 async fn insert_project(pool: &PgPool, id: &str) -> TestResult {
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, $1, $1)"#,
