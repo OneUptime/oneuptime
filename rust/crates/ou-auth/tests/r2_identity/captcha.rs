@@ -62,11 +62,13 @@ impl FakeHCaptcha {
         Ok(Self { url, asked, server })
     }
 
-    /// The server's check, turned on and asking this stand-in.
+    /// The server's check, turned on and asking this stand-in. Its time
+    /// limit is generous: on a busy machine each check builds its HTTP
+    /// client, trust store and all, which a few seconds may not cover.
     fn verifier(&self) -> CaptchaVerifier {
         CaptchaVerifier::new(true, Some(CAPTCHA_SECRET.to_string()))
             .with_verify_url(self.url.clone())
-            .with_timeout(Duration::from_secs(5))
+            .with_timeout(Duration::from_secs(60))
     }
 
     fn times_asked(&self) -> usize {
@@ -150,7 +152,9 @@ async fn signing_up_asks_for_the_captcha() -> TestResult {
     let (status, body) = answer(&app, uri, beside).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    // Each answer's email is sent after it, in no set order.
+    let mut sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    sent.sort();
     assert_eq!(sent, ["ada@example.com", "grace@example.com"]);
     Ok(())
 }

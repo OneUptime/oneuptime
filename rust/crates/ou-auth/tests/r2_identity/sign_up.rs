@@ -968,12 +968,14 @@ async fn on_cloud_an_address_that_only_looks_disposable_signs_up() -> TestResult
             json!({ "_miscData": { "emailVerificationRequired": true } })
         );
     }
-    let sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    // Each answer's email is sent after it, in no set order.
+    let mut sent: Vec<String> = app.outbox().await?.into_iter().map(|m| m.to).collect();
+    sent.sort();
     assert_eq!(
         sent,
         [
-            "someone@not-sharklasers.com",
-            "someone@euploading.com.example.org"
+            "someone@euploading.com.example.org",
+            "someone@not-sharklasers.com"
         ]
     );
     Ok(())
