@@ -89,10 +89,12 @@ impl WorkerJobHandler for AuditLogWriteConsumer {
             ndjson.push(b'\n');
         }
 
-        let target = format!(
-            "{AUDIT_LOG_CLICKHOUSE_TABLE} SETTINGS async_insert = 1, wait_for_async_insert = 1"
-        );
-        ch.insert_json_each_row_bytes(&target, &ndjson)
+        // Written as an async insert that is waited for, whatever the server's own insert
+        // settings say: a write the queue counts as done is in ClickHouse.
+        let mut settings = ch.insert_settings().clone();
+        settings.async_insert = true;
+        settings.wait_for_async_insert = true;
+        ch.insert_json_each_row_bytes_with_settings(AUDIT_LOG_CLICKHOUSE_TABLE, &ndjson, &settings)
             .await
             .map_err(|err| {
                 HandlerError::Failed(format!("AuditLogWrite: ClickHouse insert failed: {err}"))

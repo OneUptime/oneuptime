@@ -1,12 +1,19 @@
-import Permission from "../../../Types/Permission";
+import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
+import Permission, { isScopeApplicable } from "../../../Types/Permission";
 import { PermissionHelper } from "../../../Types/PermissionHelper";
 import {
   API_KEY_ALREADY_HAS_ROLE_MESSAGE,
   CUSTOM_ROLE_NOT_READABLE_MESSAGE,
   getApiKeyRoleCopyChangeRefusedMessage,
+  getCustomRoleDuplicatePermissionMessage,
   getCustomRoleGrantRefusedMessage,
+  getCustomRolePermissionProblem,
+  getPermissionGrantRefusedMessage,
+  getRoleCopyChangeRefusedMessage,
   getTenantPermissionProblem,
   PermissionHolder,
+  TEAM_ALREADY_HAS_ROLE_MESSAGE,
+  TEAM_NOT_EDITABLE_FOR_ROLES_MESSAGE,
 } from "../../../Types/Team/CustomRole";
 import { JSONObject } from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
@@ -60,6 +67,63 @@ const REFUSALS_ASKED: Array<{
   { roleName: "", permission: Permission.ProjectAdmin },
   { roleName: undefined, permission: Permission.MonitorViewer },
   { roleName: "Readers", permission: "NoSuchPermission" },
+];
+
+// Permissions, scopes and label counts the Rust tests read a role's refusal of.
+const ROLE_PERMISSIONS_ASKED: Array<{
+  permission: unknown;
+  scope: unknown;
+  labelCount: number;
+}> = [
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
+  { permission: Permission.IncidentMember, scope: null, labelCount: 0 },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.Labels,
+    labelCount: 2,
+  },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.Labels,
+    labelCount: 0,
+  },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.Owned,
+    labelCount: 1,
+  },
+  {
+    permission: Permission.IncidentMember,
+    scope: PermissionScope.All,
+    labelCount: 1,
+  },
+  { permission: Permission.IncidentMember, scope: "Everything", labelCount: 0 },
+  {
+    permission: Permission.ProjectAdmin,
+    scope: PermissionScope.Labels,
+    labelCount: 1,
+  },
+  {
+    permission: Permission.ProjectAdmin,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
+  {
+    permission: Permission.ProjectOwner,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
+  {
+    permission: Permission.CustomerSupport,
+    scope: PermissionScope.All,
+    labelCount: 0,
+  },
+  { permission: "", scope: PermissionScope.All, labelCount: 0 },
+  { permission: { read: true }, scope: PermissionScope.All, labelCount: 0 },
 ];
 
 // What the fixture holds, as the TypeScript answers it now.
@@ -120,6 +184,61 @@ const getNodeAnswers: () => JSONObject = (): JSONObject => {
       ),
       customRoleNotReadable: CUSTOM_ROLE_NOT_READABLE_MESSAGE,
       apiKeyAlreadyHasRole: API_KEY_ALREADY_HAS_ROLE_MESSAGE,
+      scopeNotApplicable: permissions.filter((permission: string) => {
+        return !isScopeApplicable(permission as Permission);
+      }),
+      customRolePermissionProblems: ROLE_PERMISSIONS_ASKED.map(
+        (asked: (typeof ROLE_PERMISSIONS_ASKED)[number]) => {
+          return {
+            ...asked,
+            problem: getCustomRolePermissionProblem({
+              permission: asked.permission as Permission,
+              scope: asked.scope as PermissionScope,
+              labelIds: new Array(asked.labelCount).fill("label"),
+            }),
+          };
+        },
+      ),
+      permissionGrantRefused: REFUSALS_ASKED.flatMap(
+        (asked: (typeof REFUSALS_ASKED)[number]) => {
+          return [false, true].map((isWorkflow: boolean) => {
+            return {
+              permission: asked.permission,
+              isWorkflow: isWorkflow,
+              message: getPermissionGrantRefusedMessage({
+                permission: asked.permission,
+                isWorkflow: isWorkflow,
+              }),
+            };
+          });
+        },
+      ),
+      teamRoleCopyChangeRefused: REFUSALS_ASKED.map(
+        (asked: (typeof REFUSALS_ASKED)[number]) => {
+          return {
+            roleName: asked.roleName || null,
+            permission: asked.permission,
+            message: getRoleCopyChangeRefusedMessage({
+              roleName: asked.roleName,
+              permission: asked.permission,
+            }),
+          };
+        },
+      ),
+      customRoleDuplicatePermission: REFUSALS_ASKED.map(
+        (asked: (typeof REFUSALS_ASKED)[number]) => {
+          return {
+            roleName: asked.roleName || "This role",
+            permission: asked.permission,
+            message: getCustomRoleDuplicatePermissionMessage({
+              roleName: asked.roleName || "This role",
+              permission: asked.permission,
+            }),
+          };
+        },
+      ),
+      teamAlreadyHasRole: TEAM_ALREADY_HAS_ROLE_MESSAGE,
+      teamNotEditableForRoles: TEAM_NOT_EDITABLE_FOR_ROLES_MESSAGE,
     }),
   ) as JSONObject;
 };
