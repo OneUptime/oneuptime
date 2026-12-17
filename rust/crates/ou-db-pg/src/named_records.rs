@@ -31,8 +31,8 @@ use crate::project_references::{checks_references, refusal_message, resolve_refe
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserType};
 use crate::rbac::{labelled_fk_references, RbacEngine};
 use crate::record_privacy::{
-    kind_of, private_parent_write_reason, private_record_columns, read_through, service_narrowing,
-    should_bypass_record_privacy, ServiceRequest,
+    kind_of, private_parent_write_reason, private_record_columns, read_through,
+    should_bypass_record_privacy,
 };
 use crate::relation_id;
 use crate::service::{unhooked_root, PgRow, PgService};
@@ -229,6 +229,13 @@ pub fn is_read_per_record(table: &PgTableDescriptor) -> bool {
         || owned_through(table.table_name).is_some()
         || kind_of(table.table_name).is_some()
         || !labelled_fk_references(table).is_empty()
+}
+
+/// What keeps the private records of `listed` from a reader who owns none of them (Node's
+/// `getParentPrivacyFilter`): its own service adds it to every read of it, and a lookup that runs
+/// none of its hooks leaves it out.
+fn privacy_filter(listed: &PgTableDescriptor, props: &InteractionProps) -> Option<ScopePredicate> {
+    kind_of(listed.table_name)?.self_filter(props)
 }
 
 /// Whether a write names one of `table`'s records only when its caller may read the table
@@ -686,7 +693,8 @@ impl PgService {
             reader.ignore_hooks = true;
             reader.is_multi_tenant_request = false;
             let project = write.project.as_ref().filter(|_| props.tenant_id.is_none());
-            let find = FindBy::new(query_of(listed, &named, project), reader);
+            let mut find = FindBy::new(query_of(listed, &named, project), reader);
+            find.narrowed_by.extend(privacy_filter(listed, props));
             self.ids_found(listed, find).await?
         } else if listed.tenant_column.is_some() && write.project.is_none() {
             HashSet::new()
@@ -716,7 +724,7 @@ impl PgService {
         listed: &PgTableDescriptor,
         props: &InteractionProps,
     ) -> Result<bool, DbError> {
-        if !service_narrowing(listed.table_name, props, ServiceRequest::Find).is_empty() {
+        if privacy_filter(listed, props).is_some() {
             return Ok(false);
         }
         let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);

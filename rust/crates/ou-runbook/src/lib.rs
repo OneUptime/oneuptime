@@ -12,6 +12,7 @@ pub mod engine;
 pub mod governance;
 pub mod kubectl_step;
 mod kubernetes_action;
+mod linked_records;
 mod mcp_http;
 mod mcp_proxy;
 mod mcp_stdio;

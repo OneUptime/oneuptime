@@ -903,6 +903,17 @@ pub fn private_parent_write_reason(parent_noun: &str) -> String {
     )
 }
 
+/// The same, naming the record, for something done about it rather than to it: a runbook run
+/// linked to it, say (`getPrivateRecordWriteReason`).
+pub fn private_record_write_reason(noun: &str) -> String {
+    format!(
+        "This {noun} is private, so it is changed only with the permissions of the teams that own \
+         it and of the people named as its owners, and none of them lets you do this. Ask a \
+         Project Admin to give one of the teams that own it this permission, or to add you as an \
+         owner."
+    )
+}
+
 /// Whether a write by `props` of a private record, or a part of one, of `table` is held to
 /// what its permission reaches (`PrivateRecordPermission.narrows`, without the operation):
 /// anybody's but OneUptime's own, a server admin's and those who act on every private record.
