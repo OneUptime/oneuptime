@@ -18,6 +18,7 @@ pub mod api_client;
 pub mod authorization;
 pub mod catalog;
 pub mod closed_loop_events;
+pub mod closed_loop_tools;
 mod consent;
 pub mod docs_tools;
 pub mod event_broadcaster;
