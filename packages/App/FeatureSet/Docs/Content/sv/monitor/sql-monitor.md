@@ -157,7 +157,15 @@ Ett värde över maximum sänks till maximum.
 
 ### Integrerad Windows-autentisering
 
-För Microsoft SQL Server erbjuder **Autentisering** valet **Windows Integrated Authentication**, som öppnar en betrodd anslutning med sondprocessens identitet i stället för ett användarnamn och lösenord. Sonden i den här releasen kan inte logga in så ännu: en kontroll misslyckas med `Windows Integrated Authentication is not available in this probe build`, eller, när sonden saknar en Kerberos-biljett, med `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Tills den kan det, ge monitorn en skrivskyddad SQL Server-inloggning under **Användarnamn och lösenord**.
+För Microsoft SQL Server väljer du **Windows Integrated Authentication** under **Autentisering** för att öppna en betrodd anslutning med sondprocessens identitet. Formuläret döljer då **Användarnamn** och **Lösenord**, och inget av dem skickas vidare till drivrutinen. Eftersom sonden behöver en identitet som din domän litar på bör du använda en självhostad sond för det här autentiseringsläget.
+
+Sonden loggar in med Kerberos, som bara den officiella sondavbildningen (`oneuptime/probe`) innehåller. Den behöver:
+
+1. **Ett konto** i din domän för sonden, med en skrivskyddad inloggning i SQL Server.
+2. **Kerberos-konfigurationen** för SQL Server-domänen. Montera den i containern som `/etc/krb5.conf`, eller ange dess plats i `KRB5_CONFIG`. Sonden måste kunna nå en domänkontrollant på port `88`.
+3. **En keytab** för det kontot. Montera den i containern, gör den läsbar för sondprocessen, som körs som användare `65532`, och ange dess sökväg i `KRB5_CLIENT_KTNAME`. Då hämtar sonden sina Kerberos-biljetter själv och förnyar dem. Om du själv sköter en biljettcache anger du i stället den i `KRB5CCNAME`.
+
+SQL Server måste ha ett lämpligt service principal name `MSSQLSvc`, klockorna på sonden och domänkontrollanten måste vara synkroniserade, och sonden måste kunna slå upp och nå SQL Server via det värdnamn som det service principal name täcker. Ge den betrodda identiteten bara de databasbehörigheter som övervakningsfrågan behöver.
 
 ## Skriv frågan
 
@@ -265,7 +273,7 @@ Databasens certifikat är självsignerat, eller så litar sonden inte på det. S
 :::
 
 :::details Integrerad Windows-autentisering misslyckas
-Sonden i den här releasen kan inte logga in i SQL Server med ett Windows-konto ännu: se [Integrerad Windows-autentisering](#integrerad-windows-autentisering). Ge monitorn en skrivskyddad SQL Server-inloggning under **Användarnamn och lösenord**.
+Sonden behöver den officiella sondavbildningen och en identitet som din domän litar på. Felet från kontrollen säger varför Kerberos nekade, till exempel för att sonden inte har någon biljett, eller för att domänen inte har något sådant service principal name. Kontrollera inställningarna under [Integrerad Windows-autentisering](#integrerad-windows-autentisering).
 :::
 
 ## Nästa steg
