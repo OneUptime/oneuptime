@@ -1257,3 +1257,153 @@ pub fn run_id_of(payload: &Value) -> Option<String> {
         .map(ToString::to_string)
         .filter(|id| Uuid::parse_str(id).is_ok())
 }
+
+#[cfg(test)]
+mod tests {
+    //! What a read is given, checked as `ToolImportRunExecutor.test.ts` checks
+    //! `validateReadRequest`. The runs themselves are tested against PostgreSQL
+    //! in `ou-app`.
+
+    use super::*;
+    use crate::state::blocks_private_addresses_from_env;
+    use ou_config::EnvSource;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The settings of a server that keeps off private networks, as OneUptime
+    /// Cloud does, or of one that may reach its own.
+    fn settings(blocks_private_addresses: bool) -> RunSettings {
+        RunSettings {
+            blocks_private_addresses,
+            ..RunSettings::default()
+        }
+    }
+
+    /// The words `body` is refused with.
+    fn refusal(body: &Value, settings: &RunSettings) -> Result<String, Box<dyn std::error::Error>> {
+        match read_request(body, settings) {
+            Err(DbError::BadData(message)) => Ok(message),
+            Err(other) => Err(format!("{body}: refused as {other}, not as bad data").into()),
+            Ok(_) => Err(format!("{body}: not refused").into()),
+        }
+    }
+
+    #[test]
+    fn pagerduty_takes_a_key_and_one_of_its_two_regions() -> TestResult {
+        let (source, region, credentials) = read_request(
+            &json!({ "source": "PagerDuty", "region": "EU", "apiKey": " pd-key " }),
+            &settings(true),
+        )?;
+        assert_eq!(source, ToolImportSource::PagerDuty);
+        assert_eq!(region.as_deref(), Some("EU"));
+        assert_eq!(credentials.api_key, "pd-key");
+        assert_eq!(
+            refusal(
+                &json!({ "source": "PagerDuty", "region": "APAC", "apiKey": "pd-key" }),
+                &settings(true)
+            )?,
+            "Choose one of PagerDuty's regions."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn splunk_on_call_takes_its_api_id_with_the_key_each_on_its_own() -> TestResult {
+        let (_, region, credentials) = read_request(
+            &json!({ "source": "SplunkOnCall", "region": "", "apiKeyId": " 4ef1a9c2 ", "apiKey": "vo-key" }),
+            &settings(true),
+        )?;
+        assert_eq!(region, None);
+        assert_eq!(credentials.api_key_id.as_deref(), Some("4ef1a9c2"));
+        assert_eq!(credentials.api_key, "vo-key");
+        let no_id = "Paste your Splunk On-Call API ID.";
+        for (id, message) in [
+            (Value::Null, no_id),
+            (json!("   "), no_id),
+            (
+                json!("two words"),
+                "That does not look like your Splunk On-Call API ID. Paste the ID on its own.",
+            ),
+        ] {
+            let body = json!({ "source": "SplunkOnCall", "apiKeyId": id, "apiKey": "vo-key" });
+            assert_eq!(refusal(&body, &settings(true))?, message, "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grafana_oncall_takes_the_address_of_its_api_cleaned_and_over_https_on_oneuptime_cloud(
+    ) -> TestResult {
+        let address = "https://oncall-prod-us-central-0.grafana.net/oncall";
+        let (_, region, credentials) = read_request(
+            &json!({ "source": "GrafanaOnCall", "apiUrl": format!("{address}/api/v1/"), "apiKey": "token" }),
+            &settings(true),
+        )?;
+        assert_eq!(region, None);
+        assert_eq!(credentials.api_url.as_deref(), Some(address));
+        assert_eq!(credentials.api_key, "token");
+        let no_address = "Paste your Grafana OnCall API URL.";
+        let not_an_address = "That does not look like your Grafana OnCall API URL. Copy it from Grafana OnCall's settings.";
+        for (api_url, message) in [
+            (Value::Null, no_address),
+            (json!(""), no_address),
+            (json!("oncall.example.com"), not_an_address),
+            (
+                json!("https://user:pass@oncall.example.com"),
+                not_an_address,
+            ),
+            (
+                json!("http://oncall.example.com"),
+                "The Grafana OnCall API URL must start with https://.",
+            ),
+        ] {
+            let body = json!({ "source": "GrafanaOnCall", "apiUrl": api_url, "apiKey": "token" });
+            assert_eq!(refusal(&body, &settings(true))?, message, "{body}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_self_hosted_oneuptime_reads_its_own_network_over_plain_http_unless_its_operator_said_not_to(
+    ) -> TestResult {
+        let body = json!({ "source": "GrafanaOnCall", "apiUrl": "http://oncall-engine:8080", "apiKey": "token" });
+        let nothing_said = EnvSource::new();
+        let kept_off = EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")]);
+
+        assert!(!blocks_private_addresses_from_env(&nothing_said, false));
+        let (_, _, credentials) = read_request(&body, &settings(false))?;
+        assert_eq!(
+            credentials.api_url.as_deref(),
+            Some("http://oncall-engine:8080")
+        );
+
+        // The operator's switch, and OneUptime Cloud whatever the switch says.
+        assert!(blocks_private_addresses_from_env(&kept_off, false));
+        assert!(blocks_private_addresses_from_env(&nothing_said, true));
+        assert_eq!(
+            refusal(&body, &settings(true))?,
+            "The Grafana OnCall API URL must start with https://."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_that_needs_no_id_or_address_ignores_one_sent_anyway() -> TestResult {
+        let (_, region, credentials) = read_request(
+            &json!({
+                "source": "OpsGenie", "region": "US", "apiKey": "og-key",
+                "apiKeyId": "ignored", "apiUrl": "https://elsewhere.example"
+            }),
+            &settings(true),
+        )?;
+        assert_eq!(region.as_deref(), Some("US"));
+        assert_eq!(
+            credentials,
+            ToolImportCredentials {
+                api_key: "og-key".to_string(),
+                ..ToolImportCredentials::default()
+            }
+        );
+        Ok(())
+    }
+}
