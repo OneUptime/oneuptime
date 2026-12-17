@@ -788,7 +788,11 @@ impl WorkspaceBotPosts {
     }
 
     /// A Microsoft Graph token for the project's tenant (`getValidAccessToken`).
-    pub(crate) async fn graph_token(&self, project_id: Uuid, auth: &ProjectAuth) -> Result<String, String> {
+    pub(crate) async fn graph_token(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+    ) -> Result<String, String> {
         MicrosoftTeamsTags::new(
             self.http.clone(),
             self.teams.clone(),
