@@ -678,24 +678,15 @@ impl LiveNotificationDispatcher {
         self
     }
 
+    /// A value a column keeps encrypted at rest, as its readers see it; `None` when it is blank,
+    /// or cannot be read with this server's secrets.
     fn decrypt_secret(&self, stored: Option<String>) -> Option<String> {
-        stored.and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                ou_crypto::decrypt_with_rotation(
-                    trimmed,
-                    &self.encryption_secret,
-                    self.previous_encryption_secret.as_deref(),
-                )
-                .ok()
-                .filter(|s| !s.is_empty())
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
+        ou_crypto::read_stored_value(
+            stored?.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
     }
 
     /// Loads eligible personal methods (plus enabled `pageEveryoneByDefault` custom channels)
@@ -1095,6 +1086,14 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
         for (id, url, secret) in webhooks {
+            // The address is kept encrypted at rest, as the secret is.
+            let Some(url) = self.decrypt_secret(Some(url)) else {
+                tracing::error!(
+                    webhook_id = %id,
+                    "A webhook notification method cannot be paged: its address cannot be read with this server's ENCRYPTION_SECRET."
+                );
+                continue;
+            };
             out.push(DispatchTargetMethod {
                 channel: DispatchChannel::Webhook,
                 method_id: id,
@@ -1121,7 +1120,7 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
         for (id, url, secret, pages_everyone) in custom_channels {
-            if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
+            if let Some(url) = self.decrypt_secret(url) {
                 out.push(DispatchTargetMethod {
                     channel: DispatchChannel::CustomChannel,
                     method_id: id,
@@ -3965,7 +3964,7 @@ fn compute_all_day_span_days(
             prev.max(start_day)
         }
         (None, Some(dur)) if dur > Duration::zero() => {
-            let end_dt = midnight(start_day) + dur;
+            let end_dt = ou_tz::later(midnight(start_day), Some(dur));
             (end_dt - Duration::nanoseconds(1))
                 .date_naive()
                 .max(start_day)
@@ -4003,6 +4002,10 @@ struct IcsRrule {
     wkst: Weekday,
 }
 
+/// The longest interval a repeat is read with, in its own unit: days for two thousand years and
+/// more. A calendar is somebody else's file, and may say any number.
+const MAX_RRULE_INTERVAL: u32 = 1_000_000;
+
 impl IcsRrule {
     fn parse(raw: &str) -> Option<Self> {
         let mut freq: Option<RruleFreq> = None;
@@ -4034,7 +4037,7 @@ impl IcsRrule {
                 "INTERVAL" => {
                     if let Ok(n) = val.parse::<u32>() {
                         if n >= 1 {
-                            interval = n;
+                            interval = n.min(MAX_RRULE_INTERVAL);
                         }
                     }
                 }
@@ -4605,7 +4608,7 @@ fn parse_ics_duration(raw: &str) -> Option<Duration> {
     if !parsed_any || !num_buf.is_empty() {
         return None;
     }
-    Some(Duration::seconds(total_secs))
+    Duration::try_seconds(total_secs)
 }
 
 fn unescape_ics_text(input: &str) -> String {
@@ -4830,6 +4833,55 @@ mod tests {
         )?;
         assert!(auth.starts_with("vapid t="));
         assert!(auth.contains(", k="));
+        Ok(())
+    }
+
+    /// Somebody else's calendar may say any number: its holidays are read, whatever they say.
+    #[test]
+    fn a_calendar_with_any_numbers_is_read() -> Result<(), Box<dyn std::error::Error>> {
+        let now = utc_date(2026, 12, 17)?;
+        for number in [
+            "4294967295",
+            "1000000",
+            "99999999999999",
+            "9223372036854775807",
+        ] {
+            let mut ics = "BEGIN:VCALENDAR\r\n".to_string();
+            for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+                ics.push_str(&format!(
+                    "BEGIN:VEVENT\r\nUID:{freq}\r\nDTSTART;VALUE=DATE:20261224\r\nRRULE:FREQ={freq};INTERVAL={number}\r\nSUMMARY:{freq}\r\nEND:VEVENT\r\n"
+                ));
+            }
+            for unit in ["PREFIXD", "PREFIXW", "PTPREFIXH", "PTPREFIXS"] {
+                let length = unit.replace("PREFIX", number);
+                let length = if length.starts_with("PT") {
+                    length
+                } else {
+                    format!("P{length}")
+                };
+                ics.push_str(&format!(
+                    "BEGIN:VEVENT\r\nUID:{unit}\r\nDTSTART;VALUE=DATE:20261225\r\nDURATION:{length}\r\nSUMMARY:{unit}\r\nEND:VEVENT\r\n"
+                ));
+            }
+            ics.push_str("END:VCALENDAR\r\n");
+            let holidays = parse_ics_holidays_in_window(&ics, now)
+                .map_err(|err| format!("{number}: {err}"))?;
+            for name in [
+                "DAILY",
+                "WEEKLY",
+                "MONTHLY",
+                "YEARLY",
+                "PREFIXD",
+                "PTPREFIXS",
+            ] {
+                assert!(
+                    holidays
+                        .iter()
+                        .any(|holiday| holiday.name.as_deref() == Some(name)),
+                    "{number} {name}: {holidays:?}"
+                );
+            }
+        }
         Ok(())
     }
 }

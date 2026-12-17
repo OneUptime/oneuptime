@@ -63,7 +63,7 @@ return 1
 
 /// Node's `SET ... EX ... NX` and `EXPIRE` of [`RECORDS_SINCE_KEY`]: `ARGV`
 /// is the run's end and the key's TTL.
-const RECORD_SINCE: &str = r#"
+pub(crate) const RECORD_SINCE: &str = r#"
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX')
 redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 1
@@ -166,7 +166,7 @@ pub fn outcome_word(outcome: ScheduledJobOutcome) -> &'static str {
 }
 
 /// `toISOString()`: UTC, to the millisecond.
-fn iso(at: DateTime<Utc>) -> String {
+pub(crate) fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 

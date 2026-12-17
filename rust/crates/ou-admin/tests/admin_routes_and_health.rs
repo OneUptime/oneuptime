@@ -386,27 +386,64 @@ async fn metrics_probe_scheduling_reads_live_postgres_and_valkey() -> TestResult
     .execute(&pool)
     .await?;
 
+    // Two App replicas' views as each writes them into the hash (Node's
+    // `ProbeSchedulingMetricsSnapshot`), one written a minute ago by a replica that
+    // stopped, and a field that is no view at all.
     let cache_key = format!("test-admin-probe-sched:{}", Uuid::new_v4().simple());
+    let now_ms = Utc::now().timestamp_millis();
+    let lane = |running: u64, waiting: u64, slots: u64, refused: u64, p95: f64| {
+        json!({
+            "running": running,
+            "waiting": waiting,
+            "maxConcurrentRequests": slots,
+            "slotWaitMs": { "count": 4, "mean": p95 / 2.0, "p50": p95 / 2.0, "p95": p95, "p99": p95, "max": p95 },
+            "refused": refused,
+            "refusedQueueFull": refused,
+            "refusedWaitedTooLong": 0,
+            "reconnectsAsked": 0
+        })
+    };
+    let summary = |p50: f64, p95: f64, max: f64| json!({ "count": 3, "mean": p50, "p50": p50, "p95": p95, "p99": max, "max": max });
+    let view = |replica: &str, at: i64, work: Value, handed_out: u64| {
+        json!({
+            "replica": replica,
+            "at": at,
+            "windowSeconds": 60,
+            "lanes": {
+                "work": work,
+                "monitor-list": lane(1, 0, 32, 2, 4.0),
+                "network-devices": lane(0, 0, 0, 0, 0.0),
+                "monitor-tests": lane(0, 1, 16, 0, 0.0)
+            },
+            "monitorsHandedOut": handed_out,
+            "dispatchLagSeconds": summary(14.0, 40.0, 45.0),
+            "monitorsLateByAnInterval": 1,
+            "monitorTestsHandedOut": 2,
+            "monitorTestWaitSeconds": summary(1.0, 5.0, 5.0),
+            "refusalEpisodes": []
+        })
+    };
+    let ttl = Duration::from_secs(60);
+    for (field, written) in [
+        (
+            "app-1:7",
+            view("app-1:7", now_ms - 5_000, lane(2, 3, 16, 1, 12.5), 7),
+        ),
+        (
+            "app-2:9",
+            view("app-2:9", now_ms - 1_000, lane(1, 0, 16, 0, 30.0), 5),
+        ),
+        (
+            "app-3:4",
+            view("app-3:4", now_ms - 60_000, lane(9, 9, 9, 9, 99.0), 99),
+        ),
+    ] {
+        valkey
+            .hash_set_with_expiry(&cache_key, field, &written.to_string(), ttl)
+            .await?;
+    }
     valkey
-        .set(
-            &cache_key,
-            json!([
-                {
-                    "queueDepth": 4,
-                    "running": 2,
-                    "slots": 16,
-                    "slotWaitP95Ms": 12.5,
-                    "slotWaitMaxMs": 30.0,
-                    "refusedLastMinute": 1,
-                    "reconnectsAskedLastMinute": 0,
-                    "monitorTestQueueDepth": 1,
-                    "monitorsHandedOutLastMinute": 7,
-                    "dispatchLagP95Seconds": 3.5
-                }
-            ])
-            .to_string(),
-            Duration::from_secs(60),
-        )
+        .hash_set_with_expiry(&cache_key, "garbage", "not a view", ttl)
         .await?;
 
     let state = base_admin_state(pool)
@@ -417,29 +454,43 @@ async fn metrics_probe_scheduling_reads_live_postgres_and_valkey() -> TestResult
     // Unauthenticated call succeeds (matching Node /metrics/probe-scheduling).
     let (status, _, body) =
         send(&router, Method::GET, "/metrics/probe-scheduling", &[], None).await?;
+    let left = valkey.hash_entries(&cache_key).await?;
     let _ = valkey.delete(&cache_key).await;
 
     assert_eq!(status, StatusCode::OK, "body={body}");
     assert_eq!(body["fleetWide"], true);
-    assert_eq!(body["replicasReporting"], 1);
+    assert_eq!(body["replicasReporting"], 2);
+    assert_eq!(body["windowSeconds"], 60);
     assert_eq!(body["probesTotal"], 2);
     assert_eq!(body["probesConnected"], 1);
     assert_eq!(body["monitorProbesEnabled"], 3);
     assert_eq!(body["overdueMonitorProbes"], 2);
-    assert_eq!(body["queueDepth"], 6); // 4 from Valkey + 2 overdue in PG
-    assert_eq!(body["running"], 2);
-    assert_eq!(body["slots"], 16);
-    assert_eq!(body["monitorsHandedOutPerMinute"], 8); // 7 from Valkey + 1 recent ping in PG
-    assert!(
-        body["dispatchLagMaxSeconds"].as_f64().unwrap_or(0.0) >= 40.0,
-        "expected >=40s lag, got {}",
-        body["dispatchLagMaxSeconds"]
-    );
-    assert!(
-        body["dispatchLagP50Seconds"].as_f64().unwrap_or(0.0) >= 14.0,
-        "expected >=14s p50 lag, got {}",
-        body["dispatchLagP50Seconds"]
-    );
+    // The requests waiting for a slot, as Node counts them: 3 on one replica. The 2 checks
+    // due that no probe was handed yet are counted beside it.
+    assert_eq!(body["queueDepth"], 3);
+    assert_eq!(body["running"], 2 + 1 + 1 + 1);
+    assert_eq!(body["slots"], 32);
+    assert_eq!(body["slotWaitP95Ms"], 30.0);
+    assert_eq!(body["refusalsPerMinute"], 1 + 2 + 2);
+    assert_eq!(body["monitorListSlots"], 64);
+    assert_eq!(body["monitorTestQueueDepth"], 2);
+    assert_eq!(body["monitorTestSlots"], 32);
+    assert_eq!(body["monitorsHandedOutPerMinute"], 12);
+    assert_eq!(body["dispatchLagP50Seconds"], 14.0);
+    assert_eq!(body["dispatchLagP95Seconds"], 40.0);
+    assert_eq!(body["dispatchLagMaxSeconds"], 45.0);
+    assert_eq!(body["monitorsLateByAnIntervalPerMinute"], 2);
+    assert_eq!(body["monitorTestsHandedOutPerMinute"], 4);
+    assert_eq!(body["monitorTestWaitP95Seconds"], 5.0);
+    // The busiest replica first; no replica is named.
+    assert_eq!(body["replicas"][0]["queueDepth"], 3);
+    assert_eq!(body["replicas"][0]["monitorsHandedOutLastMinute"], 7);
+    assert_eq!(body["replicas"][1]["queueDepth"], 0);
+    assert!(!body.to_string().contains("app-1"), "body={body}");
+    // The stopped replica's view and the field that was no view are taken out.
+    let mut kept: Vec<&String> = left.keys().collect();
+    kept.sort();
+    assert_eq!(kept, vec!["app-1:7", "app-2:9"]);
     Ok(())
 }
 
@@ -499,7 +550,6 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     )
     .await?;
     assert_eq!(ah_status, StatusCode::OK);
-    assert_eq!(ah_body["status"], "healthy");
     assert_eq!(ah_body["postgres"]["reachable"], true);
     assert_eq!(ah_body["clickhouse"]["reachable"], true);
     assert_eq!(ah_body["valkey"]["reachable"], true);
@@ -507,8 +557,21 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert!(ah_body["system"]["cpuCount"].as_u64().unwrap_or(0) >= 1);
 
     // The answer is OneUptime Health's (`InstallationHealthAnswer`): every check
-    // is said as made or not, each by its catalogue id, and nothing is found.
-    assert_eq!(ah_body["findings"], json!([]));
+    // is said as made or not, each by its catalogue id, and nothing is found -
+    // but that nothing limits the memory of the Valkey every test shares,
+    // where that is so, which is worth a look.
+    let found: Vec<&str> = ah_body["findings"]
+        .as_array()
+        .ok_or("expected findings")?
+        .iter()
+        .filter_map(|finding| finding["id"].as_str())
+        .collect();
+    let is_unlimited = found == ["valkey-memory"];
+    assert!(is_unlimited || found.is_empty(), "{ah_body}");
+    assert_eq!(
+        ah_body["status"],
+        if is_unlimited { "degraded" } else { "healthy" }
+    );
     assert_eq!(ah_body["addressProof"], Value::Null);
     let checked: Vec<&str> = ah_body["checked"]
         .as_array()
@@ -527,6 +590,13 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         "queue-job-failures",
         "global-probes",
         "tls-certificates",
+        "postgres-health",
+        "clickhouse-health",
+        "valkey-health",
+        "receiving",
+        "own-checks",
+        "global-runners",
+        "clocks",
     ] {
         assert!(
             checked.contains(&check),
@@ -615,10 +685,15 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         .and_then(|arr| arr.iter().find(|f| f["id"] == "clickhouse"))
         .ok_or("expected clickhouse finding")?;
     assert_eq!(ch_finding["level"], "fix");
-    assert_eq!(
-        ch_finding["sentence"],
-        "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved."
+    // It says why, with the error's first line, as Node's doctor said it.
+    let sentence = ch_finding["sentence"].as_str().unwrap_or_default();
+    assert!(
+        sentence.starts_with(
+            "ClickHouse refused the connection: nothing listens at the address OneUptime connects to ("
+        ),
+        "{sentence}"
     );
+    assert!(sentence.contains("Connection refused"), "{sentence}");
     assert_eq!(ch_finding["adminPath"], "/admin/health/clickhouse");
     // ClickHouse's disks are not read while it does not answer.
     assert!(bad_ch_body["unchecked"]
@@ -2003,7 +2078,21 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(sched["jobs"][0]["name"], "health-check-cron");
+    // A lease is no record of a run: a server whose worker does not run here
+    // says that it lists no job, as the page reads it.
+    assert_eq!(sched["isChecked"], false);
+    assert_eq!(sched["reason"], "no-jobs-here");
+    assert_eq!(sched["jobs"], json!([]));
+
+    // What this release does not count is said as not checked, never as none.
+    for (path, checked) in [
+        ("/api/admin/health/delivery", "isChecked"),
+        ("/api/admin/health/visitor-addresses", "checked"),
+    ] {
+        let (st, _, body) = send(&router, Method::GET, path, &auth_hdr, None).await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body[checked], false, "{path}: {body}");
+    }
 
     for path in [
         "/api/admin/health/capacity",
@@ -2027,7 +2116,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         );
     }
 
-    // Health > Processes is refused, never read as no run having ended (#14399).
+    // Health > Processes, as the Node release answered it: without a Valkey
+    // to read, the processes cannot be listed, and the page says why (#14998).
     let (st, _, processes) = send(
         &router,
         Method::GET,
@@ -2036,9 +2126,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert!(processes["error"].as_str().is_some_and(|message| message
-        .starts_with("This OneUptime release does not keep its processes' runs yet")));
+    assert_eq!(st, StatusCode::OK, "{processes}");
+    assert_eq!(processes, json!({ "processes": null }));
 
     // Running processes, in the Node release's shape: without a Valkey to
     // read, this process alone, saying why.
@@ -2659,6 +2748,153 @@ async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners(
     assert_eq!(runners[0].hostname, "runner-7c9d");
     assert_eq!(runners[0].version.as_deref(), Some("18.8.0"));
     assert_eq!(runners[0].started_at, None);
+    Ok(())
+}
+
+/// Each server process records its start, its view every ten seconds and
+/// its clean stop, and Health > Processes reads them back, as the Node
+/// release's `ProcessRegistry` (#14998): a boot that said nothing before the
+/// next one started on its host ended uncleanly, and counts as a restart; a
+/// stopped one stopped. Keys of this test's own, taken out after.
+#[tokio::test]
+async fn each_process_records_its_boots_and_its_view_and_the_fleet_reads_them() -> TestResult {
+    use ou_admin::process_health::ProcessEnd;
+    use ou_admin::process_registry::{
+        process_config, read_fleet, ProcessIdentity, ProcessRegistry, ProcessRegistryKeys,
+    };
+
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let prefix = format!("ou-admin-test:{}", Uuid::new_v4());
+    let keys = ProcessRegistryKeys {
+        views: format!("{prefix}:process-registry:views"),
+        boots: format!("{prefix}:process-registry:boots"),
+    };
+    let now = Utc::now();
+    let worker_env = EnvSource::from_pairs([
+        ("POD_NAME", "oneuptime-worker-1"),
+        ("ENCRYPTION_SECRET", "a-secret-never-sent"),
+    ]);
+    let registry = |env: &EnvSource, role: &str, started: chrono::DateTime<Utc>| {
+        ProcessRegistry::new(
+            ProcessIdentity::new(role, "18.8.0", env, started),
+            process_config(env),
+            Arc::clone(&valkey),
+            keys.clone(),
+        )
+    };
+
+    // A worker that ran, then was killed: it said nothing as it ended.
+    let killed = registry(&worker_env, "worker", now - ChronoDuration::minutes(30));
+    killed
+        .announce_start(now - ChronoDuration::minutes(30))
+        .await?;
+    killed.report(now - ChronoDuration::minutes(2)).await?;
+    // Its host's next boot starts with what the killed one last reported.
+    let worker = registry(&worker_env, "worker", now - ChronoDuration::minutes(1));
+    worker
+        .announce_start(now - ChronoDuration::minutes(1))
+        .await?;
+    worker.report(now).await?;
+    // An app process on a host of its own, stopped cleanly, once.
+    let app_env = EnvSource::from_pairs([("POD_NAME", "oneuptime-app-1")]);
+    let app = registry(&app_env, "all", now - ChronoDuration::minutes(20));
+    app.announce_start(now - ChronoDuration::minutes(20))
+        .await?;
+    app.report(now).await?;
+    app.record_stopped().await;
+    app.record_stopped().await;
+    // A stopped process writes no view again.
+    app.report(now).await?;
+
+    let fleet = read_fleet(&valkey, &keys, None, Utc::now(), "kubernetes").await?;
+    assert_eq!(fleet.install_kind, "kubernetes");
+    assert_eq!(
+        fleet
+            .running
+            .iter()
+            .map(|process| (
+                process.view.hostname.as_str(),
+                process.view.role.as_str(),
+                process.unclean_restarts_last_hour
+            ))
+            .collect::<Vec<_>>(),
+        vec![("oneuptime-worker-1", "worker", 1)]
+    );
+    assert_eq!(
+        fleet
+            .ended
+            .iter()
+            .map(|boot| (boot.boot_id.as_str(), boot.end, boot.is_restarted))
+            .collect::<Vec<_>>(),
+        vec![
+            (app.identity().boot_id.as_str(), ProcessEnd::Stopped, false),
+            (
+                killed.identity().boot_id.as_str(),
+                ProcessEnd::Unclean,
+                true
+            ),
+        ]
+    );
+    assert!(fleet.missing_roles.is_empty(), "{:?}", fleet.missing_roles);
+    // The view says what the process reads of its settings: a fingerprint of
+    // each setting every process must share, never a value.
+    let config = fleet.running[0]
+        .view
+        .config
+        .as_ref()
+        .ok_or("the worker's settings")?;
+    assert_eq!(config.fingerprints.len(), 7);
+    assert!(!serde_json::to_string(&fleet)?.contains("a-secret-never-sent"));
+    assert_eq!(fleet.running[0].view.heap_used_bytes, None);
+    assert_eq!(fleet.running[0].view.samples.len(), 1);
+
+    // The boots, newest first: the app's stop, then the starts.
+    let boots = valkey.list_range(&keys.boots, 0, -1).await?;
+    assert_eq!(boots.len(), 4, "{boots:?}");
+    let newest: Value = serde_json::from_str(&boots[0])?;
+    assert_eq!(newest["event"], "stopped");
+    assert_eq!(newest["hostname"], "oneuptime-app-1");
+    let restart: Value = serde_json::from_str(&boots[2])?;
+    assert_eq!(restart["event"], "started");
+    assert_eq!(
+        restart["previous"]["bootId"],
+        json!(killed.identity().boot_id)
+    );
+
+    // The reader's own view is taken live, in place of what it last wrote;
+    // a view no process rewrote for an hour is forgotten.
+    let gone_view = json!({
+        "bootId": "gone", "hostname": "oneuptime-worker-9", "role": "worker",
+        "version": "18.8.0",
+        "startedAt": (now - ChronoDuration::hours(3)).to_rfc3339(),
+        "reportedAt": (now - ChronoDuration::hours(2)).to_rfc3339(),
+    });
+    valkey
+        .hash_set_with_expiry(
+            &keys.views,
+            "oneuptime-worker-9|worker",
+            &gone_view.to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let live = read_fleet(
+        &valkey,
+        &keys,
+        Some(worker.own_view(Utc::now())),
+        Utc::now(),
+        "kubernetes",
+    )
+    .await?;
+    assert_eq!(live.running.len(), 1);
+    assert!(!valkey
+        .hash_entries(&keys.views)
+        .await?
+        .contains_key("oneuptime-worker-9|worker"));
+
+    valkey.delete(&keys.views).await?;
+    valkey.delete(&keys.boots).await?;
     Ok(())
 }
 

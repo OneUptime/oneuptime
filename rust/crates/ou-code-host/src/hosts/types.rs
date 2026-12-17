@@ -54,6 +54,44 @@ pub struct CodeHostRepositoryPage {
     pub has_more: bool,
 }
 
+/// The most branch names one read answers.
+pub const MAX_BRANCH_NAMES: usize = 100;
+
+/// A repository's branch names (`CodeHostBranchNames`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostBranchNames {
+    /// The names, in the server's order.
+    pub names: Vec<String>,
+    /// Whether they are every branch that matches: when not, a picker searches on the server
+    /// rather than among them.
+    pub is_complete: bool,
+}
+
+/// The paths of the files a Git server's tree lists: folders and submodules are none.
+pub fn read_blob_paths(entries: &[Value]) -> impl Iterator<Item = String> + '_ {
+    entries
+        .iter()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("blob"))
+        .filter_map(|entry| entry.get("path").and_then(Value::as_str))
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+}
+
+/// A file's base64 contents as text, with the line breaks some servers wrap it in taken out
+/// (`decodeBase64Text`): none for a binary file (a NUL byte), or what is not base64.
+pub fn decode_base64_text(encoded: &str) -> Option<String> {
+    use base64::Engine as _;
+    let compact: String = encoded
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.contains('\0')).then_some(text)
+}
+
 /// What a server says about itself (`CodeHostServerInfo`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeHostServerInfo {
@@ -88,6 +126,72 @@ pub struct CodeHostPullRequestStatus {
     pub merged_at: Option<DateTime<Utc>>,
     /// The CI on its head.
     pub ci: Option<CodeHostCiSummary>,
+}
+
+/// A pull (or merge) request, as a command on it is carried out
+/// (`CodeHostPullRequestDetails`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostPullRequestDetails {
+    /// Its number in the repository (GitLab's `iid`).
+    pub number: i64,
+    /// Its title.
+    pub title: String,
+    /// Whether it is open.
+    pub is_open: bool,
+    /// Whether it is merged.
+    pub is_merged: bool,
+    /// Whether it is a draft.
+    pub is_draft: bool,
+    /// Its page.
+    pub html_url: String,
+    /// Who opened it.
+    pub author_login: String,
+    /// The server's id for them.
+    pub author_id: String,
+    /// Its head commit.
+    pub head_sha: String,
+    /// Its branch.
+    pub head_ref_name: String,
+    /// The branch it is to be merged into.
+    pub base_ref_name: String,
+    /// Whether its branch is in another repository, or is no branch at all: nothing can be
+    /// pushed to it.
+    pub is_from_fork: bool,
+}
+
+/// A file a pull request changes (`CodeHostChangedFile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostChangedFile {
+    /// Its name.
+    pub filename: String,
+    /// The name it had before the pull request renamed it.
+    pub previous_filename: Option<String>,
+    /// `added`, `removed`, `modified` or `renamed`.
+    pub status: String,
+    /// Lines it adds.
+    pub additions: u64,
+    /// Lines it removes.
+    pub deletions: u64,
+    /// Its hunks, from the first `@@` on: none for a binary file, or one the server left out.
+    pub patch: Option<String>,
+}
+
+/// The files a pull request changes, as far as they were asked for (`CodeHostChangedFiles`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostChangedFiles {
+    /// The files.
+    pub files: Vec<CodeHostChangedFile>,
+    /// Whether it changes more.
+    pub has_more: bool,
+}
+
+/// A comment as the server answers one it wrote (`CodeHostComment`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostComment {
+    /// The server's id for it.
+    pub comment_id: i64,
+    /// Its page.
+    pub html_url: String,
 }
 
 /// A text the server sent, or `""` (`CodeHostText.readString`).

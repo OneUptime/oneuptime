@@ -3,6 +3,8 @@
 //!
 //! - [`kind`]: where a repository is hosted (`CodeRepositoryType`).
 //! - [`allowance`]: which repositories OneUptime AI may use (`CodeRepositoryAllowance`).
+//! - [`code_owners`]: who owns a file, as a repository's CODEOWNERS says, and who a pull
+//!   request asks to review it (`CodeOwners`, `CodeOwnersMatching`).
 //! - [`task_type`]: a code-fix run's recipe (`CodeFixTaskType`).
 //! - [`ci_status`]: the CI conclusion of a fix pull request (`FixPullRequestCiStatus`).
 //! - [`pull_request_state`]: a pull request's state (`PullRequestState`).
@@ -16,6 +18,8 @@
 //!   the guarded transport with a repository's own credentials.
 //! - [`minted_tokens`]: the short-lived GitLab tokens a code fix pushes with, and their
 //!   revocation (`CodeRepositoryMintedTokens`).
+//! - [`webhooks`]: GitLab's, Forgejo's and Gitea's webhooks, read into one shape
+//!   (`GitLabWebhookParser`, `ForgejoWebhookParser`).
 //!
 //! What reads and writes OneUptime's database is built only with the `server` feature,
 //! on by default. Without it, only the Git-server clients are built, as the Runner links
@@ -23,6 +27,7 @@
 
 pub mod allowance;
 pub mod ci_status;
+pub mod code_owners;
 mod js;
 pub mod kind;
 pub mod pull_request_state;
@@ -42,6 +47,9 @@ pub mod hosts;
 
 #[cfg(feature = "server")]
 pub mod minted_tokens;
+
+#[cfg(feature = "server")]
+pub mod webhooks;
 
 /// The table `name`, which is in the schema this release carries.
 #[cfg(feature = "server")]

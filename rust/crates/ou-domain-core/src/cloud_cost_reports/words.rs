@@ -4,15 +4,14 @@
 //! the same. What the clouds and the team wrote - services, accounts,
 //! groups, the report's name - reads as written.
 //!
-//! Its money, dates and percents are written as English writes them
-//! ("$4,120", "Nov 16 – 22, 2026", "12%") - as Node's `Intl` writes them in
-//! English - in every language: the server has no `Intl` of other
-//! languages' figures yet.
+//! Its money, days and percents are written as their language writes them:
+//! "$4,120", "Nov 16 – 22, 2026" and "12%" in English, "4.120 €",
+//! "16.–22. Nov. 2026" and "12 %" in German ([`ou_i18n::intl`]).
 
 use super::content::{BudgetLine, ReportContent, ReportLine};
+use chrono::{Datelike, NaiveDate};
 use ou_analytics_api::cloud_cost::csv::allocation_change;
-use ou_analytics_api::cloud_cost::numbers::js_round;
-use ou_i18n::ServerTranslator;
+use ou_i18n::{intl, ServerTranslator};
 use serde::Serialize;
 
 /// "What every account cost from {{start}} to {{end}}."
@@ -137,81 +136,6 @@ pub struct ReportText {
     pub short_text: String,
 }
 
-/// The currencies English writes with a symbol of their own, as `Intl`
-/// writes them in English; any other is written by its code and a
-/// no-break space.
-const CURRENCY_SYMBOLS: [(&str, &str); 22] = [
-    ("AUD", "A$"),
-    ("BRL", "R$"),
-    ("CAD", "CA$"),
-    ("CNY", "CN¥"),
-    ("EUR", "€"),
-    ("GBP", "£"),
-    ("HKD", "HK$"),
-    ("ILS", "₪"),
-    ("INR", "₹"),
-    ("JPY", "¥"),
-    ("KRW", "₩"),
-    ("MXN", "MX$"),
-    ("NZD", "NZ$"),
-    ("PHP", "₱"),
-    ("TWD", "NT$"),
-    ("USD", "$"),
-    ("VND", "₫"),
-    ("XAF", "FCFA\u{a0}"),
-    ("XCD", "EC$"),
-    ("XCG", "Cg.\u{a0}"),
-    ("XOF", "F\u{202f}CFA\u{a0}"),
-    ("XPF", "CFPF\u{a0}"),
-];
-
-/// `amount` (not negative) to `decimals` places as `Intl` rounds it: its
-/// shortest decimal, a half away from zero.
-fn intl_fixed(amount: f64, decimals: usize) -> String {
-    let shortest = format!("{amount}");
-    let (whole, fraction) = shortest.split_once('.').unwrap_or((&shortest, ""));
-    let mut digits: Vec<u8> = whole.bytes().map(|b| b - b'0').collect();
-    let fraction: Vec<u8> = fraction.bytes().map(|b| b - b'0').collect();
-    digits.extend((0..decimals).map(|place| fraction.get(place).copied().unwrap_or(0)));
-    if fraction.get(decimals).is_some_and(|digit| *digit >= 5) {
-        let mut place = digits.len();
-        loop {
-            if place == 0 {
-                digits.insert(0, 1);
-                break;
-            }
-            place -= 1;
-            if digits[place] == 9 {
-                digits[place] = 0;
-            } else {
-                digits[place] += 1;
-                break;
-            }
-        }
-    }
-    let split = digits.len() - decimals;
-    let whole: String = digits[..split]
-        .iter()
-        .map(|d| char::from(b'0' + d))
-        .collect();
-    let fraction: String = digits[split..]
-        .iter()
-        .map(|d| char::from(b'0' + d))
-        .collect();
-    let mut grouped = String::new();
-    for (index, digit) in whole.chars().enumerate() {
-        if index > 0 && (whole.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    if decimals == 0 {
-        grouped
-    } else {
-        format!("{grouped}.{fraction}")
-    }
-}
-
 /// JavaScript's `toFixed`: the nearest of the figures with `decimals`
 /// places to `value` itself, the larger of two as near.
 fn js_to_fixed(value: f64, decimals: usize) -> String {
@@ -231,9 +155,9 @@ fn js_to_fixed(value: f64, decimals: usize) -> String {
     format!("{sign}{rounded}")
 }
 
-/// An amount as English writes money (`formatCloudCostMoney`): whole from
-/// a thousand ("$4,120"), two decimals below it ("$12.40").
-pub fn format_money(amount: f64, currency: &str, whole: bool) -> String {
+/// An amount as `language` writes money (`formatCloudCostMoney`): whole from
+/// a thousand ("$4,120", "4.120 €"), two decimals below it ("$12.40").
+pub fn format_money(amount: f64, currency: &str, whole: bool, language: &str) -> String {
     let amount = if amount.is_finite() { amount } else { 0.0 };
     let code = if currency.is_empty() { "USD" } else { currency }.to_uppercase();
     let is_whole = whole || amount.abs() >= 1000.0;
@@ -242,113 +166,39 @@ pub fn format_money(amount: f64, currency: &str, whole: bool) -> String {
         // Intl refuses a code that is no currency's: Node's own fallback.
         return format!("{code} {}", js_to_fixed(amount, decimals));
     }
-    let symbol = CURRENCY_SYMBOLS
-        .iter()
-        .find(|(known, _)| *known == code)
-        .map_or_else(
-            || format!("{code}\u{a0}"),
-            |(_, symbol)| (*symbol).to_string(),
-        );
-    let sign = if amount.is_sign_negative() { "-" } else { "" };
-    format!("{sign}{symbol}{}", intl_fixed(amount.abs(), decimals))
+    intl::format_money(language, amount, &code, decimals)
 }
 
-fn month_short(month: u32) -> &'static str {
-    [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .get(month.saturating_sub(1) as usize)
-    .copied()
-    .unwrap_or("")
+/// A day as the costs keep it, "2026-11-16".
+fn parse_day(text: &str) -> Option<intl::Day> {
+    let day = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+    Some(intl::Day {
+        year: day.year(),
+        month: day.month(),
+        day: day.day(),
+    })
 }
 
-fn month_long(month: u32) -> &'static str {
-    [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ]
-    .get(month.saturating_sub(1) as usize)
-    .copied()
-    .unwrap_or("")
-}
-
-fn parse_day(text: &str) -> Option<chrono::NaiveDate> {
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
-}
-
-/// A day, or two, as English writes dates (`formatCloudCostDays`):
-/// "Nov 16, 2026", "Nov 16 – 22, 2026", "Nov 30 – Dec 6, 2026".
-pub fn format_days(start: &str, last_day: Option<&str>) -> String {
-    use chrono::Datelike;
-    let as_stored = match last_day {
-        Some(last) if last != start => format!("{start} – {last}"),
-        _ => start.to_string(),
-    };
-    let Some(first) = parse_day(start) else {
-        return as_stored;
-    };
-    let one = |day: chrono::NaiveDate| {
-        format!("{} {}, {}", month_short(day.month()), day.day(), day.year())
-    };
-    let last = match last_day.filter(|last| *last != start) {
-        None => return one(first),
-        Some(last) => match parse_day(last) {
-            Some(last) => last,
-            None => return as_stored,
+/// A day, or two, as `language` writes dates (`formatCloudCostDays`):
+/// "Nov 16, 2026", "Nov 16 – 22, 2026", "16.–22. Nov. 2026". As stored when
+/// it is no day.
+pub fn format_days(start: &str, last_day: Option<&str>, language: &str) -> String {
+    match last_day.filter(|last| *last != start) {
+        None => parse_day(start)
+            .map_or_else(|| start.to_string(), |day| intl::format_day(language, day)),
+        Some(last) => match (parse_day(start), parse_day(last)) {
+            (Some(first), Some(last)) => intl::format_day_range(language, first, last),
+            _ => format!("{start} – {last}"),
         },
-    };
-    let dash = "\u{2009}–\u{2009}";
-    if first.year() != last.year() {
-        return format!("{}{dash}{}", one(first), one(last));
     }
-    if first.month() != last.month() {
-        return format!(
-            "{} {}{dash}{} {}, {}",
-            month_short(first.month()),
-            first.day(),
-            month_short(last.month()),
-            last.day(),
-            last.year()
-        );
-    }
-    if first.day() == last.day() {
-        return one(first);
-    }
-    format!(
-        "{} {}{dash}{}, {}",
-        month_short(first.month()),
-        first.day(),
-        last.day(),
-        last.year()
-    )
 }
 
-/// A month, "2026-11", as English writes it: "November 2026" (`formatCloudCostMonth`).
-pub fn format_month(month: &str) -> String {
-    use chrono::Datelike;
+/// A month, "2026-11", as `language` writes it: "November 2026" (`formatCloudCostMonth`).
+pub fn format_month(month: &str, language: &str) -> String {
     parse_day(&format!("{month}-01")).map_or_else(
         || month.to_string(),
-        |day| format!("{} {}", month_long(day.month()), day.year()),
+        |day| intl::format_month(language, day),
     )
-}
-
-/// A percent as English writes it: whole, its size alone ("12%").
-pub fn format_percent(value: f64) -> String {
-    let value = value.abs();
-    if !value.is_finite() {
-        return format!("{value}%");
-    }
-    format!("{}%", js_round(value) + 0.0)
 }
 
 /// A change in the reader's words and its tone, or nothing to compare
@@ -366,7 +216,7 @@ pub fn report_change(
             Tone::Flat,
         ));
     }
-    let percent = format_percent(change);
+    let percent = intl::format_percent(translator.language(), change);
     let template = if change > 0.0 {
         REPORT_CHANGE_UP
     } else {
@@ -381,9 +231,9 @@ pub fn report_change(
     ))
 }
 
-fn delta_text(line: &ReportLine, currency: &str) -> String {
+fn delta_text(line: &ReportLine, currency: &str, language: &str) -> String {
     let delta = line.amount - line.previous_amount;
-    let money = format_money(delta.abs(), currency, false);
+    let money = format_money(delta.abs(), currency, false, language);
     if delta >= 0.0 {
         format!("+{money}")
     } else {
@@ -421,9 +271,9 @@ fn basis_label(basis: &str) -> Option<&'static str> {
     }
 }
 
-fn budget_value(line: &BudgetLine, money: &dyn Fn(f64) -> String) -> String {
+fn budget_value(line: &BudgetLine, money: &dyn Fn(f64) -> String, language: &str) -> String {
     if line.amount > 0.0 {
-        format_percent((line.spent / line.amount) * 100.0)
+        intl::format_percent(language, (line.spent / line.amount) * 100.0)
     } else {
         money(line.spent)
     }
@@ -441,10 +291,11 @@ fn row_line(row: &TextRow) -> String {
 pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> ReportText {
     let section = &content.section;
     let currency = content.currency.as_str();
-    let money = |amount: f64| format_money(amount, currency, false);
-    let days = |start: &str, end: &str| format_days(start, Some(end));
-    let start_text = format_days(&content.start, None);
-    let end_text = format_days(&content.last_day, None);
+    let language = translator.language();
+    let money = |amount: f64| format_money(amount, currency, false, language);
+    let percent = |value: f64| intl::format_percent(language, value);
+    let start_text = format_days(&content.start, None, language);
+    let end_text = format_days(&content.last_day, None, language);
     let previous_label = translator.translate_text(previous_label(&content.period));
     let lead = if section.name.is_empty() {
         translator.translate_template(
@@ -480,13 +331,16 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
         let whole = budget.amount.fract() == 0.0;
         stats.push(Stat {
             label: translator.translate_text(REPORT_BUDGET),
-            value: budget_value(budget, &money),
+            value: budget_value(budget, &money, language),
             hint: Some(translator.translate_template(
                 REPORT_BUDGET_LINE,
                 &[
                     ("spent", &money(budget.spent)),
-                    ("amount", &format_money(budget.amount, currency, whole)),
-                    ("month", &format_month(&budget.month)),
+                    (
+                        "amount",
+                        &format_money(budget.amount, currency, whole, language),
+                    ),
+                    ("month", &format_month(&budget.month, language)),
                 ],
             )),
         });
@@ -515,15 +369,11 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
             .filter(|_| commitments.has_commitments);
         stats.push(Stat {
             label: translator.translate_text(REPORT_COMMITMENTS),
-            value: covered.map_or_else(
-                || translator.translate_text(REPORT_NO_COMMITMENTS),
-                format_percent,
-            ),
+            value: covered
+                .map_or_else(|| translator.translate_text(REPORT_NO_COMMITMENTS), percent),
             hint: used.map(|used| {
-                translator.translate_template(
-                    REPORT_COMMITMENTS_USED,
-                    &[("percent", &format_percent(used))],
-                )
+                translator
+                    .translate_template(REPORT_COMMITMENTS_USED, &[("percent", &percent(used))])
             }),
         });
     }
@@ -531,7 +381,7 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
     let line_row = |line: &ReportLine| TextRow {
         name: line.name.clone(),
         value: money(line.amount),
-        hint: Some(delta_text(line, currency)),
+        hint: Some(delta_text(line, currency, language)),
         tone: Some(tone_of(line)),
     };
     let mut sections: Vec<TextSection> = Vec::new();
@@ -570,13 +420,13 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
                 .iter()
                 .map(|line| TextRow {
                     name: line.name.clone(),
-                    value: budget_value(line, &money),
+                    value: budget_value(line, &money, language),
                     hint: Some(translator.translate_template(
                         REPORT_BUDGET_LINE,
                         &[
                             ("spent", &money(line.spent)),
                             ("amount", &money(line.amount)),
-                            ("month", &format_month(&line.month)),
+                            ("month", &format_month(&line.month, language)),
                         ],
                     )),
                     tone: None,
@@ -597,7 +447,7 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
                         day.service.clone()
                     };
                     TextRow {
-                        name: format!("{} · {what}", format_days(&day.day, None)),
+                        name: format!("{} · {what}", format_days(&day.day, None, language)),
                         value: translator.translate_template(
                             REPORT_UNUSUAL_DAY_VALUE,
                             &[("amount", &money(day.amount)), ("usual", &money(day.usual))],
@@ -691,7 +541,7 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
         chat_lines.push(format!("**{}**", text_section.title));
         chat_lines.extend(text_section.rows.iter().take(5).map(row_line));
     }
-    let period_days = days(&content.start, &content.last_day);
+    let period_days = format_days(&content.start, Some(&content.last_day), language);
     ReportText {
         subject: format!("{}: {period_days}", content.report_name),
         title: content.report_name.clone(),
@@ -719,50 +569,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn money_is_written_as_intl_writes_it_in_english() {
-        assert_eq!(format_money(4120.4, "usd", false), "$4,120");
-        assert_eq!(format_money(12.4, "USD", false), "$12.40");
-        assert_eq!(format_money(-1234.5, "EUR", false), "-€1,235");
-        assert_eq!(format_money(1.005, "USD", false), "$1.01");
-        assert_eq!(format_money(2.675, "USD", false), "$2.68");
-        assert_eq!(format_money(999.995, "USD", false), "$1,000.00");
-        assert_eq!(format_money(0.125, "GBP", false), "£0.13");
-        assert_eq!(format_money(12.0, "CHF", true), "CHF\u{a0}12");
-        assert_eq!(
-            format_money(1234.0, "XOF", false),
-            "F\u{202f}CFA\u{a0}1,234"
-        );
-        assert_eq!(format_money(f64::NAN, "", false), "$0.00");
-        assert_eq!(format_money(-0.0, "USD", false), "-$0.00");
-        assert_eq!(format_money(2.5, "US", false), "US 2.50");
-        assert_eq!(
-            format_money(1e21, "USD", false),
-            "$1,000,000,000,000,000,000,000"
-        );
+    fn money_is_whole_from_a_thousand_and_written_as_its_language_writes_it() {
+        let english =
+            |amount: f64, currency: &str, whole: bool| format_money(amount, currency, whole, "en");
+        assert_eq!(english(4120.4, "usd", false), "$4,120");
+        assert_eq!(english(12.4, "USD", false), "$12.40");
+        assert_eq!(english(-1234.5, "EUR", false), "-€1,235");
+        assert_eq!(english(1.005, "USD", false), "$1.01");
+        assert_eq!(english(999.995, "USD", false), "$1,000.00");
+        assert_eq!(english(12.0, "CHF", true), "CHF\u{a0}12");
+        assert_eq!(english(f64::NAN, "", false), "$0.00");
+        assert_eq!(english(2.5, "US", false), "US 2.50");
+        assert_eq!(format_money(4120.4, "EUR", false, "de"), "4.120\u{a0}€");
+        assert_eq!(format_money(12.4, "USD", false, "fr"), "12,40\u{a0}$US");
+        assert_eq!(format_money(4120.0, "JPY", false, "ja"), "￥4,120");
     }
 
     #[test]
-    fn days_and_months_are_written_as_intl_writes_them_in_english() {
-        assert_eq!(format_days("2026-11-16", None), "Nov 16, 2026");
+    fn days_and_months_are_written_as_their_language_writes_them() {
+        let week = |language: &str| format_days("2026-11-16", Some("2026-11-22"), language);
+        assert_eq!(format_days("2026-11-16", None, "en"), "Nov 16, 2026");
         assert_eq!(
-            format_days("2026-11-16", Some("2026-11-16")),
+            format_days("2026-11-16", Some("2026-11-16"), "en"),
             "Nov 16, 2026"
         );
-        assert_eq!(
-            format_days("2026-11-16", Some("2026-11-22")),
-            "Nov 16\u{2009}–\u{2009}22, 2026"
-        );
-        assert_eq!(
-            format_days("2026-11-30", Some("2026-12-06")),
-            "Nov 30\u{2009}–\u{2009}Dec 6, 2026"
-        );
-        assert_eq!(
-            format_days("2026-12-28", Some("2027-01-03")),
-            "Dec 28, 2026\u{2009}–\u{2009}Jan 3, 2027"
-        );
-        assert_eq!(format_month("2026-11"), "November 2026");
-        assert_eq!(format_percent(12.5), "13%");
-        assert_eq!(format_percent(-0.4), "0%");
+        assert_eq!(week("en"), "Nov 16\u{2009}–\u{2009}22, 2026");
+        assert_eq!(week("de"), "16.–22. Nov. 2026");
+        assert_eq!(week("fr"), "16–22 nov. 2026");
+        assert_eq!(week("ja"), "2026/11/16～2026/11/22");
+        assert_eq!(format_days("soon", Some("later"), "en"), "soon – later");
+        assert_eq!(format_month("2026-11", "en"), "November 2026");
+        assert_eq!(format_month("2026-11", "fr"), "novembre 2026");
+        assert_eq!(format_month("2026-11", "ja"), "2026年11月");
         assert_eq!(js_to_fixed(2.5, 0), "3");
         assert_eq!(js_to_fixed(1.005, 2), "1.00");
         assert_eq!(js_to_fixed(0.125, 2), "0.13");
@@ -785,5 +623,9 @@ mod tests {
             Some(("50% less than the month before".to_string(), Tone::Down))
         );
         assert_eq!(report_change(50.0, 0.0, "the week before", &english), None);
+        let german = ServerTranslator::for_reader(Some("de"));
+        let (text, _) = report_change(112.0, 100.0, "in der Woche davor", &german)
+            .unwrap_or((String::new(), Tone::Flat));
+        assert!(text.starts_with("12\u{a0}% "), "{text}");
     }
 }

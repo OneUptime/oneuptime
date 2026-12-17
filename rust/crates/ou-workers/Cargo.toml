@@ -27,6 +27,7 @@ ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-jobs.workspace = true
+ou-kubernetes.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
@@ -53,6 +54,7 @@ uuid.workspace = true
 [dev-dependencies]
 http.workspace = true
 http-body-util.workspace = true
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The certificates the served-certificate job reads are made as its tests run,

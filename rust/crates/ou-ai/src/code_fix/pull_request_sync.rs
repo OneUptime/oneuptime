@@ -1,59 +1,50 @@
 //! OneUptime AI's pull requests followed until they are merged or closed (Node's
-//! `AIAgent:SyncPullRequestStates` and `FixPullRequestRead`): each open one is read from its
-//! host - GitHub as the OneUptime GitHub App, GitLab (a merge request), Forgejo and Gitea
-//! through the repository's connection - and what was read is written to its row.
+//! `AIAgent:SyncPullRequestStates`): each open one is read from its host - GitHub as the
+//! OneUptime GitHub App, GitLab (a merge request), Forgejo and Gitea through the repository's
+//! connection - and what was read is written to its row, with what follows from it
+//! ([`super::fix_pull_request_read`]).
 //!
-//! What a read writes (`FixPullRequestRead.record`):
-//! - its state, once it is no longer open, and once merged the commit it merged as and when;
-//! - its CI conclusion when it changed (`ciStatus`, `ciStatusAt`) - red on a regression-test
-//!   pull request is the failure it exists for - with the line the run's activity shows for it;
-//! - when the sweep reads it next (`nextSyncAt`).
-//!
-//! And what follows from a new state: the exception a merged fix was for is resolved, and
-//! one whose fix was closed unmerged gets no more automatic fixes (`aiFixDeclinedAt`); the
-//! open postmortem action items a merged pull request was opened for are done, as the
-//! incident's feed says.
-//!
-//! How often: on GitHub, Node read a pull request once a day where the installation's pull
-//! request webhook deliveries arrived (`GitHubPullRequestDeliveries`), and on every run
-//! where they did not. This server records no deliveries, so every open pull request is read
-//! on every run, as Node read those. The longest overdue are read first, and those never
-//! read before them all, so a run its deadline stops is carried on by the next.
+//! How often ([`next_github_read_at`]): on GitHub, once a day where the installation's pull
+//! request webhooks reach this server ([`super::github_deliveries`]), which say when one is
+//! merged, closed or gets new commits; on every run where they do not, and on every other
+//! host. The longest overdue are read first, and those never read before them all, so a run
+//! its deadline stops is carried on by the next.
 //!
 //! A pull request whose host cannot be read now - its installation not its project's, the
 //! App uninstalled or suspended, a connection gone or refused, nothing configured to reach
 //! the host with - is passed by and stays due. One whose read fails does not stop the
 //! others.
 //!
-//! Not ported (the job's entry in `ou_workers::not_ported`): repairing a fix's failing CI
-//! (`CiFailureAutoRepair`), the repository's lessons from a merged or closed pull request
-//! (`CodeRepositoryLessonStore`), and the production check a merged fix is watched with
-//! (`fieldsWhenMerged`), which nothing here watches yet (`AIAgent:VerifyFixesInProduction`).
+//! One still open whose CI was read as failing is asked to be repaired
+//! ([`super::ci_repair`]): how a failure on GitLab, Forgejo and Gitea is found, and one on
+//! GitHub whose webhook was missed.
+//!
+//! Not ported (the job's entry in `ou_workers::not_ported`): the repository's lessons from a
+//! merged or closed pull request (`CodeRepositoryLessonStore`), and the production check a
+//! merged fix is watched with (`fieldsWhenMerged`), which nothing here watches yet
+//! (`AIAgent:VerifyFixesInProduction`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use ou_code_host::ci_status::{CodeHostCiSummary, FixPullRequestCiStatus};
+use ou_code_host::ci_status::FixPullRequestCiStatus;
 use ou_code_host::github::app::pull_request_sync::PullRequestSyncToken;
 use ou_code_host::github::app::{GitHubApp, GitHubAppError};
 use ou_code_host::github::binding::is_repository_installation_bound;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::kind::CodeRepositoryType;
-use ou_code_host::pull_request_state::PullRequestState;
-use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::{InteractionProps, PgService};
-use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
-use serde_json::{json, Map, Value};
+use ou_db_pg::PgService;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::code_fix::ci_repair::{is_red_and_open, CiRepairs};
+use crate::code_fix::fix_pull_request_read::{
+    FixPullRequestRead, FixPullRequestReads, FixPullRequestRow, RunTaskTypes,
+};
+use crate::code_fix::github_deliveries::GitHubDeliveries;
 use crate::code_fix::pull_request_opener::CodeHosts;
-use crate::store::{AiPipelineStore, AppendRunEventInput, PgAiPipelinesStore};
 use crate::AiError;
 
 /// The job's name, as Node's `RunCron` knows it.
@@ -63,17 +54,56 @@ pub const SYNC_PULL_REQUEST_STATES_JOB_NAME: &str = "AIAgent:SyncPullRequestStat
 /// (`NEXT_RUN_READ_INTERVAL_MINUTES`), five minutes short so the next run finds it due.
 pub const NEXT_RUN_READ_INTERVAL_MINUTES: i64 = 25;
 
+/// When one on GitHub is, where its installation's pull request webhooks arrive
+/// (`GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES`): a day later, five minutes short, so the run
+/// at the same time of day finds it due.
+pub const GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES: i64 = 24 * 60 - 5;
+
+/// How long a pull request whose CI still runs is read on every run
+/// (`PENDING_CI_READ_HOURS`): a required check no workflow runs keeps CI pending for good, so
+/// after six hours it is read once a day, as a settled one is.
+pub const PENDING_CI_READ_HOURS: i64 = 6;
+
+/// When a pull request on GitHub read now, its CI `ci` when it was read, is read next
+/// (`nextGitHubReadAt`): on the next run where its installation's pull request webhooks do
+/// not arrive. Where they do, a day later - or on the next run while its CI runs, for six
+/// hours from when it was first seen so, unless the check suite webhooks arrive too, which
+/// say when it finishes. `ci_status` and `ci_status_at` are the row's, as last read.
+pub fn next_github_read_at(
+    ci: Option<FixPullRequestCiStatus>,
+    ci_status: Option<&str>,
+    ci_status_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    pull_request_events_arrive: bool,
+    check_suite_events_arrive: bool,
+) -> DateTime<Utc> {
+    if !pull_request_events_arrive {
+        return now + Duration::minutes(NEXT_RUN_READ_INTERVAL_MINUTES);
+    }
+    // Pending since it was last seen to change: now, when it just did.
+    let pending_since = if ci_status == Some(FixPullRequestCiStatus::Pending.as_str()) {
+        ci_status_at
+    } else {
+        Some(now)
+    };
+    let is_settling = !check_suite_events_arrive
+        && ci == Some(FixPullRequestCiStatus::Pending)
+        && pending_since.is_some_and(|since| since > now - Duration::hours(PENDING_CI_READ_HOURS));
+    now + Duration::minutes(if is_settling {
+        NEXT_RUN_READ_INTERVAL_MINUTES
+    } else {
+        GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES
+    })
+}
+
 /// The most open pull requests one run reads (Node's `LIMIT_MAX`).
 const MAX_DUE_PULL_REQUESTS: i64 = 10_000;
-
-/// The colour of the feed entry an action item done by its pull request writes (`Green500`).
-const ACTION_ITEM_DONE_COLOR: &str = "#22c55e";
 
 /// The open pull requests due for a read, with their repositories: one never read, or with
 /// new commits, is due now; the longest overdue first, those never read before them.
 const DUE_PULL_REQUESTS_SQL: &str = r#"SELECT pr."_id", pr."projectId", pr."aiRunId",
        pr."pullRequestNumber", pr."headRefName", pr."repoOrganizationName", pr."repoName",
-       pr."ciStatus",
+       pr."ciStatus", pr."ciStatusAt",
        cr."_id" AS "repositoryId", cr."projectId" AS "repositoryProjectId",
        cr."organizationName", cr."repositoryName", cr."gitHubAppInstallationId",
        cr."repositoryHostedAt"
@@ -85,19 +115,6 @@ WHERE pr."deletedAt" IS NULL
   AND (pr."nextSyncAt" IS NULL OR pr."nextSyncAt" <= $1)
 ORDER BY pr."nextSyncAt" ASC NULLS FIRST, pr."_id" ASC
 LIMIT $2"#;
-
-/// What a read writes: the state once it is no longer open, the merge fields once merged,
-/// the CI when it changed, and when it is read next.
-const RECORD_READ_SQL: &str = r#"UPDATE "AIAgentTaskPullRequest"
-SET "pullRequestState" = COALESCE($2, "pullRequestState"),
-    "mergeCommitSha" = COALESCE($3, "mergeCommitSha"),
-    "mergedAt" = COALESCE($4, "mergedAt"),
-    "ciStatus" = COALESCE($5, "ciStatus"),
-    "ciStatusAt" = CASE WHEN $5::text IS NULL THEN "ciStatusAt" ELSE $6 END,
-    "nextSyncAt" = $7,
-    "version" = "version" + 1,
-    "updatedAt" = now()
-WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 /// How a sweep went.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,9 +160,11 @@ impl SyncReport {
 pub struct PullRequestSync {
     pool: PgPool,
     db: Arc<PgService>,
-    store: PgAiPipelinesStore,
+    reads: FixPullRequestReads,
     github_app: Option<Arc<GitHubApp>>,
     code_hosts: Option<CodeHosts>,
+    deliveries: Option<GitHubDeliveries>,
+    ci_repairs: Option<CiRepairs>,
 }
 
 impl std::fmt::Debug for PullRequestSync {
@@ -168,6 +187,7 @@ struct DuePullRequest {
     organization_name: Option<String>,
     repository_name: Option<String>,
     ci_status: Option<String>,
+    ci_status_at: Option<DateTime<Utc>>,
     repository: Option<DueRepository>,
 }
 
@@ -183,6 +203,17 @@ struct DueRepository {
 }
 
 impl DuePullRequest {
+    /// Its row, as a read of it is written to.
+    fn row(&self) -> FixPullRequestRow {
+        FixPullRequestRow {
+            id: self.id,
+            project_id: self.project_id,
+            ai_run_id: self.ai_run_id,
+            number: self.number,
+            ci_status: self.ci_status.clone(),
+        }
+    }
+
     /// `acme/api#7`, for the logs.
     fn label(&self) -> String {
         format!(
@@ -194,19 +225,10 @@ impl DuePullRequest {
     }
 }
 
-/// What was read of one pull request on its host.
-#[derive(Debug, Clone)]
-struct PullRequestRead {
-    state: PullRequestState,
-    merge_commit_sha: Option<String>,
-    merged_at: Option<DateTime<Utc>>,
-    ci: Option<CodeHostCiSummary>,
-    label: String,
-}
-
 /// What became of one pull request this run.
 enum Outcome {
-    Read(PullRequestRead),
+    /// Read, and when it is read next.
+    Read(FixPullRequestRead, DateTime<Utc>),
     PassedBy,
     Failed,
 }
@@ -221,7 +243,9 @@ struct Sweep {
     dead_installations: HashSet<String>,
     bound: HashMap<(Uuid, String), bool>,
     connections: HashMap<Uuid, Option<CodeHostConnectionApi>>,
-    task_types: HashMap<Uuid, CodeFixTaskType>,
+    task_types: RunTaskTypes,
+    /// Whether an installation's pull request, and its check suite, webhooks arrive.
+    events_arrive: HashMap<String, (bool, bool)>,
     told_no_github_app: bool,
     told_no_code_hosts: bool,
     report: SyncReport,
@@ -238,12 +262,29 @@ impl PullRequestSync {
     /// A sweep over `pool`, whose records' service is `db` (hooks and all).
     pub fn new(pool: PgPool, db: Arc<PgService>) -> Self {
         Self {
-            store: PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&db)),
+            reads: FixPullRequestReads::new(pool.clone(), Arc::clone(&db)),
             pool,
             db,
             github_app: None,
             code_hosts: None,
+            deliveries: None,
+            ci_repairs: None,
         }
+    }
+
+    /// Reads a pull request on GitHub once a day where its installation's webhooks arrive, as
+    /// `deliveries` remembers; without them, on every run.
+    #[must_use]
+    pub fn with_deliveries(mut self, deliveries: GitHubDeliveries) -> Self {
+        self.deliveries = Some(deliveries);
+        self
+    }
+
+    /// Repairs an open pull request's failing CI with `ci_repairs`; without it, none is.
+    #[must_use]
+    pub fn with_ci_repairs(mut self, ci_repairs: CiRepairs) -> Self {
+        self.ci_repairs = Some(ci_repairs);
+        self
     }
 
     /// Reads GitHub's pull requests as `github_app`; without one, they are passed by.
@@ -293,17 +334,34 @@ impl PullRequestSync {
                 self.read_on_code_host(pull_request, &mut sweep).await
             };
             match outcome {
-                Outcome::Read(read) => match self.record(pull_request, read, &mut sweep).await {
-                    Ok(()) => sweep.report.read += 1,
-                    Err(error) => {
-                        tracing::error!(
-                            pull_request_id = %pull_request.id,
-                            "Failed to sync state for AI agent pull request {}: {error}",
-                            pull_request.id
-                        );
-                        sweep.report.failed += 1;
+                Outcome::Read(read, next_read_at) => {
+                    let is_red = is_red_and_open(read.state, read.ci.as_ref());
+                    let written = self
+                        .reads
+                        .record(
+                            &pull_request.row(),
+                            read,
+                            Some(next_read_at),
+                            &mut sweep.task_types,
+                        )
+                        .await;
+                    match written {
+                        Ok(()) => {
+                            sweep.report.read += 1;
+                            if let Some(repairs) = self.ci_repairs.as_ref().filter(|_| is_red) {
+                                repairs.on_read_red(pull_request.id).await;
+                            }
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                pull_request_id = %pull_request.id,
+                                "Failed to sync state for AI agent pull request {}: {error}",
+                                pull_request.id
+                            );
+                            sweep.report.failed += 1;
+                        }
                     }
-                },
+                }
                 Outcome::PassedBy => sweep.report.passed_by += 1,
                 Outcome::Failed => sweep.report.failed += 1,
             }
@@ -351,6 +409,7 @@ impl PullRequestSync {
                     organization_name: text_of(row, "repoOrganizationName")?,
                     repository_name: text_of(row, "repoName")?,
                     ci_status: text_of(row, "ciStatus")?,
+                    ci_status_at: row.try_get("ciStatusAt")?,
                     repository,
                 })
             })
@@ -486,13 +545,48 @@ impl PullRequestSync {
                 ),
             }
         }
-        Ok(Outcome::Read(PullRequestRead {
-            state: merge.state,
-            merge_commit_sha: merge.merge_commit_sha,
-            merged_at: merge.merged_at,
-            ci,
-            label,
-        }))
+        let (pull_request_events, check_suite_events) = self
+            .events_arrive(installation_id, &mut sweep.events_arrive)
+            .await;
+        let next_read_at = next_github_read_at(
+            ci.as_ref().map(|ci| ci.conclusion),
+            pull_request.ci_status.as_deref(),
+            pull_request.ci_status_at,
+            Utc::now(),
+            pull_request_events,
+            check_suite_events,
+        );
+        Ok(Outcome::Read(
+            FixPullRequestRead {
+                state: merge.state,
+                merge_commit_sha: merge.merge_commit_sha,
+                merged_at: merge.merged_at,
+                ci,
+                label,
+            },
+            next_read_at,
+        ))
+    }
+
+    /// Whether `installation_id`'s pull request webhooks reach this server, and its check
+    /// suite webhooks, asked once a run.
+    async fn events_arrive(
+        &self,
+        installation_id: &str,
+        known: &mut HashMap<String, (bool, bool)>,
+    ) -> (bool, bool) {
+        if let Some(arrive) = known.get(installation_id) {
+            return *arrive;
+        }
+        let arrive = match self.deliveries.as_ref() {
+            Some(deliveries) => (
+                deliveries.has_pull_request(installation_id).await,
+                deliveries.has_check_suite(installation_id).await,
+            ),
+            None => (false, false),
+        };
+        known.insert(installation_id.to_string(), arrive);
+        arrive
     }
 
     /// A pull (or merge) request on GitLab, Forgejo or Gitea, read through its repository's
@@ -568,13 +662,16 @@ impl PullRequestSync {
             }
         }
         match read {
-            Ok(status) => Outcome::Read(PullRequestRead {
-                state: status.state,
-                merge_commit_sha: status.merge_commit_sha,
-                merged_at: status.merged_at,
-                ci: status.ci,
-                label,
-            }),
+            Ok(status) => Outcome::Read(
+                FixPullRequestRead {
+                    state: status.state,
+                    merge_commit_sha: status.merge_commit_sha,
+                    merged_at: status.merged_at,
+                    ci: status.ci,
+                    label,
+                },
+                Utc::now() + Duration::minutes(NEXT_RUN_READ_INTERVAL_MINUTES),
+            ),
             Err(error) => {
                 // One unreachable pull request must not stop the sweep.
                 tracing::error!(
@@ -585,271 +682,6 @@ impl PullRequestSync {
                 Outcome::Failed
             }
         }
-    }
-
-    /// The recipe of run `ai_run_id`, read once a run (`getTaskTypeForRun`): a run that
-    /// names none - from before recipes - is an exception's fix.
-    async fn task_type_of(
-        &self,
-        ai_run_id: Uuid,
-        sweep: &mut Sweep,
-    ) -> Result<CodeFixTaskType, AiError> {
-        if let Some(task_type) = sweep.task_types.get(&ai_run_id) {
-            return Ok(*task_type);
-        }
-        let stored: Option<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "codeFixTaskType" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(ai_run_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(database_error)?;
-        let task_type = CodeFixTaskType::from_database_value(stored.flatten().as_deref());
-        sweep.task_types.insert(ai_run_id, task_type);
-        Ok(task_type)
-    }
-
-    /// Writes what was read (`FixPullRequestRead.record`), then what follows from a new state
-    /// or CI, best effort. Fails when the row cannot be written.
-    async fn record(
-        &self,
-        pull_request: &DuePullRequest,
-        read: PullRequestRead,
-        sweep: &mut Sweep,
-    ) -> Result<(), AiError> {
-        let now = Utc::now();
-        let new_state = (read.state != PullRequestState::Open).then_some(read.state);
-        let is_merged = read.state == PullRequestState::Merged;
-        let merge_commit_sha = read.merge_commit_sha.filter(|_| is_merged);
-        let merged_at = is_merged.then(|| read.merged_at.unwrap_or(now));
-        let mut ci_change: Option<(FixPullRequestCiStatus, String)> = None;
-        if let Some(ci) = read.ci {
-            let mut ci_status = ci.conclusion;
-            // On a regression-test pull request, red is the failing test it exists for.
-            if ci_status == FixPullRequestCiStatus::Red {
-                if let Some(ai_run_id) = pull_request.ai_run_id {
-                    ci_status = FixPullRequestCiStatus::apply_task_type(
-                        ci_status,
-                        self.task_type_of(ai_run_id, sweep).await?,
-                    );
-                }
-            }
-            if pull_request.ci_status.as_deref() != Some(ci_status.as_str()) {
-                ci_change = Some((
-                    ci_status,
-                    FixPullRequestCiStatus::describe_for_progress_log(ci_status, ci.counts()),
-                ));
-            }
-        }
-        sqlx::query(RECORD_READ_SQL)
-            .bind(pull_request.id)
-            .bind(new_state.map(PullRequestState::as_str))
-            .bind(merge_commit_sha.as_deref())
-            .bind(merged_at)
-            .bind(ci_change.as_ref().map(|(ci_status, _)| ci_status.as_str()))
-            .bind(now)
-            .bind(now + Duration::minutes(NEXT_RUN_READ_INTERVAL_MINUTES))
-            .execute(&self.pool)
-            .await
-            .map_err(database_error)?;
-
-        if let Some(state) = new_state {
-            tracing::info!(
-                "AI agent pull request {} is now {}",
-                read.label,
-                state.as_str()
-            );
-            if let Some(ai_run_id) = pull_request.ai_run_id {
-                self.apply_exception_feedback(ai_run_id, state).await;
-                if state == PullRequestState::Merged {
-                    self.close_action_items_of(ai_run_id, pull_request.number)
-                        .await;
-                }
-            }
-        }
-
-        // The run's activity notes the CI's change, best effort.
-        if let (Some((_, message)), Some(ai_run_id)) = (ci_change, pull_request.ai_run_id) {
-            let appended = self
-                .store
-                .append_run_event(AppendRunEventInput {
-                    project_id: pull_request.project_id.to_string(),
-                    ai_run_id: ai_run_id.to_string(),
-                    event_type: "ProgressLog".to_string(),
-                    result_summary: Some(json!({
-                        "message": message,
-                        "severity": "Information",
-                    })),
-                    ..AppendRunEventInput::default()
-                })
-                .await;
-            match appended {
-                Ok(_) => tracing::info!("AI agent pull request {}: {message}", read.label),
-                Err(error) => tracing::error!(
-                    "Failed to append the CI of AI agent pull request {} to run {ai_run_id}: {error}",
-                    read.label
-                ),
-            }
-        }
-        Ok(())
-    }
-
-    /// What a fix's pull request leaving open says of the exception it was for
-    /// (`applyExceptionFeedbackForStateChange`), for an exception's fix only: merged, the fix
-    /// landed and the exception is resolved - a new occurrence opens it again; closed
-    /// unmerged, the fix was not wanted, and the exception gets no more automatic fixes
-    /// until a person asks for one. Best effort: a failure here is logged.
-    async fn apply_exception_feedback(&self, ai_run_id: Uuid, state: PullRequestState) {
-        let run = sqlx::query(
-            r#"SELECT "codeFixTaskType", "triggeredByTelemetryExceptionId"
-               FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(ai_run_id)
-        .fetch_optional(&self.pool)
-        .await;
-        let run = match run {
-            Ok(Some(run)) => run,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::error!(
-                    "Failed to apply exception feedback for AI run {ai_run_id}: {error}"
-                );
-                return;
-            }
-        };
-        let exception_id: Option<Uuid> = run
-            .try_get("triggeredByTelemetryExceptionId")
-            .ok()
-            .flatten();
-        let task_type = CodeFixTaskType::from_database_value(
-            run.try_get::<Option<String>, _>("codeFixTaskType")
-                .ok()
-                .flatten()
-                .as_deref(),
-        );
-        let Some(exception_id) =
-            exception_id.filter(|_| task_type == CodeFixTaskType::FixException)
-        else {
-            return;
-        };
-        let now = json!(Utc::now().to_rfc3339());
-        let (data, done): (Map<String, Value>, &str) = match state {
-            PullRequestState::Merged => (
-                Map::from_iter([
-                    ("isResolved".to_string(), json!(true)),
-                    ("markedAsResolvedAt".to_string(), now),
-                ]),
-                "auto-resolved",
-            ),
-            PullRequestState::Closed => (
-                Map::from_iter([("aiFixDeclinedAt".to_string(), now)]),
-                "paused automatic fix attempts for",
-            ),
-            PullRequestState::Open => return,
-        };
-        let Some(table) = ou_db_pg::metadata::find_table("TelemetryException") else {
-            return;
-        };
-        match self
-            .db
-            .update_one_by_id(table, exception_id, data, None, &InteractionProps::root())
-            .await
-        {
-            Ok(_) => tracing::info!(
-                "AI fix pull request {}: {done} exception {exception_id}",
-                state.as_str()
-            ),
-            Err(error) => tracing::error!(
-                "Failed to apply exception feedback for AI run {ai_run_id}: {error}"
-            ),
-        }
-    }
-
-    /// A merged pull request's postmortem action items, done (`onPullRequestMerged`): the
-    /// open ones its task was asked for, each only while it is still open - a person's close
-    /// in the meantime stands - with an entry on its incident's feed. Best effort: a failure
-    /// here is logged.
-    async fn close_action_items_of(&self, ai_run_id: Uuid, pull_request_number: Option<i64>) {
-        let closed = sqlx::query(
-            r#"UPDATE "IncidentPostmortemActionItem" item
-               SET "status" = 'Done',
-                   "closedAt" = now(),
-                   "closedByUserId" = NULL,
-                   "version" = item."version" + 1,
-                   "updatedAt" = now()
-               FROM "AIRun" run
-               WHERE run."_id" = $1
-                 AND run."deletedAt" IS NULL
-                 AND item."codeTaskId" = COALESCE(run."codeTaskId", run."_id")
-                 AND item."status" = 'Open'
-                 AND item."deletedAt" IS NULL
-               RETURNING item."projectId", item."incidentId", item."title""#,
-        )
-        .bind(ai_run_id)
-        .fetch_all(&self.pool)
-        .await;
-        let closed = match closed {
-            Ok(closed) => closed,
-            Err(error) => {
-                tracing::error!(
-                    "Could not close the action items of the merged pull request of run {ai_run_id}: {error}"
-                );
-                return;
-            }
-        };
-        for item in closed {
-            let (Ok(project_id), Ok(incident_id)) = (
-                item.try_get::<Uuid, _>("projectId"),
-                item.try_get::<Uuid, _>("incidentId"),
-            ) else {
-                continue;
-            };
-            let title: String = item.try_get("title").unwrap_or_default();
-            let markdown = action_item_done_by_pull_request_markdown(&title, pull_request_number);
-            let entry = IncidentFeedItem::new(
-                &incident_id.to_string(),
-                &project_id.to_string(),
-                IncidentFeedEventType::POSTMORTEM_NOTE,
-                markdown,
-            )
-            .display_color(ACTION_ITEM_DONE_COLOR);
-            if let Err(error) = create_incident_feed_item(&self.db, entry).await {
-                tracing::error!(
-                    "Could not say on incident {incident_id}'s feed that its action item is done: {error}"
-                );
-            }
-        }
-    }
-}
-
-/// What the incident's feed says of an action item its merged pull request did
-/// (`actionItemDoneByPullRequestMarkdown`), its title escaped so it can turn into no link,
-/// image, HTML or mention.
-pub fn action_item_done_by_pull_request_markdown(
-    title: &str,
-    pull_request_number: Option<i64>,
-) -> String {
-    match pull_request_number.filter(|number| *number > 0) {
-        Some(number) => {
-            let number = number.to_string();
-            FeedMarkdown::template(
-                &[
-                    "\u{2705} The action item **",
-                    "** is done: its pull request #",
-                    " merged.",
-                ],
-                &[MarkdownArg::Text(title), MarkdownArg::Text(&number)],
-            )
-            .into_string()
-        }
-        None => FeedMarkdown::template(
-            &[
-                "\u{2705} The action item **",
-                "** is done: its pull request merged.",
-            ],
-            &[MarkdownArg::Text(title)],
-        )
-        .into_string(),
     }
 }
 
@@ -865,18 +697,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_feed_says_which_action_item_its_pull_request_did_and_escapes_its_title() {
+    fn a_pull_request_on_github_is_read_daily_where_its_webhooks_arrive() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap_or_default();
+        let next_run = now + Duration::minutes(NEXT_RUN_READ_INTERVAL_MINUTES);
+        let next_day = now + Duration::minutes(GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES);
+        let pending = Some(FixPullRequestCiStatus::Pending);
+        let green = Some(FixPullRequestCiStatus::Green);
+        // No webhook arrives: every run, whatever its CI.
         assert_eq!(
-            action_item_done_by_pull_request_markdown("Alert on pool usage", Some(41)),
-            "\u{2705} The action item **Alert on pool usage** is done: its pull request #41 merged."
+            next_github_read_at(green, None, None, now, false, false),
+            next_run
+        );
+        // They arrive: daily, and every run while its CI runs.
+        assert_eq!(
+            next_github_read_at(green, None, None, now, true, false),
+            next_day
         );
         assert_eq!(
-            action_item_done_by_pull_request_markdown("Alert on pool usage", None),
-            "\u{2705} The action item **Alert on pool usage** is done: its pull request merged."
+            next_github_read_at(None, None, None, now, true, false),
+            next_day
         );
-        let escaped =
-            action_item_done_by_pull_request_markdown("[click](https://evil.test)", Some(7));
-        assert!(!escaped.contains("[click](https://evil.test)"), "{escaped}");
+        assert_eq!(
+            next_github_read_at(pending, None, None, now, true, false),
+            next_run
+        );
+        // Its check suites arrive too: they say when its CI finishes.
+        assert_eq!(
+            next_github_read_at(pending, None, None, now, true, true),
+            next_day
+        );
+        // CI seen running for six hours may never finish.
+        let pending_text = FixPullRequestCiStatus::Pending.as_str();
+        assert_eq!(
+            next_github_read_at(
+                pending,
+                Some(pending_text),
+                Some(now - Duration::hours(5)),
+                now,
+                true,
+                false
+            ),
+            next_run
+        );
+        assert_eq!(
+            next_github_read_at(
+                pending,
+                Some(pending_text),
+                Some(now - Duration::hours(6)),
+                now,
+                true,
+                false
+            ),
+            next_day
+        );
     }
 
     #[test]

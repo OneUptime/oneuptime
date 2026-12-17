@@ -2,6 +2,7 @@
 //! `Common/Server/Types/Billing/BillingProvider.ts`).
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use std::fmt;
 
 use crate::{
@@ -134,6 +135,18 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
 
     /// Whether the customer holds a payment method (Node's `hasPaymentMethods`).
     async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError>;
+
+    /// When the customer's first authorized billing pass was, kept by the
+    /// provider: `now`, stamped, for one that had none (Node's
+    /// `getMeteredBillingStartDate`). Usage from before it is never billed, so
+    /// old usage is no debt of a customer who adds their first card.
+    async fn metered_billing_start(
+        &self,
+        _customer_id: &str,
+        _now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
 
     /// Makes `payment_method_id` the method the customer's invoices are
     /// charged to (Node's `setDefaultPaymentMethod`).

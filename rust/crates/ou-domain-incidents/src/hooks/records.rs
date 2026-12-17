@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+use super::episode_roles;
 use super::feeds::{self, FeedRecordKind};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
@@ -18,7 +19,9 @@ use super::{
     now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
 };
 use crate::escalation::TriggeredRecordKind;
-use crate::grouping::group_record_in_postgres_with_options;
+use crate::grouping::{
+    group_record_in_postgres_with_options, GroupingOutcome, GROUPING_RULE_ADDITIONS_KEY,
+};
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change,
@@ -38,6 +41,7 @@ use crate::state_timeline::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::ai_rules::RuleEntity;
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
 };
@@ -46,7 +50,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, RED_500};
+use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::service_references::check_create_for_table;
@@ -123,6 +127,14 @@ enum Record {
 }
 
 impl Record {
+    /// Which records the project's AI rules see it as.
+    const fn rule_entity(self) -> RuleEntity {
+        match self {
+            Self::Incident => RuleEntity::Incident,
+            Self::Alert => RuleEntity::Alert,
+        }
+    }
+
     fn names(self) -> &'static Names {
         match self {
             Self::Incident => &INCIDENT,
@@ -916,6 +928,27 @@ impl ModelHooks for RecordHooks {
                                 );
                             }
                         }
+                        // While an AI rule makes OneUptime AI wait before it investigates the
+                        // record, the wait follows what the rules read of it.
+                        if affects_on_call_or_owner_rules {
+                            let project_llm = self.project_llm.get();
+                            let starter = ou_ai::InvestigationStarter {
+                                pool,
+                                project_llm: project_llm.as_deref(),
+                                server_products: None,
+                            };
+                            or_logged(
+                                ou_ai::follow_changed_record(
+                                    &starter,
+                                    proj_uuid,
+                                    self.record.rule_entity(),
+                                    rec_id,
+                                )
+                                .await,
+                                (),
+                                "Failed to follow a record update with its investigation's wait",
+                            );
+                        }
                     }
                 }
             }
@@ -1122,6 +1155,7 @@ impl ModelHooks for RecordHooks {
                         "On-call policy scheduling failed in IncidentService.onCreateSuccess",
                     );
                     let grouped = group_record_in_postgres_with_options(
+                        ctx.service,
                         pool,
                         effective_secret,
                         EpisodeKind::Incident,
@@ -1129,11 +1163,25 @@ impl ModelHooks for RecordHooks {
                         rec_uuid,
                     )
                     .await;
-                    or_logged(
-                        grouped.map(|_| ()),
-                        (),
+                    let outcome = or_logged(
+                        grouped.map(|(outcome, _)| Some(outcome)),
+                        None,
                         "Episode grouping failed in IncidentService.onCreateSuccess",
                     );
+                    if let Some(GroupingOutcome::CreatedEpisode {
+                        episode_id,
+                        rule_id,
+                        ..
+                    }) = outcome
+                    {
+                        episode_roles::give_grouping_rule_roles(
+                            ctx,
+                            &project_id,
+                            &episode_id,
+                            &rule_id,
+                        )
+                        .await;
+                    }
                     or_logged(
                         apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
                             .await,
@@ -1143,6 +1191,7 @@ impl ModelHooks for RecordHooks {
                 }
                 Record::Alert => {
                     let grouped = group_record_in_postgres_with_options(
+                        ctx.service,
                         pool,
                         effective_secret,
                         EpisodeKind::Alert,
@@ -1215,36 +1264,35 @@ impl ModelHooks for RecordHooks {
             }
 
             // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
-            let ai_subject_kind = match self.record {
-                Record::Incident => "incident",
-                Record::Alert => "alert",
-            };
+            let entity = self.record.rule_entity();
             let admission = self.project_llm.get();
-            let inv_res = ou_ai::trigger_investigation_on_create(
+            let investigation = ou_ai::trigger_investigation_on_create(
                 pool,
                 admission.as_deref(),
                 proj_uuid,
-                ai_subject_kind,
+                entity.name(),
                 rec_uuid,
             )
             .await;
-            or_logged(
-                inv_res.map(|_| ()),
-                (),
+            let is_investigation_queued = or_logged(
+                investigation.map(|outcome| outcome.is_queued()),
+                false,
                 &format!(
                     "AI investigation trigger failed in {}.onCreateSuccess",
                     names.service
                 ),
             );
 
-            let rem_res = match self.record {
-                Record::Incident => {
-                    ou_ai::evaluate_rules_for_incident(pool, proj_uuid, rec_uuid).await
-                }
-                Record::Alert => ou_ai::evaluate_rules_for_alert(pool, proj_uuid, rec_uuid).await,
-            };
+            // The rules that fix it wait for its investigation, when one was queued.
             or_logged(
-                rem_res.map(|_| ()),
+                ou_ai::apply_rules_to_new_record(
+                    pool,
+                    proj_uuid,
+                    entity,
+                    rec_uuid,
+                    is_investigation_queued,
+                )
+                .await,
                 (),
                 &format!(
                     "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
@@ -3500,6 +3548,8 @@ impl ModelHooks for EpisodeHooks {
             .await;
         }
 
+        write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, create_by).await;
+
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&project_id),
@@ -3740,6 +3790,85 @@ impl ModelHooks for EpisodeHooks {
 }
 
 /// Inserts an episode's initial state timeline row unless its timeline already holds that state.
+/// The "Episode Created by grouping rule" entry a grouping rule hands over with the episode it
+/// opens, written once (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode` and
+/// `applyToAlertEpisode`). Only OneUptime's own create hands one over.
+async fn write_grouping_rule_entry(
+    ctx: HookContext<'_>,
+    episode: EpisodeRecord,
+    project_id: &str,
+    episode_id: &str,
+    create_by: &CreateBy,
+) {
+    if !create_by.props.is_root {
+        return;
+    }
+    let entry = create_by
+        .misc_data_props
+        .get(GROUPING_RULE_ADDITIONS_KEY)
+        .and_then(|additions| additions.get("createdEntry"));
+    let text = |key: &str| {
+        entry
+            .and_then(|entry| entry.get(key))
+            .and_then(Value::as_str)
+    };
+    let (Some(feed_info), Some(more_info)) = (
+        text("feedInfoInMarkdown").filter(|text| !text.is_empty()),
+        text("moreInformationInMarkdown"),
+    ) else {
+        return;
+    };
+    let (feed_table, episode_column, type_column, feed_kind) = match episode {
+        EpisodeRecord::Incident => (
+            "IncidentEpisodeFeed",
+            "incidentEpisodeId",
+            "incidentEpisodeFeedEventType",
+            FeedRecordKind::IncidentEpisode,
+        ),
+        EpisodeRecord::Alert => (
+            "AlertEpisodeFeed",
+            "alertEpisodeId",
+            "alertEpisodeFeedEventType",
+            FeedRecordKind::AlertEpisode,
+        ),
+    };
+    let written = find_rows(
+        ctx,
+        feed_table,
+        object([
+            (episode_column, json!(episode_id)),
+            (type_column, json!("EpisodeCreated")),
+            ("feedInfoInMarkdown", json!(feed_info)),
+        ]),
+        columns(&["_id"]),
+        None,
+        1,
+    )
+    .await;
+    match written {
+        Ok(rows) if rows.is_empty() => {
+            feeds::write_feed_entry(
+                ctx.service,
+                feed_kind,
+                project_id,
+                episode_id,
+                "EpisodeCreated",
+                feed_info,
+                Some(more_info.to_string()),
+                Some(GREEN_500.to_string()),
+                &create_by.props,
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(error) => tracing::error!(
+            episode_id,
+            error = %error,
+            "Error creating episode feed for episode creation"
+        ),
+    }
+}
+
 async fn episode_first_state(
     ctx: HookContext<'_>,
     episode: EpisodeRecord,

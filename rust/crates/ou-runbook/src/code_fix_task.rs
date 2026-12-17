@@ -23,19 +23,23 @@ use crate::code_agent::{
     RecordPullRequestRequest, TaskHandlerSpec, VerificationOutcome,
 };
 use crate::code_fix_git::{
-    checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,
-    parse_code_repositories, parse_repository_token, ClonedRepository, CodeFixRepositorySpec,
+    add_paths, checkout_new_branch, clone_repository, commit_changes, parse_code_repositories,
+    parse_repository_token, push_branch, ClonedRepository, CodeFixRepositorySpec,
     CodeFixRepositoryToken,
 };
 use crate::code_fix_log::CodeFixTaskLog;
 use crate::code_host_pull_request::{
-    guarded_transport, open_and_record_on_code_host, PushedBranch, RunnerPullRequestAsk,
+    open_and_record_on_code_host, PushedBranch, RunnerPullRequestAsk,
 };
+use crate::code_task_outcome::{last_commit_changes, CodeTaskChanges, CodeTaskOutcomeReport};
+use crate::git_host_guard::GitHostGuard;
 use crate::governance::SecretRedactor;
+use ou_markdown::escape_markdown_inline;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the task ends with when no repository is connected for it.
 pub const NO_REPOSITORY_MESSAGE: &str = "No code repository is connected for this task, so there is no code to change. Connect the service's repository in Code, then try again.";
@@ -70,6 +74,10 @@ pub struct CodeFixTaskFinish {
     pub pull_request_urls: Vec<String>,
     /// The agent's last run.
     pub run_outcome: Option<CodeAgentRunOutcome>,
+    /// What the turn ended with, for its conversation (Node's `TaskResult.outcome`): a
+    /// request from Code's reply and changes, and where a run that opened no pull request
+    /// pushed its branches.
+    pub outcome: Option<CodeTaskOutcomeReport>,
     /// The pull requests it opened itself but could not record, which go with its
     /// Completed status for the server to record then (Node's `unrecordedPullRequests`).
     pub unrecorded_pull_requests: Vec<RecordPullRequestRequest>,
@@ -82,8 +90,14 @@ impl CodeFixTaskFinish {
             message,
             pull_request_urls: urls,
             run_outcome: outcome,
+            outcome: None,
             unrecorded_pull_requests: Vec::new(),
         }
+    }
+
+    fn with_outcome(mut self, outcome: Option<CodeTaskOutcomeReport>) -> Self {
+        self.outcome = outcome;
+        self
     }
 
     fn no_fix(message: String, outcome: Option<CodeAgentRunOutcome>) -> Self {
@@ -92,6 +106,7 @@ impl CodeFixTaskFinish {
             message,
             pull_request_urls: Vec::new(),
             run_outcome: outcome,
+            outcome: None,
             unrecorded_pull_requests: Vec::new(),
         }
     }
@@ -120,12 +135,13 @@ pub struct CodeFixTaskRun<'a> {
     pub workspace_dir: &'a Path,
     /// Where git's short-lived credentials go.
     pub temp_dir: &'a Path,
-    /// Whether this is a global Runner, which reaches a Git server on a private network only
-    /// where OneUptime says it may (`GlobalRunnerMode`).
-    pub is_global_runner: bool,
+    /// Where this Runner may take a repository that is not on GitHub.
+    pub git_hosts: GitHostGuard,
     /// The pull requests the run opened itself but could not record (Node's
     /// `context.unrecordedPullRequests`).
     pub unrecorded_pull_requests: Mutex<Vec<RecordPullRequestRequest>>,
+    /// The GitHub tokens the run was handed, to be revoked when it ends.
+    pub github_tokens: Mutex<Vec<String>>,
 }
 
 impl CodeFixTaskRun<'_> {
@@ -240,6 +256,9 @@ async fn clone_for_task(
         format!("The access token OneUptime sent for {name} is empty, so the repository cannot be read.")
     })?;
     run.redactor.register(&token.token, "repository-token");
+    if token.code_host.is_none() {
+        run.github_tokens.lock().push(token.token.clone());
+    }
     run.log.info(format!("Cloning repository {name}..."));
     let cloned = clone_repository(
         repo,
@@ -247,22 +266,17 @@ async fn clone_for_task(
         run.workspace_dir,
         run.temp_dir,
         branch,
+        &run.git_hosts,
         run.redactor,
     )
     .await
-    .map_err(|err| run.hide(format!("Could not clone {name}: {err}")))?;
+    .map_err(|err| run.hide(err))?;
+    if let Some(fallback) = &cloned.fallback {
+        run.log.warning(fallback);
+    }
     run.log
         .info(format!("Cloned {name} at {}", cloned.base_branch));
     Ok((cloned, token))
-}
-
-async fn changed_files(
-    run: &CodeFixTaskRun<'_>,
-    cloned: &ClonedRepository,
-) -> Result<Vec<String>, String> {
-    git_changed_files(&cloned.repo_path, run.redactor)
-        .await
-        .map_err(|err| run.hide(format!("Could not read what the agent changed: {err}")))
 }
 
 async fn run_agent(
@@ -280,44 +294,92 @@ async fn run_agent(
     Ok(outcome)
 }
 
-/// Builds and tests the change, commits it and pushes it to `branch`; the files it
-/// changes and how the verification went.
-#[allow(clippy::too_many_arguments)]
+/// The agent's change, built, tested and pushed.
+struct PushedWork {
+    /// The clone it was changed in.
+    repository_path: PathBuf,
+    /// The paths it changes: both of a renamed file's.
+    files: Vec<String>,
+    /// How its build and tests went.
+    verification: VerificationOutcome,
+    /// What its commit changed, each file counted and with its diff.
+    changes: CodeTaskChanges,
+}
+
+/// Where a change is pushed, and as what.
+struct PushAsk<'a> {
+    repo: &'a CodeFixRepositorySpec,
+    cloned: &'a ClonedRepository,
+    token: &'a CodeFixRepositoryToken,
+    branch: &'a str,
+    commit_message: &'a str,
+}
+
+/// Builds and tests the agent's change, commits it and pushes it to the ask's branch. What
+/// is committed is the files the agent changed and what its repairs changed, never
+/// `git add -A`: the repository's own build and tests have run in this tree, and what they
+/// left behind is no part of the change.
 async fn verify_commit_and_push(
     run: &CodeFixTaskRun<'_>,
     ctx: &CodeFixTaskContext,
-    cloned: &ClonedRepository,
-    token: &CodeFixRepositoryToken,
     prompt: &str,
-    branch: &str,
-    commit_message: &str,
     outcome: &mut CodeAgentRunOutcome,
-) -> Result<(Vec<String>, VerificationOutcome), String> {
+    ask: PushAsk<'_>,
+) -> Result<PushedWork, String> {
+    let PushAsk {
+        repo,
+        cloned,
+        token,
+        branch,
+        commit_message,
+    } = ask;
     let verification = run
         .agent
         .verify_with_repairs(ctx, &cloned.repo_path, prompt)
         .await;
-    let files = changed_files(run, cloned).await?;
-    outcome.changed_files = files.clone();
     outcome.build_verification = Some(verification.report());
+    for path in &verification.repair_paths {
+        if !outcome.changed_files.contains(path) {
+            outcome.changed_files.push(path.clone());
+        }
+    }
+    let files = outcome.changed_files.clone();
+    let failed = |err: &dyn Display| run.hide(err);
+    let staged = add_paths(&cloned.repo_path, &files, run.redactor)
+        .await
+        .map_err(|err| failed(&err))?;
+    if staged == 0 {
+        return Err("The files the AI changed are gone after the repository's build and tests ran, so there was nothing to push.".to_string());
+    }
+    run.log.info(format!("Staging {staged} path(s)..."));
     run.log.info("Committing changes...");
+    commit_changes(&cloned.repo_path, commit_message, run.redactor)
+        .await
+        .map_err(|err| failed(&err))?;
+    let changes = last_commit_changes(&cloned.repo_path, run.redactor).await;
+    // A plain push: if someone pushed to the branch since the clone, git refuses it and the
+    // run fails honestly - forcing would throw their commit away.
     run.log.info(format!("Pushing branch {branch}..."));
-    commit_and_push_changes(
-        &cloned.repo_path,
-        branch,
-        commit_message,
+    push_branch(
+        repo,
         token,
-        &cloned.remote_url,
+        cloned,
+        branch,
         run.temp_dir,
+        &run.git_hosts,
         run.redactor,
     )
     .await
-    .map_err(|err| run.hide(format!("Could not push the change to {branch}: {err}")))?;
-    Ok((files, verification))
+    .map_err(|err| failed(&err))?;
+    Ok(PushedWork {
+        repository_path: cloned.repo_path.clone(),
+        files,
+        verification,
+        changes,
+    })
 }
 
-/// Asks OneUptime to open the pull request from the pushed `head_branch`; its address.
-#[allow(clippy::too_many_arguments)]
+/// Asks OneUptime to open the pull request from the pushed `head_branch`.
 async fn ask_to_open_pull_request(
     run: &CodeFixTaskRun<'_>,
     repo: &CodeFixRepositorySpec,
@@ -325,9 +387,8 @@ async fn ask_to_open_pull_request(
     base_branch: &str,
     title: String,
     body: String,
-    verification: &VerificationOutcome,
-    files: Vec<String>,
-) -> Result<String, String> {
+    work: &PushedWork,
+) -> Result<OpenedPullRequest, String> {
     run.log.info("Asking OneUptime to open the pull request...");
     let answer = run
         .client
@@ -338,9 +399,9 @@ async fn ask_to_open_pull_request(
             base_branch: base_branch.to_string(),
             title,
             body,
-            runner_verification_status: Some(verification.status.as_str().to_string()),
-            runner_verification_summary: Some(verification.summary.clone()),
-            changed_files: files,
+            runner_verification_status: Some(work.verification.status.as_str().to_string()),
+            runner_verification_summary: Some(work.verification.summary.clone()),
+            changed_files: work.files.clone(),
         })
         .await
         .map_err(|err| {
@@ -359,14 +420,29 @@ async fn ask_to_open_pull_request(
     } else {
         format!("The pull request was open already: {url}")
     });
-    Ok(url)
+    Ok(OpenedPullRequest {
+        url,
+        number: answer
+            .get("pullRequestNumber")
+            .and_then(Value::as_i64)
+            .filter(|number| *number > 0),
+    })
+}
+
+/// A pull (or merge) request that is open with the run's change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedPullRequest {
+    /// Its page.
+    pub url: String,
+    /// Its number in the repository, when the one that opened it said.
+    pub number: Option<i64>,
 }
 
 /// What became of a change pushed to a branch (Node's `finishPushedChange`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushedChange {
-    /// Its pull (or merge) request was opened: its address.
-    PullRequest(String),
+    /// Its pull (or merge) request was opened.
+    PullRequest(OpenedPullRequest),
     /// The branch, pushed to a repository whose Git server takes no pull requests from
     /// OneUptime (a Git repository).
     Branch(PushedBranch),
@@ -390,26 +466,15 @@ async fn finish_pushed_change(
     base_branch: &str,
     title: String,
     body: String,
-    verification: &VerificationOutcome,
-    files: Vec<String>,
+    work: &PushedWork,
 ) -> Result<PushedChange, String> {
     if !token.has_pull_requests() {
         let pushed = PushedBranch::create(token, head_branch, base_branch);
         run.log.info(run.hide(pushed.describe()));
         return Ok(PushedChange::Branch(pushed));
     }
-    let url = if token.server_opens_pull_request {
-        ask_to_open_pull_request(
-            run,
-            repo,
-            head_branch,
-            base_branch,
-            title,
-            body,
-            verification,
-            files,
-        )
-        .await?
+    let opened = if token.server_opens_pull_request {
+        ask_to_open_pull_request(run, repo, head_branch, base_branch, title, body, work).await?
     } else {
         open_and_record_pull_request(
             run,
@@ -419,11 +484,11 @@ async fn finish_pushed_change(
             base_branch,
             title,
             body,
-            verification,
+            work,
         )
         .await?
     };
-    Ok(PushedChange::PullRequest(url))
+    Ok(PushedChange::PullRequest(opened))
 }
 
 /// Opens the pull (or merge) request of the pushed `head_branch` on a Git server only this
@@ -439,8 +504,8 @@ async fn open_and_record_pull_request(
     base_branch: &str,
     title: String,
     body: String,
-    verification: &VerificationOutcome,
-) -> Result<String, String> {
+    work: &PushedWork,
+) -> Result<OpenedPullRequest, String> {
     let Some(code_host) = token.code_host.as_ref() else {
         return Err(format!(
             "The change is on branch {head_branch}, but OneUptime did not say it opens its {}, and this Runner opens none on GitHub itself.",
@@ -452,7 +517,7 @@ async fn open_and_record_pull_request(
         run.log,
         run.redactor,
         token,
-        guarded_transport(code_host, run.is_global_runner),
+        Arc::new(run.git_hosts.transport(code_host)),
         RunnerPullRequestAsk {
             task_id: run.task_id,
             code_repository_id: &repo.id,
@@ -460,51 +525,79 @@ async fn open_and_record_pull_request(
             base_branch,
             title,
             body,
-            verification,
+            verification: &work.verification,
+            repository_path: &work.repository_path,
+            changed_files: &work.files,
         },
     )
     .await?;
     if let Some(record) = opened.unrecorded {
         run.unrecorded_pull_requests.lock().push(record);
     }
-    Ok(opened.url)
+    Ok(OpenedPullRequest {
+        url: opened.url,
+        number: Some(opened.number),
+    })
+}
+
+/// A branch the run pushed with no pull request to open for it, with what the agent did in
+/// it.
+struct PushedSummary {
+    branch: PushedBranch,
+    summary: String,
+    changes: CodeTaskChanges,
 }
 
 /// What a run that changed code says it did (Node's `createChangedResult`): the pull
-/// requests it opened, and the branches it pushed where there were none to open. A run
-/// that opened none says where its branches are, after what the agent did in each
-/// (`PushedBranches.toOutcome`).
-fn describe_changes(urls: &[String], pushed: &[(PushedBranch, String)]) -> String {
+/// requests it opened, and the branches it pushed where there were none to open.
+fn describe_changes(opened: usize, pushed: usize) -> String {
     let mut parts = Vec::new();
-    if !urls.is_empty() {
-        parts.push(format!("Created {} pull request(s)", urls.len()));
+    if opened > 0 {
+        parts.push(format!("Created {opened} pull request(s)"));
     }
-    if !pushed.is_empty() {
+    if pushed > 0 {
         parts.push(format!(
-            "Pushed {} branch(es) for a pull request to be opened on the Git server",
-            pushed.len()
+            "Pushed {pushed} branch(es) for a pull request to be opened on the Git server"
         ));
     }
-    let mut message = parts.join("; ");
-    if urls.is_empty() && !pushed.is_empty() {
-        let outcome = pushed
-            .iter()
-            .map(|(branch, summary)| {
-                [summary.trim().to_string(), branch.describe()]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n---\n\n");
-        message.push_str(&format!(".\n\n{outcome}"));
-    }
-    message
+    parts.join("; ")
+}
+
+/// The run's outcome for the branches it pushed and opened no pull request for
+/// (`PushedBranches.toOutcome`): the agent's summary, where each branch went, and the files
+/// the first one changed with their diff.
+fn pushed_branches_outcome(pushed: &[PushedSummary]) -> Option<CodeTaskOutcomeReport> {
+    let first = pushed.first()?;
+    let summary = pushed
+        .iter()
+        .map(|pushed| joined_paragraphs([pushed.summary.trim(), &pushed.branch.describe()]))
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n");
+    Some(CodeTaskOutcomeReport {
+        summary,
+        files_changed: first.changes.files_changed(),
+        branch_name: Some(first.branch.branch_name.clone()),
+        changes: Some(first.changes.clone()),
+        ..CodeTaskOutcomeReport::default()
+    })
+}
+
+/// `parts` that say something, as paragraphs.
+fn joined_paragraphs<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// `text` on one line, its runs of white space one space each.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn short_title(title: &str, max: usize) -> String {
-    let cleaned = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = one_line(title);
     if cleaned.chars().count() <= max {
         return cleaned;
     }
@@ -627,12 +720,16 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
             memory_brief.clone(),
         );
         match process_subject_repository(run, ctx, repo, &details).await {
-            Ok((Some(PushedChange::PullRequest(url)), outcome)) => {
-                urls.push(url);
+            Ok((Some((PushedChange::PullRequest(opened), _)), outcome)) => {
+                urls.push(opened.url);
                 last_outcome = Some(outcome);
             }
-            Ok((Some(PushedChange::Branch(branch)), outcome)) => {
-                pushed.push((branch, outcome.summary.clone()));
+            Ok((Some((PushedChange::Branch(branch), changes)), outcome)) => {
+                pushed.push(PushedSummary {
+                    branch,
+                    summary: outcome.summary.clone(),
+                    changes,
+                });
                 last_outcome = Some(outcome);
             }
             Ok((None, outcome)) => {
@@ -650,7 +747,7 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
     }
 
     if !urls.is_empty() || !pushed.is_empty() {
-        let mut message = describe_changes(&urls, &pushed);
+        let mut message = describe_changes(urls.len(), pushed.len());
         if !errors.is_empty() {
             message.push_str(&format!(". Not done: {}", errors.join("; ")));
         }
@@ -660,7 +757,14 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
                 urls.len()
             ));
         }
-        return Ok(CodeFixTaskFinish::completed(message, urls, last_outcome));
+        // A run that opened no pull request says where its branches are, as its outcome; one
+        // that opened some is read from them.
+        let outcome = if urls.is_empty() {
+            pushed_branches_outcome(&pushed)
+        } else {
+            None
+        };
+        return Ok(CodeFixTaskFinish::completed(message, urls, last_outcome).with_outcome(outcome));
     }
     let no_action = "The code agent proposed no change in any repository";
     if !errors.is_empty() {
@@ -682,7 +786,7 @@ async fn process_subject_repository(
     mut ctx: CodeFixTaskContext,
     repo: &CodeFixRepositorySpec,
     details: &Value,
-) -> Result<(Option<PushedChange>, CodeAgentRunOutcome), String> {
+) -> Result<(Option<(PushedChange, CodeTaskChanges)>, CodeAgentRunOutcome), String> {
     let (cloned, token) = clone_for_task(run, repo, repo.main_branch_name.as_deref()).await?;
     ctx.base_branch = cloned.base_branch.clone();
     let branch = run.task_type.branch_name(run.task_id);
@@ -703,32 +807,36 @@ async fn process_subject_repository(
 
     run.log.info("Running code agent...");
     let mut outcome = run_agent(run, &ctx, &cloned, &prompt).await?;
-    let files = changed_files(run, &cloned).await?;
-    if files.is_empty() {
+    if outcome.changed_files.is_empty() {
         run.log.warning(format!(
             "Code agent completed without changing any files: {}",
             outcome.summary
         ));
         return Ok((None, outcome));
     }
-    run.log
-        .info(format!("Code agent modified {} file(s)", files.len()));
+    run.log.info(format!(
+        "Code agent modified {} file(s)",
+        outcome.changed_files.len()
+    ));
     let pr_meta = run.handler.build_pr_metadata(&ctx, &outcome.summary);
-    let (files, verification) = verify_commit_and_push(
+    let work = verify_commit_and_push(
         run,
         &ctx,
-        &cloned,
-        &token,
         &prompt,
-        &branch,
-        &pr_meta.title,
         &mut outcome,
+        PushAsk {
+            repo,
+            cloned: &cloned,
+            token: &token,
+            branch: &branch,
+            commit_message: &pr_meta.title,
+        },
     )
     .await?;
     let body = format!(
         "{}{}",
         pr_meta.body,
-        verification.pull_request_body_section()
+        work.verification.pull_request_body_section()
     );
     let change = finish_pushed_change(
         run,
@@ -738,14 +846,13 @@ async fn process_subject_repository(
         &cloned.base_branch,
         pr_meta.title,
         body,
-        &verification,
-        files,
+        &work,
     )
     .await?;
-    if let PushedChange::PullRequest(url) = &change {
-        outcome.pull_request_url = Some(url.clone());
+    if let PushedChange::PullRequest(opened) = &change {
+        outcome.pull_request_url = Some(opened.url.clone());
     }
-    Ok((Some(change), outcome))
+    Ok((Some((change, work.changes)), outcome))
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,8 +1335,7 @@ async fn github_issue_fix(
     let prompt = issue_fix_prompt(task, issue);
     run.log.info("Running code agent...");
     let mut outcome = run_agent(run, &ctx, &cloned, &prompt).await?;
-    let files = changed_files(run, &cloned).await?;
-    if files.is_empty() {
+    if outcome.changed_files.is_empty() {
         run.log.warning(format!(
             "Code agent completed without changing any files: {}",
             outcome.summary
@@ -1241,22 +1347,27 @@ async fn github_issue_fix(
         };
         return Ok(CodeFixTaskFinish::no_fix(message, Some(outcome)));
     }
-    run.log
-        .info(format!("Code agent modified {} file(s)", files.len()));
+    run.log.info(format!(
+        "Code agent modified {} file(s)",
+        outcome.changed_files.len()
+    ));
     let commit_message = format!(
         "fix: {}\n\nResolves GitHub issue #{}.\n\nAutomatically generated by OneUptime AI Agent.",
         short_title(&issue.title, 60),
         issue.number
     );
-    let (files, verification) = verify_commit_and_push(
+    let work = verify_commit_and_push(
         run,
         &ctx,
-        &cloned,
-        &token,
         &prompt,
-        &branch,
-        &commit_message,
         &mut outcome,
+        PushAsk {
+            repo,
+            cloned: &cloned,
+            token: &token,
+            branch: &branch,
+            commit_message: &commit_message,
+        },
     )
     .await?;
     let requested = task.triggered_by_login.as_deref().map_or_else(
@@ -1267,7 +1378,7 @@ async fn github_issue_fix(
         "## Fix for issue #{n}\n\nCloses #{n}\n\n{requested}\n\n### What the issue asked for\n\n{}\n\n### Summary of changes\n\n{}\n\n---\n\n> **AI-authored — review before merging.** This pull request was written by an AI agent from the issue text above. Nothing is merged automatically.{}",
         issue.title,
         outcome.summary,
-        verification.pull_request_body_section(),
+        work.verification.pull_request_body_section(),
         n = issue.number,
     );
     let title = format!("fix: {} (#{})", short_title(&issue.title, 70), issue.number);
@@ -1279,12 +1390,11 @@ async fn github_issue_fix(
         &cloned.base_branch,
         title,
         body,
-        &verification,
-        files,
+        &work,
     )
     .await?;
     match change {
-        PushedChange::PullRequest(url) => {
+        PushedChange::PullRequest(OpenedPullRequest { url, .. }) => {
             outcome.pull_request_url = Some(url.clone());
             Ok(CodeFixTaskFinish::completed(
                 format!("Opened a pull request for issue #{}: {url}", issue.number),
@@ -1292,11 +1402,17 @@ async fn github_issue_fix(
                 Some(outcome),
             ))
         }
-        PushedChange::Branch(branch) => Ok(CodeFixTaskFinish::completed(
-            describe_changes(&[], &[(branch, outcome.summary.clone())]),
-            Vec::new(),
-            Some(outcome),
-        )),
+        PushedChange::Branch(branch) => {
+            let pushed = [PushedSummary {
+                branch,
+                summary: outcome.summary.clone(),
+                changes: work.changes,
+            }];
+            Ok(
+                CodeFixTaskFinish::completed(describe_changes(0, 1), Vec::new(), Some(outcome))
+                    .with_outcome(pushed_branches_outcome(&pushed)),
+            )
+        }
     }
 }
 
@@ -1357,8 +1473,7 @@ async fn github_pull_request_revision(
         }
     };
     let mut outcome = run_agent(run, &ctx, &cloned, &prompt).await?;
-    let files = changed_files(run, &cloned).await?;
-    if files.is_empty() {
+    if outcome.changed_files.is_empty() {
         run.log.warning(format!(
             "Code agent completed without changing any files: {}",
             outcome.summary
@@ -1373,8 +1488,10 @@ async fn github_pull_request_revision(
         };
         return Ok(CodeFixTaskFinish::no_fix(message, Some(outcome)));
     }
-    run.log
-        .info(format!("Code agent modified {} file(s)", files.len()));
+    run.log.info(format!(
+        "Code agent modified {} file(s)",
+        outcome.changed_files.len()
+    ));
     let commit_message = match &task.ci_repair {
         Some((attempt, of, checks, _)) => format!(
             "fix(ci): repair {}\n\nAutomated CI repair attempt {attempt} of {of} for pull request #{}.\n\nAutomatically generated by OneUptime AI Agent.",
@@ -1401,15 +1518,18 @@ async fn github_pull_request_revision(
     };
     // The revision goes onto the pull request's own branch: no new branch, no second
     // pull request.
-    let (files, verification) = verify_commit_and_push(
+    let work = verify_commit_and_push(
         run,
         &ctx,
-        &cloned,
-        &token,
         &prompt,
-        &head,
-        &commit_message,
         &mut outcome,
+        PushAsk {
+            repo,
+            cloned: &cloned,
+            token: &token,
+            branch: &head,
+            commit_message: &commit_message,
+        },
     )
     .await?;
     let message = format!(
@@ -1420,8 +1540,8 @@ async fn github_pull_request_revision(
             "revision"
         },
         pr.number,
-        files.len(),
-        verification.summary
+        work.changes.file_count,
+        work.verification.summary
     );
     Ok(CodeFixTaskFinish::completed(
         message,
@@ -1460,11 +1580,10 @@ async fn github_pull_request_review(
         .info(format!("Reviewing pull request #{}", pr.number));
     let prompt = review_prompt(task, pr);
     let outcome = run_agent(run, &ctx, &cloned, &prompt).await?;
-    let touched = changed_files(run, &cloned).await?;
-    if !touched.is_empty() {
+    if !outcome.changed_files.is_empty() {
         run.log.warning(format!(
             "The review agent modified {} file(s); discarding them — a review never changes code.",
-            touched.len()
+            outcome.changed_files.len()
         ));
     }
     let (body, comments) = parse_review(&outcome.summary);
@@ -1634,6 +1753,129 @@ pub fn code_request_prompt(
     )
 }
 
+/// The words a request's commit and pull request are written from
+/// (`CodeRequestTaskHandler.buildCommitMessage`, `buildPullRequestTitle`,
+/// `buildPullRequestBody`).
+struct CodeRequestWords {
+    /// What is asked now.
+    message: String,
+    title: String,
+    task_number: Option<u64>,
+    task_url: Option<String>,
+    requested_by: Option<String>,
+    /// What OneUptime found and where it shows it, for a task about a problem it found.
+    started_by: Option<(String, Option<String>)>,
+}
+
+/// The longest title of a request's pull request (`MAX_TITLE_LENGTH`).
+const MAX_REQUEST_TITLE_LENGTH: usize = 72;
+
+impl CodeRequestWords {
+    fn read(details: &Value, task: &Value, message: &str) -> Self {
+        let field = |key: &str| detail(details, task, key);
+        let title = non_empty(field("taskTitle")).unwrap_or_else(|| message.to_string());
+        Self {
+            message: message.to_string(),
+            title: Some(short_title(&title, MAX_REQUEST_TITLE_LENGTH))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| "Changes requested in OneUptime".to_string()),
+            task_number: number(field("taskNumber")).filter(|number| *number > 0),
+            task_url: non_empty(field("taskUrl")),
+            requested_by: non_empty(field("requestedBy")),
+            started_by: field("startedBy").filter(|by| by.is_object()).map(|by| {
+                (
+                    one_line(&non_empty(by.get("finding")).unwrap_or_default()),
+                    non_empty(by.get("findingUrl")),
+                )
+            }),
+        }
+    }
+
+    fn task(&self) -> String {
+        self.task_number
+            .map(|number| format!(" (task #{number})"))
+            .unwrap_or_default()
+    }
+
+    /// The request's first line, then who it is for.
+    fn commit_message(&self) -> String {
+        let subject = self
+            .message
+            .lines()
+            .map(one_line)
+            .find(|line| !line.is_empty())
+            .unwrap_or_else(|| "Changes requested in OneUptime".to_string());
+        let task = self.task();
+        let origin = match (&self.requested_by, &self.started_by) {
+            (None, Some(_)) => format!("Started by OneUptime{task}."),
+            (Some(person), _) => format!("Requested in OneUptime{task} by {person}."),
+            (None, None) => format!("Requested in OneUptime{task}."),
+        };
+        format!(
+            "{}\n\n{origin}\n\nAutomatically generated by OneUptime AI Agent.",
+            short_title(&subject, 60)
+        )
+    }
+
+    /// Why the pull request was opened, for a task about a problem OneUptime found
+    /// (`buildStartedBySection`): what it found, as text, linked to where it shows it.
+    fn started_by_section(&self) -> String {
+        let Some((finding, url)) = &self.started_by else {
+            return String::new();
+        };
+        let finding = if finding.is_empty() {
+            String::new()
+        } else {
+            format!(": **{}**", escape_markdown_inline(finding))
+        };
+        let link = url
+            .as_deref()
+            .and_then(|url| url::Url::parse(url).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| {
+                let address = url.as_str().replace('(', "%28").replace(')', "%29");
+                format!(" ([see what it found]({address}))")
+            })
+            .unwrap_or_default();
+        let found = if self.requested_by.is_some() {
+            "OneUptime found this in your production telemetry"
+        } else {
+            "OneUptime found this in your production telemetry and started this task on its own"
+        };
+        format!("### Why this pull request\n\n{found}{finding}{link}.\n\n")
+    }
+
+    /// What the pull request says: what was asked, what changed, and where to ask for more.
+    fn pull_request_body(&self, summary: &str) -> String {
+        let origin = match (&self.requested_by, &self.started_by) {
+            (Some(person), _) => format!("Requested by {person} in OneUptime"),
+            (None, Some(_)) => "Started by OneUptime".to_string(),
+            (None, None) => "Requested in OneUptime".to_string(),
+        };
+        let where_ = match &self.task_url {
+            Some(url) => format!(": [open the task]({url}). Reply there to ask for changes - they are pushed to this pull request."),
+            None => ".".to_string(),
+        };
+        let asked = self
+            .message
+            .split('\n')
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "## {}\n\n{}{origin}{}{where_}\n\n### What was asked\n\n{asked}\n\n### What changed\n\n{}\n\n---\n\n> **AI-authored - review before merging.** This pull request was written by an AI agent from the request above. Nothing is merged automatically.\n\n*Generated by [OneUptime AI Agent](https://oneuptime.com)*",
+            self.title,
+            self.started_by_section(),
+            self.task(),
+            if summary.trim().is_empty() {
+                "_No summary._"
+            } else {
+                summary
+            }
+        )
+    }
+}
+
 async fn execute_code_request(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFinish, String> {
     run.log.info("Reading the request...");
     let details = run
@@ -1649,9 +1891,14 @@ async fn execute_code_request(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
         .or_else(|| non_empty(field("message")))
         .or_else(|| non_empty(field("instruction")))
         .ok_or_else(|| NO_REQUEST_MESSAGE.to_string())?;
+    let words = CodeRequestWords::read(&details, run.task, &message);
+    run.log
+        .info(format!("Working in {}", repository_name(&repo)));
     let working_branch = non_empty(field("workingBranch"));
     let base_branch = non_empty(field("baseBranch"));
-    let pull_request = field("pullRequest").filter(|pr| pr.is_object()).cloned();
+    let pull_request = field("pullRequest").filter(|pr| pr.is_object());
+    let pull_request_number = number(pull_request.and_then(|pr| pr.get("number")));
+    let pull_request_url = non_empty(pull_request.and_then(|pr| pr.get("url")));
 
     let wanted = working_branch
         .clone()
@@ -1691,78 +1938,98 @@ async fn execute_code_request(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
     let opens_pull_request = token.has_pull_requests();
     let prompt = code_request_prompt(&details, run.task, &repo, &message, opens_pull_request);
     run.log.info("AI is working on the request...");
-    let mut outcome = run_agent(run, &ctx, &cloned, &prompt).await?;
-    let files = changed_files(run, &cloned).await?;
-    if files.is_empty() {
-        run.log.info(if outcome.asked_question.is_some() {
+    let mut agent = run_agent(run, &ctx, &cloned, &prompt).await?;
+    let summary = agent.summary.trim().to_string();
+    let needs_input = agent.asked_question.is_some();
+
+    // A turn that changed nothing answered, or asked: for a request, an answer is the work,
+    // never "no fix found".
+    if agent.changed_files.is_empty() {
+        run.log.info(if needs_input {
             "AI asked a question and waits for the answer."
         } else {
             "AI replied without changing any files."
         });
-        let reply = if outcome.summary.trim().is_empty() {
-            outcome.asked_question.clone().unwrap_or_else(|| {
+        let reply = CodeTaskOutcomeReport {
+            summary: if summary.is_empty() {
                 "I looked at the request and the code and did not change anything.".to_string()
-            })
-        } else {
-            outcome.summary.clone()
+            } else {
+                summary
+            },
+            needs_input,
+            branch_name: working_branch,
+            pull_request_number: pull_request_number.and_then(|number| i64::try_from(number).ok()),
+            pull_request_url,
+            ..CodeTaskOutcomeReport::default()
         };
-        return Ok(CodeFixTaskFinish::completed(
-            reply,
-            Vec::new(),
-            Some(outcome),
-        ));
+        let message = if needs_input {
+            "Asked a question."
+        } else {
+            "Replied without changing any files."
+        };
+        return Ok(
+            CodeFixTaskFinish::completed(message.to_string(), Vec::new(), Some(agent))
+                .with_outcome(Some(reply)),
+        );
     }
-    run.log.info(format!("AI changed {} file(s)", files.len()));
-    let commit_message = format!(
-        "{}\n\nRequested in OneUptime.\n\nAutomatically generated by OneUptime AI Agent.",
-        short_title(&message, 60)
-    );
-    let (files, verification) = verify_commit_and_push(
+    run.log
+        .info(format!("AI changed {} file(s)", agent.changed_files.len()));
+    let work = verify_commit_and_push(
         run,
         &ctx,
-        &cloned,
-        &token,
         &prompt,
-        &branch,
-        &commit_message,
-        &mut outcome,
+        &mut agent,
+        PushAsk {
+            repo: &repo,
+            cloned: &cloned,
+            token: &token,
+            branch: &branch,
+            commit_message: &words.commit_message(),
+        },
     )
     .await?;
+    let files_changed = format!("({} file(s) changed)", work.changes.file_count);
+    let mut report = CodeTaskOutcomeReport {
+        summary: summary.clone(),
+        needs_input,
+        files_changed: work.changes.files_changed(),
+        branch_name: Some(branch.clone()),
+        changes: Some(work.changes.clone()),
+        ..CodeTaskOutcomeReport::default()
+    };
     if !opens_pull_request {
-        let pushed = PushedBranch::create(&token, &branch, &cloned.base_branch);
-        let described = run.hide(pushed.describe());
+        let described =
+            run.hide(PushedBranch::create(&token, &branch, &cloned.base_branch).describe());
         run.log.info(&described);
-        let what_it_did = [outcome.summary.trim().to_string(), described]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let message = format!(
-            "Pushed {branch} ({} file(s) changed). Its Git server takes no pull requests from OneUptime.\n\n{what_it_did}",
-            files.len()
-        );
-        return Ok(CodeFixTaskFinish::completed(
-            message,
-            Vec::new(),
-            Some(outcome),
-        ));
-    }
-    if let (Some(_), Some(pr)) = (&working_branch, &pull_request) {
-        let number = number(pr.get("number")).map_or_else(|| "?".to_string(), |n| n.to_string());
-        run.log.info(format!("Pushed to pull request #{number}"));
+        report.summary = joined_paragraphs([summary.as_str(), described.as_str()]);
         return Ok(CodeFixTaskFinish::completed(
             format!(
-                "Updated pull request #{number} ({} file(s) changed).",
-                files.len()
+                "Pushed {branch} {files_changed}. Its Git server takes no pull requests from OneUptime."
             ),
             Vec::new(),
-            Some(outcome),
-        ));
+            Some(agent),
+        )
+        .with_outcome(Some(report)));
+    }
+    if working_branch.is_some() && pull_request.is_some() {
+        let number =
+            pull_request_number.map_or_else(|| "?".to_string(), |number| number.to_string());
+        run.log.info(format!("Pushed to pull request #{number}"));
+        report.pull_request_number =
+            pull_request_number.and_then(|number| i64::try_from(number).ok());
+        report.pull_request_url = pull_request_url;
+        report.opened_pull_request = Some(false);
+        return Ok(CodeFixTaskFinish::completed(
+            format!("Updated pull request #{number} {files_changed}."),
+            Vec::new(),
+            Some(agent),
+        )
+        .with_outcome(Some(report)));
     }
     let body = format!(
-        "{}\n\n---\n\n> **AI-authored — review before merging.** This pull request was written by an AI agent from a request in OneUptime. Nothing is merged automatically.{}",
-        outcome.summary,
-        verification.pull_request_body_section()
+        "{}{}",
+        words.pull_request_body(&summary),
+        work.verification.pull_request_body_section()
     );
     let change = finish_pushed_change(
         run,
@@ -1770,23 +2037,25 @@ async fn execute_code_request(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
         &token,
         &branch,
         &cloned.base_branch,
-        short_title(&message, 70),
+        words.title.clone(),
         body,
-        &verification,
-        files,
+        &work,
     )
     .await?;
-    let PushedChange::PullRequest(url) = change else {
+    let PushedChange::PullRequest(OpenedPullRequest { url, number }) = change else {
         // A host that takes pull requests opens one or fails; nothing else is pushed here.
         return Err(format!(
             "The change is on branch {branch}, but no pull request was opened for it."
         ));
     };
     run.log.info(format!("Pull request opened: {url}"));
-    outcome.pull_request_url = Some(url.clone());
-    Ok(CodeFixTaskFinish::completed(
-        format!("Opened pull request {url}"),
-        vec![url],
-        Some(outcome),
-    ))
+    agent.pull_request_url = Some(url.clone());
+    report.pull_request_number = number;
+    report.pull_request_url = Some(url.clone());
+    report.opened_pull_request = Some(true);
+    let opened = match number {
+        Some(number) => format!("Opened pull request #{number} {files_changed}."),
+        None => format!("Opened pull request {url} {files_changed}."),
+    };
+    Ok(CodeFixTaskFinish::completed(opened, vec![url], Some(agent)).with_outcome(Some(report)))
 }

@@ -15,6 +15,7 @@
 use crate::criteria::{check_on, convert_to_number, filter_type, js_number, stored_id};
 use crate::criteria_types::extra_check_on;
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
+use crate::infra_scoping::MAX_MONITOR_WINDOW_MINUTES;
 use crate::json::truthy;
 use crate::monitor_metrics::{
     names as metric_names, serialize_metric_points_ndjson, MonitorMetricPoint,
@@ -657,7 +658,7 @@ pub async fn evaluate_over_time_filter_detailed(
         return OverTimeOutcome::NoData(None);
     };
     let window_minutes = convert_to_number(opts.get("timeValueInMinutes"))
-        .map(|n| n.round() as i64)
+        .map(|n| (n.round() as i64).min(MAX_MONITOR_WINDOW_MINUTES))
         .unwrap_or(0);
     if window_minutes <= 0 {
         return OverTimeOutcome::NoData(None);
@@ -1256,7 +1257,7 @@ pub async fn judge_match_history_window(
         .unwrap_or("Filter");
     let opts = filter.get("evaluateOverTimeOptions")?.as_object()?;
     let window_minutes = convert_to_number(opts.get("timeValueInMinutes"))
-        .map(|n| n.round() as i64)
+        .map(|n| (n.round() as i64).min(MAX_MONITOR_WINDOW_MINUTES))
         .unwrap_or(0);
     if window_minutes <= 0 {
         return current_matched.then(|| {
