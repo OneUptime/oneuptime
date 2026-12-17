@@ -13,9 +13,8 @@ use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, CodeTaskApiState, CODE_TASK_ASK_REFUSED_MESSAGE,
-    CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
+    CODE_TASK_BRANCHES_UNREADABLE_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
     CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE, CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
-    CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE,
 };
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
@@ -555,7 +554,7 @@ async fn a_conversation_reads_its_turns_steps_and_progress() -> TestResult {
 }
 
 #[tokio::test]
-async fn branches_and_source_links_say_what_this_server_does_not_read() -> TestResult {
+async fn branches_and_source_links_of_a_repository_this_server_cannot_read_say_so() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     let (status, web) = h
         .post(
@@ -565,7 +564,8 @@ async fn branches_and_source_links_say_what_this_server_does_not_read() -> TestR
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(web["error"], json!(CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE));
+    // No GitHub App here to read it as.
+    assert_eq!(web["error"], json!(CODE_TASK_BRANCHES_UNREADABLE_MESSAGE));
     let (_, api) = h
         .post(
             &format!("/code-task/branches/{REPO_API}"),
@@ -612,18 +612,16 @@ async fn branches_and_source_links_say_what_this_server_does_not_read() -> TestR
         .post("/code-task/source-links", &h.viewer, json!({}))
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, refused) = h
+    // A repository whose files cannot be read links nothing; it fails nothing either.
+    let (status, unlinked) = h
         .post(
             "/code-task/source-links",
             &h.viewer,
             json!({ "frames": [{ "fileName": "src/app.ts", "lineNumber": 12 }] }),
         )
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        refused["error"],
-        json!(CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE)
-    );
+    assert_eq!(status, StatusCode::OK, "{unlinked}");
+    assert_eq!(unlinked, json!({ "links": [] }));
     Ok(())
 }
 

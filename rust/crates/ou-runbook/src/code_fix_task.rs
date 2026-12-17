@@ -38,7 +38,7 @@ use ou_markdown::escape_markdown_inline;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What the task ends with when no repository is connected for it.
@@ -296,6 +296,8 @@ async fn run_agent(
 
 /// The agent's change, built, tested and pushed.
 struct PushedWork {
+    /// The clone it was changed in.
+    repository_path: PathBuf,
     /// The paths it changes: both of a renamed file's.
     files: Vec<String>,
     /// How its build and tests went.
@@ -370,6 +372,7 @@ async fn verify_commit_and_push(
     .await
     .map_err(|err| failed(&err))?;
     Ok(PushedWork {
+        repository_path: cloned.repo_path.clone(),
         files,
         verification,
         changes,
@@ -481,7 +484,7 @@ async fn finish_pushed_change(
             base_branch,
             title,
             body,
-            &work.verification,
+            work,
         )
         .await?
     };
@@ -501,7 +504,7 @@ async fn open_and_record_pull_request(
     base_branch: &str,
     title: String,
     body: String,
-    verification: &VerificationOutcome,
+    work: &PushedWork,
 ) -> Result<OpenedPullRequest, String> {
     let Some(code_host) = token.code_host.as_ref() else {
         return Err(format!(
@@ -522,7 +525,9 @@ async fn open_and_record_pull_request(
             base_branch,
             title,
             body,
-            verification,
+            verification: &work.verification,
+            repository_path: &work.repository_path,
+            changed_files: &work.files,
         },
     )
     .await?;

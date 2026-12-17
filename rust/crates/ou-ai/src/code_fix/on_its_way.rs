@@ -1,19 +1,30 @@
-//! One fix at a time of the same problem (Node's `CodeFixOnItsWay`, #9882).
+//! ONE FIX AT A TIME OF THE SAME PROBLEM (Node's `CodeFixOnItsWay`).
 //!
-//! A fix OneUptime AI starts - of an exception, an incident, an alert, an AI insight, a trace's
-//! performance, a service's logging or tracing, or its telemetry leaks - is a Code task. Its
-//! first turn, and the fix asked again, carry what it is a fix of; a reply someone sends in Code
-//! only names its task. The fix is on its way while any turn of its task is queued or running.
+//! A fix OneUptime starts - Fix with AI on an exception, an investigation's fix pull request,
+//! a trace's performance fix, a service's logging or tracing, an AI insight's fix - is a Code
+//! task. Its first turn carries what it is a fix of: the record and the recipe. Its later
+//! turns are either the fix asked again, which carries the same, or a reply someone sent in
+//! Code, which only names its task. The task is on its way while any of its turns is queued or
+//! running.
 //!
-//! A fix's run is written only while no other fix of the same problem is on its way. That is
-//! decided under the project's lock (`ProjectLimitLock`), held until the run is written
-//! ([`FixesOnTheirWay`]): of two asked at once the second waits for the first's run, and sees it.
-//! A reply, a request typed in Code, a chat or an investigation is a fix of nothing, and is held
-//! to nothing here.
+//! So a second fix of the same problem is refused while a turn that is queued or running is
+//! of a task that is a fix of it: the turn carries the problem itself, or its task's first
+//! turn does. One statement, with no limit on how many tasks the problem had, read in the
+//! transaction that writes the second fix and under the project's lock
+//! ([`lock_project`]) - of two asked at the same moment, the second sees the first.
+//!
+//! A fix's run written through the API is held to the same (`getCreateLimit`, the hooks of
+//! `AIRun`): [`FixesOnTheirWay`] takes the same lock without holding a database connection while
+//! it waits, keeps it until the run is written, and refuses the run in Node's words
+//! ([`Problem::refusal`]) while another fix of its problem is on its way.
+//!
+//! A slow function of a profile, which a Code request names only in its context, is not held
+//! here yet: nothing of this server starts such a fix.
 
+use ou_code_host::task_type::{CodeFixContextKind, CodeFixTaskType};
 use ou_db_pg::{relation_id, DbError, PgRow};
 use serde_json::{json, Value};
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -22,206 +33,308 @@ use uuid::Uuid;
 /// (`CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE`).
 pub const ANOTHER_FIX_ON_ITS_WAY_MESSAGE: &str = "OneUptime AI is already working on another fix for the same problem. Wait for it to finish, then try again if you still need to.";
 
-/// How long a fix waits for the others being written in its project, which takes each a moment.
+/// How long a run written through the API waits for the other fixes being written in its
+/// project, which take each a moment.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
 /// How long it waits before it asks again whether they are.
 const BETWEEN_TRIES: Duration = Duration::from_millis(50);
 
-/// The recipe of a run that names none (`CodeFixTaskTypeHelper.fromDatabaseValue`).
-const FIX_EXCEPTION: &str = "FixException";
+/// The recipes an AI insight's fix is of, whichever lane found it
+/// (`getTelemetryAiFixTaskTypes`).
+const INSIGHT_FIX_TASK_TYPES: [CodeFixTaskType; 3] = [
+    CodeFixTaskType::CodeRequest,
+    CodeFixTaskType::FixException,
+    CodeFixTaskType::ImproveExceptionHandling,
+];
 
-/// The recipes of an AI insight's fixes, every lane's (`getTelemetryAiFixTaskTypes`).
-const INSIGHT_RECIPES: [&str; 3] = ["CodeRequest", FIX_EXCEPTION, "ImproveExceptionHandling"];
+/// The statuses a run ends in (`AIRunStatusHelper.terminalStatuses`).
+const TERMINAL_STATUSES: [&str; 5] = ["Completed", "NoFixFound", "Error", "Cancelled", "Stale"];
 
-/// What a fix is of (`CodeFixProblemKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProblemKind {
-    /// An exception.
-    Exception,
-    /// An incident.
-    Incident,
-    /// An alert.
-    Alert,
-    /// An AI insight.
-    Insight,
-    /// A trace, by its performance.
-    Trace,
-    /// A service, by its logging or its tracing.
-    Service,
-    /// A service's sensitive data in its telemetry, fixed in one repository.
-    TelemetryLeaks,
-}
-
-impl ProblemKind {
-    /// The column a fix carries its record in; none for one its context names
-    /// (`getRecordColumn`).
-    fn column(self) -> Option<&'static str> {
-        match self {
-            Self::Exception => Some("triggeredByTelemetryExceptionId"),
-            Self::Incident => Some("triggeredByIncidentId"),
-            Self::Alert => Some("triggeredByAlertId"),
-            Self::Insight => Some("triggeredByAiInsightId"),
-            Self::Trace | Self::Service | Self::TelemetryLeaks => None,
-        }
-    }
+/// What of a fix names the problem it is of.
+#[derive(Debug, Clone, PartialEq)]
+enum Record {
+    /// The record's id, in this column of the run.
+    Column(&'static str, Uuid),
+    /// What the run's context holds (`taskContext @> ...`).
+    Context(Value),
+    /// What it holds, in this repository.
+    ContextInRepository(Value, Uuid),
 }
 
 /// A problem one fix at a time is held to (`CodeFixProblem`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Problem {
-    /// What it is.
-    pub kind: ProblemKind,
-    /// The record's id, the trace's or the service's.
-    pub record: String,
+    record: Record,
     /// The recipes a fix of it is.
-    pub recipes: Vec<String>,
-    /// The repository a service's telemetry is fixed in.
-    pub repository: Option<String>,
+    task_types: Vec<CodeFixTaskType>,
+}
+
+/// What a fix's run carries that says what it is a fix of (`CodeFixRunFacts`).
+#[derive(Debug, Clone, Default)]
+pub struct RunFacts<'a> {
+    /// Its recipe, as the run keeps it: none is an exception fix.
+    pub code_fix_task_type: Option<&'a str>,
+    /// The repository it works in.
+    pub code_repository_id: Option<Uuid>,
+    /// The exception it is about.
+    pub telemetry_exception_id: Option<Uuid>,
+    /// The incident it is about.
+    pub incident_id: Option<Uuid>,
+    /// The alert it is about.
+    pub alert_id: Option<Uuid>,
+    /// The AI insight it is about.
+    pub ai_insight_id: Option<Uuid>,
+    /// Its context.
+    pub task_context: Option<&'a Value>,
+}
+
+impl RunFacts<'_> {
+    /// The problems the run is a fix of (`problemsOf`): none for a reply, a request typed in
+    /// Code, a GitHub task and a production review.
+    pub fn problems(&self) -> Vec<Problem> {
+        let recipe = CodeFixTaskType::from_database_value(self.code_fix_task_type);
+        let context_text = |key: &str| {
+            self.task_context
+                .and_then(|context| context.get(key))
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        let mut problems = Vec::new();
+        let mut add = |record: Record, task_types: &[CodeFixTaskType]| {
+            problems.push(Problem {
+                record,
+                task_types: task_types.to_vec(),
+            });
+        };
+        match recipe.context_kind() {
+            CodeFixContextKind::TelemetryException => {
+                if let Some(id) = self.telemetry_exception_id {
+                    add(
+                        Record::Column("triggeredByTelemetryExceptionId", id),
+                        &[recipe],
+                    );
+                }
+            }
+            CodeFixContextKind::IncidentOrAlertSubject => match (self.incident_id, self.alert_id) {
+                (Some(id), None) => add(Record::Column("triggeredByIncidentId", id), &[recipe]),
+                (None, Some(id)) => add(Record::Column("triggeredByAlertId", id), &[recipe]),
+                _ => {}
+            },
+            CodeFixContextKind::TaskContext => {}
+        }
+        if let Some(id) = self.ai_insight_id {
+            let record = Record::Column("triggeredByAiInsightId", id);
+            if INSIGHT_FIX_TASK_TYPES.contains(&recipe) {
+                add(record, &INSIGHT_FIX_TASK_TYPES);
+            } else if recipe == CodeFixTaskType::FixRumUx {
+                add(record, &[recipe]);
+            }
+        }
+        match recipe {
+            CodeFixTaskType::FixPerformance => {
+                if let Some(trace_id) = context_text("traceId") {
+                    add(Record::Context(json!({ "traceId": trace_id })), &[recipe]);
+                }
+            }
+            CodeFixTaskType::ImproveLogging | CodeFixTaskType::ImproveTracing => {
+                if let Some(service_id) = context_text("telemetryServiceId") {
+                    let context = json!({ "telemetryServiceId": service_id });
+                    add(Record::Context(context), &[recipe]);
+                }
+            }
+            CodeFixTaskType::FixSensitiveDataInTelemetry => {
+                let service_id = self
+                    .task_context
+                    .and_then(|context| context.pointer("/telemetryLeakFix/serviceId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| Uuid::parse_str(id).is_ok());
+                if let (Some(service_id), Some(repository_id)) =
+                    (service_id, self.code_repository_id)
+                {
+                    let context =
+                        json!({ "telemetryLeakFix": { "serviceId": service_id.to_lowercase() } });
+                    add(
+                        Record::ContextInRepository(context, repository_id),
+                        &[recipe],
+                    );
+                }
+            }
+            _ => {}
+        }
+        problems
+    }
+}
+
+/// Holds the fixes of `project_id` still until `connection`'s transaction ends: each fix is
+/// decided against those written before it (`CODE_FIX_ON_ITS_WAY_LIMIT_NAME`).
+pub async fn lock_project(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key(project_id))
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// [`lock_project`] when no other transaction holds it: whether `connection`'s transaction holds
+/// it now. Nothing waits in the database.
+pub async fn try_lock_project(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key(project_id))
+        .fetch_one(connection)
+        .await
+}
+
+/// The lock of a project's fixes, whichever way it is taken.
+fn lock_key(project_id: Uuid) -> String {
+    format!("code-fix-on-its-way:{project_id}")
+}
+
+/// Whether the run under `alias` is a fix of a problem: of one of its recipes (a run with none
+/// is an exception fix), carrying its record.
+fn is_fix_of(alias: &str, problem: &Problem) -> String {
+    let record = match &problem.record {
+        Record::Column(column, _) => format!(r#""{alias}"."{column}" = $4"#),
+        Record::Context(_) => format!(r#""{alias}"."taskContext" @> $4"#),
+        Record::ContextInRepository(..) => {
+            format!(r#""{alias}"."taskContext" @> $4 AND "{alias}"."codeRepositoryId" = $5"#)
+        }
+    };
+    let unnamed = if problem.task_types.contains(&CodeFixTaskType::FixException) {
+        format!(r#" OR "{alias}"."codeFixTaskType" IS NULL"#)
+    } else {
+        String::new()
+    };
+    format!(r#"({record} AND ("{alias}"."codeFixTaskType" = ANY($3){unnamed}))"#)
+}
+
+/// Whether a fix of the problem is on its way in the project (`findTurn`): a turn queued or
+/// running of a task that is a fix of it, a reply in Code included.
+pub async fn is_on_its_way(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+    problem: &Problem,
+) -> Result<bool, sqlx::Error> {
+    let terminal: Vec<String> = TERMINAL_STATUSES.iter().map(ToString::to_string).collect();
+    let recipes: Vec<String> = problem
+        .task_types
+        .iter()
+        .map(|recipe| recipe.as_str().to_string())
+        .collect();
+    let sql = format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "AIRun" AS "turn"
+               LEFT JOIN "AIRun" AS "task"
+                 ON "task"."_id" = "turn"."codeTaskId" AND "task"."projectId" = $1
+                    AND "task"."runType" = 'CodeFix' AND "task"."codeTaskId" IS NULL
+                    AND "task"."deletedAt" IS NULL
+               WHERE "turn"."projectId" = $1 AND "turn"."runType" = 'CodeFix'
+                 AND "turn"."deletedAt" IS NULL AND "turn"."status" <> ALL($2)
+                 AND ({} OR {})
+           )"#,
+        is_fix_of("turn", problem),
+        is_fix_of("task", problem)
+    );
+    // Every value is bound: only the problem's own column is written in.
+    let query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(terminal)
+        .bind(recipes);
+    match &problem.record {
+        Record::Column(_, id) => query.bind(*id),
+        Record::Context(context) => query.bind(context.clone()),
+        Record::ContextInRepository(context, repository_id) => {
+            query.bind(context.clone()).bind(*repository_id)
+        }
+    }
+    .fetch_one(connection)
+    .await
 }
 
 impl Problem {
-    fn new(kind: ProblemKind, record: String, recipes: &[&str]) -> Self {
-        Self {
-            kind,
-            record,
-            recipes: recipes.iter().map(ToString::to_string).collect(),
-            repository: None,
-        }
-    }
-
     /// What a second fix of the problem is told: what OneUptime AI is already doing, and where to
     /// follow it (`getRefusal`).
-    fn refusal(&self) -> String {
-        let recipe = self.recipes.first().map_or("", String::as_str);
-        match (self.kind, recipe) {
-            (ProblemKind::Exception, "WriteRegressionTest") => "OneUptime AI is already writing a regression test for this exception. Follow it in Code.".to_string(),
-            (ProblemKind::Exception, "ImproveExceptionHandling") => "OneUptime AI is already improving how this exception is handled. Follow it in Code.".to_string(),
-            (ProblemKind::Exception, _) => "OneUptime AI is already fixing this exception. Follow it in Code.".to_string(),
-            (ProblemKind::Incident | ProblemKind::Alert, recipe) => {
-                let record = if self.kind == ProblemKind::Incident { "incident" } else { "alert" };
-                if recipe == "ImproveInstrumentation" {
-                    format!("OneUptime AI is already improving the instrumentation this {record} needs. Follow it in Code.")
+    pub fn refusal(&self) -> String {
+        let recipe = self.task_types.first().copied();
+        let follow = "Follow it in Code.";
+        let doing = match &self.record {
+            Record::Column("triggeredByTelemetryExceptionId", _) => match recipe {
+                Some(CodeFixTaskType::WriteRegressionTest) => {
+                    "writing a regression test for this exception".to_string()
+                }
+                Some(CodeFixTaskType::ImproveExceptionHandling) => {
+                    "improving how this exception is handled".to_string()
+                }
+                _ => "fixing this exception".to_string(),
+            },
+            Record::Column(column, _)
+                if *column == "triggeredByIncidentId" || *column == "triggeredByAlertId" =>
+            {
+                let record = if *column == "triggeredByIncidentId" {
+                    "incident"
                 } else {
-                    format!("OneUptime AI is already writing a fix pull request for this {record}. Follow it in Code.")
+                    "alert"
+                };
+                if recipe == Some(CodeFixTaskType::ImproveInstrumentation) {
+                    format!("improving the instrumentation this {record} needs")
+                } else {
+                    format!("writing a fix pull request for this {record}")
                 }
             }
-            (ProblemKind::Insight, _) => "OneUptime AI is already working on this finding. Follow it in Code.".to_string(),
-            (ProblemKind::Trace, _) => "OneUptime AI is already writing a performance fix for this trace. Follow it in Code.".to_string(),
-            (ProblemKind::Service, "ImproveTracing") => "OneUptime AI is already improving this service's tracing. Follow it in Code.".to_string(),
-            (ProblemKind::Service, _) => "OneUptime AI is already improving this service's logging. Follow it in Code.".to_string(),
-            (ProblemKind::TelemetryLeaks, _) => "OneUptime AI is already stopping this service writing sensitive data to its telemetry in this repository. Follow it in Code.".to_string(),
-        }
-    }
-
-    /// Whether the run under `alias` is a fix of the problem (`getIsFixOfSql`): of one of its
-    /// recipes (`$2`), carrying its record (`$3`) and, for a service's telemetry, in its
-    /// repository (`$4`).
-    fn is_fixed_by(&self, alias: &str) -> String {
-        let legacy = if self.recipes.iter().any(|recipe| recipe == FIX_EXCEPTION) {
-            format!(r#" OR {alias}."codeFixTaskType" IS NULL"#)
-        } else {
-            String::new()
-        };
-        let recipe = format!(r#"({alias}."codeFixTaskType" = ANY($2::text[]){legacy})"#);
-        let record = match self.kind.column() {
-            Some(column) => format!(r#"{alias}."{column}" = $3::uuid"#),
-            None => format!(r#"{alias}."taskContext" @> $3::jsonb"#),
-        };
-        format!(
-            r#"({record} AND {recipe} AND ($4::uuid IS NULL OR {alias}."codeRepositoryId" = $4::uuid))"#
-        )
-    }
-
-    /// What `$3` of [`Problem::is_fixed_by`] is: the record's id, or the context that names it.
-    fn record_sent(&self) -> String {
-        match self.kind {
-            ProblemKind::Trace => json!({ "traceId": self.record }).to_string(),
-            ProblemKind::Service => json!({ "telemetryServiceId": self.record }).to_string(),
-            ProblemKind::TelemetryLeaks => {
-                json!({ "telemetryLeakFix": { "serviceId": self.record } }).to_string()
+            Record::Column(..) => "working on this finding".to_string(),
+            Record::Context(context) if context.get("traceId").is_some() => {
+                "writing a performance fix for this trace".to_string()
             }
-            _ => self.record.clone(),
-        }
+            Record::Context(_) => {
+                if recipe == Some(CodeFixTaskType::ImproveTracing) {
+                    "improving this service's tracing".to_string()
+                } else {
+                    "improving this service's logging".to_string()
+                }
+            }
+            Record::ContextInRepository(..) => {
+                "stopping this service writing sensitive data to its telemetry in this repository"
+                    .to_string()
+            }
+        };
+        format!("OneUptime AI is already {doing}. {follow}")
     }
 }
 
-/// The problems `run` is a fix of, read off what it carries: its record and its recipe
-/// (`problemsOf`). None for a run that is a fix of nothing.
+/// The problems a run written through the API is a fix of, read off the row as it will be
+/// written (`problemsOf`): none for a run that is no fix. Ids may be written as relations.
 pub fn problems_of(run: &PgRow) -> Vec<Problem> {
-    let text = |column: &str| run.get(column).and_then(Value::as_str).unwrap_or_default();
+    if run.get("runType").and_then(Value::as_str) != Some("CodeFix") {
+        return Vec::new();
+    }
     let id = |column: &str| {
         run.get(column)
             .and_then(relation_id::read)
             .and_then(|id| Uuid::parse_str(id.trim()).ok())
-            .map(|id| id.to_string())
     };
-    let context = run.get("taskContext").unwrap_or(&Value::Null);
-    let named = |name: &str| {
-        context[name]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-    };
-    if text("runType") != "CodeFix" {
-        return Vec::new();
+    RunFacts {
+        code_fix_task_type: run
+            .get("codeFixTaskType")
+            .and_then(Value::as_str)
+            .filter(|recipe| !recipe.is_empty()),
+        code_repository_id: id("codeRepositoryId"),
+        telemetry_exception_id: id("triggeredByTelemetryExceptionId"),
+        incident_id: id("triggeredByIncidentId"),
+        alert_id: id("triggeredByAlertId"),
+        ai_insight_id: id("triggeredByAiInsightId"),
+        task_context: run.get("taskContext"),
     }
-    let recipe = Some(text("codeFixTaskType"))
-        .filter(|recipe| !recipe.is_empty())
-        .unwrap_or(FIX_EXCEPTION);
-    let mut problems = Vec::new();
-    match recipe {
-        FIX_EXCEPTION | "WriteRegressionTest" | "ImproveExceptionHandling" => {
-            let exception = id("triggeredByTelemetryExceptionId");
-            problems
-                .extend(exception.map(|id| Problem::new(ProblemKind::Exception, id, &[recipe])));
-        }
-        "ImproveInstrumentation" | "FixFromIncident" => {
-            // Of exactly one of the two.
-            match (id("triggeredByIncidentId"), id("triggeredByAlertId")) {
-                (Some(id), None) => {
-                    problems.push(Problem::new(ProblemKind::Incident, id, &[recipe]));
-                }
-                (None, Some(id)) => problems.push(Problem::new(ProblemKind::Alert, id, &[recipe])),
-                _ => {}
-            }
-        }
-        "FixPerformance" => problems.extend(
-            named("traceId").map(|trace| Problem::new(ProblemKind::Trace, trace, &[recipe])),
-        ),
-        "ImproveLogging" | "ImproveTracing" => problems.extend(
-            named("telemetryServiceId")
-                .map(|service| Problem::new(ProblemKind::Service, service, &[recipe])),
-        ),
-        "FixSensitiveDataInTelemetry" => {
-            let service = context["telemetryLeakFix"]["serviceId"]
-                .as_str()
-                .and_then(|id| Uuid::parse_str(id).ok());
-            if let (Some(service), Some(repository)) = (service, id("codeRepositoryId")) {
-                problems.push(Problem {
-                    repository: Some(repository),
-                    ..Problem::new(ProblemKind::TelemetryLeaks, service.to_string(), &[recipe])
-                });
-            }
-        }
-        _ => {}
-    }
-    if let Some(insight) = id("triggeredByAiInsightId") {
-        if INSIGHT_RECIPES.contains(&recipe) {
-            problems.push(Problem::new(
-                ProblemKind::Insight,
-                insight,
-                &INSIGHT_RECIPES,
-            ));
-        } else if recipe == "FixRumUx" {
-            problems.push(Problem::new(ProblemKind::Insight, insight, &[recipe]));
-        }
-    }
-    problems
+    .problems()
 }
 
-/// A project's fixes while one more is decided: no other is written until this is let go of, once
-/// the run is.
+/// A project's fixes while one more written through the API is decided: no other is decided
+/// until this is let go of, once the run is written.
 pub struct FixesOnTheirWay {
     project: Uuid,
     /// Holds the project's lock; behind a lock of its own, as hooks hand it on by reference.
@@ -242,19 +355,13 @@ fn failed(error: sqlx::Error) -> DbError {
 }
 
 impl FixesOnTheirWay {
-    /// Waits for the fixes being written in `project`, and keeps others waiting. It waits without
-    /// a database connection, which the fix being written needs to be.
+    /// Waits for the fixes being decided in `project`, and keeps others waiting. It waits without
+    /// a database connection, which the fix being written needs.
     pub async fn hold(pool: &PgPool, project: Uuid) -> Result<Self, DbError> {
         let give_up = Instant::now() + LONGEST_WAIT;
         loop {
             let mut held = pool.begin().await.map_err(failed)?;
-            let is_held: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
-                    .bind(format!("project-limit:code-fix-on-its-way:{project}"))
-                    .fetch_one(&mut *held)
-                    .await
-                    .map_err(failed)?;
-            if is_held {
+            if try_lock_project(&mut held, project).await.map_err(failed)? {
                 return Ok(Self {
                     project,
                     held: Mutex::new(held),
@@ -270,38 +377,18 @@ impl FixesOnTheirWay {
         }
     }
 
-    /// Refuses a fix of `problem` while one is on its way: a turn queued or running that is one
-    /// itself, or whose task's first turn is, as a reply someone sent in Code
-    /// (`getTurnStatement`). One asked again (`is_asked_again`) is told so in its own words.
+    /// Refuses a fix of `problem` while one is on its way ([`is_on_its_way`]). One asked again
+    /// (`is_asked_again`) is told so in its own words.
     pub async fn refuse_second_of(
         &self,
         problem: &Problem,
         is_asked_again: bool,
     ) -> Result<(), DbError> {
-        let sql = format!(
-            r#"SELECT EXISTS (
-                SELECT 1 FROM "AIRun" AS turn
-                LEFT JOIN "AIRun" AS task ON task."_id" = turn."codeTaskId"
-                    AND task."projectId" = $1 AND task."runType" = 'CodeFix'
-                    AND task."codeTaskId" IS NULL AND task."deletedAt" IS NULL
-                WHERE turn."projectId" = $1 AND turn."runType" = 'CodeFix'
-                    AND turn."deletedAt" IS NULL
-                    AND turn."status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
-                    AND ({} OR {})
-            )"#,
-            problem.is_fixed_by("turn"),
-            problem.is_fixed_by("task")
-        );
         let mut held = self.held.lock().await;
-        let is_on_its_way: bool = sqlx::query_scalar(AssertSqlSafe(sql))
-            .bind(self.project)
-            .bind(&problem.recipes)
-            .bind(problem.record_sent())
-            .bind(&problem.repository)
-            .fetch_one(&mut **held)
+        let on_its_way = is_on_its_way(&mut held, self.project, problem)
             .await
             .map_err(failed)?;
-        match (is_on_its_way, is_asked_again) {
+        match (on_its_way, is_asked_again) {
             (false, _) => Ok(()),
             (true, true) => Err(DbError::BadData(ANOTHER_FIX_ON_ITS_WAY_MESSAGE.to_string())),
             (true, false) => Err(DbError::BadData(problem.refusal())),
@@ -313,124 +400,186 @@ impl FixesOnTheirWay {
 mod tests {
     use super::*;
 
-    const RECORD: &str = "3a000000-0000-4000-8000-000000000001";
-    const OTHER: &str = "3a000000-0000-4000-8000-000000000002";
+    const ID: Uuid = Uuid::from_u128(7);
 
-    fn problems(run: Value) -> Vec<Problem> {
-        problems_of(&run.as_object().cloned().unwrap_or_default())
-    }
-
-    fn of(kind: ProblemKind, record: &str, recipes: &[&str]) -> Vec<Problem> {
-        vec![Problem::new(kind, record.to_string(), recipes)]
+    fn problems(facts: &RunFacts<'_>) -> Vec<Problem> {
+        facts.problems()
     }
 
     #[test]
-    fn a_fix_is_of_what_its_run_carries() {
-        // No recipe is an exception's fix, as the runs of before recipes were.
-        for recipe in [Value::Null, json!("FixException")] {
-            assert_eq!(
-                problems(json!({
-                    "runType": "CodeFix", "codeFixTaskType": recipe,
-                    "triggeredByTelemetryExceptionId": RECORD,
-                })),
-                of(ProblemKind::Exception, RECORD, &["FixException"])
-            );
-        }
-        for (column, kind) in [
-            ("triggeredByIncidentId", ProblemKind::Incident),
-            ("triggeredByAlertId", ProblemKind::Alert),
-        ] {
-            assert_eq!(
-                problems(
-                    json!({ "runType": "CodeFix", "codeFixTaskType": "FixFromIncident", column: RECORD })
-                ),
-                of(kind, RECORD, &["FixFromIncident"])
-            );
-        }
+    fn a_fix_is_held_to_the_record_it_carries() {
+        // An exception fix, whether or not it names its recipe, and the insight it was for.
+        let exception = RunFacts {
+            telemetry_exception_id: Some(ID),
+            ai_insight_id: Some(Uuid::from_u128(8)),
+            ..RunFacts::default()
+        };
         assert_eq!(
-            problems(json!({
-                "runType": "CodeFix", "codeFixTaskType": "FixPerformance",
-                "taskContext": { "traceId": "4bf92f35" },
-            })),
-            of(ProblemKind::Trace, "4bf92f35", &["FixPerformance"])
-        );
-        assert_eq!(
-            problems(json!({
-                "runType": "CodeFix", "codeFixTaskType": "ImproveTracing",
-                "taskContext": { "telemetryServiceId": RECORD },
-            })),
-            of(ProblemKind::Service, RECORD, &["ImproveTracing"])
-        );
-        assert_eq!(
-            problems(json!({
-                "runType": "CodeFix", "codeFixTaskType": "FixSensitiveDataInTelemetry",
-                "codeRepositoryId": OTHER,
-                "taskContext": { "telemetryLeakFix": { "serviceId": RECORD.to_uppercase() } },
-            })),
-            vec![Problem {
-                repository: Some(OTHER.to_string()),
-                ..Problem::new(
-                    ProblemKind::TelemetryLeaks,
-                    RECORD.to_string(),
-                    &["FixSensitiveDataInTelemetry"]
-                )
-            }]
-        );
-        assert_eq!(
-            problems(json!({
-                "runType": "CodeFix", "codeFixTaskType": "FixRumUx", "triggeredByAiInsightId": RECORD,
-            })),
-            of(ProblemKind::Insight, RECORD, &["FixRumUx"])
-        );
-        // The fix of an exception OneUptime opened for an insight is a fix of both.
-        assert_eq!(
-            problems(json!({
-                "runType": "CodeFix", "triggeredByTelemetryExceptionId": RECORD,
-                "triggeredByAiInsightId": OTHER,
-            }))
-            .iter()
-            .map(|problem| (problem.kind, problem.record.as_str()))
-            .collect::<Vec<_>>(),
-            [
-                (ProblemKind::Exception, RECORD),
-                (ProblemKind::Insight, OTHER)
+            problems(&exception),
+            vec![
+                Problem {
+                    record: Record::Column("triggeredByTelemetryExceptionId", ID),
+                    task_types: vec![CodeFixTaskType::FixException],
+                },
+                Problem {
+                    record: Record::Column("triggeredByAiInsightId", Uuid::from_u128(8)),
+                    task_types: INSIGHT_FIX_TASK_TYPES.to_vec(),
+                },
             ]
         );
+        let trace = json!({ "traceId": "4bf92f35" });
+        let performance = RunFacts {
+            code_fix_task_type: Some("FixPerformance"),
+            task_context: Some(&trace),
+            ..RunFacts::default()
+        };
+        assert_eq!(
+            problems(&performance),
+            vec![Problem {
+                record: Record::Context(trace.clone()),
+                task_types: vec![CodeFixTaskType::FixPerformance],
+            }]
+        );
+        let leaks = json!({ "telemetryLeakFix": { "serviceId": "C0DE0000-0000-4000-8000-000000000001", "rules": [] } });
+        let leak_fix = RunFacts {
+            code_fix_task_type: Some("FixSensitiveDataInTelemetry"),
+            code_repository_id: Some(ID),
+            task_context: Some(&leaks),
+            ..RunFacts::default()
+        };
+        assert_eq!(
+            problems(&leak_fix),
+            vec![Problem {
+                record: Record::ContextInRepository(
+                    json!({ "telemetryLeakFix": { "serviceId": "c0de0000-0000-4000-8000-000000000001" } }),
+                    ID
+                ),
+                task_types: vec![CodeFixTaskType::FixSensitiveDataInTelemetry],
+            }]
+        );
     }
 
     #[test]
-    fn a_run_that_names_no_problem_is_a_fix_of_nothing() {
-        for run in [
-            json!({ "runType": "Investigation", "triggeredByIncidentId": RECORD }),
-            json!({ "runType": "CodeFix", "codeTaskId": RECORD }),
-            json!({ "runType": "CodeFix", "codeFixTaskType": "CodeRequest" }),
-            json!({ "runType": "CodeFix", "codeFixTaskType": "GitHubIssueFix", "triggeredByIncidentId": RECORD }),
-            json!({ "runType": "CodeFix", "codeFixTaskType": "FixPerformance", "taskContext": { "traceId": "" } }),
-            json!({ "runType": "CodeFix", "codeFixTaskType": "FixFromIncident", "triggeredByIncidentId": RECORD, "triggeredByAlertId": OTHER }),
-            json!({ "runType": "CodeFix", "codeFixTaskType": "FixSensitiveDataInTelemetry", "taskContext": { "telemetryLeakFix": { "serviceId": RECORD } } }),
-        ] {
-            assert_eq!(problems(run.clone()), Vec::new(), "{run}");
+    fn what_is_no_fix_is_held_to_nothing() {
+        for recipe in ["CodeRequest", "GitHubIssueFix"] {
+            let facts = RunFacts {
+                code_fix_task_type: Some(recipe),
+                telemetry_exception_id: Some(ID),
+                incident_id: Some(ID),
+                ..RunFacts::default()
+            };
+            assert!(problems(&facts).is_empty(), "{recipe}");
+        }
+        // Both an incident and an alert is neither's fix.
+        let both = RunFacts {
+            code_fix_task_type: Some("FixFromIncident"),
+            incident_id: Some(ID),
+            alert_id: Some(ID),
+            ..RunFacts::default()
+        };
+        assert!(problems(&both).is_empty());
+    }
+
+    fn row(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_run_written_through_the_api_is_read_as_its_facts() {
+        let incident = Uuid::from_u128(9);
+        // An id written as a relation is read as one.
+        let run = row(json!({
+            "runType": "CodeFix", "codeFixTaskType": "FixFromIncident",
+            "triggeredByIncidentId": { "_id": incident.to_string() },
+        }));
+        assert_eq!(
+            problems_of(&run),
+            vec![Problem {
+                record: Record::Column("triggeredByIncidentId", incident),
+                task_types: vec![CodeFixTaskType::FixFromIncident],
+            }]
+        );
+        // A run that names no recipe is an exception's fix.
+        let exception = row(json!({ "runType": "CodeFix", "triggeredByTelemetryExceptionId": ID }));
+        assert_eq!(
+            problems_of(&exception),
+            vec![Problem {
+                record: Record::Column("triggeredByTelemetryExceptionId", ID),
+                task_types: vec![CodeFixTaskType::FixException],
+            }]
+        );
+        // A chat or an investigation is no fix.
+        for run_type in ["Chat", "Investigation"] {
+            let other = row(json!({ "runType": run_type, "triggeredByIncidentId": incident }));
+            assert!(problems_of(&other).is_empty(), "{run_type}");
         }
     }
 
     #[test]
     fn a_second_fix_is_told_what_is_already_being_done() {
-        let told = |kind, recipe| Problem::new(kind, RECORD.to_string(), &[recipe]).refusal();
-        for (kind, recipe, words) in [
-            (ProblemKind::Exception, "FixException", "already fixing this exception"),
-            (ProblemKind::Exception, "WriteRegressionTest", "already writing a regression test for this exception"),
-            (ProblemKind::Exception, "ImproveExceptionHandling", "already improving how this exception is handled"),
-            (ProblemKind::Incident, "FixFromIncident", "already writing a fix pull request for this incident"),
-            (ProblemKind::Alert, "ImproveInstrumentation", "already improving the instrumentation this alert needs"),
-            (ProblemKind::Insight, "CodeRequest", "already working on this finding"),
-            (ProblemKind::Trace, "FixPerformance", "already writing a performance fix for this trace"),
-            (ProblemKind::Service, "ImproveLogging", "already improving this service's logging"),
-            (ProblemKind::Service, "ImproveTracing", "already improving this service's tracing"),
-            (ProblemKind::TelemetryLeaks, "FixSensitiveDataInTelemetry", "already stopping this service writing sensitive data to its telemetry in this repository"),
+        let told = |record: Record, task_type: CodeFixTaskType| {
+            Problem {
+                record,
+                task_types: vec![task_type],
+            }
+            .refusal()
+        };
+        let follow = "Follow it in Code.";
+        for (record, task_type, doing) in [
+            (
+                Record::Column("triggeredByTelemetryExceptionId", ID),
+                CodeFixTaskType::FixException,
+                "fixing this exception",
+            ),
+            (
+                Record::Column("triggeredByTelemetryExceptionId", ID),
+                CodeFixTaskType::WriteRegressionTest,
+                "writing a regression test for this exception",
+            ),
+            (
+                Record::Column("triggeredByTelemetryExceptionId", ID),
+                CodeFixTaskType::ImproveExceptionHandling,
+                "improving how this exception is handled",
+            ),
+            (
+                Record::Column("triggeredByIncidentId", ID),
+                CodeFixTaskType::FixFromIncident,
+                "writing a fix pull request for this incident",
+            ),
+            (
+                Record::Column("triggeredByAlertId", ID),
+                CodeFixTaskType::ImproveInstrumentation,
+                "improving the instrumentation this alert needs",
+            ),
+            (
+                Record::Column("triggeredByAiInsightId", ID),
+                CodeFixTaskType::CodeRequest,
+                "working on this finding",
+            ),
+            (
+                Record::Context(json!({ "traceId": "4bf92f35" })),
+                CodeFixTaskType::FixPerformance,
+                "writing a performance fix for this trace",
+            ),
+            (
+                Record::Context(json!({ "telemetryServiceId": "s" })),
+                CodeFixTaskType::ImproveTracing,
+                "improving this service's tracing",
+            ),
+            (
+                Record::Context(json!({ "telemetryServiceId": "s" })),
+                CodeFixTaskType::ImproveLogging,
+                "improving this service's logging",
+            ),
+            (
+                Record::ContextInRepository(json!({}), ID),
+                CodeFixTaskType::FixSensitiveDataInTelemetry,
+                "stopping this service writing sensitive data to its telemetry in this repository",
+            ),
         ] {
             assert_eq!(
-                told(kind, recipe),
-                format!("OneUptime AI is {words}. Follow it in Code.")
+                told(record, task_type),
+                format!("OneUptime AI is already {doing}. {follow}")
             );
         }
     }

@@ -9,8 +9,13 @@
 //!   with each answer (`CodeFixAgentCompletion`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
 //!   host (`CodeFixPullRequestOpener`).
+//! - [`ci_repair`]: the failing CI of one of its pull requests, repaired on its own
+//!   (`CiFailureAutoRepair`), and [`ci_log`]: what CI printed, made fit to keep and to show a
+//!   model (`CiFailureLogSanitizer`).
 //! - [`code_host_run_reply`]: how a run started from a comment on GitLab, Forgejo or Gitea
 //!   answers its conversation when it ends.
+//! - [`exception_fix`]: OneUptime AI put to work on an exception, from its page
+//!   (`TelemetryExceptionService.createCodeFixRunForException`).
 //! - [`fix_pull_request_read`]: what was read of one of its pull requests on its host,
 //!   written to its row with what follows from it (`FixPullRequestRead`).
 //! - [`github_deliveries`]: whether GitHub's webhooks reach this server
@@ -21,11 +26,15 @@
 //!   (`GitHubRunReply`).
 //! - [`github_run_outcome_sweep`]: the sweep of `AIAgent:ReportGitHubRunOutcomes` that
 //!   delivers those answers (`GitHubRunOutcomeSweep`).
-//! - [`on_its_way`]: one fix at a time of the same problem (`CodeFixOnItsWay`).
+//! - [`live`]: a run's change announced to its open pages as it happens (`CodeTaskLive`).
+//! - [`on_its_way`]: one fix at a time of the same problem (`CodeFixOnItsWay`), and
+//!   [`fix_budget`]: the day's limits of incidents' and alerts' fixes (`FixRunBudget`).
 //! - [`pull_request_record`]: a pull request a worker opened itself, recorded on its run
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
 //!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
+//! - [`reviewers`]: the code owners of what a fix changes, asked to review its pull request
+//!   (`CodeOwnersResolver`).
 //! - [`run_outcome`]: what a worker says a run's turn ended with, read and held to a length
 //!   (`CodeTaskOutcomeReader`).
 //! - `task_number`: the number a code task is cited by
@@ -35,16 +44,22 @@
 
 pub mod agent_completion;
 pub mod auto_retry;
+pub mod ci_log;
+pub mod ci_repair;
 pub mod code_host_run_reply;
+pub mod exception_fix;
+pub mod fix_budget;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
+pub mod live;
 pub mod on_its_way;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
+pub mod reviewers;
 pub mod run_outcome;
 pub mod runner_token;
 pub(crate) mod task_number;

@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 #[derive(Debug)]
 struct ScriptedLlm {
@@ -564,26 +565,18 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert_eq!(st, StatusCode::OK, "{triage}");
     assert_eq!(triage["run"], Value::Null);
     assert_eq!(triage["mayTryAgain"], json!(false));
-    let (st, ex_task) = send_json(
-        &app,
-        Method::POST,
-        "/telemetry-exception/create-ai-agent-task/ex-1",
-        Some(json!({"projectId": "proj-1"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let task_id = ex_task["task"]["id"].as_str().ok_or("task_id")?.to_string();
-    assert_eq!(
-        send_json(
-            &app,
-            Method::GET,
-            "/telemetry-exception/get-ai-agent-task/ex-1",
-            None
-        )
+    let task_id = state
+        .pipeline_store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: "proj-1".to_string(),
+            task_type: "FixException".to_string(),
+            status: "Queued".to_string(),
+            source_id: Some("ex-1".to_string()),
+            pull_request_url: None,
+        })
         .await?
-        .0,
-        StatusCode::OK
-    );
+        .id;
 
     // 5. Auto-Remediation & GitOpsInspector (requires existing suggestionId, #14463 #2)
     let mut rem_sug = AutoRemediationSuggestionRecord::new("sug-1", "proj-1", "Suggested");

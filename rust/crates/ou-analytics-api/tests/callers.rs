@@ -9,14 +9,16 @@ use axum::Router;
 use common::{ndjson, send_json, MockClickHouse, TEST_TENANT_ID};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::reads::{read_rows, RowsAsk};
+use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, SortOrder};
 use ou_db_pg::{
-    PermissionScope, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    InteractionProps, PermissionScope, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_schema_ir::find_ch_table;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -402,6 +404,72 @@ async fn a_grant_limited_to_labels_reads_the_resources_carrying_them() -> TestRe
     for unread in [SERVICE_2, SERVICE_3, DELETED_SERVICE, FOREIGN_SERVICE] {
         assert!(!sent.contains(unread), "{unread}: {sent}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rows_read_for_a_person_are_the_rows_they_would_read_themselves() -> TestResult {
+    let Some((_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"spanId": "a1", "durationUnixNano": "5000000"})]),
+        )
+    })
+    .await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+    let callers = Arc::new(AuthenticatedCallers::new(
+        resolver(),
+        Arc::new(PgResourceScopeStore::new(pool)),
+    ));
+    let state = AnalyticsApiState::new(client, callers);
+    let person = |rows: Vec<UserPermission>| {
+        let mut props = InteractionProps::for_user(USER, Some(TEST_TENANT_ID));
+        props
+            .user_tenant_access_permission
+            .insert(TEST_TENANT_ID.to_string(), access(rows));
+        props
+    };
+    let ask = || RowsAsk {
+        table: "SpanItemV3",
+        query: Map::from_iter([("traceId".to_string(), json!("4bf92f3577b34da6"))]),
+        select: &["spanId", "durationUnixNano"],
+        sort: ("startTimeUnixNano", SortOrder::Asc),
+        limit: 500,
+    };
+
+    let labelled = person(vec![labelled_grant(
+        "ReadTelemetryServiceTraces",
+        &[LABEL_1],
+    )]);
+    let rows = read_rows(&state, &labelled, ask()).await?;
+    assert_eq!(
+        rows,
+        vec![json!({"spanId": "a1", "durationUnixNano": 5_000_000})]
+    );
+    let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    // The first label's host, as the person's own Traces page reads it - and not the first
+    // label's service, which sends what a company's people wrote to its AI tool: those
+    // conversations are read by owners and admins only.
+    assert!(
+        sent.contains(HOST_1) && sent.contains("4bf92f3577b34da6"),
+        "{sent}"
+    );
+    for unread in [SERVICE_1, SERVICE_2, SERVICE_3, FOREIGN_SERVICE] {
+        assert!(!sent.contains(unread), "{unread}: {sent}");
+    }
+
+    // A role that reads no traces is refused before anything is asked.
+    let asked = mock.request_count();
+    let stranger = person(vec![labelled_grant("ReadTelemetryServiceLog", &[LABEL_1])]);
+    let refused = read_rows(&state, &stranger, ask()).await;
+    assert!(
+        matches!(refused, Err(AnalyticsApiError::NotAuthorized(_))),
+        "{refused:?}"
+    );
+    assert_eq!(mock.request_count(), asked);
     Ok(())
 }
 
