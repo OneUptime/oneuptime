@@ -32,7 +32,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
+use ou_config::setup::InstallKind;
+
+use crate::health_catalogue::{catalogue, finding, HealthFinding};
 use crate::health_history::iso;
+use crate::status_health::InstallationHealthLevel;
 
 /// How often each process rewrites its view (`PROCESS_REPORT_EVERY_MS`).
 pub const PROCESS_REPORT_EVERY_MS: i64 = 10 * 1000;
@@ -877,6 +881,478 @@ pub fn without_fingerprints(mut fleet: ProcessFleet) -> ProcessFleet {
     fleet
 }
 
+// ---------------------------------------------------------------------------
+// What the fleet says is wrong (`getFindingSpecs`, `processFindings`)
+// ---------------------------------------------------------------------------
+
+/// The check OneUptime Health makes of the server's processes
+/// (`InstallationHealthCheck.Processes`).
+pub const PROCESSES_CHECK: &str = "processes";
+/// Each kind of finding the check finds (`PROCESS_FINDING_IDS`).
+pub const PROCESS_FINDINGS: [&str; 6] = [
+    "process-restarting",
+    "process-heap-pressure",
+    "process-event-loop-blocked",
+    "process-role-missing",
+    "process-mixed-versions",
+    "process-settings-differ",
+];
+/// A host that restarted after an unclean end this often in the last hour
+/// is worth a look (`PROCESS_RESTARTS_WARN_COUNT`), and something to fix
+/// from [`PROCESS_RESTARTS_FIX_COUNT`].
+pub const PROCESS_RESTARTS_WARN_COUNT: usize = 3;
+pub const PROCESS_RESTARTS_FIX_COUNT: usize = 10;
+/// A process using more than this of its memory is under pressure
+/// (`PROCESS_MEMORY_PRESSURE_PERCENT`).
+pub const PROCESS_MEMORY_PRESSURE_PERCENT: f64 = 90.0;
+/// A process held up this long in each of its last reports was blocked
+/// (`PROCESS_EVENT_LOOP_BLOCKED_MS`).
+pub const PROCESS_EVENT_LOOP_BLOCKED_MS: u64 = 1000;
+/// How long two releases, or two values of a setting, run side by side
+/// before that is a finding: a rollout replaces its pods in minutes
+/// (`PROCESS_MIXED_AFTER_MS`).
+pub const PROCESS_MIXED_AFTER_MS: i64 = 10 * 60 * 1000;
+/// The most hosts a finding names for one role.
+const HOSTS_NAMED_AT_MOST: usize = 5;
+
+/// Docker Compose's setting for each role's Node.js heap (`COMPOSE_HEAP_SETTINGS`).
+fn compose_heap_setting(role: &str) -> &'static str {
+    match role {
+        "worker" => "WORKER_NODE_MAX_HEAP_MB",
+        "telemetry-writer" => "TELEMETRY_WRITER_NODE_MAX_HEAP_MB",
+        _ => "APP_NODE_MAX_HEAP_MB",
+    }
+}
+
+/// Docker Compose's service for each role (`COMPOSE_SERVICES`), with the
+/// critical workers `docker-compose.scale.yml` runs.
+fn compose_service(role: &str) -> &'static str {
+    match role {
+        "worker" => "worker",
+        "critical-worker" => "critical-worker",
+        "telemetry-writer" => "telemetry-writer",
+        _ => "app",
+    }
+}
+
+/// The Helm chart's component for each role (`HELM_COMPONENTS`), with its
+/// critical workers.
+fn helm_component(role: &str) -> &'static str {
+    match role {
+        "worker" => "worker",
+        "critical-worker" => "criticalWorker",
+        "telemetry-writer" => "telemetryWriter",
+        "ingest" => "ingest",
+        _ => "app",
+    }
+}
+
+/// The values every process fix may name, for `role` on `host`
+/// (`getFixValues`). On the standalone quickstart every role runs in its
+/// app service.
+fn fix_values(role: &str, host: &str, install_kind: InstallKind) -> Vec<(&'static str, String)> {
+    let is_quickstart = install_kind == InstallKind::DockerComposeQuickstart;
+    vec![
+        (
+            "setting",
+            if is_quickstart {
+                "APP_NODE_MAX_HEAP_MB"
+            } else {
+                compose_heap_setting(role)
+            }
+            .to_string(),
+        ),
+        ("component", helm_component(role).to_string()),
+        (
+            "service",
+            if is_quickstart {
+                "app"
+            } else {
+                compose_service(role)
+            }
+            .to_string(),
+        ),
+        ("host", host.to_string()),
+    ]
+}
+
+/// A fix of `group`, in the words for `install_kind` (`getMemoryFix`,
+/// `getLogFix`, `getMixedVersionsFix`, `getSettingsDifferFix`).
+fn fix_for(group: &str, install_kind: InstallKind) -> String {
+    let install = match install_kind {
+        InstallKind::DockerCompose => "dockerCompose",
+        InstallKind::DockerComposeQuickstart => "quickstart",
+        InstallKind::Kubernetes => "kubernetes",
+        InstallKind::Unknown => "unknown",
+    };
+    catalogue().word(&format!("{group}.{install}")).to_string()
+}
+
+/// A stall as the findings write it: "2.1 s" (`formatStall`).
+fn format_stall(ms: u64) -> String {
+    format!("{}\u{a0}s", (ms as f64 / 100.0).round() / 10.0)
+}
+
+/// Bytes as the findings write them: "412 MB", "2.1 GB" (`formatBytes`).
+fn format_bytes(bytes: u64) -> String {
+    const GIGABYTE: f64 = 1_000_000_000.0;
+    let bytes = bytes as f64;
+    if bytes < GIGABYTE {
+        format!("{}\u{a0}MB", (bytes / 1_000_000.0).round())
+    } else {
+        format!("{}\u{a0}GB", (bytes / GIGABYTE * 10.0).round() / 10.0)
+    }
+}
+
+/// Processes as a finding names them, by role, each role's hosts at most
+/// [`HOSTS_NAMED_AT_MOST`]: "app (oneuptime-app-1, oneuptime-app-2),
+/// worker (oneuptime-worker-1)" (`describeProcesses`).
+fn describe_processes(processes: &[&ProcessRunning]) -> String {
+    let mut by_role: Vec<(&str, Vec<&str>)> = Vec::new();
+    for process in processes {
+        let role = role_name(&process.view.role);
+        let hostname = process.view.hostname.as_str();
+        match by_role.iter_mut().find(|(known, _)| *known == role) {
+            Some((_, hosts)) => {
+                if !hosts.contains(&hostname) {
+                    hosts.push(hostname);
+                }
+            }
+            None => by_role.push((role, vec![hostname])),
+        }
+    }
+    by_role.sort_by(|a, b| a.0.cmp(b.0));
+    by_role
+        .into_iter()
+        .map(|(role, mut hosts)| {
+            hosts.sort_unstable();
+            let mut named: Vec<String> = hosts
+                .iter()
+                .take(HOSTS_NAMED_AT_MOST)
+                .map(|host| (*host).to_string())
+                .collect();
+            if hosts.len() > HOSTS_NAMED_AT_MOST {
+                named.push(format!("+{}", hosts.len() - HOSTS_NAMED_AT_MOST));
+            }
+            format!("{role} ({})", named.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Running processes that hold the same release, or the same value of a
+/// setting, with the earliest start among them (`ProcessGroup`).
+#[derive(Debug)]
+struct ProcessGroup<'a> {
+    key: String,
+    processes: Vec<&'a ProcessRunning>,
+    since_ms: i64,
+}
+
+/// The running processes by what they hold (`groupRunning`): a process that
+/// holds nothing to compare is in none.
+fn group_running<'a>(
+    running: impl Iterator<Item = &'a ProcessRunning>,
+    key_of: impl Fn(&ProcessRunning) -> Option<String>,
+) -> Vec<ProcessGroup<'a>> {
+    let mut groups: Vec<ProcessGroup<'a>> = Vec::new();
+    for process in running {
+        let (Some(key), Some(started_ms)) = (key_of(process), time_of(&process.view.started_at))
+        else {
+            continue;
+        };
+        match groups.iter_mut().find(|group| group.key == key) {
+            Some(group) => {
+                group.processes.push(process);
+                group.since_ms = group.since_ms.min(started_ms);
+            }
+            None => groups.push(ProcessGroup {
+                key,
+                processes: vec![process],
+                since_ms: started_ms,
+            }),
+        }
+    }
+    groups
+}
+
+/// Since when two or more groups have run side by side - the latest of
+/// their earliest starts - once that is [`PROCESS_MIXED_AFTER_MS`] ago;
+/// `None` otherwise, as while a rollout replaces its pods (`getMixedSince`).
+fn mixed_since(groups: &[ProcessGroup<'_>], now_ms: i64) -> Option<i64> {
+    if groups.len() < 2 {
+        return None;
+    }
+    groups
+        .iter()
+        .map(|group| group.since_ms)
+        .max()
+        .filter(|since| *since <= now_ms - PROCESS_MIXED_AFTER_MS)
+}
+
+fn at_ms(ms: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(ms).unwrap_or_default()
+}
+
+/// Whether the last [`PROCESS_SAMPLES_KEPT`] samples all say so.
+fn each_of_the_last_reports(view: &ProcessView, is_so: impl Fn(&ProcessSample) -> bool) -> bool {
+    view.samples.len() >= PROCESS_SAMPLES_KEPT
+        && view.samples[view.samples.len() - PROCESS_SAMPLES_KEPT..]
+            .iter()
+            .all(is_so)
+}
+
+/// What the fleet says is wrong, worst kind first (`getFindingSpecs`), as
+/// OneUptime Health words it (`processFindings`):
+///
+/// - releases side by side for [`PROCESS_MIXED_AFTER_MS`], and settings
+///   every process must share with different values for as long: to fix;
+/// - a host that restarted after an unclean end [`PROCESS_RESTARTS_WARN_COUNT`]
+///   times in the last hour, to fix from [`PROCESS_RESTARTS_FIX_COUNT`];
+/// - a heap above [`PROCESS_MEMORY_PRESSURE_PERCENT`], or a process held up
+///   [`PROCESS_EVENT_LOOP_BLOCKED_MS`], in each of its last reports;
+/// - a role no process reports any more, whose last ones did not stop.
+///
+/// A run that ended out of memory is said with where to read why it
+/// stopped: the Node release's memory fix names the Node.js heap's
+/// settings, which this release's processes do not have.
+pub fn process_findings(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<HealthFinding> {
+    let catalogue = catalogue();
+    let now_ms = time_of(&fleet.checked_at).unwrap_or_default();
+    let mut findings = Vec::new();
+
+    // Releases side by side, the oldest first; a process that knows none
+    // of its own is left out.
+    let mut versions = group_running(fleet.running.iter(), |process| {
+        let version = process.view.version.as_str();
+        (!version.is_empty() && version != "unknown").then(|| version.to_string())
+    });
+    if let Some(since) = mixed_since(&versions, now_ms) {
+        versions.sort_by(|a, b| {
+            crate::version_util::compare(&a.key, &b.key)
+                .filter(|order| *order != std::cmp::Ordering::Equal)
+                .unwrap_or_else(|| a.key.cmp(&b.key))
+        });
+        let named = versions
+            .iter()
+            .map(|group| format!("{}: {}", group.key, describe_processes(&group.processes)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        findings.push(
+            finding(
+                "process-mixed-versions",
+                InstallationHealthLevel::Fix,
+                install_kind,
+            )
+            .fix(&fix_for("processMixedVersionsFix", install_kind))
+            .value("versions", named)
+            .time("time", at_ms(since))
+            .admin_path(catalogue.admin_path("versions"))
+            .guide_path(catalogue.guide("versions"))
+            .build(),
+        );
+    }
+
+    // Settings every process must share, with different fingerprints;
+    // only the roles that read a setting compare it.
+    let mut settings: Vec<String> = Vec::new();
+    let mut earliest: Option<i64> = None;
+    for (name, roles) in PROCESS_COMPARED_SETTINGS {
+        let groups = group_running(
+            fleet.running.iter().filter(|process| {
+                roles.is_none_or(|roles| roles.contains(&process.view.role.as_str()))
+            }),
+            |process| {
+                process
+                    .view
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.fingerprints.get(*name).cloned())
+            },
+        );
+        let Some(since) = mixed_since(&groups, now_ms) else {
+            continue;
+        };
+        let mut sides: Vec<String> = groups
+            .iter()
+            .map(|group| describe_processes(&group.processes))
+            .collect();
+        sides.sort();
+        settings.push(format!("{name}: {}", sides.join(" \u{2260} ")));
+        earliest = Some(earliest.map_or(since, |earliest| earliest.min(since)));
+    }
+    if let Some(since) = earliest {
+        findings.push(
+            finding(
+                "process-settings-differ",
+                InstallationHealthLevel::Fix,
+                install_kind,
+            )
+            .fix(&fix_for("processSettingsDifferFix", install_kind))
+            .value("settings", settings.join("; "))
+            .time("time", at_ms(since))
+            .admin_path(catalogue.admin_path("processes"))
+            .guide_path(catalogue.guide("versions"))
+            .links(crate::runtime_config::setting_links(&settings))
+            .build(),
+        );
+    }
+
+    // Restarts, by host, the hosts that restarted most first; the ended
+    // boots are newest first, so a host's first is its last run.
+    let mut restarting: Vec<(String, Vec<&ProcessEndedBoot>)> = Vec::new();
+    for boot in &fleet.ended {
+        let is_recent_restart = boot.end != ProcessEnd::Stopped
+            && boot.is_restarted
+            && time_of(&boot.ended_at).is_some_and(|at| at >= now_ms - PROCESS_RESTARTS_WINDOW_MS);
+        if !is_recent_restart {
+            continue;
+        }
+        let host = host_of(&boot.hostname, &boot.role);
+        match restarting.iter_mut().find(|(known, _)| *known == host) {
+            Some((_, boots)) => boots.push(boot),
+            None => restarting.push((host, vec![boot])),
+        }
+    }
+    restarting.retain(|(_, boots)| boots.len() >= PROCESS_RESTARTS_WARN_COUNT);
+    restarting.sort_by_key(|(_, boots)| std::cmp::Reverse(boots.len()));
+    for (_, boots) in &restarting {
+        let Some(last) = boots.first() else {
+            continue;
+        };
+        let is_out_of_memory = last.end == ProcessEnd::Unclean
+            && last
+                .memory_percent
+                .is_some_and(|percent| percent >= PROCESS_MEMORY_PRESSURE_PERCENT);
+        let words = match (last.end, &last.error) {
+            (ProcessEnd::Crashed, Some(_)) => Some("processRestarting.crashed"),
+            (ProcessEnd::FailedToStart, Some(_)) => Some("processRestarting.failedToStart"),
+            _ if is_out_of_memory => Some("processRestarting.outOfMemory"),
+            // The catalogue's: it ended without a clean shutdown.
+            _ => None,
+        };
+        let mut built = finding(
+            &format!("process-restarting-{}-{}", last.role, last.hostname),
+            if boots.len() >= PROCESS_RESTARTS_FIX_COUNT {
+                InstallationHealthLevel::Fix
+            } else {
+                InstallationHealthLevel::Warn
+            },
+            install_kind,
+        )
+        .fix(&fix_for("processLogFix", install_kind));
+        if let Some(words) = words {
+            built = built.words(catalogue.word(words));
+        }
+        for (key, value) in fix_values(&last.role, &last.hostname, install_kind) {
+            built = built.value(key, value);
+        }
+        findings.push(
+            built
+                .value("role", role_name(&last.role))
+                .value("error", last.error.clone().unwrap_or_default())
+                .value(
+                    "percent",
+                    last.memory_percent
+                        .map(|percent| percent.to_string())
+                        .unwrap_or_default(),
+                )
+                .plural(
+                    "restarts",
+                    catalogue.plural(
+                        "processRestarts",
+                        u64::try_from(boots.len()).unwrap_or(u64::MAX),
+                    ),
+                )
+                .admin_path(catalogue.admin_path("processes"))
+                .guide_path(catalogue.guide("processes"))
+                .build(),
+        );
+    }
+
+    // A heap near its limit: only a process with a heap limit of its own -
+    // the Node release's - can say so.
+    for process in &fleet.running {
+        let view = &process.view;
+        let is_under_pressure = each_of_the_last_reports(view, |sample| {
+            sample
+                .heap_percent
+                .is_some_and(|percent| percent > PROCESS_MEMORY_PRESSURE_PERCENT)
+        });
+        if !is_under_pressure {
+            continue;
+        }
+        let mut built = finding(
+            &format!("process-heap-pressure-{}-{}", view.role, view.hostname),
+            InstallationHealthLevel::Warn,
+            install_kind,
+        )
+        .fix(&fix_for("processMemoryFix", install_kind));
+        for (key, value) in fix_values(&view.role, &view.hostname, install_kind) {
+            built = built.value(key, value);
+        }
+        findings.push(
+            built
+                .value("role", role_name(&view.role))
+                .value("used", format_bytes(view.heap_used_bytes.unwrap_or(0)))
+                .value("limit", format_bytes(view.heap_limit_bytes.unwrap_or(0)))
+                .admin_path(catalogue.admin_path("processes"))
+                .guide_path(catalogue.guide("processes"))
+                .build(),
+        );
+    }
+
+    // Held up a second or more in each of its last reports.
+    for process in &fleet.running {
+        let view = &process.view;
+        let is_blocked = each_of_the_last_reports(view, |sample| {
+            sample.longest_stall_ms >= PROCESS_EVENT_LOOP_BLOCKED_MS
+        });
+        if !is_blocked {
+            continue;
+        }
+        let shortest = view
+            .samples
+            .iter()
+            .rev()
+            .take(PROCESS_SAMPLES_KEPT)
+            .map(|sample| sample.longest_stall_ms)
+            .min()
+            .unwrap_or_default();
+        findings.push(
+            finding(
+                &format!("process-event-loop-blocked-{}-{}", view.role, view.hostname),
+                InstallationHealthLevel::Warn,
+                install_kind,
+            )
+            .value("role", role_name(&view.role))
+            .value("host", view.hostname.clone())
+            .value("stall", format_stall(shortest))
+            .admin_path(catalogue.admin_path("processes"))
+            .guide_path(catalogue.guide("processes"))
+            .build(),
+        );
+    }
+
+    // A role gone without a clean stop.
+    for missing in &fleet.missing_roles {
+        let mut built = finding(
+            &format!("process-role-missing-{}", missing.role),
+            InstallationHealthLevel::Warn,
+            install_kind,
+        )
+        .value("role", role_name(&missing.role))
+        .value("hosts", missing.hostnames.join(", "))
+        .admin_path(catalogue.admin_path("processes"))
+        .guide_path(catalogue.guide("processes"));
+        if let Some(at) = time_of(&missing.last_reported_at) {
+            built = built.time("time", at_ms(at));
+        }
+        findings.push(built.build());
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1565,5 +2041,427 @@ mod tests {
         // And what is sent is read back as it was.
         assert!(read_view(process).is_some());
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // The findings (`ProcessHealth.test.ts`'s cases)
+    // -----------------------------------------------------------------------
+
+    fn findings_of(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<HealthFinding> {
+        process_findings(fleet, install_kind)
+    }
+
+    #[test]
+    fn killed_three_times_in_an_hour_it_is_named_with_its_role_and_host() {
+        let (views, records) = killed_three_times(40.0);
+        let found = findings_of(&fleet_of(&views, &records), InstallKind::DockerCompose);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let restarting = &found[0];
+        assert_eq!(restarting.id, "process-restarting-all-oneuptime-app-1");
+        assert_eq!(restarting.level, InstallationHealthLevel::Warn);
+        assert_eq!(restarting.title, "Process restarts");
+        assert_eq!(
+            restarting.sentence,
+            "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown."
+        );
+        assert_eq!(
+            restarting.fix_sentence.as_deref(),
+            Some("Read what it logged before it stopped: docker compose logs app.")
+        );
+        assert_eq!(
+            restarting.admin_path.as_deref(),
+            Some("/admin/health/processes")
+        );
+        // Twice is not yet worth a look.
+        let (views, records) = killed_three_times(40.0);
+        let twice: Vec<ProcessBootRecord> = records
+            .into_iter()
+            .filter(|record| record.boot_id != "boot-1")
+            .map(|mut record| {
+                // boot-2 is now the host's first start.
+                if record.boot_id == "boot-2" {
+                    record.previous = None;
+                }
+                record
+            })
+            .collect();
+        assert!(findings_of(&fleet_of(&views, &twice), InstallKind::DockerCompose).is_empty());
+    }
+
+    #[test]
+    fn the_fix_reads_the_log_where_the_install_keeps_it() {
+        let (views, records) = killed_three_times(40.0);
+        let fleet = fleet(&views, &records, now(), "kubernetes");
+        let fix = |install_kind| {
+            findings_of(&fleet, install_kind)
+                .first()
+                .and_then(|found| found.fix_sentence.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            fix(InstallKind::Kubernetes),
+            "Read what it logged before it stopped: kubectl logs --previous oneuptime-app-1."
+        );
+        assert_eq!(
+            fix(InstallKind::DockerComposeQuickstart),
+            "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs app."
+        );
+        assert!(fix(InstallKind::Unknown).contains("on Kubernetes"));
+    }
+
+    #[test]
+    fn a_last_run_near_its_memory_limit_probably_ran_out_of_memory() {
+        let (views, records) = killed_three_times(97.0);
+        let found = findings_of(&fleet_of(&views, &records), InstallKind::Kubernetes);
+        assert_eq!(
+            found[0].sentence,
+            "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown, probably out of memory: it last used 97% of its memory."
+        );
+        // Where to read why: the Node release's memory fix names the
+        // Node.js heap, which this release's processes do not have.
+        assert_eq!(
+            found[0].fix_sentence.as_deref(),
+            Some("Read what it logged before it stopped: kubectl logs --previous oneuptime-app-1.")
+        );
+    }
+
+    #[test]
+    fn ten_restarts_in_an_hour_are_something_to_fix() {
+        let ids: Vec<String> = (0..=10).map(|index| format!("boot-{index}")).collect();
+        let mut records = Vec::new();
+        for (index, boot_id) in ids.iter().enumerate() {
+            let minutes_ago = 55 - 5 * i64::try_from(index).unwrap_or_default();
+            records.push(started(Start {
+                boot_id,
+                minutes_ago,
+                previous: index
+                    .checked_sub(1)
+                    .and_then(|before| ids.get(before))
+                    .map(|before| (before.as_str(), minutes_ago + 5, "18.2.0", Some(40.0))),
+                ..Start::default()
+            }));
+        }
+        let mut running = view("boot-10");
+        running.started_at = at(5);
+        let found = findings_of(&fleet_of(&[running], &records), InstallKind::DockerCompose);
+        assert_eq!(found[0].level, InstallationHealthLevel::Fix);
+        assert!(
+            found[0].sentence.contains("restarted 10 times"),
+            "{}",
+            found[0].sentence
+        );
+    }
+
+    #[test]
+    fn a_failed_start_and_a_crash_are_named_with_their_first_error_line() {
+        let ids = ["boot-1", "boot-2", "boot-3"];
+        let records = |event| {
+            let mut records = Vec::new();
+            for (boot_id, minutes_ago) in ids.iter().zip([40_i64, 30, 20]) {
+                records.push(started(Start {
+                    boot_id,
+                    minutes_ago,
+                    ..Start::default()
+                }));
+                records.push(ended(
+                    boot_id,
+                    minutes_ago,
+                    minutes_ago - 1,
+                    event,
+                    "oneuptime-app-1",
+                ));
+            }
+            records.push(started(Start {
+                boot_id: "boot-now",
+                minutes_ago: 10,
+                ..Start::default()
+            }));
+            records
+        };
+        let failed = findings_of(
+            &fleet_of(
+                &[view("boot-now")],
+                &records(ProcessBootEvent::FailedToStart),
+            ),
+            InstallKind::DockerCompose,
+        );
+        assert_eq!(
+            failed[0].sentence,
+            "The app process on oneuptime-app-1 restarted 3 times in the last hour. It failed to start: Error: connect ECONNREFUSED 10.0.0.4:5432"
+        );
+        let crashed = findings_of(
+            &fleet_of(&[view("boot-now")], &records(ProcessBootEvent::Crashed)),
+            InstallKind::DockerCompose,
+        );
+        assert_eq!(
+            crashed[0].sentence,
+            "The app process on oneuptime-app-1 restarted 3 times in the last hour. Its last run crashed: Error: connect ECONNREFUSED 10.0.0.4:5432"
+        );
+    }
+
+    #[test]
+    fn a_process_held_up_two_seconds_in_each_of_its_last_three_reports_is_named() {
+        let mut blocked = view("boot-now");
+        blocked.samples = vec![sample(2100), sample(2400), sample(2000)];
+        let found = findings_of(
+            &fleet_of(&[blocked.clone()], &[]),
+            InstallKind::DockerCompose,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].id,
+            "process-event-loop-blocked-all-oneuptime-app-1"
+        );
+        assert_eq!(
+            found[0].sentence,
+            "The app process on oneuptime-app-1 was blocked for 2\u{a0}s at a time in each of its last three reports, so its requests and jobs waited."
+        );
+        // In two of three reports, or before three reports, it is not.
+        blocked.samples = vec![sample(2100), sample(40), sample(2000)];
+        assert!(findings_of(
+            &fleet_of(&[blocked.clone()], &[]),
+            InstallKind::DockerCompose
+        )
+        .is_empty());
+        blocked.samples = vec![sample(2100), sample(2000)];
+        assert!(findings_of(&fleet_of(&[blocked], &[]), InstallKind::DockerCompose).is_empty());
+    }
+
+    #[test]
+    fn a_heap_above_ninety_percent_is_named_only_where_a_process_has_one() {
+        let mut node = view("boot-now");
+        node.heap_used_bytes = Some(1_900 * MB);
+        node.heap_limit_bytes = Some(2_000 * MB);
+        node.samples = vec![
+            ProcessSample {
+                heap_percent: Some(95.0),
+                longest_stall_ms: 20,
+            },
+            ProcessSample {
+                heap_percent: Some(93.0),
+                longest_stall_ms: 20,
+            },
+            ProcessSample {
+                heap_percent: Some(95.0),
+                longest_stall_ms: 20,
+            },
+        ];
+        let found = findings_of(&fleet_of(&[node], &[]), InstallKind::DockerCompose);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "process-heap-pressure-all-oneuptime-app-1");
+        assert!(
+            found[0].sentence.contains("(1.9\u{a0}GB of 2\u{a0}GB)"),
+            "{}",
+            found[0].sentence
+        );
+        assert!(found[0]
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.contains("raise APP_NODE_MAX_HEAP_MB in config.env")));
+        // This release's processes say no heap.
+        assert!(findings_of(
+            &fleet_of(&[view("boot-now")], &[]),
+            InstallKind::DockerCompose
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn a_role_gone_without_a_clean_stop_is_named_with_its_hosts() {
+        let mut gone = view("worker-1");
+        gone.role = "worker".to_string();
+        gone.hostname = "oneuptime-worker-1".to_string();
+        gone.reported_at = at(20);
+        let found = findings_of(
+            &fleet_of(&[view("boot-now"), gone], &[]),
+            InstallKind::DockerCompose,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "process-role-missing-worker");
+        assert!(found[0]
+            .sentence
+            .ends_with("and the last ones did not stop cleanly: oneuptime-worker-1."));
+        assert!(found[0]
+            .times
+            .as_ref()
+            .is_some_and(|times| times.contains_key("time")));
+    }
+
+    fn worker_on(version: &str, hostname: &str, started_minutes_ago: i64) -> ProcessView {
+        let mut worker = view(&format!("{hostname}-boot"));
+        worker.role = "worker".to_string();
+        worker.hostname = hostname.to_string();
+        worker.version = version.to_string();
+        worker.started_at = at(started_minutes_ago);
+        worker
+    }
+
+    #[test]
+    fn one_worker_on_an_older_release_for_fifteen_minutes_is_something_to_fix() {
+        let mut app = view("boot-now");
+        app.started_at = at(30);
+        let found = findings_of(
+            &fleet_of(
+                &[app.clone(), worker_on("18.1.0", "oneuptime-worker-1", 15)],
+                &[],
+            ),
+            InstallKind::DockerCompose,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "process-mixed-versions");
+        assert_eq!(found[0].level, InstallationHealthLevel::Fix);
+        assert_eq!(
+            found[0].values.get("versions").map(String::as_str),
+            Some("18.1.0: worker (oneuptime-worker-1); 18.2.0: app (oneuptime-app-1)")
+        );
+        assert_eq!(
+            found[0].admin_path.as_deref(),
+            Some("/admin/health/versions")
+        );
+        assert!(found[0]
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.starts_with("Run npm start, so every container is recreated")));
+        // A rollout that completes in five minutes says nothing.
+        assert!(findings_of(
+            &fleet_of(
+                &[app.clone(), worker_on("18.3.0", "oneuptime-worker-1", 5)],
+                &[]
+            ),
+            InstallKind::DockerCompose
+        )
+        .is_empty());
+        // A process that knows no release of its own is left out.
+        assert!(findings_of(
+            &fleet_of(&[app, worker_on("unknown", "oneuptime-worker-1", 30)], &[]),
+            InstallKind::DockerCompose
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn each_releases_hosts_are_named_at_most_five_a_role() {
+        let mut app = view("boot-now");
+        app.started_at = at(30);
+        let mut views = vec![app];
+        for index in 1..=7 {
+            views.push(worker_on(
+                "18.1.0",
+                &format!("oneuptime-worker-{index}"),
+                20,
+            ));
+        }
+        let found = findings_of(&fleet_of(&views, &[]), InstallKind::DockerCompose);
+        assert_eq!(
+            found[0].values.get("versions").map(String::as_str),
+            Some("18.1.0: worker (oneuptime-worker-1, oneuptime-worker-2, oneuptime-worker-3, oneuptime-worker-4, oneuptime-worker-5, +2); 18.2.0: app (oneuptime-app-1)")
+        );
+    }
+
+    fn with_fingerprint(mut process: ProcessView, name: &str, fingerprint: &str) -> ProcessView {
+        let mut config = process.config.take().unwrap_or_default();
+        config
+            .fingerprints
+            .insert(name.to_string(), fingerprint.to_string());
+        process.config = Some(config);
+        process
+    }
+
+    #[test]
+    fn two_processes_with_different_encryption_secrets_differ_never_naming_a_value() {
+        let mut app = view("boot-now");
+        app.started_at = at(30);
+        let app = with_fingerprint(app, "ENCRYPTION_SECRET", "0123456789abcdef");
+        let worker = with_fingerprint(
+            worker_on("18.2.0", "oneuptime-worker-1", 30),
+            "ENCRYPTION_SECRET",
+            "fedcba9876543210",
+        );
+        let found = findings_of(&fleet_of(&[app, worker], &[]), InstallKind::Kubernetes);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].id, "process-settings-differ");
+        assert_eq!(found[0].level, InstallationHealthLevel::Fix);
+        assert_eq!(
+            found[0].values.get("settings").map(String::as_str),
+            Some("ENCRYPTION_SECRET: app (oneuptime-app-1) \u{2260} worker (oneuptime-worker-1)")
+        );
+        assert!(!found[0].sentence.contains("0123456789abcdef"));
+        assert_eq!(
+            found[0].links.as_ref().map(|links| links
+                .iter()
+                .map(|link| link.text.as_str())
+                .collect::<Vec<_>>()),
+            Some(vec!["ENCRYPTION_SECRET"])
+        );
+        assert!(found[0]
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.contains("helm upgrade")));
+    }
+
+    #[test]
+    fn a_setting_only_some_roles_read_is_compared_among_them_alone() {
+        let mut app = view("boot-now");
+        app.started_at = at(30);
+        let app = with_fingerprint(
+            app,
+            "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+            "0123456789abcdef",
+        );
+        let mut status_page = view("status-page-boot");
+        status_page.role = "status-page".to_string();
+        status_page.hostname = "oneuptime-status-page-1".to_string();
+        status_page.started_at = at(30);
+        let status_page = with_fingerprint(
+            status_page,
+            "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+            "fedcba9876543210",
+        );
+        assert!(findings_of(
+            &fleet_of(&[app, status_page], &[]),
+            InstallKind::DockerCompose
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn a_changed_secret_rolling_out_says_nothing_for_its_first_ten_minutes() {
+        let mut app = view("boot-now");
+        app.started_at = at(30);
+        let app = with_fingerprint(app, "ENCRYPTION_SECRET", "0123456789abcdef");
+        let worker = with_fingerprint(
+            worker_on("18.2.0", "oneuptime-worker-1", 5),
+            "ENCRYPTION_SECRET",
+            "fedcba9876543210",
+        );
+        assert!(findings_of(
+            &fleet_of(&[app.clone(), worker], &[]),
+            InstallKind::DockerCompose
+        )
+        .is_empty());
+        // Nor does a process that does not say its settings.
+        let silent = worker_on("18.2.0", "oneuptime-worker-1", 30);
+        assert!(findings_of(&fleet_of(&[app, silent], &[]), InstallKind::DockerCompose).is_empty());
+    }
+
+    #[test]
+    fn each_kind_is_a_finding_of_the_catalogue_and_of_the_processes_check() {
+        for kind in PROCESS_FINDINGS {
+            assert!(catalogue().finding(kind).is_some(), "{kind}");
+        }
+        for key in [
+            "processRestarting.outOfMemory",
+            "processRestarting.crashed",
+            "processRestarting.failedToStart",
+            "processLogFix.dockerCompose",
+            "processLogFix.kubernetes",
+            "processLogFix.quickstart",
+            "processLogFix.unknown",
+            "processMemoryFix.dockerCompose",
+            "processMixedVersionsFix.kubernetes",
+            "processSettingsDifferFix.quickstart",
+        ] {
+            assert!(!catalogue().word(key).is_empty(), "{key}");
+        }
     }
 }
