@@ -206,25 +206,38 @@ pub struct RuleConditions {
     pub description_pattern: Option<String>,
 }
 
-/// The SQL that reads a rule's [`RuleConditions`] from `AutoRemediationRule r`, with
-/// `severities` the join table and column of the rule's entity.
-fn conditions_sql(entity: RuleEntity) -> String {
-    let severity = match entity {
-        RuleEntity::Incident => {
-            r#"SELECT "incidentSeverityId" FROM "AutoRemediationRuleIncidentSeverity""#
-        }
-        RuleEntity::Alert => r#"SELECT "alertSeverityId" FROM "AutoRemediationRuleAlertSeverity""#,
+/// A table of rules about incidents or alerts: its name, which its join tables' names start
+/// with, and the column they name a rule by.
+#[derive(Debug, Clone, Copy)]
+struct RuleTable {
+    name: &'static str,
+    id: &'static str,
+}
+
+const AI_RULES: RuleTable = RuleTable {
+    name: "AutoRemediationRule",
+    id: "autoRemediationRuleId",
+};
+const POSTMORTEM_RULES: RuleTable = RuleTable {
+    name: "AIPostmortemRule",
+    id: "aiPostmortemRuleId",
+};
+
+/// The SQL that reads the [`RuleConditions`] of a rule `r` of `table` about `entity`.
+fn conditions_sql(table: RuleTable, entity: RuleEntity) -> String {
+    let RuleTable { name, id } = table;
+    let (severity_table, severity) = match entity {
+        RuleEntity::Incident => ("IncidentSeverity", "incidentSeverityId"),
+        RuleEntity::Alert => ("AlertSeverity", "alertSeverityId"),
     };
     format!(
         r#"r."criteria", r."titlePattern", r."descriptionPattern",
-           ARRAY(SELECT "monitorId" FROM "AutoRemediationRuleMonitor"
-                  WHERE "autoRemediationRuleId" = r."_id") AS "monitorIds",
-           ARRAY({severity}
-                  WHERE "autoRemediationRuleId" = r."_id") AS "severityIds",
-           ARRAY(SELECT "labelId" FROM "AutoRemediationRuleLabel"
-                  WHERE "autoRemediationRuleId" = r."_id") AS "labelIds",
-           ARRAY(SELECT "labelId" FROM "AutoRemediationRuleMonitorLabel"
-                  WHERE "autoRemediationRuleId" = r."_id") AS "monitorLabelIds""#
+           ARRAY(SELECT "monitorId" FROM "{name}Monitor" WHERE "{id}" = r."_id") AS "monitorIds",
+           ARRAY(SELECT "{severity}" FROM "{name}{severity_table}"
+                  WHERE "{id}" = r."_id") AS "severityIds",
+           ARRAY(SELECT "labelId" FROM "{name}Label" WHERE "{id}" = r."_id") AS "labelIds",
+           ARRAY(SELECT "labelId" FROM "{name}MonitorLabel"
+                  WHERE "{id}" = r."_id") AS "monitorLabelIds""#
     )
 }
 
@@ -237,7 +250,7 @@ impl RuleConditions {
     ) -> Result<Option<Self>, sqlx::Error> {
         let sql = format!(
             r#"SELECT {} FROM "AutoRemediationRule" r WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#,
-            conditions_sql(entity)
+            conditions_sql(AI_RULES, entity)
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(rule_id)
@@ -520,41 +533,70 @@ fn matches_criteria(criteria: &Value, subject: &RuleSubject) -> bool {
         })
 }
 
+/// What a rule's conditions are asked of.
+trait Fields {
+    /// Whether the records of `field` include `id`, or `None` for a field the rules of this
+    /// kind do not have.
+    fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool>;
+
+    /// The text of `field`, or `None` for a field the rules of this kind do not have.
+    fn text(&self, field: &str) -> Option<&str>;
+}
+
+/// An incident or alert, seen with some of its monitors.
+struct SeenWith<'s> {
+    subject: &'s RuleSubject,
+    monitors: &'s [SubjectMonitor],
+}
+
+impl Fields for SeenWith<'_> {
+    fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool> {
+        match field {
+            "monitors" => Some(self.monitors.iter().any(|monitor| Some(monitor.id) == id)),
+            "labels" => Some(id.is_some_and(|id| self.subject.label_ids.contains(&id))),
+            "monitorLabels" => Some(id.is_some_and(|id| {
+                self.monitors
+                    .iter()
+                    .any(|monitor| monitor.label_ids.contains(&id))
+            })),
+            field if field == self.subject.entity.severities_field() => {
+                Some(id.is_some() && self.subject.severity_id == id)
+            }
+            _ => None,
+        }
+    }
+
+    fn text(&self, field: &str) -> Option<&str> {
+        match field {
+            "titlePattern" => Some(&self.subject.title),
+            "descriptionPattern" => Some(&self.subject.description),
+            _ => None,
+        }
+    }
+}
+
 /// Whether one condition holds for the incident or alert, seen with `monitors`.
 fn condition_holds(
     condition: &Condition<'_>,
     subject: &RuleSubject,
     monitors: &[SubjectMonitor],
 ) -> bool {
+    holds(condition, &SeenWith { subject, monitors })
+}
+
+/// Whether one condition holds; one on a field the rules of this kind do not have cannot.
+fn holds(condition: &Condition<'_>, fields: &dyn Fields) -> bool {
     match condition {
         Condition::Records {
             field,
             operator,
             ids,
         } => {
-            let holds = |id: &str| -> Option<bool> {
-                let id = Uuid::parse_str(id.trim()).ok();
-                let is = |held: bool| Some(id.is_some() && held);
-                match *field {
-                    "monitors" => is(monitors.iter().any(|monitor| Some(monitor.id) == id)),
-                    "labels" => is(id.is_some_and(|id| subject.label_ids.contains(&id))),
-                    "monitorLabels" => is(id.is_some_and(|id| {
-                        monitors
-                            .iter()
-                            .any(|monitor| monitor.label_ids.contains(&id))
-                    })),
-                    field if field == subject.entity.severities_field() => {
-                        is(subject.severity_id == id)
-                    }
-                    // A field the rules of this kind do not have: the condition cannot hold.
-                    _ => None,
-                }
-            };
-            let Some(held) = ids
+            let held = ids
                 .iter()
-                .map(|id| holds(id))
-                .collect::<Option<Vec<bool>>>()
-            else {
+                .map(|id| fields.holds(field, Uuid::parse_str(id.trim()).ok()))
+                .collect::<Option<Vec<bool>>>();
+            let Some(held) = held else {
                 return false;
             };
             match *operator {
@@ -569,13 +611,14 @@ fn condition_holds(
             is_negated,
             expected,
         } => {
-            let text = match *field {
-                "titlePattern" => &subject.title,
-                "descriptionPattern" => &subject.description,
-                _ => return false,
+            let Some(text) = fields.text(field) else {
+                return false;
             };
-            !text.is_empty() && text_matches(operator, text, expected) != *is_negated
-                || text.is_empty() && *is_negated
+            if text.is_empty() {
+                *is_negated
+            } else {
+                text_matches(operator, text, expected) != *is_negated
+            }
         }
     }
 }
@@ -593,6 +636,191 @@ fn text_matches(operator: &str, text: &str, expected: &str) -> bool {
         "EndsWith" => text.ends_with(&expected),
         _ => text.contains(&expected),
     }
+}
+
+/// What the project's postmortem rules say of a resolved incident (`PostmortemDraftPlan`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostmortemPlan {
+    /// The name of the rule that matched; `None` with no rule set up.
+    pub rule_name: Option<String>,
+    /// The LLM provider the rule picks.
+    pub llm_provider_id: Option<Uuid>,
+    /// The postmortem templates the rule names.
+    pub template_ids: Vec<Uuid>,
+}
+
+/// The postmortem drafted for the incident (`PostmortemRules.getIncidentDraftPlan`): what the
+/// first rule that matches it says, in the order people put them, or the project's defaults
+/// with no rule set up. `None` when no rule matches it, or it is gone.
+pub async fn postmortem_plan(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Result<Option<PostmortemPlan>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT r."name", r."llmProviderId",
+                  ARRAY(SELECT "incidentPostmortemTemplateId"
+                          FROM "AIPostmortemRuleIncidentPostmortemTemplate"
+                         WHERE "aiPostmortemRuleId" = r."_id") AS "templateIds",
+                  {}
+             FROM "AIPostmortemRule" r
+            WHERE r."projectId" = $1 AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
+            ORDER BY r."order" ASC, r."createdAt" ASC, r."_id" ASC"#,
+        conditions_sql(POSTMORTEM_RULES, RuleEntity::Incident)
+    );
+    let rules = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+    let Some(incident) =
+        RuleSubject::load(pool, project_id, RuleEntity::Incident, incident_id).await?
+    else {
+        return Ok(None);
+    };
+    if rules.is_empty() {
+        return Ok(Some(PostmortemPlan::default()));
+    }
+    for rule in &rules {
+        if RuleConditions::of_row(rule)?.matches(&incident) {
+            return Ok(Some(PostmortemPlan {
+                rule_name: Some(rule.try_get("name")?),
+                llm_provider_id: rule.try_get("llmProviderId")?,
+                template_ids: rule.try_get("templateIds")?,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The service a problem of its telemetry was found in, as the rules of the Exceptions, Logs,
+/// Metrics, Traces and Profiles products match on it. A problem of no known service matches
+/// only rules without conditions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleService {
+    /// The service.
+    pub id: Option<Uuid>,
+    /// Its name.
+    pub name: String,
+    /// Its labels.
+    pub label_ids: HashSet<Uuid>,
+}
+
+impl Fields for RuleService {
+    fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool> {
+        match field {
+            "services" => Some(id.is_some() && self.id == id),
+            "serviceLabels" => Some(id.is_some_and(|id| self.label_ids.contains(&id))),
+            _ => None,
+        }
+    }
+
+    fn text(&self, field: &str) -> Option<&str> {
+        (field == "serviceNamePattern").then_some(self.name.as_str())
+    }
+}
+
+/// An AI rule about the problems of one product's telemetry (`TelemetryAiRuleFacts`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TelemetryRule {
+    /// Whether what it matches is investigated.
+    pub investigates: bool,
+    /// How long a problem must have been there first, in minutes; 0 for not at all.
+    pub wait_minutes: i32,
+    /// The LLM provider it picks.
+    pub llm_provider_id: Option<Uuid>,
+    criteria: Option<Value>,
+    service_ids: HashSet<Uuid>,
+    service_label_ids: HashSet<Uuid>,
+    service_name_pattern: Option<String>,
+}
+
+impl TelemetryRule {
+    /// Whether the rule matches the service (`TelemetryAiRules.doesServiceMatch`).
+    fn matches(&self, service: &RuleService) -> bool {
+        if let Some(criteria) = &self.criteria {
+            return match conditions_of(criteria) {
+                None => false,
+                Some((conditions, _)) if conditions.is_empty() => true,
+                Some((conditions, true)) => conditions.iter().all(|one| holds(one, service)),
+                Some((conditions, false)) => conditions.iter().any(|one| holds(one, service)),
+            };
+        }
+        (self.service_ids.is_empty() || service.id.is_some_and(|id| self.service_ids.contains(&id)))
+            && (self.service_label_ids.is_empty()
+                || !self.service_label_ids.is_disjoint(&service.label_ids))
+            && holds_pattern(self.service_name_pattern.as_deref(), &service.name)
+    }
+}
+
+/// What the rules say of a service's problems (`decideTelemetryAiWork`, without the fixes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetryWork {
+    /// Whether they are investigated.
+    pub investigate: bool,
+    /// How long one must have been there first, in minutes.
+    pub wait_minutes: i32,
+    /// The LLM provider picked.
+    pub llm_provider_id: Option<Uuid>,
+}
+
+/// The project's enabled rules about `trigger`'s problems (`Exception`, `Log`, ...), by name.
+pub async fn telemetry_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+    trigger: &str,
+) -> Result<Vec<TelemetryRule>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT r."investigates", r."onlyIfOpenAfterMinutes", r."llmProviderId", r."criteria",
+                  r."serviceNamePattern",
+                  ARRAY(SELECT "serviceId" FROM "AutoRemediationRuleService"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "serviceIds",
+                  ARRAY(SELECT "labelId" FROM "AutoRemediationRuleServiceLabel"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "serviceLabelIds"
+             FROM "AutoRemediationRule" r
+            WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
+              AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
+            ORDER BY r."name" ASC, r."_id" ASC"#,
+    )
+    .bind(project_id)
+    .bind(trigger)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let ids = |column: &str| -> Result<HashSet<Uuid>, sqlx::Error> {
+                Ok(row.try_get::<Vec<Uuid>, _>(column)?.into_iter().collect())
+            };
+            Ok(TelemetryRule {
+                investigates: row.try_get::<Option<bool>, _>("investigates")? == Some(true),
+                wait_minutes: wait_minutes_of(row.try_get("onlyIfOpenAfterMinutes")?),
+                llm_provider_id: row.try_get("llmProviderId")?,
+                criteria: row
+                    .try_get::<Option<Value>, _>("criteria")?
+                    .filter(|criteria| !criteria.is_null()),
+                service_ids: ids("serviceIds")?,
+                service_label_ids: ids("serviceLabelIds")?,
+                service_name_pattern: row.try_get("serviceNamePattern")?,
+            })
+        })
+        .collect()
+}
+
+/// What `rules` say of the problems of `service`, or `None` when none of them matches it. With
+/// no rule set up, every problem is investigated at once.
+pub fn telemetry_work(rules: &[TelemetryRule], service: &RuleService) -> Option<TelemetryWork> {
+    if rules.is_empty() {
+        return Some(TelemetryWork {
+            investigate: true,
+            wait_minutes: 0,
+            llm_provider_id: None,
+        });
+    }
+    let matching: Vec<&TelemetryRule> = rules.iter().filter(|rule| rule.matches(service)).collect();
+    Some(TelemetryWork {
+        wait_minutes: matching.iter().map(|rule| rule.wait_minutes).min()?,
+        investigate: matching.iter().any(|rule| rule.investigates),
+        llm_provider_id: matching.iter().find_map(|rule| rule.llm_provider_id),
+    })
 }
 
 /// An AI rule that investigates, with what it says of the incidents or alerts it matches.
@@ -672,7 +900,7 @@ pub async fn investigation_rules(
               AND r."deletedAt" IS NULL
             ORDER BY r."createdAt" DESC, r."_id" ASC
             LIMIT $3"#,
-        conditions_sql(entity)
+        conditions_sql(AI_RULES, entity)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
