@@ -28,6 +28,7 @@ md-5.workspace = true
 ou-config.workspace = true
 ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-network-events.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 parking_lot.workspace = true

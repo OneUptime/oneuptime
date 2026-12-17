@@ -470,6 +470,23 @@ impl InteractionProps {
         copy
     }
 
+    /// Node's `OnBehalfOfProps.get`: a write OneUptime makes because `self` asked for it, recorded
+    /// as theirs. It is root, with no project on the request, and carries who acted - the person,
+    /// or the API key, MCP client or workflow they acted through - and none of their permissions.
+    pub fn on_behalf_of(&self) -> Self {
+        Self {
+            user_type: self.user_type,
+            user_id: self.user_id.clone(),
+            api_key_id: self.api_key_id.clone(),
+            api_key_name: self.api_key_name.clone(),
+            mcp_oauth_grant_id: self.mcp_oauth_grant_id.clone(),
+            mcp_client_name: self.mcp_client_name.clone(),
+            workflow_id: self.workflow_id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            ..Self::root()
+        }
+    }
+
     /// Computes audit actor attribution `(actor_type, actor_id)` for write stamping.
     pub fn actor_attribution(&self) -> (&'static str, Option<String>) {
         if let Some(grant_id) = &self.mcp_oauth_grant_id {
@@ -487,7 +504,8 @@ impl InteractionProps {
             }
             return ("MasterAdmin", self.user_id.clone());
         }
-        if self.is_root {
+        // A root write on behalf of a person (`on_behalf_of`) is theirs, not OneUptime's own.
+        if self.is_root && !(self.user_type == UserType::User && self.user_id.is_some()) {
             return ("System", self.user_id.clone());
         }
         if let Some(uid) = &self.user_id {
