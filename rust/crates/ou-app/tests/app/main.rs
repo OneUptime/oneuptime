@@ -3,6 +3,7 @@
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
 mod admin;
+mod approval_inbox;
 mod auth;
 mod boot;
 mod client_routes;
@@ -23,6 +24,7 @@ mod licensing;
 mod mcp_docs;
 mod not_ported;
 mod not_served;
+mod owner_channels;
 mod probes;
 mod public_pages;
 mod realtime;

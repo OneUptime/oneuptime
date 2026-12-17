@@ -24,6 +24,7 @@ pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
+pub mod scheduled_job_records;
 pub mod self_heartbeat;
 pub mod update_check;
 pub mod user_notifications;
@@ -43,6 +44,7 @@ pub mod executors {
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;
+    pub mod llm_budgets;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_added;

@@ -33,13 +33,16 @@ mod filter;
 mod fix_runs;
 pub(crate) mod gate;
 mod present;
-mod pull_requests;
+pub(crate) mod pull_requests;
 pub mod readiness;
 mod reads;
 mod routes;
 pub(crate) mod runner;
 mod runners;
 mod writes;
+
+pub(crate) use present::is_valid_branch_name;
+pub(crate) use writes::{MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -394,4 +397,10 @@ fn read_number(raw: Option<&Value>, default: i64, min: i64, max: i64) -> i64 {
         })
         .unwrap_or(default);
     value.max(min).min(max)
+}
+
+/// Whether `task_context` holds a request as Code reads one.
+#[cfg(test)]
+pub(crate) fn reads_as_request(task_context: &Value) -> bool {
+    present::read_request(Some(task_context)).is_some()
 }

@@ -4,6 +4,7 @@
 use crate::live_clients::{
     meraki_region_spec, normalize_device_management_provider, WORKER_QUEUE_NAME,
 };
+use crate::openstack_notices::NoticeAddress;
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -11,7 +12,7 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 use rand::RngCore;
@@ -1324,7 +1325,6 @@ pub fn keep_cloud_added_metric_for(
 // ============================================================================
 
 const MERAKI_VALID_INTERVALS: &[i64] = &[5, 10, 15, 30, 60];
-const MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT: i64 = 25;
 const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
     "username",
     "password",
@@ -1469,6 +1469,11 @@ pub fn validate_outbound_http_url(
     if is_forbidden_hostname(host) {
         return Err(DbError::BadData(format!(
             "{label} cannot target an internal or loopback address."
+        )));
+    }
+    if !allow_private && is_private_hostname(host) {
+        return Err(DbError::BadData(format!(
+            "{label} cannot target an internal or private network host."
         )));
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -3782,269 +3787,6 @@ impl ModelHooks for HostCredentialProfileHooks {
     }
 }
 
-// ---------- 11. ExternalMcpServerHooks ----------
-
-struct ExternalMcpServerHooks;
-
-fn apply_mcp_auth_rules(
-    data: &mut Map<String, Value>,
-    existing: Option<&Map<String, Value>>,
-) -> Result<(), DbError> {
-    let url_raw = data
-        .get("url")
-        .and_then(Value::as_str)
-        .or_else(|| existing.and_then(|e| e.get("url").and_then(Value::as_str)))
-        .unwrap_or("");
-    let valid_url = validate_outbound_http_url(url_raw, "External MCP server URL", true)?;
-    if data.contains_key("url") || existing.is_none() {
-        data.insert("url".to_string(), json!(valid_url));
-    }
-
-    if let Some(t) = data.get("toolCallTimeoutInSeconds").and_then(Value::as_i64) {
-        if !(5..=300).contains(&t) {
-            return Err(DbError::BadData(
-                "toolCallTimeoutInSeconds must be between 5 and 300 seconds.".to_string(),
-            ));
-        }
-    }
-
-    let auth_type = data
-        .get("authType")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            existing
-                .and_then(|e| e.get("authType").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("None")
-        .to_string();
-
-    if !matches!(
-        auth_type.as_str(),
-        "None" | "Bearer" | "CustomHeaders" | "OAuth"
-    ) {
-        return Err(DbError::BadData(
-            "authType must be None, Bearer, CustomHeaders, or OAuth.".to_string(),
-        ));
-    }
-    data.insert("authType".to_string(), json!(auth_type));
-
-    let effective_str = |key: &str| -> String {
-        data.get(key)
-            .and_then(Value::as_str)
-            .or_else(|| existing.and_then(|e| e.get(key).and_then(Value::as_str)))
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string()
-    };
-
-    // Preserve _oneuptimeRunnerProxy header if present while clearing stale sign-in columns.
-    let runner_proxy = data
-        .get("headers")
-        .and_then(Value::as_object)
-        .and_then(|h| h.get("_oneuptimeRunnerProxy"))
-        .or_else(|| {
-            existing
-                .and_then(|e| e.get("headers").and_then(Value::as_object))
-                .and_then(|h| h.get("_oneuptimeRunnerProxy"))
-        })
-        .cloned();
-
-    match auth_type.as_str() {
-        "None" => {
-            data.insert("bearerToken".to_string(), Value::Null);
-            for k in [
-                "oauthTokenUrl",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthScope",
-                "oauthAudience",
-            ] {
-                data.insert(k.to_string(), Value::Null);
-            }
-            if let Some(proxy) = runner_proxy {
-                let mut h = Map::new();
-                h.insert("_oneuptimeRunnerProxy".to_string(), proxy);
-                data.insert("headers".to_string(), Value::Object(h));
-            } else {
-                data.insert("headers".to_string(), Value::Null);
-            }
-        }
-        "Bearer" => {
-            if effective_str("bearerToken").is_empty() {
-                return Err(DbError::BadData(
-                    "bearerToken is required when authType is Bearer.".to_string(),
-                ));
-            }
-            for k in [
-                "oauthTokenUrl",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthScope",
-                "oauthAudience",
-            ] {
-                data.insert(k.to_string(), Value::Null);
-            }
-            if let Some(proxy) = runner_proxy {
-                let mut h = Map::new();
-                h.insert("_oneuptimeRunnerProxy".to_string(), proxy);
-                data.insert("headers".to_string(), Value::Object(h));
-            } else {
-                data.insert("headers".to_string(), Value::Null);
-            }
-        }
-        "CustomHeaders" => {
-            data.insert("bearerToken".to_string(), Value::Null);
-            for k in [
-                "oauthTokenUrl",
-                "oauthClientId",
-                "oauthClientSecret",
-                "oauthScope",
-                "oauthAudience",
-            ] {
-                data.insert(k.to_string(), Value::Null);
-            }
-            let headers_obj = data
-                .get("headers")
-                .and_then(Value::as_object)
-                .cloned()
-                .or_else(|| {
-                    existing.and_then(|e| e.get("headers").and_then(Value::as_object).cloned())
-                })
-                .unwrap_or_default();
-            let trimmed: Map<String, Value> = headers_obj
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    let kt = k.trim().to_string();
-                    if kt.is_empty() {
-                        return None;
-                    }
-                    Some((kt, v))
-                })
-                .collect();
-            let non_proxy_count = trimmed
-                .keys()
-                .filter(|k| k.as_str() != "_oneuptimeRunnerProxy")
-                .count();
-            if non_proxy_count == 0 {
-                return Err(DbError::BadData(
-                    "At least one header is required when authType is CustomHeaders.".to_string(),
-                ));
-            }
-            data.insert("headers".to_string(), Value::Object(trimmed));
-        }
-        "OAuth" => {
-            let token_url = effective_str("oauthTokenUrl");
-            validate_outbound_http_url(&token_url, "oauthTokenUrl", true)?;
-            if effective_str("oauthClientId").is_empty()
-                || effective_str("oauthClientSecret").is_empty()
-            {
-                return Err(DbError::BadData(
-                    "oauthClientId and oauthClientSecret are required when authType is OAuth."
-                        .to_string(),
-                ));
-            }
-            data.insert("bearerToken".to_string(), Value::Null);
-            if let Some(proxy) = runner_proxy {
-                let mut h = Map::new();
-                h.insert("_oneuptimeRunnerProxy".to_string(), proxy);
-                data.insert("headers".to_string(), Value::Object(h));
-            } else {
-                data.insert("headers".to_string(), Value::Null);
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for ExternalMcpServerHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if let (Some(pool), Some(pid)) = (
-            ctx.service.primary_pool(),
-            extract_uuid_value(create_by.data.get("projectId")),
-        ) {
-            let count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)::bigint FROM "ExternalMcpServer"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if count >= MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT {
-                return Err(DbError::BadData(format!(
-                    "A project can have at most {MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT} external MCP servers."
-                )));
-            }
-        }
-        apply_mcp_auth_rules(&mut create_by.data, None)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        // Drop empty strings on secret columns so untouched edit forms preserve stored secrets.
-        for secret_col in ["bearerToken", "oauthClientSecret"] {
-            if let Some(Value::String(s)) = update_by.data.get(secret_col) {
-                if s.trim().is_empty() {
-                    update_by.data.remove(secret_col);
-                }
-            }
-        }
-        if let Some(Value::Object(h)) = update_by.data.get("headers") {
-            if h.is_empty() {
-                update_by.data.remove("headers");
-            }
-        }
-
-        let touches_conn = [
-            "url",
-            "authType",
-            "bearerToken",
-            "headers",
-            "oauthTokenUrl",
-            "oauthClientId",
-            "oauthClientSecret",
-            "oauthScope",
-            "oauthAudience",
-            "toolCallTimeoutInSeconds",
-        ]
-        .iter()
-        .any(|c| update_by.data.contains_key(*c));
-        if !touches_conn {
-            return Ok(OnUpdate::new(update_by));
-        }
-
-        let select: Map<String, Value> =
-            std::iter::once(("_id".to_string(), Value::Bool(true))).collect();
-        let rows = ctx
-            .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-            .await?;
-        if let Some(existing_id) = rows.first().and_then(|r| extract_uuid_value(r.get("_id"))) {
-            let full_existing = ctx
-                .service
-                .find_one_by_id(ctx.table, existing_id, None, &InteractionProps::root())
-                .await?;
-            let existing = full_existing.as_ref().unwrap_or(&rows[0]);
-            apply_mcp_auth_rules(&mut update_by.data, Some(existing))?;
-        }
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
 // ---------- 12. ProjectSMTPConfigHooks ----------
 
 struct ProjectSMTPConfigHooks;
@@ -4572,17 +4314,15 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
             ));
         }
 
-        let email = row_str(&create_by.data, "email").to_string();
-        let webhook = row_str(&create_by.data, "webhookUrl").to_string();
-        let status_page_id = extract_uuid_value(create_by.data.get("statusPageId"));
-        let recipients = usize::from(!email.is_empty())
-            + usize::from(!webhook.is_empty())
-            + usize::from(status_page_id.is_some());
-        if recipients != 1 {
+        if NoticeAddress::of_record(&create_by.data)
+            .channel()
+            .is_none()
+        {
             return Err(DbError::BadData(
                 "Choose exactly one recipient: email, webhookUrl, or statusPageId.".to_string(),
             ));
         }
+        let webhook = row_str(&create_by.data, "webhookUrl").to_string();
         if !webhook.is_empty() {
             let valid = validate_outbound_http_url(&webhook, "webhookUrl", true)?;
             create_by
@@ -4590,57 +4330,36 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
                 .insert("webhookUrl".to_string(), json!(valid));
         }
 
-        if let (Some(pool), Some(pid), Some(cid)) = (
-            ctx.service.primary_pool(),
-            extract_uuid_value(create_by.data.get("projectId")),
-            extract_uuid_value(create_by.data.get("openStackCloudId")),
-        ) {
-            let dup: i64 = if !email.is_empty() {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND LOWER("email") = LOWER($4)
-                         AND "deletedAt" IS NULL"#,
+        // The project's other notices, read through the service: a webhook's address is kept
+        // encrypted at rest, so no query can look for it.
+        let told: Map<String, Value> = ["projectId", "openStackCloudId", "openStackProjectId"]
+            .into_iter()
+            .filter_map(|column| Some((column.to_string(), create_by.data.get(column)?.clone())))
+            .collect();
+        if told.len() == 3 {
+            let select = ["email", "webhookUrl", "statusPageId"]
+                .map(|column| (column.to_string(), Value::Bool(true)))
+                .into_iter()
+                .collect();
+            let notices = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    told,
+                    Some(&select),
+                    None,
+                    0,
+                    1000,
+                    &InteractionProps::root(),
+                    false,
                 )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(&email)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else if !webhook.is_empty() {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND "webhookUrl" = $4
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(&webhook)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else if let Some(spid) = status_page_id {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND "statusPageId" = $4
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(spid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else {
-                0
-            };
-            if dup > 0 {
+                .await?;
+            let recipient = NoticeAddress::of_record(&create_by.data).recipient();
+            if notices
+                .rows
+                .iter()
+                .any(|notice| NoticeAddress::of_record(notice).recipient() == recipient)
+            {
                 return Err(DbError::BadData(
                     "This project already tells that recipient.".to_string(),
                 ));
@@ -4918,7 +4637,6 @@ pub fn register_connection_and_credential_hooks(
         "HostCredentialProfile",
         Arc::new(HostCredentialProfileHooks),
     )?;
-    registry.register_additional("ExternalMcpServer", Arc::new(ExternalMcpServerHooks))?;
     registry.register_additional("ProjectSMTPConfig", Arc::new(ProjectSMTPConfigHooks))?;
     registry.register_additional(
         "CustomNotificationChannel",
