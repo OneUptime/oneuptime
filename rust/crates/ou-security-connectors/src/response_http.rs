@@ -1,0 +1,99 @@
+//! The requests that act on a product rather than read its records (`Response/ResponseHttp.ts`):
+//! here, what a connection's test asks to find out whether it may block.
+
+use crate::redaction::{redact_text, safe_body, scrub};
+use crate::transport::{ConnectorTransport, HttpRequest, HttpResponse, MAX_QUOTED_BODY_LENGTH};
+use crate::ConnectorError;
+use ou_security::log_parsers::js::{js_len, js_prefix};
+use std::time::Duration;
+
+/// How long one of them may take (`RESPONSE_ACTION_TIMEOUT_IN_MS`).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Sends `request`, which is `step`, and hands back the answer whatever its status.
+///
+/// # Errors
+///
+/// When none came back, said without `secrets`.
+pub async fn send(
+    transport: &dyn ConnectorTransport,
+    request: HttpRequest,
+    step: &str,
+    secrets: &[&str],
+) -> Result<HttpResponse, ConnectorError> {
+    transport.send(request).await.map_err(|error| {
+        ConnectorError::new(format!(
+            "{step} could not be completed: {}",
+            scrub(&redact_text(&error.to_string()), secrets)
+        ))
+    })
+}
+
+/// The error `response` is to `step`, with `hint` when there is something to do about it.
+pub fn failure(
+    step: &str,
+    response: &HttpResponse,
+    secrets: &[&str],
+    hint: Option<&str>,
+) -> ConnectorError {
+    let body = safe_body(response, secrets);
+    let said = match body.as_str() {
+        "" => "(empty body)".to_owned(),
+        body if js_len(body) > MAX_QUOTED_BODY_LENGTH => {
+            format!("{}…", js_prefix(body, MAX_QUOTED_BODY_LENGTH))
+        }
+        body => body.to_owned(),
+    };
+    let hint = hint.map(|hint| format!(" {hint}")).unwrap_or_default();
+    ConnectorError::new(format!(
+        "{step} failed (HTTP {}): {said}{hint}",
+        response.status
+    ))
+    .with_status(response.status)
+}
+
+/// A wait in words: `1 second`, `30 seconds`, `5 minutes` (`describeWait`).
+pub fn describe_wait(seconds: f64) -> String {
+    if seconds < 120.0 {
+        match seconds.ceil().max(1.0) as u64 {
+            1 => "1 second".to_owned(),
+            seconds => format!("{seconds} seconds"),
+        }
+    } else {
+        format!("{} minutes", (seconds / 60.0).ceil() as u64)
+    }
+}
+
+/// A count as people read one: `12,345`.
+pub fn count_in_words(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_waits_are_written_for_people() {
+        for (count, words) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1,000"),
+            (1_234_567, "1,234,567"),
+        ] {
+            assert_eq!(count_in_words(count), words);
+        }
+        assert_eq!(describe_wait(0.2), "1 second");
+        assert_eq!(describe_wait(29.2), "30 seconds");
+        assert_eq!(describe_wait(119.0), "119 seconds");
+        assert_eq!(describe_wait(121.0), "3 minutes");
+    }
+}

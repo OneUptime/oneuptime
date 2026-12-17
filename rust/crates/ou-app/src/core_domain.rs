@@ -137,6 +137,14 @@ where
     );
     core.records = Some(database.service());
     let cache_backend: Arc<dyn CacheBackend> = cache;
+    core.code_webhooks = Some(crate::code_webhooks::live(
+        app,
+        env,
+        datastores,
+        database,
+        edition,
+        Arc::clone(&cache_backend),
+    ));
     core.savings_mail = Some(Arc::new(crate::mail::mail_service(
         app,
         env,

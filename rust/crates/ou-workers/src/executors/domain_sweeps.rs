@@ -104,10 +104,19 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // Not ported: what they would write is not true yet, so they write nothing.
-            "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
+            // Not ported: what it would write is not true yet, so it writes nothing.
+            "Cloud:MakeCloudCostGroups" => {
                 return Err(HandlerError::Failed(format!(
                     "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    spec.name
+                )));
+            }
+            // New resources without a required tag are found in the inventory and their
+            // creators in the change log: it is `ou_domain_core::cloud_tags`'s, which the
+            // server registers over this one.
+            "Cloud:WatchCloudTags" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud tags executor (ou_domain_core::cloud_tags), which this process did not register.",
                     spec.name
                 )));
             }

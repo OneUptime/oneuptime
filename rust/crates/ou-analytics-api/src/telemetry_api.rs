@@ -9,10 +9,8 @@
 use crate::base_api::{rows_to_csv, schema_table, serialize_analytics_row_for_wire};
 use crate::caller::RequestCaller;
 use crate::llm_conversations::{llm_answer_stats, llm_conversation, llm_conversations};
-use crate::network_traffic_api::{
-    network_traffic_find_address, network_traffic_summary, network_traffic_usage_list,
-    network_traffic_usage_summary,
-};
+use crate::network_traffic;
+use crate::network_traffic_api::{network_traffic_usage_list, network_traffic_usage_summary};
 use crate::pprof::{
     encode_and_compress_pprof, hydrate_profile_sample_rows, PprofProfile, PprofSample,
 };
@@ -376,10 +374,10 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(rum_pa_retention),
         )
         // Network Traffic
-        .route("/network-traffic/summary", post(network_traffic_summary))
+        .route("/network-traffic/summary", post(network_traffic::summary))
         .route(
             "/network-traffic/find-address",
-            post(network_traffic_find_address),
+            post(network_traffic::find_address),
         )
         .route(
             "/network-traffic/usage-summary",
