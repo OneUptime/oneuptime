@@ -4218,6 +4218,8 @@ pub struct PlatformDomainState {
     pub calendar_rate_limit: OnCallCalendarFeedRateLimit,
     /// Public dashboard rate limiter (`ou-security`).
     pub public_dashboard_rate_limit: PublicDashboardRateLimit,
+    /// Shared rate-limit counter store (Valkey in production, in-memory in tests).
+    pub rate_limit_store: Arc<dyn RateLimitStore>,
     /// Optional production mail service for form follow-ups and notifications.
     pub mail_service: Option<Arc<MailService>>,
     /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
@@ -4331,9 +4333,10 @@ impl PlatformDomainState {
                 OnCallCalendarFeedRateLimitConfig::default(),
             ),
             public_dashboard_rate_limit: PublicDashboardRateLimit::new(
-                rl_store,
+                rl_store.clone(),
                 PublicDashboardRateLimitConfig::default(),
             ),
+            rate_limit_store: rl_store,
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
             calendar_body_cache: RwLock::new(HashMap::new()),
@@ -4525,8 +4528,11 @@ impl PlatformDomainState {
             store.clone(),
             OnCallCalendarFeedRateLimitConfig::from_env(env),
         );
-        self.public_dashboard_rate_limit =
-            PublicDashboardRateLimit::new(store, PublicDashboardRateLimitConfig::from_env(env));
+        self.public_dashboard_rate_limit = PublicDashboardRateLimit::new(
+            store.clone(),
+            PublicDashboardRateLimitConfig::from_env(env),
+        );
+        self.rate_limit_store = store;
         self
     }
 
