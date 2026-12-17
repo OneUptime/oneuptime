@@ -225,9 +225,10 @@ async fn the_teams_picked_on_a_rules_form_own_it() -> TestResult {
     let rules = Rules(&world);
     let member = world.member(&RUNS_OWNER_RULES).await?;
     let (first, second) = (world.member(&[]).await?.team, world.member(&[]).await?.team);
+    // The rule adds something, as the form asks of a new one: owners inherited from monitors.
     let form = |name: &str, teams: Value| {
         json!({
-            "data": { "name": name, "projectId": world.project },
+            "data": { "name": name, "projectId": world.project, "inheritOwnersFromMonitors": true },
             "miscDataProps": { "owningTeams": teams },
         })
     };
