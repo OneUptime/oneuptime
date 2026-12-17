@@ -9,11 +9,13 @@ use serde_json::{json, Map, Value};
 
 use super::address::encode_path;
 use super::api::{BackOff, CodeHostApiClient};
-use super::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
+use super::http::{
+    CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
+};
 use super::types::{
     is_commit_sha, js_number, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
-    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
-    CodeHostRepositoryPage, CodeHostServerInfo,
+    CodeHostComment, CodeHostOpenedPullRequest, CodeHostPullRequestDetails,
+    CodeHostPullRequestStatus, CodeHostRepository, CodeHostRepositoryPage, CodeHostServerInfo,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::pull_request_state::PullRequestState;
@@ -289,6 +291,112 @@ impl ForgejoApi {
         })
     }
 
+    /// A pull request, as a command on it is carried out (`getPullRequest`).
+    pub async fn get_pull_request(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+    ) -> Result<CodeHostPullRequestDetails, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/pulls/{number}", repository_path(owner, name)),
+                Vec::new(),
+            )
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(read_pull_request)
+            .ok_or_else(|| bad_answer("the pull request"))
+    }
+
+    /// What a user may do in the repository (`getUserPermission`): `owner`, `admin`, `write`,
+    /// `read` or `none`, owners and organization teams included - `none` for a user the
+    /// server does not know. `None` when the server will not say: it tells another user's
+    /// permission only to the repository's administrators, so a token whose account only
+    /// writes to the repository is refused.
+    pub async fn get_user_permission(
+        &self,
+        owner: &str,
+        name: &str,
+        login: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        if login.is_empty() {
+            return Ok(Some("none".to_string()));
+        }
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/collaborators/{}/permission",
+                    repository_path(owner, name),
+                    crate::js::encode_uri_component(login)
+                ),
+                Vec::new(),
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(Some(
+                Some(
+                    read_string(answer.json.as_ref().and_then(|json| json.get("permission")))
+                        .to_lowercase(),
+                )
+                .filter(|permission| !permission.is_empty())
+                .unwrap_or_else(|| "none".to_string()),
+            )),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => {
+                Ok(Some("none".to_string()))
+            }
+            Err(error) if error.kind == CodeHostHttpErrorKind::Forbidden => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A comment on an issue or pull request, written as the token's account
+    /// (`createIssueComment`).
+    pub async fn create_issue_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+        body: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        let answer = self
+            .client
+            .post_json(
+                &format!("{}/issues/{number}/comments", repository_path(owner, name)),
+                &json!({ "body": body }),
+            )
+            .await?;
+        read_comment(answer.json.as_ref())
+    }
+
+    /// A comment OneUptime wrote, edited in place (`updateIssueComment`).
+    pub async fn update_issue_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        comment_id: i64,
+        body: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        let answer = self
+            .client
+            .request(
+                CodeHostHttpMethod::Patch,
+                &format!(
+                    "{}/issues/comments/{comment_id}",
+                    repository_path(owner, name)
+                ),
+                Vec::new(),
+                Some(&json!({ "body": body })),
+                false,
+            )
+            .await?;
+        read_comment(answer.json.as_ref())
+    }
+
     /// The CI on a ref, from its commit statuses (what Forgejo Actions, Woodpecker or
     /// Drone report) (`getCiSummary`).
     pub async fn get_ci_summary(
@@ -432,6 +540,76 @@ pub fn summarize_statuses(statuses: &[Value]) -> CodeHostCiSummary {
         completed: total.saturating_sub(pending),
         failed,
         pending,
+    })
+}
+
+/// A pull request as the API answers it, or `None` for one that is not (`readPullRequest`).
+fn read_pull_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+    let pull_request = raw.as_object()?;
+    let number = positive_integer(pull_request.get("number"))?;
+    let part = |key: &str| pull_request.get(key).and_then(Value::as_object);
+    let repository_id = |side: Option<&Map<String, Value>>| {
+        read_id(
+            side.and_then(|side| side.get("repo"))
+                .and_then(|repository| repository.get("id")),
+        )
+    };
+    let is_true = |key: &str| pull_request.get(key) == Some(&Value::Bool(true));
+    let (head, base, user) = (part("head"), part("base"), part("user"));
+    let (head_repository, base_repository) = (repository_id(head), repository_id(base));
+    let title = read_string(pull_request.get("title"));
+    let head_ref_name = read_string(head.and_then(|head| head.get("ref")));
+    let is_merged = is_true("merged");
+    Some(CodeHostPullRequestDetails {
+        number,
+        is_open: read_string(pull_request.get("state")) == "open" && !is_merged,
+        is_merged,
+        is_draft: is_true("draft") || is_work_in_progress(&title),
+        title,
+        html_url: read_string(pull_request.get("html_url")),
+        author_login: read_string(user.and_then(|user| user.get("login"))),
+        author_id: read_id(user.and_then(|user| user.get("id"))),
+        head_sha: read_string(head.and_then(|head| head.get("sha"))),
+        is_from_fork: head_repository.is_empty()
+            || base_repository.is_empty()
+            || head_repository != base_repository
+            || !is_branch_head(&head_ref_name),
+        head_ref_name,
+        base_ref_name: read_string(base.and_then(|base| base.get("ref"))),
+    })
+}
+
+/// Whether a pull request's head is a branch of a repository (`isBranchHead`). One opened with
+/// AGit (`git push origin HEAD:refs/for/main`) has none: its head is the server's own ref,
+/// which anyone who may read the repository can push - so, like a fork's, its code need not
+/// come from someone who can write.
+pub fn is_branch_head(head_ref_name: &str) -> bool {
+    !head_ref_name.is_empty() && !head_ref_name.starts_with("refs/")
+}
+
+/// A title the server's own work-in-progress prefixes mark as a draft (`isWorkInProgress`), as
+/// a server older than its `draft` field marks one.
+pub fn is_work_in_progress(title: &str) -> bool {
+    let start = title.trim_start().to_uppercase();
+    start.starts_with("WIP:") || start.starts_with("[WIP]")
+}
+
+/// Whether a permission may push to the repository (`canPush`).
+pub fn can_push(permission: &str) -> bool {
+    matches!(
+        permission.to_lowercase().as_str(),
+        "write" | "admin" | "owner"
+    )
+}
+
+/// A comment as the server answers one it wrote (`readComment`).
+fn read_comment(raw: Option<&Value>) -> Result<CodeHostComment, CodeHostHttpError> {
+    let comment = raw.and_then(Value::as_object);
+    let comment_id = positive_integer(comment.and_then(|comment| comment.get("id")))
+        .ok_or_else(|| bad_answer("the comment it wrote"))?;
+    Ok(CodeHostComment {
+        comment_id,
+        html_url: read_string(comment.and_then(|comment| comment.get("html_url"))),
     })
 }
 

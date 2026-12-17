@@ -24,10 +24,11 @@ use ou_base_api::{
 };
 use ou_cache::{CacheBackend as _, LocalCacheBackend};
 use ou_db_pg::{
-    InMemoryPgExecutor, PermissionScope, PgServiceConfig, PlanType, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    CreateBy, DbError, DeleteBy, HookContext, InMemoryPgExecutor, ModelHooks, OnCreate, OnDelete,
+    OnUpdate, PermissionScope, PgHookRegistry, PgServiceConfig, PlanType, UpdateBy,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -1861,10 +1862,10 @@ async fn put_and_post_update_item_aliases(
 
     let (st3, item) = req_json(
         &app,
-        Method::GET,
+        Method::POST,
         &format!("/api/incident/{id}/get-item"),
         &[("apikey", &key_s)],
-        None,
+        Some(json!({"select": {"title": true}})),
     )
     .await?;
     assert_eq!(st3, StatusCode::OK);
@@ -2748,5 +2749,129 @@ async fn a_member_removed_is_refused_from_their_next_request_on_every_server(
         Ok::<(), Box<dyn std::error::Error>>(())
     })
     .await??;
+    Ok(())
+}
+
+/// What each write handed its table's hooks beside the record, by the kind of write.
+#[derive(Debug, Default)]
+struct MiscHanded(Mutex<Vec<(&'static str, Value)>>);
+
+/// A table's hook that keeps what each write hands it beside the record.
+struct MiscRecorder(Arc<MiscHanded>);
+
+impl MiscRecorder {
+    fn keep(&self, write: &'static str, misc: &Map<String, Value>) {
+        if let Ok(mut handed) = self.0 .0.lock() {
+            handed.push((write, Value::Object(misc.clone())));
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelHooks for MiscRecorder {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.keep("create", &create_by.misc_data_props);
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        self.keep("update", &update_by.misc_data_props);
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        self.keep("delete", &delete_by.misc_data_props);
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// A create, an update and a delete hand the table's hooks what the request sends beside the
+/// record, and never the keys the hooks keep their own state under between their stages.
+#[tokio::test]
+async fn base_api_hands_hooks_a_request_s_misc_data_without_the_hooks_own_keys(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ids = InMemory::new("harness-jwt-secret");
+    ids.add_project(ProjectAuthState {
+        project_id: P1.into(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    })
+    .await?;
+    let key = ids
+        .add_api_key(P1, "OwnerKey", vec![UserPermission::allow("ProjectOwner")])
+        .await?;
+    let handed = Arc::new(MiscHanded::default());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::new(MiscRecorder(Arc::clone(&handed))))?;
+    let app = BaseApiRouter::build(BaseApiConfig {
+        executor: Arc::new(InMemoryPgExecutor::new()),
+        auth_resolver: ids.resolver(true),
+        service_config: PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+    let sent = json!({
+        "ownerUsers": [{"_id": U1}],
+        "__ou_incident_subscriber_notification_update": {"title": "Not sent by the hook"},
+        "__incidentRoleChange": {"memberId": "not-the-hook-s"},
+    });
+
+    let (status, created) = req_json(
+        &app,
+        Method::POST,
+        "/api/incident",
+        &[("apikey", &key)],
+        Some(json!({"data": {"title": "Checkout down"}, "miscDataProps": sent})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let id = created["_id"].as_str().ok_or("no id")?.to_string();
+    let (status, _) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/api/incident/{id}"),
+        &[("apikey", &key)],
+        Some(json!({"data": {"title": "Checkout slow"}, "miscDataProps": sent})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = req_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/incident/{id}"),
+        &[("apikey", &key)],
+        Some(json!({"miscDataProps": sent})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let own = json!({"ownerUsers": [{"_id": U1}]});
+    let handed = handed.0.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(
+        handed,
+        vec![
+            ("create", own.clone()),
+            ("update", own.clone()),
+            ("delete", own)
+        ]
+    );
     Ok(())
 }

@@ -4,6 +4,7 @@
 use crate::live_clients::{
     meraki_region_spec, normalize_device_management_provider, WORKER_QUEUE_NAME,
 };
+use crate::openstack_notices::NoticeAddress;
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -11,7 +12,7 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::model_hooks::release_twilio_numbers_for_call_sms_config;
 use rand::RngCore;
@@ -1468,6 +1469,11 @@ pub fn validate_outbound_http_url(
     if is_forbidden_hostname(host) {
         return Err(DbError::BadData(format!(
             "{label} cannot target an internal or loopback address."
+        )));
+    }
+    if !allow_private && is_private_hostname(host) {
+        return Err(DbError::BadData(format!(
+            "{label} cannot target an internal or private network host."
         )));
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -4308,17 +4314,15 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
             ));
         }
 
-        let email = row_str(&create_by.data, "email").to_string();
-        let webhook = row_str(&create_by.data, "webhookUrl").to_string();
-        let status_page_id = extract_uuid_value(create_by.data.get("statusPageId"));
-        let recipients = usize::from(!email.is_empty())
-            + usize::from(!webhook.is_empty())
-            + usize::from(status_page_id.is_some());
-        if recipients != 1 {
+        if NoticeAddress::of_record(&create_by.data)
+            .channel()
+            .is_none()
+        {
             return Err(DbError::BadData(
                 "Choose exactly one recipient: email, webhookUrl, or statusPageId.".to_string(),
             ));
         }
+        let webhook = row_str(&create_by.data, "webhookUrl").to_string();
         if !webhook.is_empty() {
             let valid = validate_outbound_http_url(&webhook, "webhookUrl", true)?;
             create_by
@@ -4326,57 +4330,36 @@ impl ModelHooks for OpenStackProjectNoticeHooks {
                 .insert("webhookUrl".to_string(), json!(valid));
         }
 
-        if let (Some(pool), Some(pid), Some(cid)) = (
-            ctx.service.primary_pool(),
-            extract_uuid_value(create_by.data.get("projectId")),
-            extract_uuid_value(create_by.data.get("openStackCloudId")),
-        ) {
-            let dup: i64 = if !email.is_empty() {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND LOWER("email") = LOWER($4)
-                         AND "deletedAt" IS NULL"#,
+        // The project's other notices, read through the service: a webhook's address is kept
+        // encrypted at rest, so no query can look for it.
+        let told: Map<String, Value> = ["projectId", "openStackCloudId", "openStackProjectId"]
+            .into_iter()
+            .filter_map(|column| Some((column.to_string(), create_by.data.get(column)?.clone())))
+            .collect();
+        if told.len() == 3 {
+            let select = ["email", "webhookUrl", "statusPageId"]
+                .map(|column| (column.to_string(), Value::Bool(true)))
+                .into_iter()
+                .collect();
+            let notices = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    told,
+                    Some(&select),
+                    None,
+                    0,
+                    1000,
+                    &InteractionProps::root(),
+                    false,
                 )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(&email)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else if !webhook.is_empty() {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND "webhookUrl" = $4
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(&webhook)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else if let Some(spid) = status_page_id {
-                sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "OpenStackProjectNotice"
-                       WHERE "projectId" = $1 AND "openStackCloudId" = $2
-                         AND "openStackProjectId" = $3 AND "statusPageId" = $4
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(cid)
-                .bind(&os_proj)
-                .bind(spid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0)
-            } else {
-                0
-            };
-            if dup > 0 {
+                .await?;
+            let recipient = NoticeAddress::of_record(&create_by.data).recipient();
+            if notices
+                .rows
+                .iter()
+                .any(|notice| NoticeAddress::of_record(notice).recipient() == recipient)
+            {
                 return Err(DbError::BadData(
                     "This project already tells that recipient.".to_string(),
                 ));

@@ -26,12 +26,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 use ou_base_api::session_token::is_valid_email;
 use ou_billing::{MeteredPlanReportOptions, ServerMeteredPlan, SubscriptionPlan, Trial};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_address::to_email;
 use ou_notifications::email_service::{
@@ -43,6 +44,8 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
+use ou_telemetry_jobs::telemetry_usage::staging::{UsageCost, UsageStaging};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -755,6 +758,14 @@ impl BillingProvider for EnterpriseBillingProvider {
         self.stripe.has_payment_methods(customer_id).await
     }
 
+    async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        self.stripe.metered_billing_start(customer_id, now).await
+    }
+
     async fn set_default_payment_method(
         &self,
         customer_id: &str,
@@ -1298,6 +1309,114 @@ impl PgPayAsYouGoService {
         Ok(verdict.is_allowed())
     }
 
+    /// When `project_id`'s telemetry starts to be billed, or none when all of it is
+    /// (`getTelemetryBillingStartDate`): the first whole UTC day after its first
+    /// authorized billing pass, since a day's usage cannot be told apart by the hour. The
+    /// payment provider is asked for that moment once, and it is kept on the project. An
+    /// agreement - a reseller's, a cloud marketplace's, or a plan paid by invoice - bills
+    /// all of it.
+    pub async fn telemetry_billing_start(
+        &self,
+        project_id: Uuid,
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        let verdict = self
+            .evaluate_verdict(project_id, true, Some(provider), true, now)
+            .await?;
+        if matches!(verdict, PaygVerdict::Reseller | PaygVerdict::Marketplace) {
+            return Ok(None);
+        }
+        type SetupRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+        );
+        let setup: Option<SetupRow> = sqlx::query_as(
+            r#"SELECT "paymentProviderCustomerId", "paymentProviderPlanId",
+                      "paymentProviderSubscriptionId", "meteredBillingStartsAt"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.store.pool)
+        .await
+        .map_err(billing_err_str)?;
+        let Some((Some(customer_id), plan_id, subscription_id, kept)) = setup else {
+            return Err(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string());
+        };
+        if self
+            .is_paid_by_invoice(&customer_id, plan_id, subscription_id, provider)
+            .await?
+        {
+            return Ok(None);
+        }
+        let started = match kept {
+            Some(kept) => kept,
+            None => {
+                let started = provider
+                    .metered_billing_start(&customer_id, now)
+                    .await
+                    .map_err(billing_err_str)?;
+                self.keep_metered_billing_start(project_id, started)
+                    .await
+                    .map_err(billing_err_str)?
+            }
+        };
+        let next_day = started.date_naive() + ChronoDuration::days(1);
+        Ok(Some(next_day.and_time(NaiveTime::MIN).and_utc()))
+    }
+
+    /// Keeps when a project's metered usage starts to be billed, once: the moment kept,
+    /// which is another report's when two asked at the same time.
+    async fn keep_metered_billing_start(
+        &self,
+        project_id: Uuid,
+        started: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"UPDATE "Project"
+               SET "meteredBillingStartsAt" = COALESCE("meteredBillingStartsAt", $2)
+               WHERE _id = $1
+               RETURNING "meteredBillingStartsAt""#,
+        )
+        .bind(project_id)
+        .bind(started)
+        .fetch_one(&self.store.pool)
+        .await
+    }
+
+    /// Whether a paid plan's own subscription, billed to the project's own customer, is
+    /// active and collected by invoice (`hasInvoiceAgreement`): its contract bills its
+    /// usage already.
+    async fn is_paid_by_invoice(
+        &self,
+        customer_id: &str,
+        plan_id: Option<String>,
+        subscription_id: Option<String>,
+        provider: &dyn BillingProvider,
+    ) -> Result<bool, String> {
+        let (Some(plan_id), Some(subscription_id)) = (plan_id, subscription_id) else {
+            return Ok(false);
+        };
+        let is_paid = self
+            .plans
+            .by_id(&plan_id)
+            .is_some_and(|plan| !self.plans.is_free_plan(&plan_id) && plan.name() != "Free");
+        if !is_paid {
+            return Ok(false);
+        }
+        let subscription = provider
+            .get_subscription(&subscription_id)
+            .await
+            .map_err(billing_err_str)?;
+        Ok(subscription.customer_id == customer_id
+            && subscription.collection_method.as_deref() == Some("send_invoice")
+            && subscription.status == "active")
+    }
+
     /// Live pay-as-you-go check minting a [`LiveUsageAuthorization`] token when allowed.
     pub async fn authorize_usage_now(
         &self,
@@ -1560,6 +1679,8 @@ fn parse_cached_verdict(raw: &str, expected_gen: u64) -> Option<PaygVerdict> {
 #[derive(Clone)]
 pub struct PgBillingStore {
     pool: PgPool,
+    // Where the telemetry the metered report stages the usage of is.
+    clickhouse: Option<ClickHouseClient>,
 }
 
 impl fmt::Debug for PgBillingStore {
@@ -1609,7 +1730,16 @@ struct MatchedProjectSubscription {
 impl PgBillingStore {
     /// Creates a new store over `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            clickhouse: None,
+        }
+    }
+
+    /// The same store, its metered report staging the usage of the telemetry in `clickhouse`.
+    pub fn with_clickhouse(mut self, clickhouse: Option<ClickHouseClient>) -> Self {
+        self.clickhouse = clickhouse;
+        self
     }
 
     /// Reads billing fields for `project_id` from `"Project"`.
@@ -3821,30 +3951,88 @@ impl PgBillingStore {
             .authorize_usage_now(project_id, true, Some(provider), now)
             .await?
         else {
-            let _ = self
-                .waive_unreported_telemetry_usage(project_id, None, None)
-                .await;
+            self.waive_unreported_telemetry_usage(project_id, None, None)
+                .await
+                .map_err(billing_err_str)?;
             return Ok(0);
         };
 
-        // Waive unreported usage recorded before the project's billing start cutoff (#14484 #1).
-        let billing_cutoff: Option<DateTime<Utc>> = sqlx::query_scalar(
-            r#"SELECT "trialEndsAt" FROM "Project"
-               WHERE _id = $1 AND "deletedAt" IS NULL
-                 AND "trialEndsAt" IS NOT NULL AND "trialEndsAt" <= $2"#,
-        )
-        .bind(project_id)
-        .bind(now)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(billing_err_str)?
-        .flatten();
-        if let Some(cutoff) = billing_cutoff {
-            let _ = self
-                .waive_unreported_telemetry_usage(project_id, None, Some(cutoff))
-                .await;
+        // Old usage is no debt of a customer who adds their first card: what was counted
+        // before the project's telemetry starts to be billed is waived, and never staged.
+        // Nothing is charged while it could not be waived.
+        let billing_start = payg
+            .telemetry_billing_start(project_id, provider, now)
+            .await;
+        let starts_at = billing_start.as_ref().ok().copied().flatten();
+        if let Some(starts_at) = starts_at {
+            self.waive_unreported_telemetry_usage(project_id, None, Some(starts_at))
+                .await
+                .map_err(billing_err_str)?;
         }
+        let staged = self.stage_telemetry_usage(project_id, starts_at, now).await;
+        // The start could not be read: the days are staged, so the usage pages show them,
+        // and nothing is charged until a later report reads it and waives what is before it.
+        billing_start?;
 
+        let reported = self
+            .report_unreported_telemetry_usage(
+                project_id,
+                metered_sub_id,
+                billing_service,
+                provider,
+                payment_check,
+                &auth,
+                now,
+            )
+            .await;
+        // A day that failed to stage kept none of the others from being billed.
+        match staged {
+            Ok(()) => reported,
+            Err(err) => reported.and(Err(err)),
+        }
+    }
+
+    /// Stages the usage of every day of the past week `project_id` sent telemetry on and has
+    /// no usage row of yet, from `starts_at` on, each product at its price
+    /// (`stageUnstagedTelemetryUsageForProject`). A day that fails is staged by the next
+    /// report; the first failure is answered once every product was tried.
+    async fn stage_telemetry_usage(
+        &self,
+        project_id: Uuid,
+        starts_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let Some(clickhouse) = self.clickhouse.as_ref() else {
+            return Ok(());
+        };
+        let staging = UsageStaging {
+            pool: &self.pool,
+            clickhouse,
+        };
+        let mut first_failure = None;
+        for product in UsageProduct::ALL {
+            let staged = staging
+                .stage_unstaged_days(project_id, product, starts_at, UsageCost::Billed, now)
+                .await;
+            if let Err(err) = staged {
+                first_failure.get_or_insert_with(|| err.to_string());
+            }
+        }
+        first_failure.map_or(Ok(()), Err)
+    }
+
+    /// Charges a project's unreported usage, a product at a time, once it comes to a dollar.
+    #[allow(clippy::too_many_arguments)]
+    async fn report_unreported_telemetry_usage(
+        &self,
+        project_id: Uuid,
+        metered_sub_id: &str,
+        billing_service: &BillingService,
+        provider: &dyn BillingProvider,
+        payment_check: &PgMeteredPaymentCheck<'_>,
+        auth: &LiveUsageAuthorization,
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
         let rows: Vec<(Uuid, String, f64)> = sqlx::query_as(
             r#"SELECT _id, "productType", COALESCE("totalCostInUSD"::float8, 0.0)
                FROM "TelemetryUsageBilling"
@@ -3906,7 +4094,7 @@ impl PgBillingStore {
 
             let report_id_str = report_id.to_string();
             let mut opts = MeteredUsageWriteOptions::new(payment_check);
-            opts.live_authorization = Some(&auth);
+            opts.live_authorization = Some(auth);
             opts.idempotency_key = Some(&report_id_str);
             let plan = billing_service.metered_plan(product);
             match provider
