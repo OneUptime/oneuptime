@@ -6,7 +6,7 @@ use crate::metadata::{
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
     is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableRegistry, ParentListRule,
+    BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentListRule,
 };
 use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
 use crate::props::{
@@ -396,6 +396,108 @@ fn telemetry_resource_references(
             ))
         })
         .collect()
+}
+
+/// What a caller whose grants on the metric catalogue reach some resources alone - by their labels,
+/// or by who owns them - reaches of it (Node's `MetricTypeService.addCatalogueScope`). A metric
+/// type names the services that report it, and no other resource that does: so whoever reaches a
+/// resource of any other kind reaches every metric type, since that resource may report any of
+/// them, and whoever reaches services alone reaches what one of them reports, and what no service
+/// does. `None` for every other model, for a grant over the project, and without a project.
+fn metric_catalogue_scope(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    held: &HeldPermissions,
+) -> Option<ScopePredicate> {
+    let services = find_relation(table, "services").filter(|_| table.table_name == "MetricType")?;
+    let project_id = props
+        .normalized_tenant_id()
+        .and_then(|id| Uuid::parse_str(&id).ok())?;
+    let accepted = RbacEngine::table_permissions(table, op);
+    let grants = held.matching_allow_rows(accepted, None);
+    if grants.is_empty() || grants.iter().any(|row| row.is_project_wide()) {
+        return None;
+    }
+    let ids = |texts: &mut dyn Iterator<Item = &String>| -> Vec<Uuid> {
+        texts
+            .filter_map(|text| Uuid::parse_str(text.trim()).ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let label_ids = ids(&mut grants
+        .iter()
+        .filter(|row| row.is_limited_to_labels())
+        .flat_map(|row| &row.label_ids));
+    let owned: Vec<_> = grants.iter().filter(|row| row.is_owned_scoped()).collect();
+    let team_ids = ids(&mut owned.iter().filter_map(|row| row.team_id.as_ref()));
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let blocked_ids = held.matching_labelled_block_ids(accepted, None);
+
+    // The resources of a kind the grants reach, less those a block with labels takes away.
+    let reached = |kind: &OwnerTableEntry| -> Option<Vec<ScopePredicate>> {
+        let (join_table, source_fk, target_fk) = label_join_of(find_table(kind.table_name)?)?;
+        let mut by = vec![ScopePredicate::HasAnyLabel {
+            join_table: join_table.clone(),
+            source_fk: source_fk.clone(),
+            target_fk: target_fk.clone(),
+            label_ids: label_ids.clone(),
+        }];
+        if !owned.is_empty() {
+            by.push(ScopePredicate::OwnedByGrant {
+                owner_user_table: kind.owner_user_table.to_string(),
+                owner_team_table: kind.owner_team_table.to_string(),
+                fk_column: kind.fk_column.to_string(),
+                user_id,
+                grant_team_ids: team_ids.clone(),
+            });
+        }
+        let mut reached = vec![ScopePredicate::Or(by)];
+        if !blocked_ids.is_empty() {
+            reached.push(ScopePredicate::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids: blocked_ids.clone(),
+            });
+        }
+        Some(reached)
+    };
+
+    let join_table = services.join_table?.to_string();
+    let (source_fk, service_fk) = join_table_columns(table, services);
+    let mut reaches = vec![ScopePredicate::LinkedToNothing {
+        join_table: join_table.clone(),
+        source_fk: source_fk.clone(),
+    }];
+    for kind in OwnerTableRegistry::ALL
+        .iter()
+        .filter(|kind| kind.can_own_telemetry)
+    {
+        let Some(predicates) = reached(kind) else {
+            continue;
+        };
+        reaches.push(match kind.table_name == services.target_table {
+            true => ScopePredicate::ParentListReadable {
+                join_table: join_table.clone(),
+                child_fk: source_fk.clone(),
+                parent_fk: service_fk.clone(),
+                parent_table: kind.table_name.to_string(),
+                parent_predicates: predicates,
+                on_one: true,
+            },
+            false => ScopePredicate::ProjectHasRecord {
+                table: kind.table_name.to_string(),
+                project_id,
+                predicates,
+            },
+        });
+    }
+    Some(ScopePredicate::Or(reaches))
 }
 
 /// Node's `ReadPermission.getGrantedLabelsCondition` for a table without its own labels:
@@ -1713,6 +1815,7 @@ impl RbacEngine {
         let mut predicates = Vec::new();
         let accepted = Self::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
+        predicates.extend(metric_catalogue_scope(table, props, op, held));
 
         // If table has an access_control_column (e.g. "labels"), resolve its join table
         let label_join = label_join_of(table);
