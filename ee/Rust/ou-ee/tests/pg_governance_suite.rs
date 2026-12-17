@@ -54,7 +54,7 @@ use ou_ee::license::{
 use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_governance::{
     build_redacted_audit_changes, resolve_audit_resource_metadata,
-    resolve_safe_backup_artifact_path,
+    resolve_safe_backup_artifact_path, AuditLogExportRunOptions,
 };
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
@@ -173,6 +173,20 @@ async fn closed_pool() -> PgPool {
     let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
     pool.close().await;
     pool
+}
+
+/// A run of the audit log exports, as the job runs them on a licensed installation.
+fn audit_export_options(semaphore: &Semaphore) -> AuditLogExportRunOptions<'_> {
+    AuditLogExportRunOptions {
+        is_exporting_active: true,
+        is_billing_enabled: false,
+        semaphore,
+        run_budget: std::time::Duration::from_secs(120),
+        retry_delay: std::time::Duration::from_millis(50),
+        lock_timeout: std::time::Duration::from_secs(60),
+        dashboard_url: "https://oneuptime.test",
+        host: "",
+    }
 }
 
 #[tokio::test]
@@ -904,11 +918,12 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     let export_ok_id = Uuid::new_v4();
     let export_inst_id = Uuid::new_v4();
     let export_fail_id = Uuid::new_v4();
+    // Each exports from two hours ago (its Export From); without one, from when it was made.
     sqlx::query(
-        r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", config, "isEnabled", "cursorCreatedAt")
-           VALUES ($1, 1, $2, 'SIEM Export', 'webhook', $3, true, NULL),
+        r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", config, "isEnabled", "startsAt")
+           VALUES ($1, 1, $2, 'SIEM Export', 'webhook', $3, true, $5),
                   ($4, 1, NULL, 'Instance Export', 'webhook', $3, true, $5),
-                  ($6, 1, $2, 'Failing Export', 'webhook', $7, true, NULL)"#,
+                  ($6, 1, $2, 'Failing Export', 'webhook', $7, true, $5)"#,
     )
     .bind(export_ok_id)
     .bind(project_id)
@@ -919,7 +934,15 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     .bind(json!({"url": audit_fail_url}))
     .execute(&pool)
     .await?;
-    assert_eq!(store.run_pending_audit_exports(Utc::now()).await?, 2);
+    let semaphore = Semaphore::in_process();
+    let run = store
+        .run_pending_audit_exports(audit_export_options(&semaphore), Utc::now())
+        .await?;
+    assert_eq!(
+        (run.exports, run.batches, run.destination_failures),
+        (3, 2, 1)
+    );
+    assert!(run.delivered >= 2);
     let (fail_cursor, fail_cnt, fail_err): (Option<chrono::DateTime<Utc>>, i32, Option<String>) =
         sqlx::query_as(
             r#"SELECT "cursorCreatedAt", "consecutiveFailureCount", "lastError"
@@ -2733,15 +2756,24 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     .execute(&pool)
     .await?;
 
-    let _ = store.run_pending_audit_exports(now).await?;
-    // Advance clock past 5m flush window so S3 export enters oldest_ready == true branch (1968).
+    let semaphore = Semaphore::in_process();
     let _ = store
-        .run_pending_audit_exports(now + ChronoDuration::minutes(10))
+        .run_pending_audit_exports(audit_export_options(&semaphore), now)
+        .await?;
+    // Past the five-minute wait, the S3 export sends what it has.
+    let _ = store
+        .run_pending_audit_exports(
+            audit_export_options(&semaphore),
+            now + ChronoDuration::minutes(10),
+        )
         .await?;
 
-    // Dead ClickHouse read error during run_pending_audit_exports (1939-1942).
+    // An audit log that cannot be read fails the run, saying so.
     let dead_store = PgGovernanceStore::new(pool.clone(), dead_ch, Some(cache));
-    let _ = dead_store.run_pending_audit_exports(now).await?;
+    let dead_run = dead_store
+        .run_pending_audit_exports(audit_export_options(&semaphore), now)
+        .await?;
+    assert!(dead_run.failed > 0);
 
     // 5. /audit-log-export/test and /audit-log-export/instance/test edge branches.
     let ids = Identities::new();

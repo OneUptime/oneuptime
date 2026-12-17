@@ -18,7 +18,10 @@ use crate::pg_billing::{
     billing_settings_from_env, subscription_plans_from_env, BillingMailer, PgBillingStore,
     PgPayAsYouGoService,
 };
-use crate::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
+use crate::pg_governance::{
+    AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
+    AUDIT_LOG_EXPORT_RUN_BUDGET,
+};
 use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
 use crate::server::is_billing_enabled;
@@ -39,6 +42,7 @@ use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Shared dependencies for all 21 Enterprise worker job executors.
@@ -316,13 +320,50 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 (count, format!("ended {count} expired user session(s)"))
             }
             "AuditLogExport:ExportAuditLogs" => {
-                let count = self
+                if let Some(mailer) = &self.ctx.billing_mailer {
+                    self.ctx
+                        .governance_store
+                        .set_mailer(Some(Arc::clone(mailer)));
+                }
+                // Exporting runs while recording does: with billing on always (each project's
+                // plan is asked on its own), self-hosted while the license covers audit logs.
+                let is_exporting_active = self
+                    .feature_is_active(EnterpriseFeature::AuditLogs, now)
+                    .await;
+                let host = self.ctx.env.get_non_empty("HOST").unwrap_or_default();
+                let run = self
                     .ctx
                     .governance_store
-                    .run_pending_audit_exports(now)
+                    .run_pending_audit_exports(
+                        AuditLogExportRunOptions {
+                            is_exporting_active,
+                            is_billing_enabled: crate::server::is_billing_enabled(&self.ctx.env),
+                            semaphore: &self.ctx.semaphore,
+                            run_budget: AUDIT_LOG_EXPORT_RUN_BUDGET,
+                            retry_delay: Duration::from_secs(1),
+                            lock_timeout: AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
+                            dashboard_url: &self.ctx.dashboard_url,
+                            host: &host,
+                        },
+                        now,
+                    )
                     .await
                     .map_err(job_err)?;
-                (count, format!("processed {count} audit log export(s)"))
+                // An export an error stopped fails the run once the others are sent.
+                ctx.report.partial(
+                    "audit log exports",
+                    run.failed,
+                    run.exports,
+                    run.first_error.clone(),
+                );
+                let summary = match run.skipped {
+                    Some(_) => "nothing was exported: the license does not cover audit logs".to_string(),
+                    None => format!(
+                        "sent {} entries in {} batch(es) of {} export(s); {} export(s) failed at their destination",
+                        run.delivered, run.batches, run.exports, run.destination_failures
+                    ),
+                };
+                (run.delivered, summary)
             }
             "Backup:RunBackups" => {
                 self.ctx
@@ -370,23 +411,31 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "EnterpriseLicense:SendCustomerLicenseEmails" => {
-                let count = license_store
+                // Licenses are issued on OneUptime Cloud (billing enabled): a self-hosted
+                // installation's license table is empty, and the run does nothing.
+                let run = license_store
                     .process_pending_customer_emails(now)
                     .await
                     .map_err(job_err)?;
                 (
-                    count,
-                    format!("processed {count} customer license email(s)"),
+                    run.sent,
+                    format!(
+                        "sent {} license or renewal email(s); {} the mail service took for nobody, tried again in a quarter hour; {} new license(s) wait for a contact; {} license(s) took their expiry as their customer's; {} license(s) failed and are tried again by the next run",
+                        run.sent, run.undelivered, run.waiting, run.started, run.failed
+                    ),
                 )
             }
             "EnterpriseLicense:SendLicenseNotificationEmails" => {
-                let count = license_store
+                let run = license_store
                     .process_expiry_reminders(now)
                     .await
                     .map_err(job_err)?;
                 (
-                    count,
-                    format!("processed {count} license expiry reminder(s)"),
+                    run.user_limit_emails + run.expiry_reminders,
+                    format!(
+                        "sent {} user limit email(s) and {} expiry reminder(s); {} license(s) failed and are tried again by the next run",
+                        run.user_limit_emails, run.expiry_reminders, run.failed
+                    ),
                 )
             }
             "EnterpriseMarketplace:ReportUsage" => {

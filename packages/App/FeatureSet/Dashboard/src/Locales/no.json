@@ -39211,8 +39211,6 @@
   "Read documentation for using JavaScript expressions here.": "Read documentation for using JavaScript expressions here.",
   "Read each store's settings and who can reach it, and run the checks.": "Les innstillingene for hvert datalager og hvem som kan nå det, og kjør kontrollene.",
   "Read every": "Leseintervall",
-  "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "Leses hvert 15. minutt, Cursor hver time. Forbruk og kostnad kommer inn i Forbruk, under Leverandørkontoer, og et budsjett kan telle dem.",
-  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Leses hvert 15. minutt. Hvert svar kommer inn som et AI-kall fra personen som spurte, i Samtaler.",
   "Read every {{count}} days": "Leses hver {{count}}. dag",
   "Read every {{count}} days_one": "Leses hver dag",
   "Read every {{count}} hours": "Leses hver {{count}}. time",
@@ -58942,7 +58940,6 @@
   "What does this runbook do, step by step?": "Hva gjør denne runbooken, trinn for trinn?",
   "What does this step do?": "Hva gjør dette trinnet?",
   "What each OneUptime AI feature in Data Security sends a model, and what it never sends.": "Hva hver funksjon i OneUptime AI i Datasikkerhet sender til en modell, og hva den aldri sender.",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Hva hver konto brukte og hva det kostet, per dag, modell, prosjekt, nøkkel og person. En nøkkel og et klikk, ingen kode. Forbruket kommer inn i Forbruk, under Leverandørkontoer.",
   "What each automatic response policy did about an address: challenged or blocked it (or, in its trial run, would have), or a guardrail spared it - and how long the block took.": "Hva hver policy for automatisk respons gjorde med en adresse: utfordret eller blokkerte den (eller ville gjort det i prøveperioden), eller en sikkerhetsramme skånet den - og hvor lang tid blokkeringen tok.",
   "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "Hva hver tilkoblet skykonto kostet: ett tall per dag, tjeneste, region og, der skyen oppgir det, ressurs, fra AWS Cost Explorer, Azure Cost Management eller en Google Cloud-faktureringseksport. Hvert lagres fakturert (cost, før kreditter og refusjoner), amortisert (amortizedCost, forpliktelsesgebyrer fordelt over det de dekker) og netto (netCost, minus kreditter, refusjoner og rabatter), i valutaen det faktureres i, og i amerikanske dollar slik skyen omregnet det (costInUsd, amortizedCostInUsd, netCostInUsd; 0 der skyen ikke oppga noe). Spør etter summer via /aggregate.",
   "What each group was charged, with its share of shared costs, against the period before.": "Hva hver gruppe ble belastet, med sin andel av de delte kostnadene, sammenlignet med perioden før.",
@@ -59540,7 +59537,6 @@
   "What your people ask Claude Enterprise or Microsoft 365 Copilot, by person.": "Hva folkene dine spør Claude Enterprise eller Microsoft 365 Copilot om, per person.",
   "What your people ask Claude on claude.ai.": "Hva folkene dine spør Claude om på claude.ai.",
   "What your people ask Copilot in Teams, Outlook, Word and Copilot Chat.": "Hva folkene dine spør Copilot om i Teams, Outlook, Word og Copilot Chat.",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Hva folkene dine spør AI-verktøyene virksomheten betaler for om, som samtaler per person. Bare Prosjekteiere og Prosjektadministratorer kan lese dem, med mindre du velger noe annet.",
   "What your project blocks: why, until when, and where each block is enforced.": "Det prosjektet ditt blokkerer: hvorfor, til når, og hvor hver blokkering håndheves.",
   "What your services are logging in {{range}} — and what is going wrong.": "What your services are logging in {{range}} — and what is going wrong.",
   "What your services are reporting in the selected time range.": "Hva tjenestene dine rapporterer i det valgte tidsrommet.",
@@ -70254,5 +70250,11 @@
   "Reminder": "Påminnelse",
   "Sent Once Key": "Nøkkel for engangsutsending",
   "Sent To": "Sendt til",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postene kunden for en Enterprise-lisens fikk, og hva kunden gjorde på lisenssiden."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postene kunden for en Enterprise-lisens fikk, og hva kunden gjorde på lisenssiden.",
+  "Not counted on this server yet": "Telles ikke med på denne serveren ennå",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Denne serveren leser ikke virksomhetens AI-verktøy ennå, så ingen samtaler kommer inn fra disse verktøyene.",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "Denne serveren leser ikke leverandørkontoer ennå, så verken forbruk eller kostnad kommer inn fra disse kontoene.",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "Hva hver konto brukte og hva det kostet, per dag, modell, prosjekt, nøkkel og person. Denne serveren leser ikke leverandørkontoer ennå, så ingenting kommer inn fra en konto som er tilkoblet her.",
+  "What your connected accounts were billed. Not counted on this server yet.": "Hva de tilkoblede kontoene dine ble fakturert. Telles ikke med på denne serveren ennå.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Hva folkene dine spør AI-verktøyene virksomheten betaler for om, som samtaler per person. Bare Prosjekteiere og Prosjektadministratorer kan lese dem, med mindre du velger noe annet. Denne serveren leser ingen AI-verktøy ennå."
 }
