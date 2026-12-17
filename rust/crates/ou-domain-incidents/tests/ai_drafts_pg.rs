@@ -20,7 +20,8 @@ use ou_db_pg::{
 };
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::state::{
-    IncidentsDomainState, ManualClock, RecordingNotificationDispatcher, ReferenceTranscriptProvider,
+    IncidentsDomainState, IncidentsSharedParts, ManualClock, RecordingNotificationDispatcher,
+    ReferenceTranscriptProvider,
 };
 use ou_domain_incidents::{build_router, LiveAiDraftProvider};
 use ou_testkit::TestPgDatabase;
@@ -282,6 +283,7 @@ impl World {
             )),
             "test-secret",
             Arc::new(ManualClock::new(Utc::now())),
+            IncidentsSharedParts::in_process(),
         );
         let products = ServerProducts::new(
             Arc::new(PgService::new(
