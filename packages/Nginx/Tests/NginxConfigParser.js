@@ -244,6 +244,21 @@ function withoutProxyProtocol(source) {
 }
 
 /**
+ * The template, or a render of it, without HOST's trusted edge: the geo of
+ * the addresses the primary server takes connections from, at the http{}
+ * level, and the primary server's 403 to every other address. The script
+ * strips both while NGINX_TRUSTED_EDGE_ONLY is not "true", so a test's own
+ * render of the setting left unset strips them too. TrustedEdgeOnly.test.js
+ * runs the real script with it on.
+ */
+function withoutTrustedEdgeOnly(source) {
+  return source.replace(
+    /^[ \t]*# BEGIN trusted-edge-only\n[\s\S]*?# END trusted-edge-only\n/gm,
+    "",
+  );
+}
+
+/**
  * The listen directives envsubst-on-templates.sh exports for a container, so
  * a test's render listens where the container's would.
  *
@@ -430,6 +445,7 @@ module.exports = {
   readTemplate,
   withoutOtlpGrpcPort,
   withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
   readNginxConf,
   ingressListenEnvironment,
   PRIMARY_SERVER_FIXED_NAMES,
