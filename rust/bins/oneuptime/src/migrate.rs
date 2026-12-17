@@ -41,9 +41,9 @@ use ou_db_pg::baseline::{
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{
     plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
-    validate_online_ddl, AdvisoryLockPolicy, Baseline, BaselineStep, BeforeApplying, DatabaseState,
-    MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
-    StatementLockPolicy, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    validate_online_ddl, Baseline, BaselineStep, BeforeApplying, DatabaseState, MigrationOptions,
+    PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration, StatementLockPolicy,
+    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
