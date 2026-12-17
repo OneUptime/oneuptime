@@ -681,7 +681,7 @@ async fn a_better_stack_team_is_read_and_imported_with_its_monitors_heartbeat_an
     // One import, one report: no "created" message for each monitor.
     assert_eq!(home["isOwnerNotifiedOfResourceCreation"], true);
     let step = step_of(&home);
-    assert_eq!(step["monitorDestination"]["value"], "https://example.com");
+    assert_eq!(step["monitorDestination"]["value"], "https://example.com/");
     assert_eq!(step["requestType"], "GET");
     assert_eq!(step["requestTimeoutInMs"], 30_000);
     // Up on any 2xx, as a status monitor is; down on anything else.
@@ -829,7 +829,7 @@ async fn a_better_stack_team_is_read_and_imported_with_its_monitors_heartbeat_an
     assert_eq!(certificate["monitoringInterval"], "0 * * * *");
     assert_eq!(
         step_of(&certificate)["monitorDestination"]["value"],
-        "https://example.com"
+        "https://example.com/"
     );
     // A warning 14 days before it expires, as Better Stack gave.
     assert!(

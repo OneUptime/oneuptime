@@ -438,7 +438,7 @@ async fn a_statuscake_account_is_read_page_by_page_and_its_tests_imported_as_mon
     assert_eq!(certificate["monitoringInterval"], "0 0 * * *");
     assert_eq!(
         step_of(&certificate)["monitorDestination"]["value"],
-        "https://www.example.com"
+        "https://www.example.com/"
     );
     assert!(
         has_filter(

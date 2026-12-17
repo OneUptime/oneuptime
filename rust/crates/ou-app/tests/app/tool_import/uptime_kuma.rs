@@ -473,7 +473,7 @@ async fn an_uptime_kuma_backup_is_read_at_once_and_its_monitors_made_as_uptime_k
     assert_eq!(home["monitoringInterval"], "* * * * *");
     assert_eq!(home["disableActiveMonitoring"], false);
     let step = step_of(&home);
-    assert_eq!(step["monitorDestination"]["value"], "https://example.com");
+    assert_eq!(step["monitorDestination"]["value"], "https://example.com/");
     assert_eq!(step["requestType"], "GET");
     assert_eq!(step["doNotFollowRedirects"], true);
     assert!(
@@ -492,7 +492,7 @@ async fn an_uptime_kuma_backup_is_read_at_once_and_its_monitors_made_as_uptime_k
     assert_eq!(certificate["monitoringInterval"], "0 * * * *");
     assert_eq!(
         step_of(&certificate)["monitorDestination"]["value"],
-        "https://example.com"
+        "https://example.com/"
     );
 
     // The API: posted to as Uptime Kuma did, without the header that held its
@@ -585,7 +585,7 @@ async fn an_uptime_kuma_backup_is_read_at_once_and_its_monitors_made_as_uptime_k
     assert_eq!(admin["monitorType"], "Website");
     assert_eq!(
         step_of(&admin)["monitorDestination"]["value"],
-        "https://admin.example.com"
+        "https://admin.example.com/"
     );
 
     // What OneUptime has no monitor for, and the group, are not made.
