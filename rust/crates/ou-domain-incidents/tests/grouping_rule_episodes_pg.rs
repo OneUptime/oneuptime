@@ -693,21 +693,27 @@ async fn an_episode_a_rule_reopens_is_reopened_through_its_state_timeline() -> T
     .await?;
     assert_eq!(first_state, INCIDENT_RESOLVED);
 
-    // Its feed tells of the move, and why.
-    let causes = texts(
-        &pool,
-        r#"SELECT "moreInformationInMarkdown" FROM "IncidentEpisodeFeed"
+    // Its feed tells of the move, and why: of its entries of a move into the created state (the
+    // first is its own first state), the last, and only it, says the rule reopened it.
+    let moves: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown" FROM "IncidentEpisodeFeed"
            WHERE "incidentEpisodeId" = $1::uuid AND "incidentEpisodeFeedEventType" = 'EpisodeStateChanged'
              AND "feedInfoInMarkdown" LIKE '%Created%' ORDER BY "createdAt""#,
-        &episode,
     )
+    .bind(&episode)
+    .fetch_all(&pool)
     .await?;
-    assert_eq!(causes.len(), 1, "{causes:?}");
+    let causes: Vec<&str> = moves
+        .iter()
+        .filter_map(|(_, cause)| cause.as_deref())
+        .collect();
+    assert_eq!(causes.len(), 1, "{moves:?}");
     assert!(
-        causes
-            .iter()
-            .all(|cause| cause.ends_with(REOPENED_BY_INCIDENT)),
-        "{causes:?}"
+        moves
+            .last()
+            .and_then(|(_, cause)| cause.as_deref())
+            .is_some_and(|cause| cause.ends_with(REOPENED_BY_INCIDENT)),
+        "{moves:?}"
     );
 
     // Only OneUptime reopens an episode for its rule: a person who asks to is held to the state
