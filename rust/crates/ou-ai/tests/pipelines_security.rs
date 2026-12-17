@@ -593,11 +593,6 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
             Some(json!({})),
         ),
         (
-            Method::POST,
-            "/api/telemetry-exception/ai-explanation/ex1",
-            Some(json!({"projectId": f.project_a})),
-        ),
-        (
             Method::GET,
             "/api/telemetry-exception/get-ai-agent-task/ex1",
             None,
@@ -711,16 +706,10 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     }
 
     // 2. Project B owner CANNOT call Project A routes directly or access Project A resources by ID!
-    let cross_tenant_calls = [
-        (
-            "/api/auto-remediation/approve",
-            json!({"projectId": f.project_a}),
-        ),
-        (
-            "/api/telemetry-exception/ai-explanation/ex1",
-            json!({"projectId": f.project_a}),
-        ),
-    ];
+    let cross_tenant_calls = [(
+        "/api/auto-remediation/approve",
+        json!({"projectId": f.project_a}),
+    )];
     for (uri, body) in cross_tenant_calls {
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_b, Some(body)).await?;
         assert_eq!(

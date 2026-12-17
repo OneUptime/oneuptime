@@ -2175,6 +2175,7 @@ fn analytics(
     }
     let exception_ai = TelemetryExceptionAiState::new(
         Arc::clone(&state),
+        context.database.service(),
         exception_ai.llm,
         products,
         exception_ai.readiness,
