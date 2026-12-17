@@ -2196,30 +2196,38 @@ impl Default for AcmeConfig {
 }
 
 impl AcmeConfig {
-    /// Validates that the directory URL is HTTPS-only and EAB credentials are not half-configured.
+    /// The directory's URL, or what to change (Node's `AcmeServer.read`): one that is no URL or
+    /// not https://, or only one half of the external account binding set. An order would only
+    /// fail, later and in other words.
     pub fn validate(&self) -> Result<Url, TlsError> {
-        let parsed = Url::parse(self.directory_url.trim())
-            .map_err(failed("invalid ACME_DIRECTORY_URL", TlsError::Acme))?;
-        if parsed.scheme() != "https" || parsed.host_str().is_none() {
-            return Err(TlsError::Acme(
-                "ACME_DIRECTORY_URL must use https:// with a valid host".to_string(),
-            ));
+        let configured = self.directory_url.trim();
+        let parsed = Url::parse(configured)
+            .ok()
+            .filter(|url| url.host_str().is_some())
+            .ok_or_else(|| {
+                TlsError::Acme(format!(
+                    "ACME_DIRECTORY_URL is \"{configured}\", which is not a URL. Set it to the directory URL of your ACME server, such as https://ca.example.internal/acme/acme/directory, or leave it empty to order from Let's Encrypt."
+                ))
+            })?;
+        if parsed.scheme() != "https" {
+            return Err(TlsError::Acme(format!(
+                "ACME_DIRECTORY_URL is \"{configured}\": an ACME server is asked over HTTPS alone. Set it to its https:// directory URL."
+            )));
         }
-        let has_kid = self
-            .eab_kid
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        let has_hmac = self
-            .eab_hmac_key
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        if has_kid != has_hmac {
-            return Err(TlsError::Acme(
-                "ACME_EAB_KID and ACME_EAB_HMAC_KEY must either both be set or both be empty"
-                    .to_string(),
-            ));
+        let is_set = |value: &Option<String>| {
+            value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        };
+        match (is_set(&self.eab_kid), is_set(&self.eab_hmac_key)) {
+            (true, false) => Err(TlsError::Acme(
+                "ACME_EAB_KID is set, and ACME_EAB_HMAC_KEY is empty: set the external account binding's HMAC key too, as your ACME server gives it, or clear ACME_EAB_KID.".to_string(),
+            )),
+            (false, true) => Err(TlsError::Acme(
+                "ACME_EAB_HMAC_KEY is set, and ACME_EAB_KID is empty: set the external account binding's key ID too, as your ACME server gives it, or clear ACME_EAB_HMAC_KEY.".to_string(),
+            )),
+            _ => Ok(parsed),
         }
-        Ok(parsed)
     }
 
     /// Returns `true` iff the Let's Encrypt 300/3h order budget applies (`*.api.letsencrypt.org`).

@@ -1014,23 +1014,36 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         &pg.pool,
         env.probe_id,
         Some(env.project_id),
-        &[json!({
-            "sourceIpAddress": "10.10.0.1",
-            "facility": 16,
-            "severity": 3,
-            "hostname": "core-sw-1",
-            "appName": "LINK-3-UPDOWN",
-            "message": "Interface Gi1/0/3 changed state to down",
-            "receivedAt": now.to_rfc3339()
-        })],
+        &[
+            json!({
+                "sourceIpAddress": "10.10.0.1",
+                "facility": 16,
+                "severity": 3,
+                "hostname": "core-sw-1",
+                "appName": "LINK-3-UPDOWN",
+                "message": "Interface Gi1/0/3 changed state to down",
+                "receivedAt": now.to_rfc3339()
+            }),
+            // A Cisco switch's line as the probe posts it: `%LINK-3-UPDOWN` read as the RFC 3164
+            // tag, the rest as the message.
+            json!({
+                "sourceIpAddress": "10.10.0.1",
+                "facility": 23,
+                "severity": 3,
+                "hostname": "core-sw-1",
+                "appName": "%LINK-3-UPDOWN",
+                "message": "Interface GigabitEthernet1/0/3, changed state to down",
+                "receivedAt": now.to_rfc3339()
+            }),
+        ],
         now,
         15,
     )
     .await;
-    assert_eq!(syslog_rows.len(), 1);
+    assert_eq!(syslog_rows.len(), 2);
     assert_eq!(
         insert_syslog_rows_clickhouse(&ch.client, &syslog_rows).await?,
-        1
+        2
     );
     let ch_syslogs = ch
         .client
@@ -1044,6 +1057,33 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
     assert_eq!(ch_syslogs.len(), 1);
     assert_eq!(ch_syslogs[0]["severityText"], "ERROR");
     assert_eq!(ch_syslogs[0]["devId"], device_id.to_string());
+
+    // Network Events' own question finds the Cisco line as the device's interface.down, read by
+    // Cisco's parser, about the interface the line names.
+    let syslog_events = ch
+        .client
+        .query_json_rows::<Value>(&format!(
+            "SELECT attributes['event.name'] AS name, attributes['event.kind'] AS kind, \
+                    attributes['network.interface.name'] AS interface, \
+                    attributes['event.device'] AS device, attributes['event.message'] AS words, \
+                    attributes['syslog.vendor'] AS vendor, attributes['cisco.mnemonic'] AS mnemonic \
+             FROM LogItemV3 \
+             WHERE projectId = '{}' AND attributes['event.domain'] = 'network' \
+               AND attributes['networkDevice.id'] = '{}' AND attributes['syslog.parser'] = 'cisco'",
+            env.project_id, device_id
+        ))
+        .await?;
+    assert_eq!(syslog_events.len(), 1, "{syslog_events:?}");
+    assert_eq!(syslog_events[0]["name"], "interface.down");
+    assert_eq!(syslog_events[0]["kind"], "problem");
+    assert_eq!(syslog_events[0]["interface"], "GigabitEthernet1/0/3");
+    assert_eq!(syslog_events[0]["device"], "Core Switch");
+    assert_eq!(
+        syslog_events[0]["words"],
+        "Interface GigabitEthernet1/0/3, changed state to down"
+    );
+    assert_eq!(syslog_events[0]["vendor"], "Cisco");
+    assert_eq!(syslog_events[0]["mnemonic"], "UPDOWN");
 
     Ok(())
 }

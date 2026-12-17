@@ -6,7 +6,8 @@ use crate::cloud_parity::{
     to_stored_cloud_added_metrics, CloudAddedMetric, CloudResourceMetricsContext,
     CloudResourceSibling, StreamKeyRotationOutcome, AZURE_ONLY_STREAMING_MESSAGE,
 };
-use crate::custom_domains::{normalize_dns_name, LiveDnsChecker, LiveDomainVerifier};
+use crate::custom_domain_certificates::CustomDomainServices;
+use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::not_served::NotServed;
@@ -16,7 +17,6 @@ use crate::reauthentication::{
 use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
@@ -1381,88 +1381,6 @@ impl CustomDomainKind {
             Self::Dashboard => "dashboard.cnameRecord",
         }
     }
-
-    /// Required update permissions in addition to ProjectOwner / ProjectAdmin.
-    pub const fn update_permissions(self) -> &'static [&'static str] {
-        match self {
-            Self::StatusPage => &["ProjectOwner", "ProjectAdmin", "EditStatusPageDomain"],
-            Self::Dashboard => &["ProjectOwner", "ProjectAdmin", "EditDashboardDomain"],
-            Self::Form => &["ProjectOwner", "ProjectAdmin", "EditFormDomain"],
-        }
-    }
-
-    /// Permissions allowed to read custom domains of this kind.
-    pub const fn read_permissions(self) -> &'static [&'static str] {
-        match self {
-            Self::StatusPage => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "Viewer",
-                "StatusPageAdmin",
-                "StatusPageMember",
-                "StatusPageViewer",
-                "ReadStatusPageDomain",
-            ],
-            Self::Dashboard => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "Viewer",
-                "SettingsAdmin",
-                "SettingsMember",
-                "SettingsViewer",
-                "ReadDashboardDomain",
-                "DashboardAdmin",
-                "DashboardMember",
-                "DashboardViewer",
-            ],
-            Self::Form => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "Viewer",
-                "IncidentAdmin",
-                "IncidentMember",
-                "IncidentViewer",
-                "ScheduledMaintenanceAdmin",
-                "ScheduledMaintenanceMember",
-                "ScheduledMaintenanceViewer",
-                "ReadForm",
-                "ReadFormDomain",
-                "FormAdmin",
-                "FormViewer",
-            ],
-        }
-    }
-}
-
-/// Custom domain record for StatusPage, Dashboard, or Form.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomDomainRecord {
-    /// Domain UUID.
-    pub id: String,
-    /// Kind (`StatusPage`, `Dashboard`, `Form`).
-    pub kind: CustomDomainKind,
-    /// Project UUID.
-    pub project_id: String,
-    /// Parent entity UUID (`statusPageId`, `dashboardId`, or `formId`).
-    pub parent_id: String,
-    /// Full FQDN (e.g. `status.acme.com`).
-    pub full_domain: String,
-    /// CNAME verification token.
-    pub cname_verification_token: String,
-    /// Whether CNAME has been verified.
-    pub is_cname_verified: bool,
-    /// Whether SSL has been provisioned.
-    pub is_ssl_provisioned: bool,
-    /// Whether a custom certificate is uploaded.
-    pub is_custom_certificate: bool,
-    /// Optional label IDs restricting update scope.
-    pub label_ids: Vec<String>,
-    /// Certificate summary metadata.
-    pub certificate_status: String,
 }
 
 /// Apex verified domain record for `DomainAPI`.
@@ -2185,7 +2103,7 @@ pub struct ResourceAiAgentRecord {
 // External Provider Traits & Reference In-Memory Implementations
 // ============================================================================
 
-/// Outcome of a DNS CNAME or TXT verification check.
+/// Outcome of a DNS TXT verification check.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DnsVerificationOutcome {
@@ -2197,16 +2115,9 @@ pub struct DnsVerificationOutcome {
     pub message: String,
 }
 
-/// Pluggable DNS CNAME/TXT verification service.
+/// Pluggable DNS TXT verification service.
 #[async_trait]
 pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
-    /// Verifies that `full_domain` CNAMEs to `expected_cname`.
-    async fn verify_cname(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError>;
-
     /// Verifies that `domain` publishes TXT `token`.
     async fn verify_txt(
         &self,
@@ -2218,33 +2129,12 @@ pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
 /// Reference in-memory `DomainVerifier`.
 #[derive(Debug, Default)]
 pub struct InMemoryDomainVerifier {
-    /// Domains explicitly configured as failing CNAME verification.
+    /// Domains explicitly configured as failing verification.
     pub failing_domains: RwLock<HashSet<String>>,
 }
 
 #[async_trait]
 impl DomainVerifier for InMemoryDomainVerifier {
-    async fn verify_cname(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError> {
-        if self.failing_domains.read().contains(full_domain) {
-            return Ok(DnsVerificationOutcome {
-                verified: false,
-                observed_records: Vec::new(),
-                message: format!(
-                    "CNAME record for {full_domain} does not point to {expected_cname}."
-                ),
-            });
-        }
-        Ok(DnsVerificationOutcome {
-            verified: true,
-            observed_records: vec![expected_cname.to_string()],
-            message: format!("CNAME record for {full_domain} points to {expected_cname}."),
-        })
-    }
-
     async fn verify_txt(
         &self,
         domain: &str,
@@ -2262,94 +2152,6 @@ impl DomainVerifier for InMemoryDomainVerifier {
             observed_records: vec![token.to_string()],
             message: format!("TXT record for {domain} verified."),
         })
-    }
-}
-
-/// Pluggable live DNS diagnostics checker.
-#[async_trait]
-pub trait DnsChecker: Send + Sync + std::fmt::Debug {
-    /// Returns structured DNS diagnostics for `full_domain`.
-    async fn check_dns(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<Value, DomainError>;
-}
-
-/// Reference in-memory `DnsChecker`.
-#[derive(Debug, Default)]
-pub struct InMemoryDnsChecker;
-
-#[async_trait]
-impl DnsChecker for InMemoryDnsChecker {
-    async fn check_dns(
-        &self,
-        full_domain: &str,
-        expected_cname: &str,
-    ) -> Result<Value, DomainError> {
-        Ok(json!({
-            "domain": full_domain,
-            "expectedCname": expected_cname,
-            "found": true,
-            "records": [expected_cname],
-        }))
-    }
-}
-
-/// Pluggable SSL certificate ordering / reissuance provider.
-#[async_trait]
-pub trait SslOrderer: Send + Sync + std::fmt::Debug {
-    /// Orders an ACME certificate for `full_domain`.
-    async fn order_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-        on_demand: bool,
-    ) -> Result<Value, DomainError>;
-
-    /// Reissues an existing ACME certificate for `full_domain`.
-    async fn reissue_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-    ) -> Result<Value, DomainError>;
-}
-
-/// Reference in-memory `SslOrderer`.
-#[derive(Debug, Default)]
-pub struct InMemorySslOrderer {
-    /// Ordered domain IDs recorded for assertions.
-    pub ordered_ids: RwLock<Vec<String>>,
-}
-
-#[async_trait]
-impl SslOrderer for InMemorySslOrderer {
-    async fn order_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-        on_demand: bool,
-    ) -> Result<Value, DomainError> {
-        self.ordered_ids.write().push(domain_id.to_string());
-        Ok(json!({
-            "domainId": domain_id,
-            "domain": full_domain,
-            "status": "ordered",
-            "onDemand": on_demand,
-        }))
-    }
-
-    async fn reissue_certificate(
-        &self,
-        domain_id: &str,
-        full_domain: &str,
-    ) -> Result<Value, DomainError> {
-        self.ordered_ids.write().push(domain_id.to_string());
-        Ok(json!({
-            "domainId": domain_id,
-            "domain": full_domain,
-            "status": "reissued",
-        }))
     }
 }
 
@@ -3248,39 +3050,6 @@ pub trait SettingsStore: Send + Sync {
             .await?
             .map(|definition| definition.project_id))
     }
-    /// Fetches a custom domain by kind and ID.
-    async fn get_custom_domain(
-        &self,
-        kind: CustomDomainKind,
-        id: &str,
-    ) -> Result<Option<CustomDomainRecord>, DomainError>;
-    /// Lists custom domains for a parent entity.
-    async fn list_custom_domains_for_parent(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError>;
-    /// Lists custom domains for a parent entity as the caller, applying full
-    /// table, parent, label, owned, and team-block read RBAC (#14163).
-    async fn list_custom_domains_for_parent_as_caller(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-        props: &InteractionProps,
-        _billing_enabled: bool,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        let domains = self.list_custom_domains_for_parent(kind, parent_id).await?;
-        filter_custom_domains_for_caller(domains, kind, props)
-    }
-    /// Batch-loads `AcmeCertificate.expiresAt` keyed by normalized lowercase domain name.
-    async fn get_acme_certificate_expiries(
-        &self,
-        _domains: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-        Ok(HashMap::new())
-    }
-    /// Updates a custom domain record.
-    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError>;
     /// Fetches an apex domain record.
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError>;
     /// Updates an apex domain record.
@@ -4037,8 +3806,6 @@ struct InMemoryData {
     custom_field_records: HashMap<(String, String, String), CustomFieldRecordEntry>,
     custom_field_definitions: HashMap<(String, String), CustomFieldDefinitionEntry>,
     global_config: GlobalConfigState,
-    custom_domains: HashMap<(CustomDomainKind, String), CustomDomainRecord>,
-    acme_certificates: HashMap<String, DateTime<Utc>>,
     domains: HashMap<String, DomainRecord>,
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
@@ -4263,28 +4030,12 @@ impl InMemoryCoreStore {
         );
     }
 
-    /// Seeds a custom domain synchronously.
-    pub fn insert_custom_domain(&self, domain: CustomDomainRecord) {
-        self.inner
-            .write()
-            .custom_domains
-            .insert((domain.kind, domain.id.to_ascii_lowercase()), domain);
-    }
-
     /// Seeds an apex domain synchronously.
     pub fn insert_domain(&self, domain: DomainRecord) {
         self.inner
             .write()
             .domains
             .insert(domain.id.to_ascii_lowercase(), domain);
-    }
-
-    /// Seeds an ACME certificate expiry for `domain` synchronously.
-    pub fn insert_acme_certificate(&self, domain: &str, expires_at: DateTime<Utc>) {
-        self.inner
-            .write()
-            .acme_certificates
-            .insert(normalize_dns_name(domain), expires_at);
     }
 
     /// Seeds an ACME challenge synchronously.
@@ -5580,42 +5331,6 @@ impl SettingsStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn get_custom_domain(
-        &self,
-        kind: CustomDomainKind,
-        id: &str,
-    ) -> Result<Option<CustomDomainRecord>, DomainError> {
-        Ok(self
-            .inner
-            .read()
-            .custom_domains
-            .get(&(kind, id.to_ascii_lowercase()))
-            .cloned())
-    }
-
-    async fn list_custom_domains_for_parent(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        Ok(self
-            .inner
-            .read()
-            .custom_domains
-            .values()
-            .filter(|d| d.kind == kind && d.parent_id.eq_ignore_ascii_case(parent_id))
-            .cloned()
-            .collect())
-    }
-
-    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .custom_domains
-            .insert((domain.kind, domain.id.to_ascii_lowercase()), domain);
-        Ok(())
-    }
-
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
         Ok(self
             .inner
@@ -5631,21 +5346,6 @@ impl SettingsStore for InMemoryCoreStore {
             .domains
             .insert(domain.id.to_ascii_lowercase(), domain);
         Ok(())
-    }
-
-    async fn get_acme_certificate_expiries(
-        &self,
-        domains: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-        let guard = self.inner.read();
-        let mut out = HashMap::new();
-        for domain in domains {
-            let norm = normalize_dns_name(domain);
-            if let Some(exp) = guard.acme_certificates.get(&norm) {
-                out.insert(norm, *exp);
-            }
-        }
-        Ok(out)
     }
 
     async fn get_acme_challenge(
@@ -6874,12 +6574,11 @@ pub struct CoreDomainState {
     pub store: Arc<dyn CoreStore>,
     /// Clock for verification expiries, cooldowns, and timestamps.
     pub clock: Arc<dyn Clock>,
-    /// DNS CNAME & TXT verification provider.
+    /// DNS TXT verification provider.
     pub domain_verifier: Arc<dyn DomainVerifier>,
-    /// Live DNS diagnostics provider.
-    pub dns_checker: Arc<dyn DnsChecker>,
-    /// SSL certificate ordering / reissuance provider.
-    pub ssl_orderer: Arc<dyn SslOrderer>,
+    /// What the Custom Domains routes check, order and reissue certificates with, shared with
+    /// the certificate jobs' steps. `None` on a state without a database.
+    pub custom_domains: Option<CustomDomainServices>,
     /// AI monitor query converter.
     pub ai_converter: Arc<dyn AiQueryConverter>,
     /// Probe notification dispatcher.
@@ -6955,78 +6654,6 @@ pub struct CoreDomainState {
     pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
 }
 
-/// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
-fn filter_custom_domains_for_caller(
-    domains: Vec<CustomDomainRecord>,
-    kind: CustomDomainKind,
-    props: &InteractionProps,
-) -> Result<Vec<CustomDomainRecord>, DomainError> {
-    let Some(project_id) = props.normalized_tenant_id() else {
-        return Ok(Vec::new());
-    };
-    let in_project: Vec<CustomDomainRecord> = domains
-        .into_iter()
-        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
-        .collect();
-    if props.is_root || props.is_master_admin {
-        return Ok(in_project);
-    }
-    let Some(access) = props.tenant_access(&project_id) else {
-        return Err(DomainError::NotAuthorized(
-            "You are not authorized to access this project's data.".to_string(),
-        ));
-    };
-    let accepted = kind.read_permissions();
-    if access.permissions.iter().any(|row| {
-        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
-    }) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to read custom domains.".to_string(),
-        ));
-    }
-    let allow_rows: Vec<_> = access
-        .permissions
-        .iter()
-        .filter(|row| row.is_allow_row() && accepted.contains(&row.permission.as_str()))
-        .collect();
-    if allow_rows.is_empty() {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to read custom domains.".to_string(),
-        ));
-    }
-    let blocked_labels: HashSet<String> = access
-        .permissions
-        .iter()
-        .filter(|row| {
-            row.is_block_row() && row.has_labels() && accepted.contains(&row.permission.as_str())
-        })
-        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
-        .collect();
-    let project_wide = allow_rows.iter().any(|row| row.is_project_wide());
-    let allowed_labels: HashSet<String> = allow_rows
-        .iter()
-        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
-        .collect();
-
-    Ok(in_project
-        .into_iter()
-        .filter(|domain| {
-            let domain_labels: Vec<String> = domain
-                .label_ids
-                .iter()
-                .map(|l| l.to_ascii_lowercase())
-                .collect();
-            if domain_labels.iter().any(|l| blocked_labels.contains(l)) {
-                return false;
-            }
-            if project_wide {
-                return true;
-            }
-            domain_labels.iter().any(|l| allowed_labels.contains(l))
-        })
-        .collect())
-}
-
 impl std::fmt::Debug for CoreDomainState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CoreDomainState")
@@ -7082,8 +6709,7 @@ impl CoreDomainState {
             product_feedback_limits: Arc::default(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
-            dns_checker: Arc::new(InMemoryDnsChecker),
-            ssl_orderer: Arc::new(InMemorySslOrderer::default()),
+            custom_domains: None,
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
@@ -7205,8 +6831,7 @@ impl CoreDomainState {
             store,
             clock: Arc::new(SystemClock),
             domain_verifier: Arc::new(LiveDomainVerifier::new()),
-            dns_checker: Arc::new(LiveDnsChecker::new()),
-            ssl_orderer: not_served.clone(),
+            custom_domains: None,
             ai_converter: not_served,
             probe_notifier,
             github_client,
