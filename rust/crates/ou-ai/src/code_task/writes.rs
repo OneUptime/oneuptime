@@ -17,11 +17,9 @@
 //! the write of the next are held together by a lock on the task (`CodeTaskRuns.turn`, as Node
 //! takes it), so two replies sent at the same moment make one turn.
 //!
-//! A fix OneUptime started (from an exception, a trace, an investigation...) is not asked again
-//! here yet: Node asks it again under checks this server does not run (whether it may have
-//! written, whether another fix of the same problem is on its way, the daily fix limits), so
-//! it is refused, saying so ([`CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE`]). A reply to such a
-//! task is a request, and is served.
+//! A fix OneUptime started (from an exception, a trace, an investigation...) is asked again
+//! with the context it started with ([`super::fix_retry`]). A reply to such a task is a
+//! request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +41,7 @@ use uuid::Uuid;
 
 use super::access::Repository;
 use super::context::{carried_records, read_list, ContextBuilder};
+use super::fix_retry;
 use super::present::{
     is_js_space, is_valid_branch_name, js_trim, read_request, state_of, utf16_len, utf16_prefix,
 };
@@ -81,9 +80,6 @@ pub const CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE: &str = "You have asked OneUptime
 /// `CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE`.
 pub const CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE: &str =
     "That is not a branch name git takes. Pick a branch from the list.";
-
-/// What Try again on a fix OneUptime started answers: this server does not ask one again yet.
-pub const CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot ask a fix OneUptime started again yet: it does not run the checks that keep the same fix from being asked twice. Reply with what you want AI to do instead.";
 
 /// `CODE_TASK_LIMITS.maxMessageLength` and `maxTitleLength`.
 pub(crate) const MAX_MESSAGE_LENGTH: usize = 10_000;
@@ -477,6 +473,26 @@ impl TaskRuns<'_> {
         made
     }
 
+    /// The fix's failed or stopped turn `turn_id`, asked again while the task is held
+    /// (`CodeTaskFixRetry.createTurn` under `addTurn`).
+    async fn ask_fix_again(
+        &self,
+        task: &Turn,
+        user_id: Option<Uuid>,
+        turn_id: Uuid,
+    ) -> Result<Uuid, DbError> {
+        let lock = self.lock_task(task.id).await;
+        let made = async {
+            if self.latest_turn(task).await?.state() == "Working" {
+                return Err(DbError::BadData(CODE_TASK_BUSY_MESSAGE.to_string()));
+            }
+            fix_retry::create_turn(&self.state.pool, self.project_id, user_id, task, turn_id).await
+        }
+        .await;
+        self.unlock_task(lock).await;
+        made
+    }
+
     /// The task's lock, or None when it cannot be had (Valkey unreachable, or held past its
     /// wait): the turn is then checked and written without it, as Node's is.
     async fn lock_task(&self, task_id: Uuid) -> Option<HeldLock> {
@@ -532,9 +548,7 @@ impl TaskRuns<'_> {
         if CodeFixTaskType::is_fix_asked_again(recipe)
             && !CodeFixTaskType::is_production_review(task.code_fix_task_type.as_deref())
         {
-            return Err(DbError::BadData(
-                CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE.to_string(),
-            ));
+            return self.ask_fix_again(task, user_id, latest.id).await;
         }
         let request = CodeFixTaskType::is_code_request(recipe)
             .then(|| read_request(latest.task_context.as_ref()))

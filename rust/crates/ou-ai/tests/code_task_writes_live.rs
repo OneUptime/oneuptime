@@ -20,8 +20,10 @@ use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState,
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
     CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_FOUND_MESSAGE,
-    CODE_TASK_BUSY_MESSAGE, CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE,
-    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_BUSY_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_STOP_REFUSED_MESSAGE,
+    CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE, CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE,
+    CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE,
+    CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE, CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
     CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE, CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
     CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
@@ -1098,14 +1100,20 @@ async fn try_again_asks_a_failed_request_again_in_its_own_words() -> TestResult 
         "{next_attempt:?}"
     );
 
-    // A fix OneUptime started is not asked again by this server yet - saying so.
+    // A fix of nothing this server can find any more is not asked again - saying so.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = gen_random_uuid() WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .execute(&h.pool)
+    .await?;
     let (status, body) = h
         .post(&format!("/code-task/retry/{FIX_TASK}"), &h.owner, json!({}))
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body["error"],
-        json!(CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE)
+        json!(CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE)
     );
     // A task asked in no repository is not continued.
     let (status, body) = h
@@ -1131,7 +1139,7 @@ async fn try_again_asks_a_failed_request_again_in_its_own_words() -> TestResult 
     assert_eq!(body["retried"], json!(1));
     assert_eq!(
         body["failed"][0],
-        json!({ "taskId": FIX_TASK, "message": CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE })
+        json!({ "taskId": FIX_TASK, "message": CODE_TASK_TRY_AGAIN_EXCEPTION_GONE_MESSAGE })
     );
     assert_eq!(
         body["failed"][1]["taskId"],
@@ -1219,6 +1227,153 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
         Some("Cancelled")
     );
     assert_eq!(h.claim().await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_is_asked_again_with_what_it_carried_while_nothing_may_have_been_written(
+) -> TestResult {
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-0000000000d9";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let run = |sql: &'static str| sqlx::query(sql).execute(&h.pool);
+    run(r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "isResolved")
+           VALUES ('c0de1000-0000-4000-8000-0000000000d9', 1, 'c0de1000-0000-4000-8000-000000000001', gen_random_uuid(), false)"#)
+        .await?;
+    run(r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = 'c0de1000-0000-4000-8000-0000000000d9',
+                              "taskContext" = '{"traceId": "t-1"}', "codeFixTaskType" = NULL,
+                              "carriedIncidentIds" = '["c0de1000-0000-4000-8000-0000000000f1"]'
+           WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c1'"#)
+        .await?;
+    let retry = format!("/code-task/retry/{FIX_TASK}");
+    let refusal = || async {
+        let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let said = body["error"].as_str().unwrap_or_default().to_string();
+        Ok::<String, Box<dyn std::error::Error>>(said)
+    };
+
+    // Not while its exception is resolved or archived.
+    run(r#"UPDATE "TelemetryException" SET "isResolved" = true"#).await?;
+    assert_eq!(
+        refusal().await?,
+        CODE_TASK_TRY_AGAIN_EXCEPTION_RESOLVED_MESSAGE
+    );
+    run(r#"UPDATE "TelemetryException" SET "isResolved" = false, "isArchived" = true"#).await?;
+    assert_eq!(
+        refusal().await?,
+        CODE_TASK_TRY_AGAIN_EXCEPTION_ARCHIVED_MESSAGE
+    );
+    run(r#"UPDATE "TelemetryException" SET "isArchived" = false"#).await?;
+
+    // Nor while another task works on the same exception - here a reply someone sent in it,
+    // which names its task alone.
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType", "status", "triggeredByTelemetryExceptionId")
+           VALUES ('c0de1000-0000-4000-8000-0000000000c8', 1, 'c0de1000-0000-4000-8000-000000000001', 'CodeFix', 'FixException', 'Completed', 'c0de1000-0000-4000-8000-0000000000d9')"#)
+        .await?;
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType", "status", "codeTaskId")
+           VALUES ('c0de1000-0000-4000-8000-0000000000c9', 1, 'c0de1000-0000-4000-8000-000000000001', 'CodeFix', 'CodeRequest', 'Running', 'c0de1000-0000-4000-8000-0000000000c8')"#)
+        .await?;
+    assert_eq!(refusal().await?, CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE);
+    run(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c9'"#)
+        .await?;
+
+    // Nor when its Runner said it was about to push: the page says so in place of Try again.
+    run(r#"INSERT INTO "AIRunEvent" ("_id", "version", "projectId", "aiRunId", "sequence", "eventType", "resultSummary")
+           VALUES ('c0de1000-0000-4000-8000-0000000000e9', 1, 'c0de1000-0000-4000-8000-000000000001', 'c0de1000-0000-4000-8000-0000000000c1', 0, 'ProgressLog', '{"message": "[INFORMATION] Pushing branch oneuptime-fix..."}')"#)
+        .await?;
+    assert_eq!(
+        refusal().await?,
+        CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE
+    );
+    let page = format!("/code-task/get/{FIX_TASK}");
+    let (_, shown) = h.post(&page, &h.owner, json!({})).await?;
+    assert_eq!(
+        shown["tryAgainRefusal"],
+        json!(CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE)
+    );
+    run(r#"DELETE FROM "AIRunEvent" WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000e9'"#).await?;
+    let (_, shown) = h.post(&page, &h.owner, json!({})).await?;
+    assert_eq!(shown["tryAgainRefusal"], Value::Null);
+
+    // Asked again: a new turn of the task, with everything the first carried.
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again = body["runId"].as_str().ok_or("runId")?.to_string();
+    let row: Value =
+        sqlx::query_scalar(r#"SELECT to_jsonb(run) FROM "AIRun" run WHERE "_id" = $1::uuid"#)
+            .bind(&again)
+            .fetch_one(&h.pool)
+            .await?;
+    for (column, value) in [
+        ("status", json!("Queued")),
+        ("runType", json!("CodeFix")),
+        ("codeFixTaskType", json!("FixException")),
+        ("codeTaskId", json!(FIX_TASK)),
+        ("userId", json!(OWNER)),
+        ("codeRepositoryId", json!(REPO_WEB)),
+        ("triggeredByTelemetryExceptionId", json!(EXCEPTION)),
+        ("taskContext", json!({ "traceId": "t-1" })),
+        ("carriedIncidentIds", json!([INCIDENT_ONE])),
+        ("errorMessage", Value::Null),
+    ] {
+        assert_eq!(row[column], value, "{column}: {row}");
+    }
+    // It is on its way now: not asked once more.
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_investigations_fix_is_asked_again_within_the_days_limit_and_from_the_latest_one_only(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let run = |sql: &'static str| sqlx::query(sql).execute(&h.pool);
+    run(r#"UPDATE "AIRun" SET "codeFixTaskType" = 'FixFromIncident',
+                              "triggeredByIncidentId" = 'c0de1000-0000-4000-8000-0000000000f1',
+                              "taskContext" = '{"sourceInvestigationRunId": "c0de1000-0000-4000-8000-0000000000aa", "sourceInvestigationAnalysisMarkdown": "The pool is too small."}'
+           WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c1'"#)
+        .await?;
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixRecommendation", "triggeredByIncidentId", "taskContext", "createdAt")
+           VALUES ('c0de1000-0000-4000-8000-0000000000aa', 1, 'c0de1000-0000-4000-8000-000000000001', 'Investigation', 'Completed', 'Recommended', 'c0de1000-0000-4000-8000-0000000000f1',
+                   '{"sourceInvestigationRunId": "c0de1000-0000-4000-8000-0000000000aa", "sourceInvestigationAnalysisMarkdown": "The pool is too small."}', now() - interval '5 hours')"#)
+        .await?;
+    let retry = format!("/code-task/retry/{FIX_TASK}");
+
+    // The lane is paused, then full for the day: the fix that failed today counts.
+    run(r#"UPDATE "AIRun" SET "createdAt" = now() WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000c1'"#)
+        .await?;
+    for (limit, said) in [
+        (0, "incident AI fix tasks are paused for this project — the \"Daily Incident AI Fix Task Limit\" is set to 0. Raise or unset it under Incidents > AI > Settings to resume."),
+        (1, "The project's incident AI fix task limit has been reached (1 of 1 fix tasks created today, UTC). New fix tasks can be created tomorrow — or raise the \"Daily Incident AI Fix Task Limit\" under Incidents > AI > Settings, or clear it for no limit."),
+    ] {
+        sqlx::query(r#"UPDATE "Project" SET "incidentAiDailyFixTaskLimit" = $1"#)
+            .bind(limit)
+            .execute(&h.pool)
+            .await?;
+        let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], json!(said));
+    }
+    run(r#"UPDATE "Project" SET "incidentAiDailyFixTaskLimit" = NULL"#).await?;
+
+    // Investigated again since: the fix starts from the latest investigation instead.
+    run(r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "triggeredByIncidentId", "createdAt")
+           VALUES ('c0de1000-0000-4000-8000-0000000000ab', 1, 'c0de1000-0000-4000-8000-000000000001', 'Investigation', 'Running', 'c0de1000-0000-4000-8000-0000000000f1', now())"#)
+        .await?;
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_TRY_AGAIN_INVESTIGATION_MOVED_MESSAGE)
+    );
+    run(r#"DELETE FROM "AIRun" WHERE "_id" = 'c0de1000-0000-4000-8000-0000000000ab'"#).await?;
+    let (status, body) = h.post(&retry, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
 

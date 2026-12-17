@@ -19,6 +19,7 @@ use super::access::{
     may_read_tasks_without_repository, not_reachable_message, repository_json, ConnectionState,
     ConnectionSummary, Repository, CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
 };
+use super::fix_retry;
 use super::host::{HostReader, NotRead};
 use super::present::{
     self, change_stats, describe_origin, js_trim, last_activity, person_json, shown_pull_request,
@@ -1244,9 +1245,30 @@ async fn conversation(
         Some(repository) => connection_summaries(&state.db, project_id, &[repository.id]).await?,
         None => HashMap::new(),
     };
+    // A fix OneUptime started whose latest turn failed or was stopped, for a reader who could
+    // ask it again: why it is not, when it may already have written - said where Try again
+    // would be.
+    let latest_shown = turns.last().unwrap_or(first);
+    let try_again_refusal = if can_ask
+        && blocker.is_none()
+        && matches!(present::turn_state(latest_shown), "Failed" | "Stopped")
+    {
+        fix_retry::refusal(
+            &state.pool,
+            first.id,
+            latest_shown.id,
+            latest_shown.code_fix_task_type.as_deref(),
+        )
+        .await?
+    } else {
+        None
+    };
     let mut answer = Map::new();
     answer.insert("task".to_string(), Value::Object(summary));
     answer.insert("turns".to_string(), Value::Array(turn_list));
+    if let Some(refusal) = try_again_refusal {
+        answer.insert("tryAgainRefusal".to_string(), json!(refusal));
+    }
     if left_out > 0 {
         answer.insert(
             "turnsNotShown".to_string(),
