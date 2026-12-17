@@ -1003,7 +1003,7 @@ mod tests {
     }
 
     #[test]
-    fn each_monitor_oneuptime_page_says_which_probe_metrics_this_release_does_not_record() {
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_probe_metrics() {
         let mut languages: Vec<String> = std::fs::read_dir(content_dir())
             .map(|entries| {
                 entries
@@ -1038,6 +1038,13 @@ mod tests {
                     "{language}: {}",
                     metric.name
                 );
+            }
+            // With every probe metric recorded, and sent over OTLP by the probes and the
+            // `app` servers alike, no page says this release leaves one out.
+            if probe::NOT_RECORDED.is_empty() {
+                for leaves_out in ["This release", "over OTLP yet", "does not record"] {
+                    assert!(!note.contains(leaves_out), "{language}: {note}");
+                }
             }
         }
     }
