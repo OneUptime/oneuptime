@@ -1,6 +1,8 @@
 //! The DNS providers that add `HOST`'s TXT record for DNS-01 (#12984), asked as their APIs
 //! answer: a loopback server in place of Cloudflare and of Amazon Route 53, so no request leaves
-//! the test. Node's `AcmeDnsProviders.test.ts`.
+//! the test. Node's `AcmeDnsProviders.test.ts`. Route 53's record also proves a name up to the
+//! certificate the in-process ACME server issues (Cloudflare's: `ou-app`'s
+//! `custom_domain_certificates`).
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -8,9 +10,14 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use ou_frontend_host::acme::{AcmeOrderOptions, InMemoryAcmeStorage};
+use ou_frontend_host::acme_testing::{
+    executor_proving_with, ChallengeCheck, MockAcmeServer, TxtRecords,
+};
 use ou_frontend_host::dns01::{
     AcmeDnsProvider, AcmeDnsRecord, CloudflareDns, Route53Dns, Route53Keys, ServerAwsCredentials,
 };
+use ou_frontend_host::tls::compile_certified_key;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -525,5 +532,74 @@ async fn route_53_without_any_aws_credentials_says_how_to_give_them() -> TestRes
         Err("OneUptime found no AWS credentials to change HOST's DNS records in Amazon Route 53 with: no IAM role is attached to this server. Set ACME_DNS_ROUTE53_ACCESS_KEY_ID and ACME_DNS_ROUTE53_SECRET_ACCESS_KEY, or give the server an IAM role that may.".to_string())
     );
     assert!(api.asked().is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Up to the certificate
+// ---------------------------------------------------------------------------------------
+
+/// What a change of Route 53's asks: its action, and the record's name and value.
+fn change_of(body: &str) -> Option<(String, String, String)> {
+    let tag = |name: &str| {
+        let (_, after) = body.split_once(&format!("<{name}>"))?;
+        let (inside, _) = after.split_once(&format!("</{name}>"))?;
+        Some(inside.to_string())
+    };
+    let value = tag("Value")?.trim_matches('"').to_string();
+    Some((tag("Action")?, tag("Name")?, value))
+}
+
+#[tokio::test]
+async fn route_53s_record_proves_hosts_name_up_to_its_certificate() -> TestResult {
+    // A Route 53 that serves the TXT records its changes add, until a change removes them.
+    let records: TxtRecords = Arc::default();
+    let served = Arc::clone(&records);
+    let api = FakeApi::start(move |asked| {
+        if asked.line.starts_with("GET /2013-04-01/hostedzonesbyname") {
+            return hosted_zones(&[("Z0123456789ABC", "example.com", false)]);
+        }
+        let Some((action, name, value)) = change_of(&asked.body) else {
+            return change_info("INSYNC");
+        };
+        if action == "UPSERT" {
+            served.lock().insert(name, value);
+        } else {
+            served.lock().remove(&name);
+        }
+        change_info("PENDING")
+    })
+    .await?;
+    // The CA finds nothing on port 80: the TXT record is all it has.
+    let ca = MockAcmeServer::start(ChallengeCheck::Dns(Arc::clone(&records))).await?;
+    let route53: Arc<dyn AcmeDnsProvider> = Arc::new(api.route53(None)?);
+    let issued = executor_proving_with(&ca.directory_url(), Some(route53))
+        .issue_certificate(
+            "oneuptime.example.com",
+            &InMemoryAcmeStorage::new(),
+            &AcmeOrderOptions::default(),
+        )
+        .await?;
+
+    assert_eq!(ca.validated_domains(), ["oneuptime.example.com"]);
+    compile_certified_key(&issued.certificate_pem, &issued.private_key_pem)?;
+    // The record was served before the CA looked, and is gone once it has.
+    let lines = api.lines();
+    let added = lines
+        .iter()
+        .position(|line| line == "POST /2013-04-01/hostedzone/Z0123456789ABC/rrset")
+        .ok_or("no record was added")?;
+    assert_eq!(
+        lines.get(added + 1).map(String::as_str),
+        Some("GET /2013-04-01/change/C0001"),
+        "{lines:?}"
+    );
+    let changes: Vec<String> = api
+        .asked()
+        .iter()
+        .filter_map(|asked| Some(change_of(&asked.body)?.0))
+        .collect();
+    assert_eq!(changes, ["UPSERT", "DELETE"]);
+    assert!(records.lock().is_empty());
     Ok(())
 }
