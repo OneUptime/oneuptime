@@ -21,13 +21,14 @@ use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
 use ou_workers::executors::workspace_user_groups::workspace_user_groups_with;
-use ou_workers::{BrandingSource, OneUptimeBranding};
+use ou_workers::{BrandingSource, ExecutorDeps, OneUptimeBranding};
 
 use crate::enterprise::EnterpriseBranding;
 use crate::features::{Context, WiredParts};
@@ -83,6 +84,19 @@ where
     }
     let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
     let workspace_cache = Arc::clone(&cache);
+    // A connection's test asks its product, the worker queue and ClickHouse from here, and a run
+    // it queues is one a worker carries out: both with what the workers' own runs have.
+    let mut stores = ExecutorDeps::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        cache.clone(),
+    )
+    .with_clickhouse(context.datastores.clickhouse.clone())
+    .with_env(env.clone())
+    .with_billing_enabled(crate::billing_enabled(env));
+    if let Some(valkey) = &context.datastores.cache {
+        stores = stores.with_valkey(Arc::clone(valkey));
+    }
     // Records a route saves as its caller go through the tables' own checks
     // and hooks, as the CRUD routes' do.
     let state = PlatformDomainState::for_server(
@@ -95,7 +109,8 @@ where
     )
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
-    .with_workspace_user_groups(Arc::new(workspace_user_groups(context)));
+    .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
+    .with_security_connections(SecurityConnections::new(stores));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {
