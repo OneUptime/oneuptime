@@ -16,6 +16,8 @@ bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
+# The keyed fingerprints of the settings every process must share (process_registry.rs).
+hmac.workspace = true
 http.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true

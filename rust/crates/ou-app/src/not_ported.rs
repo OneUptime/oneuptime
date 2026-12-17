@@ -328,7 +328,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-investigation/evidence",
         ],
@@ -502,13 +502,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/kubernetes-resource/compliance/:clusterId",
-        ],
-        issue: 14503,
-    },
-    NotPortedRoute {
         answer: "Testing AI connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -549,11 +542,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-triage/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Triaging an AI insight again is not served by this OneUptime server yet.",
-        routes: &["POST /api/ai-insight/triage-try-again"],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Turning blocking on and off is not served by this OneUptime server yet.",
@@ -663,14 +651,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Limited active tests per project, checked protocol, address, fingerprint and credentials, filled them from a saved host, and woke the probe.",
-    },
-    NotPortedHook {
-        table: "HostLogSession",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Checked Android log requests (device, duration, level, note), refused a second active one, set an expiry and settled stale requests.",
+        missing: "Checked protocol, address, fingerprint and credentials, and filled them from a saved host or its credential profile.",
     },
     NotPortedHook {
         table: "Incident",
@@ -750,39 +731,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
     },
     NotPortedHook {
-        table: "NetworkAddressName",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked and normalized the address or subnet and tidied the name, so the same address written differently gets one name.",
-    },
-    NotPortedHook {
         table: "NetworkDeviceAutoImportRule",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Validated match criteria, patterns, addresses and polling interval, checked the monitor template's type, steps and alert policies, and re-armed recent scan results.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceDiagnostic",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Required a device in the project with a hostname and probe, a valid type and walk settings and no concurrent walk, set it pending and woke the probe; without it a diagnostic never runs.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceLink",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Refused linking a device to itself and required the parent to be one of the two ends, on create and update.",
-    },
-    NotPortedHook {
-        table: "NetworkEndpoint",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
+        missing: "Checked that a picked monitor template's steps make a device's monitor: a Network Device template's steps, a Port template's ports, and a web template's URL with a host a device's address can take.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicy",
@@ -810,14 +763,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Cleaned up URL, interface, region and fingerprint, required a probe that may collect, reused the cloud's saved secret, capped running tests and woke the probe.",
-    },
-    NotPortedHook {
-        table: "PacketCapture",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the probe's capability and interface, the device, filter, limits and free capture slots, reset name, status and results, and deleted the stored capture file on delete.",
+        missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
     },
     NotPortedHook {
         table: "ResourceAiAgent",
@@ -874,13 +820,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
-    },
-    NotPortedHook {
-        table: "SecurityPlaybook",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
     },
     NotPortedHook {
         table: "ServiceAINote",
@@ -957,7 +896,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Validated and cleaned up system type, address, user, fingerprint and password, reused the array's saved password, capped running tests and woke the probe.",
+        missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
     },
     NotPortedHook {
         table: "TeamComplianceSetting",
@@ -1009,25 +948,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
-        table: "VMwareHealthRuleOverride",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the scope and part, copied the part's names, allowed one override per target, and checked and tidied the rules for the scope.",
-    },
-    NotPortedHook {
-        table: "VMwareVCenterConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated address, user, fingerprint and password, reused a saved vCenter's password only for the same address, probe and certificate, capped active tests and woke the probe.",
-    },
-    NotPortedHook {
         table: "XcpNgConnectionTest",
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Checked connection type, address, fingerprint and secrets, reused saved secrets, capped running tests and woke the probe.",
+        missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
     },
 ];
 

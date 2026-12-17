@@ -62,6 +62,7 @@ pub mod runbook_execution;
 pub mod runner;
 pub mod runner_job;
 pub mod security_playbook;
+pub mod security_playbook_steps;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
