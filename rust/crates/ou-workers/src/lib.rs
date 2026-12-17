@@ -61,6 +61,7 @@ pub mod executors {
     pub mod server_alert_test;
     pub mod server_sending_states;
     pub mod shown_images;
+    pub mod sign_in_settings_cleared;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod stored_checks;
@@ -1856,7 +1857,7 @@ impl WorkerRuntime {
         fallback_job_name: Option<&str>,
     ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
-        let (base_backoff, max_backoff) = retry_backoff(&policy);
+        let (base_backoff, max_backoff) = retry_backoff_of(&policy, &claimed.payload);
         let explicit_job_name = claimed
             .payload
             .get("jobName")
@@ -2203,6 +2204,23 @@ fn retry_backoff(policy: &QueuePolicy) -> (Duration, Duration) {
         (policy.retry.base_backoff, policy.retry.max_backoff)
     } else {
         (Duration::from_secs(5), Duration::MAX)
+    }
+}
+
+/// The field of a job's payload that sets its own wait before its second try, doubled
+/// before each try after (Node's `addJob` option `backoffDelayInMs`).
+pub const JOB_BACKOFF_DELAY_FIELD: &str = "backoffDelayInMs";
+
+/// [`retry_backoff`], or the job's own (`payload`'s [`JOB_BACKOFF_DELAY_FIELD`]) where it
+/// was queued with one: exponential from it, with no ceiling, as BullMQ waits.
+fn retry_backoff_of(policy: &QueuePolicy, payload: &Value) -> (Duration, Duration) {
+    match payload
+        .get(JOB_BACKOFF_DELAY_FIELD)
+        .and_then(Value::as_u64)
+        .filter(|delay| *delay > 0)
+    {
+        Some(delay) => (Duration::from_millis(delay), Duration::MAX),
+        None => retry_backoff(policy),
     }
 }
 
