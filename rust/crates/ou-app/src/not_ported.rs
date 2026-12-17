@@ -335,17 +335,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/workspace-user-group/available",
-            "GET /api/workspace-user-group/schedule/:scheduleId",
-            "POST /api/workspace-user-group/connect",
-            "POST /api/workspace-user-group/disconnect",
-            "POST /api/workspace-user-group/sync/:workspaceUserGroupId",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/cloud-savings/fix-in-code",

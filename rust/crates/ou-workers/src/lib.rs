@@ -74,6 +74,7 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_user_groups;
 }
 
 pub use crate::backlog::{

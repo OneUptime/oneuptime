@@ -304,7 +304,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::poll_telegram_updates(&self.deps, &ctx.deadline).await?
             }
             "WorkspaceUserGroup:SyncUserGroups" => {
-                platform_jobs::sync_workspace_user_groups(&self.deps, &ctx.deadline).await?
+                super::workspace_user_groups::sync_workspace_user_groups(&self.deps, &ctx.deadline)
+                    .await?
             }
             _ => {
                 return Err(HandlerError::Failed(format!(

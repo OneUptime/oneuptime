@@ -26,3 +26,4 @@ mod support;
 mod update_check;
 mod user_on_call_log;
 mod workspace_apps;
+mod workspace_user_groups;

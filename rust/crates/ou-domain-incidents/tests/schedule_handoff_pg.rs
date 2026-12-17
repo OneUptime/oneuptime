@@ -550,10 +550,39 @@ async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and
     let link = |policy: Uuid| {
         format!("https://app.example.com/dashboard/{project}/on-call-duty/policies/{policy}")
     };
+    // A Slack user group follows the schedule, next looked at in ten minutes.
+    let user_group = Uuid::new_v4();
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserGroup" ("_id", "projectId", "workspaceType", "workspaceGroupId",
+               "nextSyncAt", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Slack', 'S0PAY', NOW() + INTERVAL '10 minutes', NOW(), NOW(), 1)"#,
+        &[user_group, project],
+    )
+    .await?;
+    exec(
+        pool,
+        r#"INSERT INTO "WorkspaceUserGroupOnCallDutyPolicySchedule" ("workspaceUserGroupId", "onCallDutyPolicyScheduleId")
+           VALUES ($1, $2)"#,
+        &[user_group, schedule],
+    )
+    .await?;
 
     // 1. The schedule's first roster: Ana is told she is on call and Bob that he is next,
     //    once for each policy, by email - Payments' naming both its rules that page her.
     run_from_the_registry(&deps).await?;
+    // Somebody else is on call: the user group that follows the schedule is due now
+    // (Node's requestSyncForSchedules).
+    let due: bool = sqlx::query_scalar(
+        r#"SELECT "nextSyncAt" <= NOW() FROM "WorkspaceUserGroup" WHERE "_id" = $1"#,
+    )
+    .bind(user_group)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        due,
+        "a hand-off makes the user groups that follow the schedule due"
+    );
     let sent = mailbox.take();
     let subjects: Vec<(String, String)> = sent
         .iter()

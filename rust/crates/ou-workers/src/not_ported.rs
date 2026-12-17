@@ -684,11 +684,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Posts a count of incidents and alerts; Node built the summary its type, items and filters asked for, on its schedule, to Slack and Teams channels.",
     ),
     partial(
-        "WorkspaceUserGroup:SyncUserGroups",
-        14510,
-        "Syncs Slack user groups only; Teams tags are not synced, empty groups are not deleted, and its sync state is not in Node's shape.",
-    ),
-    partial(
         "XcpNg:WarnExpiringApiTokens",
         14440,
         "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
