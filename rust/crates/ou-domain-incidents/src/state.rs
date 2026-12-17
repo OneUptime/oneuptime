@@ -3,6 +3,8 @@
 //! Phase 5 Wave 3 (Incidents, Alerts, Episodes, Postmortems) and Wave 4
 //! (On-Call Duty Policies, Schedules, Escalations, Mobile Contract).
 
+use crate::draft_prompts::template_of;
+pub use crate::draft_prompts::NoteAudience;
 use crate::schedule_math::{
     HolidayDates, LayerConfig, RestrictionTimes, ScheduleLayersState, UserOverrideRecord,
 };
@@ -1866,25 +1868,66 @@ pub struct CallSummaryOutput {
     pub suggested_root_cause: Option<String>,
 }
 
+/// What "Generate with AI" drafts, and of which kind of record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftKind {
+    /// An incident's postmortem (`IncidentAPI.generatePostmortemFromAI`).
+    IncidentPostmortem,
+    /// An incident's public or internal note (`IncidentAPI.generateNoteFromAI`).
+    IncidentNote(NoteAudience),
+    /// An incident episode's postmortem (`IncidentEpisodeAPI.generatePostmortemFromAI`).
+    EpisodePostmortem,
+    /// An alert's internal note (`AlertAPI.generateNoteFromAI`): alerts have no public notes.
+    AlertNote,
+    /// A scheduled maintenance event's public or internal note
+    /// (`ScheduledMaintenanceAPI.generateNoteFromAI`).
+    ScheduledMaintenanceNote(NoteAudience),
+}
+
+impl DraftKind {
+    /// Whether the draft is a postmortem, not a note.
+    pub fn is_postmortem(self) -> bool {
+        matches!(self, Self::IncidentPostmortem | Self::EpisodePostmortem)
+    }
+
+    /// The note's audience as the Dashboard names it ("public", "internal"); `None` for a
+    /// postmortem.
+    pub fn note_type(self) -> Option<&'static str> {
+        match self {
+            Self::IncidentNote(audience) | Self::ScheduledMaintenanceNote(audience) => {
+                Some(audience.as_str())
+            }
+            Self::AlertNote => Some(NoteAudience::Internal.as_str()),
+            Self::IncidentPostmortem | Self::EpisodePostmortem => None,
+        }
+    }
+}
+
+/// A draft "Generate with AI" asks for: of which record, in which project, for whom. The
+/// route has found the record and checked that the caller may have it drafted; the provider
+/// reads what the draft is written from, the record's notes as `reader` may read them.
+#[derive(Debug, Clone)]
+pub struct DraftRequest {
+    /// The record's project.
+    pub project_id: String,
+    /// What is drafted.
+    pub kind: DraftKind,
+    /// The record's ID.
+    pub record_id: String,
+    /// The record's title.
+    pub record_title: String,
+    /// The template to fill in, as the Dashboard sent it.
+    pub template: Option<String>,
+    /// Who the draft is for: the caller.
+    pub reader: InteractionProps,
+}
+
 /// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
 #[async_trait]
 pub trait AiDraftProvider: Send + Sync + fmt::Debug {
-    /// Generates a postmortem markdown draft.
-    async fn generate_postmortem(
-        &self,
-        project_id: &str,
-        subject_title: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError>;
-
-    /// Generates a public or internal note draft.
-    async fn generate_note(
-        &self,
-        project_id: &str,
-        subject_title: &str,
-        note_type: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError>;
+    /// Drafts a postmortem or a note (Markdown) of a record from what is recorded on it: the
+    /// record, its state timeline, its notes and the rest Node's context builders read.
+    async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError>;
 
     /// Summarizes a video call transcript into structured cited `CallSummary` v1 JSON,
     /// optionally suggesting a root cause only when supported by transcript citations.
@@ -1914,27 +1957,21 @@ pub struct ReferenceAiDraftProvider;
 
 #[async_trait]
 impl AiDraftProvider for ReferenceAiDraftProvider {
-    async fn generate_postmortem(
-        &self,
-        _project_id: &str,
-        subject_title: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        let tmpl = template.unwrap_or("Standard Postmortem");
-        Ok(format!(
-            "# Postmortem: {subject_title}\n\nTemplate: {tmpl}\n\n## Summary\nAutomated draft generated for {subject_title}."
-        ))
-    }
-
-    async fn generate_note(
-        &self,
-        _project_id: &str,
-        subject_title: &str,
-        note_type: &str,
-        template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        let tmpl = template.unwrap_or("Default");
-        Ok(format!("AI {note_type} note ({tmpl}) for {subject_title}."))
+    async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError> {
+        let title = &request.record_title;
+        let template = template_of(request.template.as_deref());
+        match request.kind.note_type() {
+            None => {
+                let tmpl = template.unwrap_or("Standard Postmortem");
+                Ok(format!(
+                    "# Postmortem: {title}\n\nTemplate: {tmpl}\n\n## Summary\nAutomated draft generated for {title}."
+                ))
+            }
+            Some(note_type) => {
+                let tmpl = template.unwrap_or("Default");
+                Ok(format!("AI {note_type} note ({tmpl}) for {title}."))
+            }
+        }
     }
 
     async fn summarize_call_transcript(
@@ -1974,22 +2011,7 @@ pub struct UnconfiguredAiDraftProvider;
 
 #[async_trait]
 impl AiDraftProvider for UnconfiguredAiDraftProvider {
-    async fn generate_postmortem(
-        &self,
-        _project_id: &str,
-        _subject_title: &str,
-        _template: Option<&str>,
-    ) -> Result<String, DomainError> {
-        Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
-    }
-
-    async fn generate_note(
-        &self,
-        _project_id: &str,
-        _subject_title: &str,
-        _note_type: &str,
-        _template: Option<&str>,
-    ) -> Result<String, DomainError> {
+    async fn generate_draft(&self, _request: &DraftRequest) -> Result<String, DomainError> {
         Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
     }
 
