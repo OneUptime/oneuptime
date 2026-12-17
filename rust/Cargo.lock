@@ -3353,6 +3353,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2 0.6.7",
  "sqlx",
  "subtle",
  "tempfile",
