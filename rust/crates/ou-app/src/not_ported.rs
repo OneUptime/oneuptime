@@ -1001,20 +1001,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Applied the same incident-record check when a template was linked to a status page or a link was moved.",
     },
     NotPortedHook {
-        table: "StorageArrayConnection",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked and normalized platform, address and credentials, named unnamed connections, marked the password set, and collected again with a probe wake-up after an edit.",
-    },
-    NotPortedHook {
-        table: "StorageArrayConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
-    },
-    NotPortedHook {
         table: "TeamComplianceSetting",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -1062,13 +1048,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
-    },
-    NotPortedHook {
-        table: "XcpNgConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
     },
 ];
 

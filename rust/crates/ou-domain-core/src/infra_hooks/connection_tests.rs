@@ -3,11 +3,11 @@
 //! test runs within seconds rather than at the probe's fallback poll, and the answer never
 //! holding a secret the test carries for the probe.
 
-use crate::probe_pending_work::{self, feature};
+use super::connection_rules::{id_in, project_of, refuse, root_no_hooks, wake};
+use crate::probe_pending_work::feature;
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
-use ou_db_pg::relation_id;
-use ou_db_pg::{CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgRow};
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgRow};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -31,7 +31,9 @@ pub struct ConnectionTestKind {
 
 const SEVERAL_RUNNING: &str = "Several connection tests are still running in this project. Wait for them to finish, then test again.";
 
-/// The kinds whose tests these hooks cap, wake and keep secrets out of the answers of.
+/// The kinds whose tests these hooks cap, wake and keep secrets out of the answers of; a storage
+/// array's and an XCP-ng connection's tests have hooks of their own
+/// (`super::storage_arrays`, `super::xcp_ng_connection_tests`).
 pub const CONNECTION_TEST_KINDS: &[ConnectionTestKind] = &[
     ConnectionTestKind {
         table: "HostConnectionTest",
@@ -56,29 +58,7 @@ pub const CONNECTION_TEST_KINDS: &[ConnectionTestKind] = &[
         secret_columns: &["credentialSecret"],
         stamps_pending: false,
     },
-    ConnectionTestKind {
-        table: "StorageArrayConnectionTest",
-        feature: feature::STORAGE_ARRAY,
-        max_active_per_project: 5,
-        too_many_message: SEVERAL_RUNNING,
-        secret_columns: &["password"],
-        stamps_pending: false,
-    },
-    ConnectionTestKind {
-        table: "XcpNgConnectionTest",
-        feature: feature::XCP_NG,
-        max_active_per_project: 5,
-        too_many_message: SEVERAL_RUNNING,
-        secret_columns: &["openMetricsSecret", "apiToken", "password"],
-        stamps_pending: false,
-    },
 ];
-
-fn root_no_hooks() -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.ignore_hooks = true;
-    props
-}
 
 /// How many of the project's tests of the table wait or run.
 pub async fn active_tests(ctx: HookContext<'_>, project: &str, cap: u64) -> Result<u64, DbError> {
@@ -126,15 +106,11 @@ impl ModelHooks for ConnectionTestHooks {
         ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let project = create_by
-            .data
-            .get("projectId")
-            .and_then(relation_id::read)
-            .or_else(|| create_by.props.normalized_tenant_id())
-            .ok_or_else(|| DbError::BadData("The test's project is missing.".to_string()))?;
+        let project = project_of(&create_by.data, &create_by.props)
+            .ok_or_else(|| refuse("The test's project is missing."))?;
         let cap = self.kind.max_active_per_project;
         if active_tests(ctx, &project, cap).await? >= cap {
-            return Err(DbError::BadData(self.kind.too_many_message.to_string()));
+            return Err(refuse(self.kind.too_many_message));
         }
         Ok(OnCreate::new(create_by))
     }
@@ -159,12 +135,12 @@ impl ModelHooks for ConnectionTestHooks {
         _on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let (Some(cache), Some(probe)) = (
-            &self.cache,
-            created.get("probeId").and_then(relation_id::read),
-        ) {
-            probe_pending_work::mark_pending(cache.as_ref(), &probe, self.kind.feature).await;
-        }
+        wake(
+            self.cache.as_ref(),
+            id_in(&created, "probeId"),
+            self.kind.feature,
+        )
+        .await;
         for column in self.kind.secret_columns {
             created.remove(*column);
         }

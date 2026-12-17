@@ -1,17 +1,24 @@
 //! The checks Node's services ran when an infrastructure table was written, as model hooks:
 //! VMware health rules and their overrides (`VMwareHealthSettingService`,
-//! `VMwareHealthRuleOverrideService`), Android log sessions (`HostLogSessionService`), and the
-//! connection tests of the infrastructure kinds (`<Kind>ConnectionTestService`).
+//! `VMwareHealthRuleOverrideService`), Android log sessions (`HostLogSessionService`), the
+//! connections a probe collects - a vCenter's (`VMwareVCenterConnection`), a storage array's
+//! (`StorageArrayConnectionRules`), an XCP-ng pool's (`XcpNgConnectionRules`), on what they
+//! share (`connection_rules`) - and their connection tests (`<Kind>ConnectionTestService`).
 //!
 //! [`register_infra_hooks`] registers them, with the server's Valkey to wake probes through
 //! (`crate::probe_pending_work`).
 
 pub mod android_redactor;
+mod connection_rules;
 pub mod connection_tests;
 pub mod host_log_sessions;
+pub mod storage_arrays;
+pub mod vcenter_connections;
 pub mod vmware_connection_tests;
 pub mod vmware_health;
 pub mod vmware_overrides;
+pub mod xcp_ng_connection_tests;
+pub mod xcp_ng_connections;
 
 use ou_cache::CacheBackend;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
@@ -35,8 +42,30 @@ pub fn register_infra_hooks(
         Arc::new(host_log_sessions::HostLogSessionHooks),
     )?;
     registry.register(
+        "VMwareVCenter",
+        Arc::new(vcenter_connections::VCenterConnectionHooks::new(
+            cache.clone(),
+        )),
+    )?;
+    registry.register(
         "VMwareVCenterConnectionTest",
         Arc::new(vmware_connection_tests::VMwareVCenterConnectionTestHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "StorageArrayConnection",
+        Arc::new(storage_arrays::StorageArrayConnectionHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "StorageArrayConnectionTest",
+        Arc::new(storage_arrays::StorageArrayConnectionTestHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "XcpNgConnection",
+        Arc::new(xcp_ng_connections::XcpNgConnectionHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "XcpNgConnectionTest",
+        Arc::new(xcp_ng_connection_tests::XcpNgConnectionTestHooks::new(cache.clone())),
     )?;
     for kind in connection_tests::CONNECTION_TEST_KINDS {
         registry.register(

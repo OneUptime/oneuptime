@@ -8,3 +8,6 @@ mod infra;
 mod network_devices;
 mod network_rules;
 mod probe_work;
+mod storage_arrays;
+mod vcenters;
+mod xcp_ng;
