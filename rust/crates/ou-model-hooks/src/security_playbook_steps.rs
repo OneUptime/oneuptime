@@ -326,7 +326,7 @@ fn is_webhook_url(url: &str) -> bool {
     rest.chars()
         .next()
         .is_some_and(|first| !matches!(first, '/' | '?' | '#'))
-        && !rest.chars().any(ou_config::js::is_space)
+        && !rest.chars().any(js::is_space)
 }
 
 /// What is wrong with a CA certificate a step holds, in the words after the step's label
