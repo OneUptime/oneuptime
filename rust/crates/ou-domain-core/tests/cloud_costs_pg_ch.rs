@@ -39,6 +39,9 @@ use uuid::Uuid;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), AnyError>;
+/// What a test reads of a savings change after the bill: its resource, its measurement, and its
+/// daily cost before and after with the monthly saving it made.
+type Measured = (String, String, Option<f64>, Option<f64>, Option<f64>);
 
 const SECRET: &str = "cloud-costs-test-secret";
 const AWS_ACCOUNT: &str = "123456789012";
@@ -956,7 +959,7 @@ async fn a_savings_change_is_proved_by_the_costs_read_after_it() -> TestResult {
     // The next read of costs reads both against the bill.
     let later = now + Duration::hours(13);
     w.read(connection, later).await?;
-    let measured: Vec<(String, String, Option<f64>, Option<f64>, Option<f64>)> = sqlx::query_as(
+    let measured: Vec<Measured> = sqlx::query_as(
         r#"SELECT "resourceId", "measurement", "costBeforeDaily"::float8,
                   "costAfterDaily"::float8, "realisedMonthlySavings"::float8
            FROM "CloudSavingsAction" WHERE "projectId" = $1 ORDER BY "resourceId""#,
