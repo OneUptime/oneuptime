@@ -897,13 +897,15 @@ async fn it_says_which_services_stopped_restart_or_fail_their_health_check() -> 
         .iter()
         .filter(|command| command.shown().starts_with("docker compose"))
         .all(|command| command.cwd.as_deref() == Some(install.path())));
+    // Each log read once: those of the services in trouble, and redis's, still starting,
+    // for a datastore it waits for or a migration it applies (#14924).
     assert_eq!(
         ran.runner
             .shown()
             .iter()
             .filter(|command| command.starts_with("docker compose logs"))
             .count(),
-        5
+        6
     );
 
     // As a person reads it.
