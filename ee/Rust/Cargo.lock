@@ -2659,6 +2659,7 @@ dependencies = [
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry-jobs",
  "ou-testkit",
  "ou-wire",
  "ou-workers",
