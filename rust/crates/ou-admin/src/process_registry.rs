@@ -356,6 +356,11 @@ pub fn record_this_process() {
     RECORDS_ITSELF.store(true, Ordering::Relaxed);
 }
 
+/// Whether [`record_this_process`] said this process is a server process.
+pub fn records_itself() -> bool {
+    RECORDS_ITSELF.load(Ordering::Relaxed)
+}
+
 /// Starts this process's record (`ProcessRegistry.start`), where
 /// [`record_this_process`] said it is a server process: its start, then
 /// its view every [`PROCESS_REPORT_EVERY_MS`] until `stop` resolves, then

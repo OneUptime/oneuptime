@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
+use ou_db_pg::UserPermission;
 use ou_mcp::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -61,7 +62,7 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
         ApiKeyIdentity {
             project_id: Some("proj-1".to_string()),
             key_name: "RW Key".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
@@ -71,7 +72,7 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
         ApiKeyIdentity {
             project_id: Some("proj-1".to_string()),
             key_name: "RO Key".to_string(),
-            permissions: BTreeSet::from(["ProjectMember".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectMember")],
             can_write: false,
             is_master_admin: false,
         },

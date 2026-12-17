@@ -2,12 +2,13 @@
 //! port, so the server's ACME client orders real certificates in tests, and never from Let's
 //! Encrypt (`testing` feature).
 //!
-//! It answers what an order asks (the directory, nonces, the account, the order, its HTTP-01
-//! authorization and challenge, the finalize with the CSR, the certificate chain) and checks an
-//! HTTP-01 challenge as the CA would: the key authorization the server keeps for the
-//! challenge's token (where `/.well-known/acme-challenge/<token>` reads it) must be the token
-//! and the thumbprint of the account key the order was signed with. It issues a certificate
-//! for the CSR's key and the order's name, signed by a key of its own.
+//! It answers what an order asks (the directory, nonces, the account, the order, its
+//! authorization with an HTTP-01 and a DNS-01 challenge, the finalize with the CSR, the
+//! certificate chain) and checks a challenge as the CA would: the key authorization the server
+//! keeps for the challenge's token (where `/.well-known/acme-challenge/<token>` reads it) must
+//! be the token and the thumbprint of the account key the order was signed with, and the TXT
+//! record its digest. It issues a certificate for the CSR's key and the order's name, signed by
+//! a key of its own.
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -32,11 +33,20 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::acme::{AcmeOrderExecutor, AcmeProblemDetails};
+use crate::dns01::{record_name_for, AcmeDnsProvider};
 use crate::tls::{AcmeChallengeStore, AcmeConfig};
 
 /// The server's ACME client, ordering from the mock at `directory_url` over plain HTTP, which
 /// the production client refuses.
 pub fn executor_for(directory_url: &str) -> AcmeOrderExecutor {
+    executor_proving_with(directory_url, None)
+}
+
+/// The same, its names proved over DNS through `dns_provider`.
+pub fn executor_proving_with(
+    directory_url: &str,
+    dns_provider: Option<Arc<dyn AcmeDnsProvider>>,
+) -> AcmeOrderExecutor {
     AcmeOrderExecutor::with_custom_client(
         AcmeConfig {
             directory_url: directory_url.to_string(),
@@ -48,16 +58,21 @@ pub fn executor_for(directory_url: &str) -> AcmeOrderExecutor {
             .build()
             .unwrap_or_default(),
         AcmeChallengeStore::new(),
-        None,
+        dns_provider,
     )
 }
+
+/// TXT records, by name, as a test's DNS provider adds them.
+pub type TxtRecords = Arc<Mutex<HashMap<String, String>>>;
 
 /// Where the mock reads the key authorization of a challenge's token.
 #[derive(Clone)]
 pub enum ChallengeCheck {
     /// In `AcmeChallenge`, where `PgAcmeStorage` writes it and the app's challenge route reads
-    /// it.
+    /// it: HTTP-01 alone.
     Postgres(PgPool),
+    /// In the TXT records a test's DNS provider added: DNS-01 alone.
+    Dns(TxtRecords),
     /// Nowhere: every challenge is valid.
     AlwaysValid,
 }
@@ -66,6 +81,7 @@ impl fmt::Debug for ChallengeCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Postgres(_) => "Postgres",
+            Self::Dns(_) => "Dns",
             Self::AlwaysValid => "AlwaysValid",
         })
     }
@@ -151,7 +167,7 @@ impl MockAcmeServer {
             .route("/new-account", post(new_account))
             .route("/new-order", post(new_order))
             .route("/authz/{id}", post(authorization))
-            .route("/chal/{id}", post(challenge))
+            .route("/chal/{id}/{kind}", post(challenge))
             .route("/finalize/{id}", post(finalize))
             .route("/order/{id}", post(order))
             .route("/cert/{id}", post(certificate))
@@ -305,31 +321,35 @@ async fn authorization(State(state): State<Arc<MockState>>, Path(id): Path<Strin
     let Some(order) = state.orders.lock().get(&id).cloned() else {
         return (StatusCode::NOT_FOUND, headers).into_response();
     };
-    let mut http01 = json!({
-        "type": "http-01",
-        "url": state.url(&format!("/chal/{id}")),
-        "token": order.token,
-        "status": order.authz_status,
+    let challenges = ["http-01", "dns-01"].map(|kind| {
+        let mut challenge = json!({
+            "type": kind,
+            "url": state.url(&format!("/chal/{id}/{kind}")),
+            "token": order.token,
+            "status": order.authz_status,
+        });
+        if let (Some(error), Some(object)) = (order.error.as_ref(), challenge.as_object_mut()) {
+            object.insert("error".to_string(), json!(error));
+        }
+        challenge
     });
-    if let (Some(error), Some(object)) = (order.error.as_ref(), http01.as_object_mut()) {
-        object.insert("error".to_string(), json!(error));
-    }
     (
         StatusCode::OK,
         headers,
-        Json(json!({ "status": order.authz_status, "challenges": [http01] })),
+        Json(json!({ "status": order.authz_status, "challenges": challenges })),
     )
         .into_response()
 }
 
-/// Whether the server keeps the right key authorization for the token, where the CA's fetch of
-/// `/.well-known/acme-challenge/<token>` would read it.
-async fn is_answered(state: &MockState, token: &str) -> bool {
+/// Whether the challenge is answered: the server keeps the right key authorization for its token,
+/// where the CA's fetch of `/.well-known/acme-challenge/<token>` would read it, or its digest is
+/// the name's TXT record.
+async fn is_answered(state: &MockState, order: &Order, kind: &str) -> bool {
     let expected = state
         .thumbprint
         .lock()
         .clone()
-        .map(|thumbprint| format!("{token}.{thumbprint}"));
+        .map(|thumbprint| format!("{}.{thumbprint}", order.token));
     match &state.check {
         ChallengeCheck::AlwaysValid => true,
         ChallengeCheck::Postgres(pool) => {
@@ -337,17 +357,26 @@ async fn is_answered(state: &MockState, token: &str) -> bool {
                 r#"SELECT "challenge" FROM "AcmeChallenge"
                    WHERE "token" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
             )
-            .bind(token)
+            .bind(&order.token)
             .fetch_optional(pool)
             .await
             .ok()
             .flatten();
-            kept.is_some() && kept == expected
+            kind == "http-01" && kept.is_some() && kept == expected
+        }
+        ChallengeCheck::Dns(records) => {
+            let found = records.lock().get(&record_name_for(&order.domain)).cloned();
+            let expected =
+                expected.map(|given| BASE64_URL.encode(Sha256::digest(given.as_bytes())));
+            kind == "dns-01" && found.is_some() && found == expected
         }
     }
 }
 
-async fn challenge(State(state): State<Arc<MockState>>, Path(id): Path<String>) -> Response {
+async fn challenge(
+    State(state): State<Arc<MockState>>,
+    Path((id, kind)): Path<(String, String)>,
+) -> Response {
     let headers = state.nonce();
     let Some(order) = state.orders.lock().get(&id).cloned() else {
         return (StatusCode::NOT_FOUND, headers).into_response();
@@ -355,7 +384,16 @@ async fn challenge(State(state): State<Arc<MockState>>, Path(id): Path<String>) 
     let failing = state.failing_challenge.lock().clone();
     let outcome = match failing {
         Some(problem) => Err(problem),
-        None if is_answered(&state, &order.token).await => Ok(()),
+        None if is_answered(&state, &order, &kind).await => Ok(()),
+        None if kind == "dns-01" => Err(AcmeProblemDetails {
+            problem_type: "urn:ietf:params:acme:error:dns".to_string(),
+            detail: format!(
+                "DNS problem: NXDOMAIN looking up TXT for {}",
+                record_name_for(&order.domain)
+            ),
+            status: Some(400),
+            subproblems: Vec::new(),
+        }),
         None => Err(AcmeProblemDetails {
             problem_type: "urn:ietf:params:acme:error:unauthorized".to_string(),
             detail: format!(

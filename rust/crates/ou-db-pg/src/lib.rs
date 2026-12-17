@@ -19,6 +19,7 @@ pub mod metadata;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod monitor_metric_retention;
+pub mod named_records;
 pub mod owned_scope;
 mod parent_write;
 pub mod permission_refresh;
@@ -31,6 +32,7 @@ pub mod query;
 pub mod rbac;
 pub mod record_privacy;
 pub mod rehash_on_use;
+mod related_columns;
 pub mod relation_id;
 pub mod schema_migrations;
 pub mod server_products;
@@ -90,7 +92,7 @@ pub use metadata::{
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
+    holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 pub use query::{
@@ -124,8 +126,9 @@ pub use service::{
     PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
     PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision, ReadReplicaRouter,
     RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingRealtimeEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    RecordingRealtimeEmitter, RecordingWorkflowEmitter, SignInSettingsClearedAudit, Slug,
+    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 pub use workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
