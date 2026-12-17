@@ -25,9 +25,9 @@ use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::EnvSource;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, parse_retry_after, sign_oneuptime_webhook,
-    trusting_process_roots, AddressTier, PinnedDnsResolver, SsrfError, SsrfPolicy,
-    WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, is_forbidden_hostname, is_private_hostname, parse_retry_after,
+    sign_oneuptime_webhook, trusting_process_roots, AddressTier, PinnedDnsResolver, SsrfError,
+    SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
@@ -1110,6 +1110,13 @@ impl DestinationPoster {
             Some(Host::Ipv6(ip)) => (Some(classify_ip(IpAddr::V6(ip))), vec![IpAddr::V6(ip)]),
             Some(Host::Domain(domain)) if is_forbidden_hostname(domain) => {
                 (Some(AddressTier::Forbidden), Vec::new())
+            }
+            Some(Host::Domain(domain))
+                if !self.policy.allow_private_networks
+                    && !self.policy.allowlist.iter().any(|e| e.matches_host(domain))
+                    && is_private_hostname(domain) =>
+            {
+                (Some(AddressTier::Private), Vec::new())
             }
             Some(Host::Domain(domain)) => {
                 let mut ips: Vec<IpAddr> = Vec::new();

@@ -2442,6 +2442,8 @@ async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
 
 /// `/probe/work-status` reads `"probe-scheduling-metrics"` from Valkey/cache
 /// for any signed-in caller (no project required) and answers `{ isKnown, refusedSince }` (#14074).
+/// Views that can be read are known, none of them refusing included: only a cache that cannot
+/// be read leaves it unknown (`ProbeSchedulingFleetMetrics.readWorkRefusals`).
 #[tokio::test]
 async fn work_status_reports_scheduling_metrics_from_cache() -> TestResult {
     let fx = Fixture::new()?;
@@ -2449,10 +2451,7 @@ async fn work_status_reports_scheduling_metrics_from_cache() -> TestResult {
     let uri = "/api/probe/work-status";
     let reply = fx.get(uri).bearer(&fx.outsider).send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "isKnown": false, "refusedSince": null })
-    );
+    assert_eq!(reply.json, json!({ "isKnown": true, "refusedSince": null }));
     fx.get(uri).send().await?.assert_error(
         StatusCode::UNAUTHORIZED,
         "Authentication required. Please sign in to access this resource.",
