@@ -39,7 +39,6 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
@@ -833,73 +832,6 @@ pub async fn instance_check_in(
         return Ok(1);
     }
     Ok(0)
-}
-
-// ============================================================================
-// 2. Certificates & Custom Domains (17 Jobs)
-// ============================================================================
-
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
-/// server registers no ordering of its own: checks `PROVISION_SSL`,
-/// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
-pub async fn check_primary_host_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let provision = deps
-        .env
-        .get_non_empty("PROVISION_SSL")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let serves_own = deps.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some();
-    let host = deps
-        .env
-        .get_non_empty("HOST")
-        .map(|h| {
-            h.split(':')
-                .next()
-                .unwrap_or(&h)
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|h| !h.is_empty());
-
-    let Some(domain) = host else {
-        return Ok(0);
-    };
-    if serves_own || !provision {
-        return Ok(0);
-    }
-
-    let expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "expiresAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-             AND LOWER("domain") = $1
-           ORDER BY "expiresAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(&domain)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?
-    .flatten();
-
-    let lead = Utc::now() + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let needs_renewal = expires_at.is_none_or(|exp| exp <= lead);
-    let status = json!({
-        "domain": domain,
-        "expiresAt": expires_at.map(|d| d.to_rfc3339()),
-        "needsRenewal": needs_renewal,
-        "checkedAt": Utc::now().to_rfc3339(),
-    });
-    let _ = deps
-        .cache
-        .set("core-ssl-primary-host-status", status.to_string(), DAY_TTL)
-        .await;
-    Ok(1)
 }
 
 // ============================================================================

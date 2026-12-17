@@ -38,14 +38,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "a constant nothing reads: the route adds the devices",
     ),
     (
-        "Checking a custom domain's CNAME record is not served by this OneUptime server yet.",
-        "production checks with LiveDomainVerifier",
-    ),
-    (
-        "Checking a custom domain's DNS records is not served by this OneUptime server yet.",
-        "production checks with LiveDnsChecker",
-    ),
-    (
         "Checking a domain's TXT record is not served by this OneUptime server yet.",
         "production checks with LiveDomainVerifier",
     ),
@@ -86,10 +78,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
-        "Ordering an SSL certificate is not served by this OneUptime server yet.",
-        "production orders with PgAcmeSslOrderer",
-    ),
-    (
         "Posting a report in a Microsoft Teams channel is not served by this OneUptime server yet.",
         "the cost report job's reason for a Microsoft Teams channel it skips, kept in the report's last result (#14598)",
     ),
@@ -112,10 +100,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     (
         "Refreshing a monitor's current status is not served by this OneUptime server yet.",
         "production refreshes with StoreMonitorRefresher",
-    ),
-    (
-        "Reissuing an SSL certificate is not served by this OneUptime server yet.",
-        "production reissues with PgAcmeSslOrderer",
     ),
     (
         "Starting a discovery import is not served by this OneUptime server yet.",

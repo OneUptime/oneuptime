@@ -2085,12 +2085,47 @@ async fn acme_orders_wait_out_the_cooldown_and_lets_encrypts_budget() -> TestRes
     let (decision, _) = elsewhere.try_begin_order("a.example.com", t0).await?;
     assert_eq!(decision, AcmeOrderDecision::Proceed);
 
-    let unparsable = AcmeConfig {
-        directory_url: "not a url".to_string(),
-        ..AcmeConfig::default()
+    Ok(())
+}
+
+/// An ACME server's settings an order could not be placed with say what to change.
+#[test]
+fn acme_settings_that_order_nothing_say_what_to_change() -> TestResult {
+    let set = |directory_url: &str, kid: Option<&str>, hmac_key: Option<&str>| AcmeConfig {
+        directory_url: directory_url.to_string(),
+        contact_email: None,
+        eab_kid: kid.map(ToString::to_string),
+        eab_hmac_key: hmac_key.map(ToString::to_string),
     };
-    assert!(matches!(unparsable.validate(), Err(TlsError::Acme(message))
-        if message.starts_with("invalid ACME_DIRECTORY_URL: ")));
+    let own = "https://ca.example.internal/acme/acme/directory";
+    for (config, sentence) in [
+        (
+            set("not a url", None, None),
+            "ACME_DIRECTORY_URL is \"not a url\", which is not a URL. Set it to the directory URL of your ACME server, such as https://ca.example.internal/acme/acme/directory, or leave it empty to order from Let's Encrypt.",
+        ),
+        (
+            set("http://ca.example.internal/directory", None, None),
+            "ACME_DIRECTORY_URL is \"http://ca.example.internal/directory\": an ACME server is asked over HTTPS alone. Set it to its https:// directory URL.",
+        ),
+        (
+            set(own, Some("kid-1"), Some(" ")),
+            "ACME_EAB_KID is set, and ACME_EAB_HMAC_KEY is empty: set the external account binding's HMAC key too, as your ACME server gives it, or clear ACME_EAB_KID.",
+        ),
+        (
+            set(own, None, Some("aG1hYw")),
+            "ACME_EAB_HMAC_KEY is set, and ACME_EAB_KID is empty: set the external account binding's key ID too, as your ACME server gives it, or clear ACME_EAB_HMAC_KEY.",
+        ),
+    ] {
+        let refused = config.validate();
+        assert!(
+            matches!(&refused, Err(TlsError::Acme(message)) if message == sentence),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(
+        set(own, Some("kid-1"), Some("aG1hYw")).validate()?.as_str(),
+        own
+    );
     Ok(())
 }
 

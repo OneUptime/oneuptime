@@ -1,7 +1,8 @@
-//! The steps every order of a custom domain's free certificate takes, whoever places it: a
-//! status page's, a dashboard's or a form's domain, ordered by one of their sweeps or renewed
-//! (Node's `Utils/Greenlock/CertificateOrder*.ts`, and `GreenlockUtil.orderCert`,
-//! `pickForThisRun`, `findCertificatesByDomain`, `isDueForRenewal`).
+//! The steps every order of a free certificate takes, whoever places it: a status page's, a
+//! dashboard's or a form's domain, ordered by one of their sweeps, by Check now or Reissue SSL,
+//! or renewed, and the installation's own host (Node's `Utils/Greenlock/CertificateOrder*.ts`,
+//! and `GreenlockUtil.orderCert`, `pickForThisRun`, `findCertificatesByDomain`,
+//! `isDueForRenewal`).
 //!
 //! - One order per name at a time, across every replica: the name's lock
 //!   ([`CertificateOrders::try_lock`], `mutex:CustomDomainCertificateOrder-<name>`, the key
@@ -11,7 +12,9 @@
 //!   one counter per 15-minute window, which renewals may use whole and new certificates only in
 //!   part, and to which a refused order adds nothing.
 //! - Within the caller's own share ([`OrderShare`]): a sweep's budget per window, which the
-//!   sweeps of one kind of domain draw from together, or a project's on-demand one.
+//!   sweeps of one kind of domain draw from together, or a project's on-demand one. An order
+//!   somebody asks for (Check now, the order API) is placed at most once per name per window
+//!   ([`CertificateOrders::claim_on_demand`]).
 //! - A failed order is kept in Valkey ([`CertificateOrderFailure`], under Node's key) for the
 //!   domain's Status column and the sweeps' back-off; an order that succeeds clears it.
 //! - Nothing is deleted: a CNAME check that fails refuses the order and leaves the name's
@@ -20,6 +23,9 @@
 use crate::custom_domains::{normalize_dns_name, CertificateOrderFailure};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+pub use ou_admin::certificate_order_failures::{
+    classify_detail, CertificateOrderError, CertificateOrderFailureCause,
+};
 use ou_admin::certificates::is_internal_record_domain;
 use ou_cache::redis_semaphore::{LockRequest, LostLockError, Semaphore};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
@@ -55,6 +61,11 @@ pub const SHARE_NAMESPACE: &str = "CustomDomainCertificateOrderBudget";
 pub const ON_DEMAND_SHARE: &str = "CustomDomainOnDemandOrders";
 /// How many on-demand orders one project may place in a window.
 pub const ON_DEMAND_ORDERS_PER_PROJECT_PER_WINDOW: u64 = 5;
+/// The namespace of a name's on-demand window (`CertificateOrder.ON_DEMAND_ORDER_NAMESPACE`).
+pub const ON_DEMAND_NAMESPACE: &str = "CustomDomainOnDemandCertificateOrder";
+/// What a name's window holds while its order runs, in place of why the order failed
+/// (`ON_DEMAND_ORDERING`).
+const ON_DEMAND_ORDERING: &str = "ordering";
 
 /// The namespace of the failed orders (`CertificateOrderFailures.NAMESPACE`).
 pub const FAILURE_NAMESPACE: &str = "CustomDomainCertificateOrderFailure";
@@ -87,7 +98,6 @@ pub const MIN_ORDER_TIMEOUT: Duration = Duration::from_secs(1);
 
 const MINUTE_IN_MS: i64 = 60 * 1000;
 const DAY_IN_MS: i64 = 24 * 60 * MINUTE_IN_MS;
-const ACME_PROBLEM_PREFIX: &str = "urn:ietf:params:acme:error:";
 
 // ============================================================================
 // Why an order is placed, how it ended, and why it failed
@@ -156,209 +166,52 @@ impl CertificateOrderOutcome {
     }
 }
 
-/// Why a certificate order failed, as it is stored with the failure
-/// (`Types/CustomDomain/CertificateOrderFailureCause`): what OneUptime read in the CA's answer,
-/// or in what kept the order from reaching it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CertificateOrderFailureCause {
-    /// The domain's DNS: no record for the name, or nameservers that fail.
-    Dns,
-    /// A renewal found the domain's CNAME record no longer pointing here.
-    CnameRemoved,
-    /// A CAA record that leaves Let's Encrypt out.
-    Caa,
-    /// A name Let's Encrypt does not issue for.
-    RejectedName,
-    /// A limit Let's Encrypt keeps per name or registered domain.
-    NameRateLimit,
-    /// A limit of the installation's own account or address.
-    AccountRateLimit,
-    /// Let's Encrypt could not connect to the domain on port 80, or timed out.
-    Connection,
-    /// Port 80 of the domain answered, but not with the challenge.
-    IncorrectResponse,
-    /// OneUptime's own fetch of the challenge failed: the CA was never asked to check.
-    SelfCheck,
-    /// OneUptime could not reach the CA at all.
-    LetsEncryptUnreachable,
-    /// Anything else.
-    Other,
+/// Why nothing was ordered for a domain, when it was not simply not now
+/// ([`CertificateOrderOutcome`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OrderFailure {
+    /// The domain cannot be ordered for as it is: its CNAME record is not found, or it serves
+    /// the certificate its owner uploaded. Nothing is recorded.
+    #[error("{0}")]
+    NotEligible(String),
+    /// The order failed. It is recorded with its cause.
+    #[error("{}", .0.message)]
+    Failed(CertificateOrderError),
+    /// The certificates or the domain's row could not be read or written.
+    #[error("{0}")]
+    Unavailable(String),
 }
 
-impl CertificateOrderFailureCause {
-    /// Every cause.
-    pub const ALL: [Self; 11] = [
-        Self::Dns,
-        Self::CnameRemoved,
-        Self::Caa,
-        Self::RejectedName,
-        Self::NameRateLimit,
-        Self::AccountRateLimit,
-        Self::Connection,
-        Self::IncorrectResponse,
-        Self::SelfCheck,
-        Self::LetsEncryptUnreachable,
-        Self::Other,
-    ];
-
-    /// The cause as it is stored.
-    pub const fn as_str(self) -> &'static str {
+impl OrderFailure {
+    /// What the person who placed the order is told: the sentence, or, for a fault of this
+    /// server's that says nothing to them, that the order did not work.
+    pub fn said(&self) -> String {
         match self {
-            Self::Dns => "dns",
-            Self::CnameRemoved => "cname-removed",
-            Self::Caa => "caa",
-            Self::RejectedName => "rejected-name",
-            Self::NameRateLimit => "name-rate-limit",
-            Self::AccountRateLimit => "account-rate-limit",
-            Self::Connection => "connection",
-            Self::IncorrectResponse => "incorrect-response",
-            Self::SelfCheck => "self-check",
-            Self::LetsEncryptUnreachable => "lets-encrypt-unreachable",
-            Self::Other => "other",
+            Self::NotEligible(message) => message.clone(),
+            Self::Failed(failure) if !failure.message.trim().is_empty() => failure.message.clone(),
+            Self::Failed(_) | Self::Unavailable(_) => DEFAULT_FAILURE_ERROR.to_string(),
         }
     }
-
-    /// A cause as it was stored, or `None` for one this version does not know
-    /// (`CertificateOrderFailureCauseUtil.read`).
-    pub fn read(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|cause| cause.as_str() == value)
-    }
 }
 
-/// What `text` holds, case aside.
-fn says(text: &str, words: &[&str]) -> bool {
-    words.iter().any(|word| text.contains(word))
-}
-
-/// Whether a rate limit is the installation's own account's rather than one name's
-/// (`CertificateOrderError.isAccountLimit`).
-fn is_account_limit(detail: &str) -> bool {
-    says(
-        detail,
-        &[
-            "new orders",
-            "from this account",
-            "registrations",
-            "this ip address",
-            "temporarily prevented",
-            "currently pending",
-        ],
-    )
-}
-
-/// What kind of failure the CA's answer is: by the problem's type when there is one, by its
-/// words otherwise (`CertificateOrderError.classifyDetail`).
-pub fn classify_detail(detail: &str, problem_type: Option<&str>) -> CertificateOrderFailureCause {
-    use CertificateOrderFailureCause as Cause;
-    let kind = problem_type
-        .and_then(|kind| kind.strip_prefix(ACME_PROBLEM_PREFIX))
-        .unwrap_or_default();
-    let text = detail.to_lowercase();
-    let rate_limit = || {
-        if is_account_limit(&text) {
-            Cause::AccountRateLimit
-        } else {
-            Cause::NameRateLimit
-        }
-    };
-    match kind {
-        "caa" => return Cause::Caa,
-        "dns" => return Cause::Dns,
-        "rateLimited" => return rate_limit(),
-        "connection" => return Cause::Connection,
-        "incorrectResponse" | "tls" => return Cause::IncorrectResponse,
-        "rejectedIdentifier" => return Cause::RejectedName,
-        _ => {}
-    }
-    // `CAA record.*prevents issuance`
-    if text
-        .find("caa record")
-        .is_some_and(|at| text[at..].contains("prevents issuance"))
-    {
-        return Cause::Caa;
-    }
-    if says(
-        &text,
-        &[
-            "too many certificates",
-            "too many failed authorizations",
-            "too many new orders",
-            "too many registrations",
-            "too many new registrations",
-            "too many currently pending",
-            "too many requests",
-            "ratelimit",
-            "rate limit",
-            "temporarily prevented from requesting",
-        ],
-    ) {
-        return rate_limit();
-    }
-    if says(
-        &text,
-        &[
-            "dns problem",
-            "nxdomain",
-            "servfail",
-            "no valid ip addresses found",
-        ],
-    ) {
-        return Cause::Dns;
-    }
-    if says(
-        &text,
-        &[
-            "cannot issue for",
-            "forbidden by policy",
-            "does not end with a valid public suffix",
-            "cannot issue a certificate for an ip",
-            "can not issue a certificate for an ip",
-            "invalid identifier requested",
-            "invalid identifiers requested",
-            "contains an invalid character",
-        ],
-    ) {
-        return Cause::RejectedName;
-    }
-    if says(
-        &text,
-        &[
-            "timeout during connect",
-            "timeout after connect",
-            "connection refused",
-            "connection reset",
-            "connection timed out",
-            "no route to host",
-            "network is unreachable",
-            "error getting validation data",
-        ],
-    ) {
-        return Cause::Connection;
-    }
-    if says(
-        &text,
-        &[
-            "invalid response from",
-            "key authorization file",
-            "did not match",
-            "invalid host in redirect",
-            "too many redirects",
-            "redirect to non",
-        ],
-    ) {
-        return Cause::IncorrectResponse;
-    }
-    Cause::Other
-}
-
-/// Why an order failed: the sentence the domain's Status column and the logs give, and what
-/// OneUptime read in it.
+/// How long one order may take, and what to check when it does not end in time
+/// (`GreenlockUtil.runWithOrderTimeout`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CertificateOrderError {
-    /// What the person who placed the order is told.
-    pub message: String,
-    /// What it was.
-    pub cause: CertificateOrderFailureCause,
+pub struct OrderLimit {
+    /// The longest it may take.
+    pub timeout: Duration,
+    /// What to check when it takes longer.
+    pub what_to_check: String,
+}
+
+impl Default for OrderLimit {
+    fn default() -> Self {
+        Self {
+            timeout: ORDER_TIMEOUT,
+            what_to_check: "Verify that port 80 (HTTP) reaches OneUptime for HTTP-01 validation."
+                .to_string(),
+        }
+    }
 }
 
 // ============================================================================
@@ -377,6 +230,13 @@ pub trait CertificateAuthority: Send + Sync + fmt::Debug {
     /// with (Node's `getOrCreateAcmeAccountKeyInBase64` refusing).
     fn refusal(&self) -> Option<String> {
         None
+    }
+
+    /// How long an order of `domain` may take: longer for a name proved over DNS, whose record
+    /// must be served first.
+    fn order_limit(&self, domain: &str) -> OrderLimit {
+        let _ = domain;
+        OrderLimit::default()
     }
 
     /// Orders `domain`'s certificate and stores it where the ingress reads it
@@ -679,12 +539,11 @@ impl CertificateOrders {
     ///
     /// # Errors
     ///
-    /// The sentence to show when the CNAME check fails (nothing is recorded then) or the order
-    /// fails (it is recorded).
+    /// The CNAME check failed (nothing is recorded then), or the order did (it is recorded).
     pub async fn order_cert(
         &self,
         order: OrderCert<'_>,
-    ) -> Result<CertificateOrderOutcome, String> {
+    ) -> Result<CertificateOrderOutcome, OrderFailure> {
         let domain = normalize_dns_name(order.domain);
         if order.deadline.is_some_and(JobDeadline::has_passed) {
             tracing::debug!(full_domain = %domain, "Skipping SSL order for {domain}: job time limit already reached.");
@@ -692,9 +551,9 @@ impl CertificateOrders {
         }
         if let Some(lock) = order.lock {
             if lock.domain != domain {
-                return Err(format!(
+                return Err(OrderFailure::Unavailable(format!(
                     "The certificate order lock handed in for {domain} is not held."
-                ));
+                )));
             }
             if !lock.is_held() {
                 tracing::debug!(full_domain = %domain, "Not ordering a certificate for {domain}: the lock on the name was lost before the order");
@@ -714,7 +573,7 @@ impl CertificateOrders {
         &self,
         domain: &str,
         order: &OrderCert<'_>,
-    ) -> Result<CertificateOrderOutcome, String> {
+    ) -> Result<CertificateOrderOutcome, OrderFailure> {
         tracing::debug!(
             full_domain = %domain,
             "Ordering certificate for domain: {domain} ({})",
@@ -723,7 +582,9 @@ impl CertificateOrders {
         if let Some(check) = order.validate_cname {
             if !check.is_cname_valid(domain).await {
                 tracing::error!(full_domain = %domain, "Cname is not valid for domain: {domain}. Not ordering, and keeping its certificate, if it has one.");
-                return Err(format!("Cname is not valid for domain {domain}"));
+                return Err(OrderFailure::NotEligible(format!(
+                    "Cname is not valid for domain {domain}"
+                )));
             }
         }
         if let Some(share) = order.share {
@@ -744,16 +605,17 @@ impl CertificateOrders {
                 {
                     return Ok(CertificateOrderOutcome::LimitReached);
                 }
-                let time_limit = order_time_limit(order.deadline, Utc::now());
-                match tokio::time::timeout(time_limit, self.authority.order_and_store(domain))
-                    .await
+                let limit = self.authority.order_limit(domain);
+                let time_limit = order_time_limit(limit.timeout, order.deadline, Utc::now());
+                match tokio::time::timeout(time_limit, self.authority.order_and_store(domain)).await
                 {
                     Ok(Ok(())) => None,
                     Ok(Err(failure)) => Some(failure),
                     Err(_) => Some(CertificateOrderError {
                         message: format!(
-                            "Ordering SSL certificate for {domain} timed out after {}. Verify that port 80 (HTTP) reaches OneUptime for HTTP-01 validation.",
-                            format_duration(time_limit)
+                            "Ordering SSL certificate for {domain} timed out after {}. {}",
+                            format_duration(time_limit),
+                            limit.what_to_check
                         ),
                         cause: CertificateOrderFailureCause::Other,
                     }),
@@ -774,7 +636,7 @@ impl CertificateOrders {
                 Utc::now(),
             )
             .await;
-            return Err(failure.message);
+            return Err(OrderFailure::Failed(failure));
         }
         clear_failure(self.cache.as_ref(), domain).await;
         Ok(CertificateOrderOutcome::Ordered)
@@ -793,7 +655,7 @@ impl CertificateOrders {
         &self,
         first: FirstOrder<'_>,
         record: &dyn RecordAsOrdered,
-    ) -> Result<CertificateOrderOutcome, String> {
+    ) -> Result<CertificateOrderOutcome, OrderFailure> {
         let domain = normalize_dns_name(first.domain);
         let Some(lock) = self.try_lock(&domain).await else {
             return Ok(CertificateOrderOutcome::NotOrderedNow);
@@ -811,16 +673,19 @@ impl CertificateOrders {
         first: &FirstOrder<'_>,
         record: &dyn RecordAsOrdered,
         lock: &OrderLock,
-    ) -> Result<CertificateOrderOutcome, String> {
+    ) -> Result<CertificateOrderOutcome, OrderFailure> {
         let certificates = find_certificates_by_domain(&self.pool, &[domain.to_string()])
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| OrderFailure::Unavailable(err.to_string()))?;
         let is_usable = certificates.get(domain).is_some_and(|certificate| {
             !first.renew_if_expired || certificate.expires_at > Utc::now()
         });
         if is_usable {
             tracing::debug!(full_domain = %domain, "{domain} already has a certificate: recording it as ordered instead of ordering another");
-            record.record_as_ordered().await?;
+            record
+                .record_as_ordered()
+                .await
+                .map_err(OrderFailure::Unavailable)?;
             return Ok(CertificateOrderOutcome::AlreadyIssued);
         }
         self.order_cert(OrderCert {
@@ -835,6 +700,103 @@ impl CertificateOrders {
     }
 }
 
+/// Whether an order somebody asks for may be placed for a name now, and, when it may not, how
+/// the last one placed ended (`OnDemandOrderClaim`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnDemandClaim {
+    /// Nobody asked within the window: the caller orders, and has the window now.
+    Granted,
+    /// One was placed within the window.
+    Taken {
+        /// Why it failed, if it did.
+        last_error: Option<String>,
+    },
+}
+
+/// The orders somebody asks for: Check now and the order API, at most one per name per window
+/// across every replica (`CertificateOrder.claimOnDemandOrder`). An order that fails leaves the
+/// domain unordered, so without it every click after a failure, or a script, would place
+/// another order against the one Let's Encrypt account the installation shares.
+impl CertificateOrders {
+    fn on_demand_key(domain: &str) -> String {
+        format!("{ON_DEMAND_NAMESPACE}-{}", normalize_dns_name(domain))
+    }
+
+    fn on_demand_window() -> Duration {
+        Duration::from_secs(u64::try_from(WINDOW_IN_MINUTES * 60).unwrap_or(900))
+    }
+
+    /// Claims this window's on-demand order for the name. Exactly one caller per window is
+    /// granted it; any other hears how the last one ended. Without Valkey nothing is ordered on
+    /// demand: the sweeps order the certificate.
+    pub async fn claim_on_demand(&self, domain: &str) -> OnDemandClaim {
+        let key = Self::on_demand_key(domain);
+        let refused = OnDemandClaim::Taken { last_error: None };
+        let Some(counters) = self.counters.as_ref() else {
+            tracing::error!(full_domain = %domain, "Could not check the on-demand certificate order window of {domain}: not ordering now: no Valkey");
+            return refused;
+        };
+        let claimed = counters
+            .set_if_absent(
+                &key,
+                ON_DEMAND_ORDERING.to_string(),
+                Self::on_demand_window(),
+            )
+            .await;
+        let last = match claimed {
+            Ok(true) => return OnDemandClaim::Granted,
+            Ok(false) => self.cache.get(&key).await,
+            Err(err) => Err(err),
+        };
+        match last {
+            Ok(last) => OnDemandClaim::Taken {
+                last_error: last.filter(|last| !last.is_empty() && last != ON_DEMAND_ORDERING),
+            },
+            Err(err) => {
+                tracing::error!(full_domain = %domain, "Could not check the on-demand certificate order window of {domain}: not ordering now: {err}");
+                refused
+            }
+        }
+    }
+
+    /// Gives the window back: it was claimed, but nothing was ordered (another order of the name
+    /// was running, or this window's orders were used up), so the next click may try again. Only
+    /// a claim still marked as ordering is removed, never a recorded failure
+    /// (`releaseOnDemandOrder`). Never fails.
+    pub async fn release_on_demand(&self, domain: &str) {
+        let Some(counters) = self.counters.as_ref() else {
+            return;
+        };
+        if let Err(err) = counters
+            .delete_if_value(&Self::on_demand_key(domain), ON_DEMAND_ORDERING)
+            .await
+        {
+            tracing::error!(full_domain = %domain, "Could not give the on-demand certificate order window of {domain} back: {err}");
+        }
+    }
+
+    /// Remembers why the on-demand order of this window failed, so a click within the window
+    /// shows it; the window starts again, so the next order waits a window from the failure
+    /// (`recordOnDemandOrderFailure`). Never fails.
+    pub async fn record_on_demand_failure(&self, domain: &str, error: &str) {
+        let error = match error.trim() {
+            "" => DEFAULT_FAILURE_ERROR,
+            error => error,
+        };
+        if let Err(err) = self
+            .cache
+            .set(
+                &Self::on_demand_key(domain),
+                error.to_string(),
+                Self::on_demand_window(),
+            )
+            .await
+        {
+            tracing::error!(full_domain = %domain, "Could not keep why the certificate order of {domain} failed: {err}");
+        }
+    }
+}
+
 /// The 15-minute window `now` falls in, the same on every replica (`getWindowIndex`).
 pub fn window_index(now: DateTime<Utc>) -> i64 {
     now.timestamp_millis()
@@ -846,13 +808,19 @@ fn two_windows() -> Duration {
     Duration::from_secs(u64::try_from(WINDOW_IN_MINUTES * 2 * 60).unwrap_or(1_800))
 }
 
-/// The order's time limit (`resolveOrderTimeoutMs`): [`ORDER_TIMEOUT`], or less when the job's
-/// deadline is nearer, but never under [`MIN_ORDER_TIMEOUT`].
-pub fn order_time_limit(deadline: Option<&JobDeadline>, now: DateTime<Utc>) -> Duration {
+/// The order's time limit (`resolveOrderTimeoutMs`): `limit`, or less when the job's deadline is
+/// nearer, but never under [`MIN_ORDER_TIMEOUT`].
+pub fn order_time_limit(
+    limit: Duration,
+    deadline: Option<&JobDeadline>,
+    now: DateTime<Utc>,
+) -> Duration {
     let Some(remaining) = deadline.and_then(|deadline| deadline.remaining_ms(now)) else {
-        return ORDER_TIMEOUT;
+        return limit;
     };
-    Duration::from_millis(remaining).clamp(MIN_ORDER_TIMEOUT, ORDER_TIMEOUT)
+    Duration::from_millis(remaining)
+        .min(limit)
+        .max(MIN_ORDER_TIMEOUT)
 }
 
 /// How long something took, in Node's words (`QueueJobContext.formatDuration`): `850ms`,
@@ -1337,55 +1305,6 @@ mod tests {
     }
 
     #[test]
-    fn causes_are_read_from_the_problem_type_then_the_words() {
-        use CertificateOrderFailureCause as Cause;
-        let cases = [
-            ("", Some("urn:ietf:params:acme:error:caa"), Cause::Caa),
-            (
-                "Error creating new order :: too many certificates already issued for exact set of domains",
-                Some("urn:ietf:params:acme:error:rateLimited"),
-                Cause::NameRateLimit,
-            ),
-            (
-                "too many new orders recently",
-                Some("urn:ietf:params:acme:error:rateLimited"),
-                Cause::AccountRateLimit,
-            ),
-            ("", Some("urn:ietf:params:acme:error:tls"), Cause::IncorrectResponse),
-            (
-                "CAA record for example.com prevents issuance",
-                None,
-                Cause::Caa,
-            ),
-            ("DNS problem: NXDOMAIN looking up A", None, Cause::Dns),
-            (
-                "Cannot issue for \"localhost\": Domain name does not end with a valid public suffix",
-                None,
-                Cause::RejectedName,
-            ),
-            (
-                "1.2.3.4: Timeout during connect (likely firewall problem)",
-                None,
-                Cause::Connection,
-            ),
-            (
-                "Invalid response from http://x/.well-known/acme-challenge/t: 404",
-                None,
-                Cause::IncorrectResponse,
-            ),
-            ("Something else", None, Cause::Other),
-            ("Something else", Some("urn:ietf:params:acme:error:serverInternal"), Cause::Other),
-        ];
-        for (detail, kind, cause) in cases {
-            assert_eq!(classify_detail(detail, kind), cause, "{detail} / {kind:?}");
-        }
-        for cause in Cause::ALL {
-            assert_eq!(Cause::read(cause.as_str()), Some(cause));
-        }
-        assert_eq!(Cause::read("rate-limited-domain"), None);
-    }
-
-    #[test]
     fn a_failure_reads_as_node_parses_it() {
         let parsed = parse_failure(
             r#"{"error":"CAA says no","cause":"caa","failedAt":"2026-12-16T10:00:00.000Z","firstFailedAt":"2026-12-15T10:00:00.000Z","failures":3}"#,
@@ -1511,12 +1430,17 @@ mod tests {
     #[test]
     fn the_order_time_limit_is_the_nearer_of_ninety_seconds_and_the_deadline() {
         let now = Utc::now();
-        assert_eq!(order_time_limit(None, now), ORDER_TIMEOUT);
+        let limit = |deadline: Option<&JobDeadline>| order_time_limit(ORDER_TIMEOUT, deadline, now);
+        assert_eq!(limit(None), ORDER_TIMEOUT);
         let far = JobDeadline::new(Some(now + ChronoDuration::minutes(10)));
-        assert_eq!(order_time_limit(Some(&far), now), ORDER_TIMEOUT);
+        assert_eq!(limit(Some(&far)), ORDER_TIMEOUT);
         let near = JobDeadline::new(Some(now + ChronoDuration::seconds(30)));
-        assert_eq!(order_time_limit(Some(&near), now), Duration::from_secs(30));
+        assert_eq!(limit(Some(&near)), Duration::from_secs(30));
         let past = JobDeadline::new(Some(now - ChronoDuration::seconds(30)));
-        assert_eq!(order_time_limit(Some(&past), now), MIN_ORDER_TIMEOUT);
+        assert_eq!(limit(Some(&past)), MIN_ORDER_TIMEOUT);
+        // A name proved over DNS has longer.
+        let over_dns = Duration::from_secs(300);
+        assert_eq!(order_time_limit(over_dns, None, now), over_dns);
+        assert_eq!(order_time_limit(over_dns, Some(&far), now), over_dns);
     }
 }

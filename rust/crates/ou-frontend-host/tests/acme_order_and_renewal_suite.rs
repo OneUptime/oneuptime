@@ -3,7 +3,7 @@
 //! - Live PostgreSQL `"AcmeChallenge"` / `"AcmeCertificate"` persistence & cleanup (`PgAcmeStorage`)
 //! - External Account Binding (EAB) verification and `badNonce` automatic retry
 //! - Time-advancing proportional certificate renewal (`CertificateLifetime`: 90d & 24h short-lived)
-//! - Structured RFC 7807 error classification & actionable owner-notice gating (no daily DNS blame)
+//! - Why an order failed: the CA's problem, or how the request that got no answer went
 //! - Uploaded custom domain certificate & key validation (`UploadedCertificate`)
 //! - `acme-dns` and AWS SigV4 Route53 DNS-01 providers.
 //! - Account keys as Node had them: RSA (RS256) as well as P-256 (ES256), from
@@ -27,16 +27,15 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
+use ou_admin::certificate_order_failures::{CertificateOrderError, CertificateOrderFailureCause};
 use ou_admin::certificates::{
     CertificateRows, EncryptionSecrets, PgCertificateRows, ACME_ACCOUNT_KEY_RECORD_DOMAIN,
 };
 use ou_frontend_host::acme::{
-    build_p256_csr_der, certificate_needs_renewal, classify_acme_problem,
-    evaluate_owner_certificate_notice, generate_p256_key_pair_pem, proportional_lead_time,
-    validate_uploaded_custom_domain_certificate, AcmeDns01Provider, AcmeOrderError,
-    AcmeOrderExecutor, AcmeOrderOptions, AcmeProblemDetails, AcmeStorage,
-    CertificateOrderFailureCause, CertificateOrderFailureSide, EnsureCertificateOutcome,
-    InMemoryAcmeStorage, OwnerCertificateNoticeDecision, PgAcmeStorage,
+    build_p256_csr_der, certificate_needs_renewal, generate_p256_key_pair_pem,
+    proportional_lead_time, validate_uploaded_custom_domain_certificate, AcmeDns01Provider,
+    AcmeOrderError, AcmeOrderExecutor, AcmeOrderOptions, AcmeProblemDetails, AcmeStorage,
+    EnsureCertificateOutcome, InMemoryAcmeStorage, PgAcmeStorage,
     ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE, ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE,
     ACCOUNT_KEY_UNREADABLE_MESSAGE, ACME_ACCOUNT_KEY_RECORD_CERTIFICATE, DEFAULT_RENEWAL_LEAD_DAYS,
     UPLOADED_CERTIFICATE_EXPIRED_MESSAGE, UPLOADED_CERTIFICATE_MISSING_MESSAGE,
@@ -44,12 +43,14 @@ use ou_frontend_host::acme::{
     UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE, UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
     UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
 };
+use ou_frontend_host::acme_order_error::{describe, OrderErrorFacts};
 use ou_frontend_host::testing::{lets_encrypt_account_key_setting, Pages, Store};
 use ou_frontend_host::tls::{
     acme_dns01_txt_value, compile_certified_key, generate_self_signed_with_window,
     parse_certificate_ndjson, AcmeChallengeStore, AcmeConfig, CertificateSource, Dns01Provider,
     Route53Dns01Provider, SniCertResolver,
 };
+use ou_http_kit::ProxyConfig;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -186,8 +187,6 @@ fn fast_options() -> AcmeOrderOptions {
     AcmeOrderOptions {
         poll_interval: Duration::from_millis(10),
         max_poll_attempts: 10,
-        is_primary_host: false,
-        authority_name: Some("Let's Encrypt".to_string()),
     }
 }
 
@@ -920,8 +919,6 @@ async fn live_pg_http01_issuance_cleanup_and_time_advancing_renewal() -> TestRes
     let opts = AcmeOrderOptions {
         poll_interval: Duration::from_millis(10),
         max_poll_attempts: 10,
-        is_primary_host: false,
-        authority_name: Some("Let's Encrypt".to_string()),
     };
 
     // Use live PostgreSQL (`PgAcmeStorage`) when OU_TEST_PG_URL is active, else InMemoryAcmeStorage.
@@ -1128,8 +1125,6 @@ async fn short_lived_certificate_renews_proportionally_and_dns01_cleans_up_txt()
     let opts = AcmeOrderOptions {
         poll_interval: Duration::from_millis(10),
         max_poll_attempts: 10,
-        is_primary_host: true,
-        authority_name: Some("step-ca".to_string()),
     };
     let lead = ChronoDuration::days(30);
 
@@ -1189,9 +1184,24 @@ async fn short_lived_certificate_renews_proportionally_and_dns01_cleans_up_txt()
     Ok(())
 }
 
+/// What `error` says of `status.example.com`, ordered from `config`'s ACME server by a
+/// self-hosted installation.
+fn said_of(error: &AcmeOrderError, config: &AcmeConfig) -> CertificateOrderError {
+    describe(
+        error,
+        &OrderErrorFacts {
+            domain: "status.example.com",
+            is_primary_host: false,
+            is_billing_enabled: false,
+            config,
+            proxy: &ProxyConfig::default(),
+            dns_challenge_provider: None,
+        },
+    )
+}
+
 #[tokio::test]
-async fn acme_rfc7807_error_classification_reports_real_reasons_and_gates_owner_emails(
-) -> TestResult {
+async fn a_failed_order_keeps_the_acme_servers_problem_or_how_the_request_went() -> TestResult {
     let t0 = Utc::now();
     let challenges = Arc::new(AcmeChallengeStore::new());
     let dns_records = Arc::new(Mutex::new(HashMap::new()));
@@ -1202,105 +1212,80 @@ async fn acme_rfc7807_error_classification_reports_real_reasons_and_gates_owner_
         ChronoDuration::days(90),
     )
     .await?;
+    let order = |directory_url: String| {
+        let executor = AcmeOrderExecutor::with_custom_client(
+            AcmeConfig {
+                directory_url,
+                ..AcmeConfig::default()
+            },
+            reqwest::Client::new(),
+            (*challenges).clone(),
+            None,
+        );
+        async move {
+            executor
+                .issue_certificate(
+                    "status.example.com",
+                    &InMemoryAcmeStorage::new(),
+                    &fast_options(),
+                )
+                .await
+                .err()
+                .ok_or("the order did not fail")
+        }
+    };
 
-    // Inject a CAA error from the mock ACME server and confirm the real reason surfaces.
+    // The problem of the challenge the CA found invalid, as it was said.
     *ca.forced_challenge_problem.lock() = Some(AcmeProblemDetails {
         problem_type: "urn:ietf:params:acme:error:caa".to_string(),
         detail: "CAA record for status.example.com prevents issuance".to_string(),
         status: Some(403),
         subproblems: Vec::new(),
     });
-    let executor = AcmeOrderExecutor::with_custom_client(
-        AcmeConfig {
-            directory_url: format!("{base_url}/directory"),
+    let refused = order(format!("{base_url}/directory")).await?;
+    let AcmeOrderError::Refused { problem, .. } = &refused else {
+        return Err(format!("expected the CA's problem, got {refused:?}").into());
+    };
+    assert_eq!(problem.problem_type, "urn:ietf:params:acme:error:caa");
+    let said = said_of(&refused, &AcmeConfig::default());
+    assert_eq!(said.cause, CertificateOrderFailureCause::Caa);
+    assert_eq!(
+        said.message,
+        "Let's Encrypt refused the certificate for status.example.com: CAA record for status.example.com prevents issuance. Add letsencrypt.org to that CAA record (0 issue \"letsencrypt.org\"), or remove the record."
+    );
+
+    // An address that is no directory, and one nobody answers at.
+    let elsewhere = order(format!("{base_url}/nowhere")).await?;
+    assert!(
+        matches!(elsewhere, AcmeOrderError::NoDirectory { status: Some(404) }),
+        "{elsewhere:?}"
+    );
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        listener.local_addr()?
+    };
+    let directory_url = format!("http://{closed}/directory");
+    let unreached = order(directory_url.clone()).await?;
+    let AcmeOrderError::Unanswered(request) = &unreached else {
+        return Err(format!("expected no answer, got {unreached:?}").into());
+    };
+    assert_eq!(request.url, directory_url);
+    assert_eq!(request.code.as_deref(), Some("ECONNREFUSED"));
+    let said = said_of(
+        &unreached,
+        &AcmeConfig {
+            directory_url: directory_url.clone(),
             ..AcmeConfig::default()
         },
-        reqwest::Client::new(),
-        (*challenges).clone(),
-        None,
-    );
-    let storage = InMemoryAcmeStorage::new();
-    let opts = AcmeOrderOptions {
-        poll_interval: Duration::from_millis(10),
-        max_poll_attempts: 5,
-        is_primary_host: false,
-        authority_name: Some("Let's Encrypt".to_string()),
-    };
-    let err = executor
-        .issue_certificate("status.example.com", &storage, &opts)
-        .await
-        .err()
-        .ok_or("expected CAA error")?;
-    match &err {
-        AcmeOrderError::CaProblem { classified, .. } => {
-            assert_eq!(classified.cause, CertificateOrderFailureCause::Caa);
-            assert_eq!(classified.side, CertificateOrderFailureSide::Customer);
-            assert!(classified.reason.contains("CAA"));
-            assert!(classified.reason.contains("status.example.com"));
-        }
-        other => return Err(format!("expected CaProblem, got {other:?}").into()),
-    }
-
-    // Account rate-limit and EAB failures belong to Operator -> NEVER email customer owners!
-    let acct_rl = classify_acme_problem(
-        &AcmeProblemDetails {
-            problem_type: "urn:ietf:params:acme:error:rateLimited".to_string(),
-            detail: "too many new orders from this account".to_string(),
-            status: Some(429),
-            subproblems: Vec::new(),
-        },
-        "status.example.com",
-        "Let's Encrypt",
-        false,
-        Some(t0 + ChronoDuration::hours(1)),
     );
     assert_eq!(
-        acct_rl.cause,
-        CertificateOrderFailureCause::RateLimitedAccount
+        said.cause,
+        CertificateOrderFailureCause::LetsEncryptUnreachable
     );
-    assert_eq!(acct_rl.side, CertificateOrderFailureSide::Operator);
     assert_eq!(
-        evaluate_owner_certificate_notice(
-            "status.example.com",
-            false,
-            None,
-            Some(&acct_rl),
-            ChronoDuration::hours(48),
-            t0,
-        ),
-        OwnerCertificateNoticeDecision::DoNotEmail
+        said.message,
+        format!("OneUptime could not reach the ACME server 127.0.0.1 directly, without a proxy: the connection was refused (ECONNREFUSED). Check ACME_DIRECTORY_URL ({directory_url}), and let this server make HTTPS requests to 127.0.0.1.")
     );
-
-    // Customer-actionable failure persists < 24h -> wait before emailing; >= 24h -> email real reason!
-    let caa_classified = err.classified().ok_or("missing classified")?;
-    assert_eq!(
-        evaluate_owner_certificate_notice(
-            "status.example.com",
-            false,
-            None,
-            Some(caa_classified),
-            ChronoDuration::hours(6),
-            t0,
-        ),
-        OwnerCertificateNoticeDecision::DoNotEmail
-    );
-    let notice = evaluate_owner_certificate_notice(
-        "status.example.com",
-        false,
-        None,
-        Some(caa_classified),
-        ChronoDuration::hours(25),
-        t0,
-    );
-    match notice {
-        OwnerCertificateNoticeDecision::EmailOwners { reason, .. } => {
-            assert!(reason.contains("CAA"));
-        }
-        OwnerCertificateNoticeDecision::DoNotEmail => {
-            return Err("expected owner email for persistent customer CAA failure".into());
-        }
-    }
-
     Ok(())
 }
 
@@ -1737,10 +1722,7 @@ async fn the_account_key_node_stored_encrypted_signs_orders_and_is_never_replace
         .await
         .err()
         .ok_or("an order signed with an unreadable account key")?;
-    assert_eq!(
-        refused.real_reason(),
-        format!("ACME error: {ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE}")
-    );
+    assert_eq!(refused.to_string(), ACCOUNT_KEY_UNDECRYPTABLE_MESSAGE);
     assert_eq!(ca.account_jwks.lock().len(), 2);
     assert_eq!(account_key_records(&pool).await?, before);
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 2);
@@ -1944,10 +1926,7 @@ async fn a_stored_account_key_is_read_as_node_read_it_and_one_that_cannot_sign_i
         .await
         .err()
         .ok_or("an order signed with no key")?;
-    assert_eq!(
-        refused.real_reason(),
-        format!("ACME error: {ACCOUNT_KEY_UNREADABLE_MESSAGE}")
-    );
+    assert_eq!(refused.to_string(), ACCOUNT_KEY_UNREADABLE_MESSAGE);
     assert_eq!(
         not_a_key.load_account_key().await?.as_deref(),
         Some("not a key")
