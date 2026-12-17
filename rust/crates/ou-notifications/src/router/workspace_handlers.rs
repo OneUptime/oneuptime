@@ -442,8 +442,10 @@ where
     let mut data = Map::new();
     data.insert(kind.key().to_owned(), json!(record_id.to_string()));
     data.insert("note".to_owned(), json!(text));
-    data.insert("postedFromSlackMessageId".to_owned(), json!(message_id));
-    create_as_member(service, &member, note_table, data, Map::new(), action).await?;
+    // Which message the note came from is OneUptime's to write.
+    let mut server_set = Map::new();
+    server_set.insert("postedFromSlackMessageId".to_owned(), json!(message_id));
+    create_as_member(service, &member, note_table, data, server_set, action).await?;
     Ok(true)
 }
 

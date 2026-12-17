@@ -737,10 +737,26 @@ async fn a_pin_saves_a_message_as_a_note_only_for_a_member_who_may_add_it() -> T
     )
     .await?;
 
+    // Pinned again, by whoever: the message is saved once, saying which message it was.
+    react(
+        &app,
+        RESPONDER,
+        "round_pushpin",
+        "1700000000.000300",
+        "Root cause found.",
+    )
+    .await?;
     assert_eq!(
         notes(&world.pool, world.incident).await?,
         vec![("Root cause found.".to_owned(), Some(world.responder))]
     );
+    let from: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "postedFromSlackMessageId" FROM "IncidentInternalNote" WHERE "incidentId" = $1"#,
+    )
+    .bind(world.incident)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(from, vec![Some("1700000000.000300".to_owned())]);
     // Those refused are told why, only them, in the channel.
     let told: Vec<Value> = slack
         .requests()
