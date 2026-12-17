@@ -125,27 +125,33 @@ impl World {
         .bind(format!("shop-{}", Uuid::new_v4().simple()))
         .fetch_one(&pool)
         .await?;
-        let open = |table: &'static str, name: &'static str, resolved: bool, order: i32| {
+        let state = |table: &'static str, name: &'static str, is_resolved: bool, order: i32| {
             let pool = pool.clone();
+            // An alert's states have no slug of their own.
+            let (slug, slug_value) = if table == "IncidentState" {
+                (", slug", ", lower($2)")
+            } else {
+                ("", "")
+            };
             async move {
                 sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                    r##"INSERT INTO "{table}" (version, "projectId", name, slug, color, "order",
-                           "isCreatedState", "isResolvedState")
-                        VALUES (1, $1, $2, lower($2), '#ef4444', $3, NOT $4, $4)
+                    r##"INSERT INTO "{table}" (version, "projectId", name, color, "order",
+                           "isCreatedState", "isResolvedState"{slug})
+                        VALUES (1, $1, $2, '#ef4444', $3, NOT $4, $4{slug_value})
                         RETURNING "_id""##
                 )))
                 .bind(project_id)
                 .bind(name)
                 .bind(order)
-                .bind(resolved)
+                .bind(is_resolved)
                 .fetch_one(&pool)
                 .await
             }
         };
-        let incident_state = open("IncidentState", "Identified", false, 1).await?;
-        open("IncidentState", "Resolved", true, 3).await?;
-        let alert_state = open("AlertState", "Identified", false, 1).await?;
-        open("AlertState", "Resolved", true, 3).await?;
+        let incident_state = state("IncidentState", "Identified", false, 1).await?;
+        state("IncidentState", "Resolved", true, 3).await?;
+        let alert_state = state("AlertState", "Identified", false, 1).await?;
+        state("AlertState", "Resolved", true, 3).await?;
         let severity = |table: &'static str| {
             let pool = pool.clone();
             async move {
