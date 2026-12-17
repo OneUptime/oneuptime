@@ -1,8 +1,8 @@
 //! A monitor's new owner, as the app composes its hooks (`ou_app::database::register_model_hooks`)
 //! with the live workspace engine (`ou_notifications::workspace_messaging::LiveWorkspaceMessaging`)
 //! against a fake Slack, over a fresh copy of Node's baseline (`OU_TEST_PG_URL`; skipped without
-//! it): the feed entry is posted to the monitor's channel and to the channel its rule names, and
-//! the new owner is invited to the monitor's channel (#14522).
+//! it): the feed entry is posted to the monitor's channels and to the channel a rule names, and
+//! the new owner is invited to the channel whose rule invites owners, and to no other (#14522).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +33,10 @@ const STATUS: &str = "23232323-2323-4232-8232-232323232323";
 const ADA: &str = "a0000000-0000-4000-8000-000000000001";
 const BO: &str = "a0000000-0000-4000-8000-000000000002";
 const TEAM: &str = "33333333-3333-4333-8333-333333333333";
+/// The rule that opened the monitor's `C_MONITOR`, which invites its owners.
+const INVITING_RULE: &str = "44444444-4444-4444-8444-444444444441";
+/// The rule that opened the monitor's `C_QUIET`, which does not.
+const QUIET_RULE: &str = "44444444-4444-4444-8444-444444444442";
 
 /// What the fake Slack was asked: the method, and the request's body.
 type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
@@ -122,7 +126,9 @@ async fn a_monitor_s_new_owner_is_posted_to_its_channels_and_invited_to_them() -
         format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{ADA}', true)"),
         format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{BO}', true)"),
         format!("INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, priority) VALUES ('{STATUS}', 1, '{PROJECT}', 'Operational', 'operational', '#00ff00', 1)"),
-        format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\", \"postUpdatesToWorkspaceChannels\") VALUES ('{MONITOR}', 1, '{PROJECT}', 'API', 'api', 'Manual', '{STATUS}', '[{{\"workspaceType\": \"Slack\", \"id\": \"C_MONITOR\", \"name\": \"monitor-api\"}}]'::jsonb)"),
+        format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\", \"postUpdatesToWorkspaceChannels\") VALUES ('{MONITOR}', 1, '{PROJECT}', 'API', 'api', 'Manual', '{STATUS}', '[{{\"workspaceType\": \"Slack\", \"id\": \"C_MONITOR\", \"name\": \"monitor-api\", \"notificationRuleId\": \"{INVITING_RULE}\"}}, {{\"workspaceType\": \"Slack\", \"id\": \"C_QUIET\", \"name\": \"monitor-api-quiet\", \"notificationRuleIds\": [\"{QUIET_RULE}\"]}}]'::jsonb)"),
+        format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{INVITING_RULE}', 1, '{PROJECT}', 'A channel with its owners', 'Monitor', 'Slack', '{{\"shouldCreateNewChannel\": true, \"shouldInviteOwnersToNewChannel\": true}}'::jsonb)"),
+        format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{QUIET_RULE}', 1, '{PROJECT}', 'A channel without them', 'Monitor', 'Slack', '{{\"shouldCreateNewChannel\": true, \"shouldInviteOwnersToNewChannel\": false}}'::jsonb)"),
         format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{}', 1, '{PROJECT}', 'Monitors', 'Monitor', 'Slack', '{{\"shouldPostToExistingChannel\": true, \"existingChannelIds\": [\"C_GENERAL\"]}}'::jsonb)", uuid::Uuid::new_v4()),
     ] {
         execute(&pool, &sql).await?;
@@ -181,12 +187,16 @@ async fn a_monitor_s_new_owner_is_posted_to_its_channels_and_invited_to_them() -
         )
         .await?;
 
-    let posts = calls_of(&calls, "chat.postMessage", 2).await;
+    let posts = calls_of(&calls, "chat.postMessage", 3).await;
     let channels: Vec<&str> = posts
         .iter()
         .filter_map(|body| body.get("channel").and_then(Value::as_str))
         .collect();
-    assert_eq!(channels, vec!["C_MONITOR", "C_GENERAL"], "{posts:#?}");
+    assert_eq!(
+        channels,
+        vec!["C_MONITOR", "C_QUIET", "C_GENERAL"],
+        "{posts:#?}"
+    );
     for post in &posts {
         let text = post.to_string();
         assert!(

@@ -5,15 +5,16 @@
 //! incident's feed names them (`FeedFollowOnWriteProps`). A Reassign or a move is held to one row,
 //! to a person and role the episode does not have yet. Whoever holds the role now is invited to
 //! the episode's channels whose rules add the people given a role, and the channels' topic, which
-//! names the episode's Incident Commander, is set again.
+//! names the episode's Incident Commander, is set again. The roles a grouping rule gives on the
+//! episode it opens are given the same way ([`give_grouping_rule_roles`]).
 //!
 //! What a change does in the incidents never fails the change: an incident it cannot change is
 //! logged, and the others are changed. The invitation and the topic go on in the background, as
 //! Node did not wait for them.
 
-use super::{columns, find_rows, id_of, object, read, refuse, table};
+use super::{columns, find_rows, id_of, is_project_member, object, read, refuse, table};
 use async_trait::async_trait;
-use ou_db_pg::relation_id::{is_present, read_into_id_column};
+use ou_db_pg::relation_id::{is_present, read as read_id, read_into_id_column};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceMessagingRelay,
     WorkspaceRecord,
@@ -320,6 +321,120 @@ async fn propagate_role(
     if let Err(error) = outcome {
         tracing::error!("Failed to propagate role to incidents in episode: {error}");
     }
+}
+
+/// The people `assignments` (a grouping rule's `episodeMemberRoleAssignments`) names, each with
+/// the role they are given (`GroupingRuleEpisodeAdditions.memberRolesOf`): an assignment that
+/// names no person or no role is left out.
+fn member_roles_of(assignments: Option<&Value>) -> Vec<(String, String)> {
+    let id = |assignment: &Value, key: &str| {
+        assignment
+            .get(key)
+            .and_then(read_id)
+            .filter(|id| !id.is_empty())
+    };
+    assignments
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|assignment| {
+            Some((id(assignment, "userId")?, id(assignment, "incidentRoleId")?))
+        })
+        .collect()
+}
+
+/// Gives the episode `episode_id` the roles the grouping rule that opened it names
+/// (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode`): each as OneUptime, through the
+/// service, so that its incidents are given them too and the person is invited to its channels. A
+/// person who has left the project is given none, nor a role they hold on the episode already.
+/// What fails is logged, and the other roles are given.
+pub(super) async fn give_grouping_rule_roles(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    episode_id: &str,
+    rule_id: &str,
+) {
+    let rule = find_rows(
+        ctx,
+        "IncidentGroupingRule",
+        object([("_id", json!(rule_id)), ("projectId", json!(project_id))]),
+        columns(&["episodeMemberRoleAssignments"]),
+        None,
+        1,
+    )
+    .await;
+    let rule = match rule {
+        Ok(rows) => rows.into_iter().next(),
+        Err(error) => {
+            tracing::error!(
+                episode_id,
+                rule_id,
+                "Error reading the roles a grouping rule gives its episode: {error}"
+            );
+            return;
+        }
+    };
+    let assignments = rule
+        .as_ref()
+        .and_then(|rule| rule.get("episodeMemberRoleAssignments"));
+    for (user_id, role_id) in member_roles_of(assignments) {
+        if let Err(error) =
+            give_grouping_rule_role(ctx, project_id, episode_id, &user_id, &role_id).await
+        {
+            tracing::error!(
+                episode_id,
+                rule_id,
+                user_id,
+                role_id,
+                "Error adding member role assignment to episode: {error}"
+            );
+        }
+    }
+}
+
+/// One of a grouping rule's roles (`addMemberRole`).
+async fn give_grouping_rule_role(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    episode_id: &str,
+    user_id: &str,
+    role_id: &str,
+) -> Result<(), DbError> {
+    // The rule can name a person who has since left the project.
+    if !is_project_member(ctx, project_id, user_id).await? {
+        return Ok(());
+    }
+    let given = find_rows(
+        ctx,
+        "IncidentEpisodeRoleMember",
+        object([
+            ("incidentEpisodeId", json!(episode_id)),
+            ("userId", json!(user_id)),
+            ("incidentRoleId", json!(role_id)),
+        ]),
+        columns(&["_id"]),
+        None,
+        1,
+    )
+    .await?;
+    if !given.is_empty() {
+        return Ok(());
+    }
+    let role = object([
+        ("projectId", json!(project_id)),
+        ("incidentEpisodeId", json!(episode_id)),
+        ("userId", json!(user_id)),
+        ("incidentRoleId", json!(role_id)),
+    ]);
+    ctx.service
+        .create(
+            table("IncidentEpisodeRoleMember")?,
+            role,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    Ok(())
 }
 
 /// `removeRoleFromIncidentsInEpisode`: the role taken off the episode, taken off each of its

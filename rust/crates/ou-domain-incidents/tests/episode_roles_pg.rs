@@ -3,7 +3,8 @@
 //! over a real PostgreSQL holding the Node release's schema (`OU_TEST_PG_URL`; skipped without
 //! it): a role given, handed on, moved or taken off on the episode is the same on each of its
 //! incidents; a Reassign or a move to a role the episode has already is refused in Node's words;
-//! and whoever holds the role now is invited to the episode's channels.
+//! whoever holds the role now is invited to the episode's channels; and the roles a grouping rule
+//! gives on the episode it opens are given the same way.
 
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
@@ -362,6 +363,85 @@ async fn an_episode_s_roles_are_its_incidents_roles_as_node_kept_them() -> TestR
     assert_eq!(
         without_by(incident_roles(&pool).await?),
         on_both(ADA, COMMANDER)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_grouping_rule_s_roles_reach_the_episode_it_opens_and_its_incident() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    // Cy has left the project, and the rule names them still.
+    let cy = "a0000000-0000-4000-8000-000000000003";
+    execute(
+        &pool,
+        &format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{cy}', 1, 'Cy', 'cy@example.com', 'cy')"),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority", "isEnabled", "episodeMemberRoleAssignments")
+           VALUES ('88888888-8888-4888-8888-888888888888', 1, $1::uuid, 'Everything', 1, TRUE, $2)"#,
+    )
+    .bind(PROJECT)
+    .bind(json!([
+        {"userId": ADA, "incidentRoleId": RESPONDER},
+        {"userId": cy, "incidentRoleId": RESPONDER},
+        {"userId": BO},
+    ]))
+    .execute(&pool)
+    .await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+
+    let incident = service
+        .create(
+            table("Incident")?,
+            obj(json!({"projectId": PROJECT, "title": "Checkout down again", "incidentSeverityId": SEVERITY})),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let incident = incident
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string();
+
+    // The rule opened an episode of the incident, with Ada in the role it names.
+    let episode: String = sqlx::query_scalar(
+        r#"SELECT "incidentEpisodeId"::text FROM "IncidentEpisodeMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&incident)
+    .fetch_one(&pool)
+    .await?;
+    let on_episode: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentEpisodeRoleMember" WHERE "incidentEpisodeId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&episode)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(on_episode, vec![(ADA.to_string(), RESPONDER.to_string())]);
+    // The incident gives Ada the role too, and Ada is invited to the episode's channels.
+    let on_incident: Vec<(String, String, String)> = without_by(incident_roles(&pool).await?);
+    assert_eq!(
+        on_incident,
+        vec![(incident, ADA.to_string(), RESPONDER.to_string())]
+    );
+    let mut asked = wait_for(&recorder, 2).await;
+    asked.sort_by_key(|asked| format!("{asked:?}"));
+    assert_eq!(
+        asked,
+        vec![
+            Asked::InviteUsers(
+                episode.clone(),
+                vec![ADA.to_string()],
+                WorkspaceInviteReason::Roles
+            ),
+            Asked::RefreshTopic(episode),
+        ]
     );
     Ok(())
 }
