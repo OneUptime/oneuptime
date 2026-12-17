@@ -237,15 +237,12 @@ const SNMP_TEXT_COLUMNS: [&str; 7] = [
 
 /// `SnmpScanConfigUtil.toStoredVersion`: `V1`, `V2c` or `V3`, whichever way it was written.
 fn stored_version(value: Option<&str>) -> &'static str {
-    let digits: String = value
-        .unwrap_or_default()
+    match js::trim(value.unwrap_or_default())
         .to_lowercase()
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
-    match digits.trim_start_matches("snmp").trim_start_matches('v') {
-        "3" => "V3",
-        "1" => "V1",
+        .as_str()
+    {
+        "3" | "v3" => "V3",
+        "1" | "v1" => "V1",
         _ => "V2c",
     }
 }
@@ -274,7 +271,7 @@ fn snmp_columns(config: &Map<String, Value>) -> Map<String, Value> {
 
 /// The columns of a scan an import reads (`DISCOVERY_IMPORT_SCAN_SELECT`), its hosts and
 /// credentials with it.
-pub const SCAN_COLUMNS: [&str; 25] = [
+pub const SCAN_COLUMNS: [&str; 24] = [
     "_id",
     "projectId",
     "name",
@@ -299,7 +296,6 @@ pub const SCAN_COLUMNS: [&str; 25] = [
     "snmpV3AuthKey",
     "snmpV3PrivProtocol",
     "snmpV3PrivKey",
-    "isSnmpEnabled",
 ];
 
 /// A discovery scan an import reads its hosts from.
@@ -607,7 +603,9 @@ pub fn fallback_endpoint_name(facts: &EndpointFacts, address: &str) -> String {
 mod tests {
     use super::*;
 
-    fn scan() -> ImportScan {
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn scan() -> Result<ImportScan, Box<dyn std::error::Error>> {
         let row = json!({
             "_id": Uuid::from_u128(5).to_string(),
             "projectId": Uuid::from_u128(2).to_string(),
@@ -625,12 +623,13 @@ mod tests {
                 "not a host"
             ]
         });
-        ImportScan::of_row(row.as_object().unwrap_or(&Map::new())).unwrap_or_else(|| unreachable!())
+        let row = row.as_object().ok_or("the row is an object")?;
+        Ok(ImportScan::of_row(row).ok_or("the row is a scan")?)
     }
 
     #[test]
-    fn a_device_is_made_with_the_credentials_its_host_answered_to() {
-        let scan = scan();
+    fn a_device_is_made_with_the_credentials_its_host_answered_to() -> TestResult {
+        let scan = scan()?;
         assert_eq!(scan.hosts.len(), 2);
         let options = ScanDeviceOptions {
             apply_vendor_template: true,
@@ -662,6 +661,7 @@ mod tests {
         assert_eq!(device.get("dnsName"), Some(&json!("ap-7.example.com")));
         assert!(!device.contains_key("snmpVersion"));
         assert!(!device.contains_key("autoApplyVendorHealthTemplate"));
+        Ok(())
     }
 
     #[test]
