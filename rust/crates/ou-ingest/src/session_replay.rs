@@ -2324,11 +2324,17 @@ impl SessionReplaySettings {
                 warnings,
             ),
             encryption_secret: encryption_secret.to_string(),
-            trusted_geo_header: env
-                .get_non_empty("SESSION_REPLAY_TRUSTED_GEO_HEADER")
-                .map(|header| header.to_ascii_lowercase()),
+            trusted_geo_header: trusted_geo_header(env),
         }
     }
+}
+
+/// The header a trusted proxy names a visitor's country in, such as
+/// `cf-ipcountry` (`SESSION_REPLAY_TRUSTED_GEO_HEADER`); without one, no
+/// country is recorded.
+pub fn trusted_geo_header(env: &EnvSource) -> Option<String> {
+    env.get_non_empty("SESSION_REPLAY_TRUSTED_GEO_HEADER")
+        .map(|header| header.to_ascii_lowercase())
 }
 
 /// The visitor's country as the trusted proxy's header `trusted_header`
