@@ -3441,6 +3441,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-markdown",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",

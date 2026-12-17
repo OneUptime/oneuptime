@@ -125,6 +125,7 @@ fn passed() -> VerificationOutcome {
         summary: "Setup, build and test all passed.".to_string(),
         repair_attempts_used: 0,
         repair_summaries: Vec::new(),
+        repair_paths: Vec::new(),
         failed_stage: None,
         failed_command: None,
         output_tail: None,
@@ -176,6 +177,7 @@ async fn a_gitlab_merge_request_is_opened_with_the_token_and_recorded_with_what_
         opened.url,
         "https://gitlab.example.com/team/app/-/merge_requests/7"
     );
+    assert_eq!(opened.number, 7);
     assert_eq!(opened.unrecorded, None);
     // GitLab was asked for the merge request of the pushed branch, with the token in a
     // header, on the project GitLab knows it by.

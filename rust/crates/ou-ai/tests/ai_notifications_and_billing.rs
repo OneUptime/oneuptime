@@ -1128,8 +1128,7 @@ impl ClosedLoopEventPublisher for RecordingClosedLoopPublisher {
 }
 
 #[tokio::test]
-async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code_fix_status(
-) -> TestResult {
+async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status() -> TestResult {
     let publisher = Arc::new(RecordingClosedLoopPublisher::default());
     let llm = Arc::new(StaticLlmBackend {
         usage: LLMUsage {
@@ -1222,7 +1221,8 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
         .await?;
     assert_eq!(deploy_resp.status(), StatusCode::BAD_REQUEST);
 
-    // 3. Code-fix task status transitions emit `fix.verified`, `fix.regressed`, and `pr.ci_failed`.
+    // 3. A worker says how its run went, and nothing more: a verdict in production or a
+    //    failing check is OneUptime's own to find, so no status makes such an event.
     for status in ["Verified", "Regressed", "CiFailed"] {
         let resp = app
             .clone()
@@ -1242,12 +1242,9 @@ async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code
                     ))?,
             )
             .await?;
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
-
-    let events = publisher.events.lock().clone();
-    let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
-    assert_eq!(types, vec!["fix.verified", "fix.regressed", "pr.ci_failed"]);
+    assert!(publisher.events.lock().is_empty());
 
     Ok(())
 }
