@@ -151,6 +151,8 @@ impl PgPlatformStore {
                    WHERE d."deletedAt" IS NULL
                      AND d."_id" = (
                          SELECT dd."dashboardId" FROM "DashboardDomain" dd
+                         JOIN "Domain" parent ON parent."_id" = dd."domainId"
+                           AND parent."isVerified" = true AND parent."deletedAt" IS NULL
                          WHERE lower(dd."fullDomain") = lower($1) AND dd."deletedAt" IS NULL
                          ORDER BY dd."createdAt" DESC, dd."_id" DESC
                          LIMIT 1

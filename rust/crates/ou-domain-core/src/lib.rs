@@ -5,6 +5,7 @@
 pub mod app_platforms;
 pub mod billing_projects;
 pub mod cloud_budgets;
+pub mod cloud_cost_groups;
 pub mod cloud_cost_reports;
 pub mod cloud_costs;
 pub mod cloud_parity;
@@ -21,6 +22,7 @@ pub mod hooks;
 pub mod infra_hooks;
 pub mod infra_inventory;
 pub mod infra_jobs;
+pub mod kubernetes_views;
 pub mod live_clients;
 pub mod monitors_parity;
 pub mod monitors_probes;
@@ -31,6 +33,7 @@ pub mod network_rule_matching;
 pub mod network_rules;
 pub mod network_site_rollup;
 pub mod not_served;
+pub mod openstack_notices;
 pub mod pg_store;
 pub mod probe_pending_work;
 pub mod probe_valkey;
@@ -753,8 +756,9 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 
 /// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
 /// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`),
-/// the cost reports' (`cloud_cost_reports`), the required tags' (`cloud_tags`) and the
-/// telemetry ingestion budgets' metrics (`telemetry_ingestion_budget_metrics`).
+/// the cost reports' (`cloud_cost_reports`), the cost groups' (`cloud_cost_groups`), the
+/// required tags' (`cloud_tags`) and the telemetry ingestion budgets' metrics
+/// (`telemetry_ingestion_budget_metrics`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -763,6 +767,7 @@ pub fn register_executors(
     cloud_budgets::register_executors(registry, deps);
     cloud_savings::register_executors(registry, deps);
     cloud_cost_reports::register_executors(registry, deps);
+    cloud_cost_groups::job::register_executors(registry, deps);
     cloud_tags::register_executors(registry, deps);
     telemetry_ingestion_budget_metrics::register_executors(registry, deps);
 }

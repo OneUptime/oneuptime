@@ -150,7 +150,7 @@ async fn generated_text_comes_from_the_projects_provider() -> TestResult {
 
     let (status, reply) = post(
         &f.app,
-        "/telemetry-exception/ai-digest",
+        "/incident-video-call/call-1/call-summary",
         json!({ "projectId": f.project_id }),
     )
     .await?;
@@ -165,7 +165,7 @@ async fn generated_text_comes_from_the_projects_provider() -> TestResult {
     assert_eq!(seen.len(), 1);
     let call = &seen[0];
     assert_eq!(call.project_id.to_string(), f.project_id);
-    assert_eq!(call.feature, "Telemetry Exception Digest");
+    assert_eq!(call.feature, AI_INCIDENT_CALL_SUMMARY_FEATURE);
     // An interactive call: one attempt, the person waiting gets an answer or an error.
     assert_eq!(call.request_retries, Some(0));
     assert!(call.incident_id.is_none() && call.alert_id.is_none());
