@@ -155,7 +155,7 @@ pub(super) async fn check_role_change(
     update_by: &mut UpdateBy,
 ) -> Result<Option<RoleChange>, DbError> {
     // What the write changes is read here, from the row, never taken from the request's misc
-    // data, which the API hands over as it came.
+    // data: the API drops a request's key, and this drops one any other caller sets.
     update_by.misc_data_props.remove(ROLE_CHANGE_KEY);
     let names_person = is_present(&update_by.data, &USER_KEYS);
     let names_role = is_present(&update_by.data, &ROLE_KEYS);
