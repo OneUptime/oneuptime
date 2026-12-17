@@ -59,6 +59,7 @@ fn said(array: &ArraySnapshot) -> BTreeMap<&'static str, Value> {
                 MetadataValue::Bigint(number) => Value::from(number),
                 MetadataValue::Number(value) => number(value),
                 MetadataValue::Flag(flag) => Value::from(flag),
+                MetadataValue::Json(value) => value,
             };
             Some((column, value))
         })

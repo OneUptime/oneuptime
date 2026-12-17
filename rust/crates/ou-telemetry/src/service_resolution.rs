@@ -1114,6 +1114,9 @@ pub struct TelemetryServiceResolver {
     fleet_names: LocalCacheBackend,
     /// `cloudAppIdMemo`.
     pub(crate) cloud_app_ids: LocalCacheBackend,
+    /// The rows of the cloud resources a cloud's monitoring tells of, by identity; empty
+    /// for one the project has no room for.
+    pub(crate) monitored_resource_ids: LocalCacheBackend,
     dashboard_url: DashboardUrl,
     maintenance_fences: LocalCacheBackend,
 }
@@ -1170,6 +1173,7 @@ impl TelemetryServiceResolver {
             container_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             fleet_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             cloud_app_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
+            monitored_resource_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             dashboard_url: DashboardUrl::default(),
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
         }

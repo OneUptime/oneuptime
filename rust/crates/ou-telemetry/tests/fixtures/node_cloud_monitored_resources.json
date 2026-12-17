@@ -1,0 +1,3172 @@
+[
+ {
+  "metric": "amazonaws.com/AWS/EC2/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/EC2",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.InstanceId": "my-InstanceId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::Instance",
+   "name": "my-InstanceId",
+   "providerResourceId": "arn:aws:ec2:us-east-1:123456789012:instance/my-InstanceId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.InstanceId": "my-InstanceId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:0440ab7e970a54fcea9e0d8fea86f3d8ede115ec",
+   "names": [
+    "my-InstanceId",
+    "my-InstanceId (EC2 Instance)",
+    "my-InstanceId (EC2 Instance, us-east-1)",
+    "my-InstanceId (EC2 Instance, us-east-1, 123456789012)",
+    "my-InstanceId (0440ab7e)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/EC2/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/EC2",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.AutoScalingGroupName": "my-AutoScalingGroupName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "my-AutoScalingGroupName",
+   "providerResourceId": "AWS/EC2 AutoScalingGroupName=my-AutoScalingGroupName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.AutoScalingGroupName": "my-AutoScalingGroupName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a0a9707b457b2ba5affcd50ec03e550f458b6ae1",
+   "names": [
+    "my-AutoScalingGroupName",
+    "my-AutoScalingGroupName (Auto Scaling Group)",
+    "my-AutoScalingGroupName (Auto Scaling Group, us-east-1)",
+    "my-AutoScalingGroupName (Auto Scaling Group, us-east-1, 123456789012)",
+    "my-AutoScalingGroupName (a0a9707b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/AutoScaling/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/AutoScaling",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.AutoScalingGroupName": "my-AutoScalingGroupName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+   "name": "my-AutoScalingGroupName",
+   "providerResourceId": "AWS/AutoScaling AutoScalingGroupName=my-AutoScalingGroupName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AutoScaling",
+    "Dimensions.AutoScalingGroupName": "my-AutoScalingGroupName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a0a9707b457b2ba5affcd50ec03e550f458b6ae1",
+   "names": [
+    "my-AutoScalingGroupName",
+    "my-AutoScalingGroupName (Auto Scaling Group)",
+    "my-AutoScalingGroupName (Auto Scaling Group, us-east-1)",
+    "my-AutoScalingGroupName (Auto Scaling Group, us-east-1, 123456789012)",
+    "my-AutoScalingGroupName (a0a9707b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/EBS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/EBS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.VolumeId": "my-VolumeId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::Volume",
+   "name": "my-VolumeId",
+   "providerResourceId": "arn:aws:ec2:us-east-1:123456789012:volume/my-VolumeId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EBS",
+    "Dimensions.VolumeId": "my-VolumeId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a676ab7a16451558c978d4dc2f9f3959dd317fb3",
+   "names": [
+    "my-VolumeId",
+    "my-VolumeId (EBS Volume)",
+    "my-VolumeId (EBS Volume, us-east-1)",
+    "my-VolumeId (EBS Volume, us-east-1, 123456789012)",
+    "my-VolumeId (a676ab7a)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ELB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ELB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.LoadBalancerName": "my-LoadBalancerName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElasticLoadBalancing::LoadBalancer",
+   "name": "my-LoadBalancerName",
+   "providerResourceId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/my-LoadBalancerName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ELB",
+    "Dimensions.LoadBalancerName": "my-LoadBalancerName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:d67d85335140365f48105eaae64e3a145b6a2de1",
+   "names": [
+    "my-LoadBalancerName",
+    "my-LoadBalancerName (Classic Load Balancer)",
+    "my-LoadBalancerName (Classic Load Balancer, us-east-1)",
+    "my-LoadBalancerName (Classic Load Balancer, us-east-1, 123456789012)",
+    "my-LoadBalancerName (d67d8533)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ApplicationELB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ApplicationELB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.LoadBalancer": "app/web/50dc6c495c0c9188"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "web",
+   "providerResourceId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApplicationELB",
+    "Dimensions.LoadBalancer": "app/web/50dc6c495c0c9188",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:de937b4bcdfe731f9b106cd3169a6f19b922f20a",
+   "names": [
+    "web",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB), us-east-1)",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB), us-east-1, 123456789012)",
+    "web (de937b4b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/NetworkELB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/NetworkELB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.LoadBalancer": "app/web/50dc6c495c0c9188"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "web",
+   "providerResourceId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkELB",
+    "Dimensions.LoadBalancer": "app/web/50dc6c495c0c9188",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:de937b4bcdfe731f9b106cd3169a6f19b922f20a",
+   "names": [
+    "web",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB), us-east-1)",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB), us-east-1, 123456789012)",
+    "web (de937b4b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/GatewayELB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/GatewayELB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.LoadBalancer": "app/web/50dc6c495c0c9188"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "name": "web",
+   "providerResourceId": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GatewayELB",
+    "Dimensions.LoadBalancer": "app/web/50dc6c495c0c9188",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:de937b4bcdfe731f9b106cd3169a6f19b922f20a",
+   "names": [
+    "web",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB))",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB), us-east-1)",
+    "web (Elastic Load Balancer (ALB, NLB, GWLB), us-east-1, 123456789012)",
+    "web (de937b4b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/NATGateway/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/NATGateway",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.NatGatewayId": "my-NatGatewayId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::NatGateway",
+   "name": "my-NatGatewayId",
+   "providerResourceId": "arn:aws:ec2:us-east-1:123456789012:natgateway/my-NatGatewayId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NATGateway",
+    "Dimensions.NatGatewayId": "my-NatGatewayId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:b34bedee42b0d048801237f7e1deeafc232455f1",
+   "names": [
+    "my-NatGatewayId",
+    "my-NatGatewayId (NAT Gateway)",
+    "my-NatGatewayId (NAT Gateway, us-east-1)",
+    "my-NatGatewayId (NAT Gateway, us-east-1, 123456789012)",
+    "my-NatGatewayId (b34bedee)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/TransitGateway/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/TransitGateway",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.TransitGateway": "tgw-1"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::TransitGateway",
+   "name": "tgw-1",
+   "providerResourceId": "arn:aws:ec2:us-east-1:123456789012:transit-gateway/tgw-1",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/TransitGateway",
+    "Dimensions.TransitGateway": "tgw-1",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:9d69af18f863248681e0d781b7607bd585874213",
+   "names": [
+    "tgw-1",
+    "tgw-1 (Transit Gateway)",
+    "tgw-1 (Transit Gateway, us-east-1)",
+    "tgw-1 (Transit Gateway, us-east-1, 123456789012)",
+    "tgw-1 (9d69af18)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/VPN/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/VPN",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.VpnId": "my-VpnId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::VPNConnection",
+   "name": "my-VpnId",
+   "providerResourceId": "arn:aws:ec2:us-east-1:123456789012:vpn-connection/my-VpnId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/VPN",
+    "Dimensions.VpnId": "my-VpnId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:e7c0e55bffbdc726f9a05dbde30290b5b297317b",
+   "names": [
+    "my-VpnId",
+    "my-VpnId (Site-to-Site VPN Connection)",
+    "my-VpnId (Site-to-Site VPN Connection, us-east-1)",
+    "my-VpnId (Site-to-Site VPN Connection, us-east-1, 123456789012)",
+    "my-VpnId (e7c0e55b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/DX/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/DX",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ConnectionId": "my-ConnectionId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::DirectConnect::Connection",
+   "name": "my-ConnectionId",
+   "providerResourceId": "arn:aws:directconnect:us-east-1:123456789012:dxcon/my-ConnectionId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DX",
+    "Dimensions.ConnectionId": "my-ConnectionId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:60141f17ad9f589e10c1eceec27d3588aad89463",
+   "names": [
+    "my-ConnectionId",
+    "my-ConnectionId (Direct Connect Connection)",
+    "my-ConnectionId (Direct Connect Connection, us-east-1)",
+    "my-ConnectionId (Direct Connect Connection, us-east-1, 123456789012)",
+    "my-ConnectionId (60141f17)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/CloudFront/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/CloudFront",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DistributionId": "my-DistributionId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::CloudFront::Distribution",
+   "name": "my-DistributionId",
+   "providerResourceId": "arn:aws:cloudfront::123456789012:distribution/my-DistributionId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CloudFront",
+    "Dimensions.DistributionId": "my-DistributionId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a2c861c845543b7cfae08ae1fadcf5555f32151d",
+   "names": [
+    "my-DistributionId",
+    "my-DistributionId (CloudFront Distribution)",
+    "my-DistributionId (CloudFront Distribution, us-east-1)",
+    "my-DistributionId (CloudFront Distribution, us-east-1, 123456789012)",
+    "my-DistributionId (a2c861c8)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/GlobalAccelerator/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/GlobalAccelerator",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.Accelerator": "my-Accelerator"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::GlobalAccelerator::Accelerator",
+   "name": "my-Accelerator",
+   "providerResourceId": "arn:aws:globalaccelerator::123456789012:accelerator/my-Accelerator",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/GlobalAccelerator",
+    "Dimensions.Accelerator": "my-Accelerator",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:0edbe3630997c1dcea1667091dc2c53f9e8c0ddb",
+   "names": [
+    "my-Accelerator",
+    "my-Accelerator (Global Accelerator)",
+    "my-Accelerator (Global Accelerator, us-east-1)",
+    "my-Accelerator (Global Accelerator, us-east-1, 123456789012)",
+    "my-Accelerator (0edbe363)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Route53/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Route53",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.HealthCheckId": "my-HealthCheckId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Route53::HealthCheck",
+   "name": "my-HealthCheckId",
+   "providerResourceId": "arn:aws:route53:::healthcheck/my-HealthCheckId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Route53",
+    "Dimensions.HealthCheckId": "my-HealthCheckId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:62b9222f9a17f7c3762a56c1825b10914af4dc02",
+   "names": [
+    "my-HealthCheckId",
+    "my-HealthCheckId (Route 53 Health Check)",
+    "my-HealthCheckId (Route 53 Health Check, us-east-1)",
+    "my-HealthCheckId (Route 53 Health Check, us-east-1, 123456789012)",
+    "my-HealthCheckId (62b9222f)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/NetworkFirewall/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/NetworkFirewall",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.FirewallName": "my-FirewallName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::NetworkFirewall::Firewall",
+   "name": "my-FirewallName",
+   "providerResourceId": "arn:aws:network-firewall:us-east-1:123456789012:firewall/my-FirewallName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/NetworkFirewall",
+    "Dimensions.FirewallName": "my-FirewallName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:19591d1223c40114dd099b80efcd9e5f04203f9b",
+   "names": [
+    "my-FirewallName",
+    "my-FirewallName (Network Firewall)",
+    "my-FirewallName (Network Firewall, us-east-1)",
+    "my-FirewallName (Network Firewall, us-east-1, 123456789012)",
+    "my-FirewallName (19591d12)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/WAFV2/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/WAFV2",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.WebACL": "my-WebACL",
+   "Dimensions.Rule": "ALL"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::WAFv2::WebACL",
+   "name": "my-WebACL",
+   "providerResourceId": "AWS/WAFV2 WebACL=my-WebACL",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/WAFV2",
+    "Dimensions.WebACL": "my-WebACL",
+    "Dimensions.Rule": "ALL",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:91d5511f6adc6d4db39007c79595838b8def59c1",
+   "names": [
+    "my-WebACL",
+    "my-WebACL (WAF Web ACL)",
+    "my-WebACL (WAF Web ACL, us-east-1)",
+    "my-WebACL (WAF Web ACL, us-east-1, 123456789012)",
+    "my-WebACL (91d5511f)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/S3/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/S3",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.BucketName": "my-BucketName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::S3::Bucket",
+   "name": "my-BucketName",
+   "providerResourceId": "arn:aws:s3:::my-BucketName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/S3",
+    "Dimensions.BucketName": "my-BucketName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:132442db94307ba6070cc1b3b0941539955a50f9",
+   "names": [
+    "my-BucketName",
+    "my-BucketName (S3 Bucket)",
+    "my-BucketName (S3 Bucket, us-east-1)",
+    "my-BucketName (S3 Bucket, us-east-1, 123456789012)",
+    "my-BucketName (132442db)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/EFS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/EFS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.FileSystemId": "my-FileSystemId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EFS::FileSystem",
+   "name": "my-FileSystemId",
+   "providerResourceId": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/my-FileSystemId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EFS",
+    "Dimensions.FileSystemId": "my-FileSystemId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:229a8202ea08d8be19ddaf2ed37440ee4ade3b79",
+   "names": [
+    "my-FileSystemId",
+    "my-FileSystemId (EFS File System)",
+    "my-FileSystemId (EFS File System, us-east-1)",
+    "my-FileSystemId (EFS File System, us-east-1, 123456789012)",
+    "my-FileSystemId (229a8202)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/FSx/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/FSx",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.FileSystemId": "my-FileSystemId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::FSx::FileSystem",
+   "name": "my-FileSystemId",
+   "providerResourceId": "arn:aws:fsx:us-east-1:123456789012:file-system/my-FileSystemId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/FSx",
+    "Dimensions.FileSystemId": "my-FileSystemId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:17550ca1b365af5e04aed97da5f18ee67409b60e",
+   "names": [
+    "my-FileSystemId",
+    "my-FileSystemId (FSx File System)",
+    "my-FileSystemId (FSx File System, us-east-1)",
+    "my-FileSystemId (FSx File System, us-east-1, 123456789012)",
+    "my-FileSystemId (17550ca1)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ECS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ECS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ClusterName": "my-ClusterName",
+   "Dimensions.ServiceName": "my-ServiceName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ECS::Service",
+   "name": "my-ServiceName (my-ClusterName)",
+   "providerResourceId": "arn:aws:ecs:us-east-1:123456789012:service/my-ClusterName/my-ServiceName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "my-ClusterName",
+    "Dimensions.ServiceName": "my-ServiceName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a9b8ccaaee498bb9e5bb841e42a448323128da28",
+   "names": [
+    "my-ServiceName (my-ClusterName)",
+    "my-ServiceName (my-ClusterName) (ECS Service)",
+    "my-ServiceName (my-ClusterName) (ECS Service, us-east-1)",
+    "my-ServiceName (my-ClusterName) (ECS Service, us-east-1, 123456789012)",
+    "my-ServiceName (my-ClusterName) (a9b8ccaa)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ECS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ECS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ClusterName": "my-ClusterName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ECS::Cluster",
+   "name": "my-ClusterName",
+   "providerResourceId": "arn:aws:ecs:us-east-1:123456789012:cluster/my-ClusterName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ECS",
+    "Dimensions.ClusterName": "my-ClusterName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:8357691c8d5f6e350323320fe253bb157e3f3273",
+   "names": [
+    "my-ClusterName",
+    "my-ClusterName (ECS Cluster)",
+    "my-ClusterName (ECS Cluster, us-east-1)",
+    "my-ClusterName (ECS Cluster, us-east-1, 123456789012)",
+    "my-ClusterName (8357691c)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/AppRunner/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/AppRunner",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ServiceName": "my-ServiceName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::AppRunner::Service",
+   "name": "my-ServiceName",
+   "providerResourceId": "AWS/AppRunner ServiceName=my-ServiceName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppRunner",
+    "Dimensions.ServiceName": "my-ServiceName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:5e1aa78d02bc674ae0cfb9ce8c05e9948a42dc2e",
+   "names": [
+    "my-ServiceName",
+    "my-ServiceName (App Runner Service)",
+    "my-ServiceName (App Runner Service, us-east-1)",
+    "my-ServiceName (App Runner Service, us-east-1, 123456789012)",
+    "my-ServiceName (5e1aa78d)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ElasticBeanstalk/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ElasticBeanstalk",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.EnvironmentName": "my-EnvironmentName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElasticBeanstalk::Environment",
+   "name": "my-EnvironmentName",
+   "providerResourceId": "AWS/ElasticBeanstalk EnvironmentName=my-EnvironmentName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElasticBeanstalk",
+    "Dimensions.EnvironmentName": "my-EnvironmentName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:ff9740312af85553b80005f984afdffb6eacf9e9",
+   "names": [
+    "my-EnvironmentName",
+    "my-EnvironmentName (Elastic Beanstalk Environment)",
+    "my-EnvironmentName (Elastic Beanstalk Environment, us-east-1)",
+    "my-EnvironmentName (Elastic Beanstalk Environment, us-east-1, 123456789012)",
+    "my-EnvironmentName (ff974031)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Lambda/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Lambda",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.FunctionName": "my-FunctionName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Lambda::Function",
+   "name": "my-FunctionName",
+   "providerResourceId": "arn:aws:lambda:us-east-1:123456789012:function:my-FunctionName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Lambda",
+    "Dimensions.FunctionName": "my-FunctionName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:1d74d565e96501c8790718e319009cc84558eee0",
+   "names": [
+    "my-FunctionName",
+    "my-FunctionName (Lambda Function)",
+    "my-FunctionName (Lambda Function, us-east-1)",
+    "my-FunctionName (Lambda Function, us-east-1, 123456789012)",
+    "my-FunctionName (1d74d565)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/States/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/States",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.StateMachineArn": "arn:aws:states:us-east-1:1:stateMachine:Orders"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::StepFunctions::StateMachine",
+   "name": "Orders",
+   "providerResourceId": "arn:aws:states:us-east-1:1:stateMachine:Orders",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/States",
+    "Dimensions.StateMachineArn": "arn:aws:states:us-east-1:1:stateMachine:Orders",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:adc933d036fb260e22fb21f013cee58e2a8ee9c9",
+   "names": [
+    "Orders",
+    "Orders (Step Functions State Machine)",
+    "Orders (Step Functions State Machine, us-east-1)",
+    "Orders (Step Functions State Machine, us-east-1, 123456789012)",
+    "Orders (adc933d0)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/RDS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/RDS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DBInstanceIdentifier": "my-DBInstanceIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::RDS::DBInstance",
+   "name": "my-DBInstanceIdentifier",
+   "providerResourceId": "arn:aws:rds:us-east-1:123456789012:db:my-DBInstanceIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBInstanceIdentifier": "my-DBInstanceIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:69b18fe17cfa31d7bc3bb933f8958bdf85216644",
+   "names": [
+    "my-DBInstanceIdentifier",
+    "my-DBInstanceIdentifier (RDS DB Instance)",
+    "my-DBInstanceIdentifier (RDS DB Instance, us-east-1)",
+    "my-DBInstanceIdentifier (RDS DB Instance, us-east-1, 123456789012)",
+    "my-DBInstanceIdentifier (69b18fe1)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/RDS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/RDS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DBClusterIdentifier": "my-DBClusterIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::RDS::DBCluster",
+   "name": "my-DBClusterIdentifier",
+   "providerResourceId": "arn:aws:rds:us-east-1:123456789012:cluster:my-DBClusterIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/RDS",
+    "Dimensions.DBClusterIdentifier": "my-DBClusterIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:7b114a15e91fd30eeff67dd7dbd07bc9d3c51b9e",
+   "names": [
+    "my-DBClusterIdentifier",
+    "my-DBClusterIdentifier (Aurora / RDS DB Cluster)",
+    "my-DBClusterIdentifier (Aurora / RDS DB Cluster, us-east-1)",
+    "my-DBClusterIdentifier (Aurora / RDS DB Cluster, us-east-1, 123456789012)",
+    "my-DBClusterIdentifier (7b114a15)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/DocDB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/DocDB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DBInstanceIdentifier": "my-DBInstanceIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::DocDB::DBInstance",
+   "name": "my-DBInstanceIdentifier",
+   "providerResourceId": "arn:aws:rds:us-east-1:123456789012:db:my-DBInstanceIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBInstanceIdentifier": "my-DBInstanceIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:6826a73c9d6c57942e9a394db0aca0ff6880dcf3",
+   "names": [
+    "my-DBInstanceIdentifier",
+    "my-DBInstanceIdentifier (DocumentDB Instance)",
+    "my-DBInstanceIdentifier (DocumentDB Instance, us-east-1)",
+    "my-DBInstanceIdentifier (DocumentDB Instance, us-east-1, 123456789012)",
+    "my-DBInstanceIdentifier (6826a73c)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/DocDB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/DocDB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DBClusterIdentifier": "my-DBClusterIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::DocDB::DBCluster",
+   "name": "my-DBClusterIdentifier",
+   "providerResourceId": "arn:aws:rds:us-east-1:123456789012:cluster:my-DBClusterIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DocDB",
+    "Dimensions.DBClusterIdentifier": "my-DBClusterIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:8c5dcbf7c0a4f0379c3e507180dce34a53075b0b",
+   "names": [
+    "my-DBClusterIdentifier",
+    "my-DBClusterIdentifier (DocumentDB Cluster)",
+    "my-DBClusterIdentifier (DocumentDB Cluster, us-east-1)",
+    "my-DBClusterIdentifier (DocumentDB Cluster, us-east-1, 123456789012)",
+    "my-DBClusterIdentifier (8c5dcbf7)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Neptune/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Neptune",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DBInstanceIdentifier": "my-DBInstanceIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Neptune::DBInstance",
+   "name": "my-DBInstanceIdentifier",
+   "providerResourceId": "arn:aws:rds:us-east-1:123456789012:db:my-DBInstanceIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBInstanceIdentifier": "my-DBInstanceIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:5037c7923ec4681cb083d707fcb16ec5f76e4e1f",
+   "names": [
+    "my-DBInstanceIdentifier",
+    "my-DBInstanceIdentifier (Neptune Instance)",
+    "my-DBInstanceIdentifier (Neptune Instance, us-east-1)",
+    "my-DBInstanceIdentifier (Neptune Instance, us-east-1, 123456789012)",
+    "my-DBInstanceIdentifier (5037c792)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Neptune/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Neptune",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DBClusterIdentifier": "my-DBClusterIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Neptune::DBCluster",
+   "name": "my-DBClusterIdentifier",
+   "providerResourceId": "arn:aws:rds:us-east-1:123456789012:cluster:my-DBClusterIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Neptune",
+    "Dimensions.DBClusterIdentifier": "my-DBClusterIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:39c67e8c3090548ec2d75802bf5ac78118034276",
+   "names": [
+    "my-DBClusterIdentifier",
+    "my-DBClusterIdentifier (Neptune Cluster)",
+    "my-DBClusterIdentifier (Neptune Cluster, us-east-1)",
+    "my-DBClusterIdentifier (Neptune Cluster, us-east-1, 123456789012)",
+    "my-DBClusterIdentifier (39c67e8c)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/DynamoDB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/DynamoDB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.TableName": "my-TableName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::DynamoDB::Table",
+   "name": "my-TableName",
+   "providerResourceId": "arn:aws:dynamodb:us-east-1:123456789012:table/my-TableName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/DynamoDB",
+    "Dimensions.TableName": "my-TableName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:7b9b5f8b1120a96e6798ee9d7c3088a15e03c2a8",
+   "names": [
+    "my-TableName",
+    "my-TableName (DynamoDB Table)",
+    "my-TableName (DynamoDB Table, us-east-1)",
+    "my-TableName (DynamoDB Table, us-east-1, 123456789012)",
+    "my-TableName (7b9b5f8b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ElastiCache/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ElastiCache",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.CacheClusterId": "my-CacheClusterId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElastiCache::CacheCluster",
+   "name": "my-CacheClusterId",
+   "providerResourceId": "arn:aws:elasticache:us-east-1:123456789012:cluster:my-CacheClusterId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.CacheClusterId": "my-CacheClusterId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a05ef3857463805bc0cbd95f2a33535a8322f56b",
+   "names": [
+    "my-CacheClusterId",
+    "my-CacheClusterId (ElastiCache Cluster)",
+    "my-CacheClusterId (ElastiCache Cluster, us-east-1)",
+    "my-CacheClusterId (ElastiCache Cluster, us-east-1, 123456789012)",
+    "my-CacheClusterId (a05ef385)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ElastiCache/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ElastiCache",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ReplicationGroupId": "my-ReplicationGroupId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElastiCache::ReplicationGroup",
+   "name": "my-ReplicationGroupId",
+   "providerResourceId": "arn:aws:elasticache:us-east-1:123456789012:replicationgroup:my-ReplicationGroupId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.ReplicationGroupId": "my-ReplicationGroupId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:a325d7eb52cdf50adc75d79522be0f18e6cd2c06",
+   "names": [
+    "my-ReplicationGroupId",
+    "my-ReplicationGroupId (ElastiCache Replication Group)",
+    "my-ReplicationGroupId (ElastiCache Replication Group, us-east-1)",
+    "my-ReplicationGroupId (ElastiCache Replication Group, us-east-1, 123456789012)",
+    "my-ReplicationGroupId (a325d7eb)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ElastiCache/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ElastiCache",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.clusterId": "my-clusterId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElastiCache::ServerlessCache",
+   "name": "my-clusterId",
+   "providerResourceId": "arn:aws:elasticache:us-east-1:123456789012:serverlesscache:my-clusterId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElastiCache",
+    "Dimensions.clusterId": "my-clusterId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:d6255efd3a10bd8eaddd494365b1cd208592e7a8",
+   "names": [
+    "my-clusterId",
+    "my-clusterId (ElastiCache Serverless Cache)",
+    "my-clusterId (ElastiCache Serverless Cache, us-east-1)",
+    "my-clusterId (ElastiCache Serverless Cache, us-east-1, 123456789012)",
+    "my-clusterId (d6255efd)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/MemoryDB/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/MemoryDB",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ClusterName": "my-ClusterName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::MemoryDB::Cluster",
+   "name": "my-ClusterName",
+   "providerResourceId": "arn:aws:memorydb:us-east-1:123456789012:cluster/my-ClusterName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/MemoryDB",
+    "Dimensions.ClusterName": "my-ClusterName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:ed70f08fba42f86c13c6990e5e3da08de5e14c5d",
+   "names": [
+    "my-ClusterName",
+    "my-ClusterName (MemoryDB Cluster)",
+    "my-ClusterName (MemoryDB Cluster, us-east-1)",
+    "my-ClusterName (MemoryDB Cluster, us-east-1, 123456789012)",
+    "my-ClusterName (ed70f08f)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Redshift/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Redshift",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ClusterIdentifier": "my-ClusterIdentifier"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Redshift::Cluster",
+   "name": "my-ClusterIdentifier",
+   "providerResourceId": "arn:aws:redshift:us-east-1:123456789012:cluster:my-ClusterIdentifier",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Redshift",
+    "Dimensions.ClusterIdentifier": "my-ClusterIdentifier",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:c109c689b5969f61e06fc6b3945cc387fd4888e5",
+   "names": [
+    "my-ClusterIdentifier",
+    "my-ClusterIdentifier (Redshift Cluster)",
+    "my-ClusterIdentifier (Redshift Cluster, us-east-1)",
+    "my-ClusterIdentifier (Redshift Cluster, us-east-1, 123456789012)",
+    "my-ClusterIdentifier (c109c689)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ES/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ES",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DomainName": "my-DomainName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::OpenSearchService::Domain",
+   "name": "my-DomainName",
+   "providerResourceId": "arn:aws:es:us-east-1:123456789012:domain/my-DomainName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ES",
+    "Dimensions.DomainName": "my-DomainName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:6719335c7a65f7957e0d5459465a64f54b3feee0",
+   "names": [
+    "my-DomainName",
+    "my-DomainName (OpenSearch Domain)",
+    "my-DomainName (OpenSearch Domain, us-east-1)",
+    "my-DomainName (OpenSearch Domain, us-east-1, 123456789012)",
+    "my-DomainName (6719335c)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/SQS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/SQS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.QueueName": "my-QueueName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::SQS::Queue",
+   "name": "my-QueueName",
+   "providerResourceId": "arn:aws:sqs:us-east-1:123456789012:my-QueueName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SQS",
+    "Dimensions.QueueName": "my-QueueName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:0363936e9580005dcbe5c63b5905245abfef9a49",
+   "names": [
+    "my-QueueName",
+    "my-QueueName (SQS Queue)",
+    "my-QueueName (SQS Queue, us-east-1)",
+    "my-QueueName (SQS Queue, us-east-1, 123456789012)",
+    "my-QueueName (0363936e)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/SNS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/SNS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.TopicName": "my-TopicName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::SNS::Topic",
+   "name": "my-TopicName",
+   "providerResourceId": "arn:aws:sns:us-east-1:123456789012:my-TopicName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SNS",
+    "Dimensions.TopicName": "my-TopicName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:4a57979d10a37003dec2e6918075aa14debb51a7",
+   "names": [
+    "my-TopicName",
+    "my-TopicName (SNS Topic)",
+    "my-TopicName (SNS Topic, us-east-1)",
+    "my-TopicName (SNS Topic, us-east-1, 123456789012)",
+    "my-TopicName (4a57979d)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Kinesis/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Kinesis",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.StreamName": "my-StreamName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Kinesis::Stream",
+   "name": "my-StreamName",
+   "providerResourceId": "arn:aws:kinesis:us-east-1:123456789012:stream/my-StreamName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kinesis",
+    "Dimensions.StreamName": "my-StreamName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:29c28a32d50d0cd4d03f75b4f6b0354789cb80aa",
+   "names": [
+    "my-StreamName",
+    "my-StreamName (Kinesis Data Stream)",
+    "my-StreamName (Kinesis Data Stream, us-east-1)",
+    "my-StreamName (Kinesis Data Stream, us-east-1, 123456789012)",
+    "my-StreamName (29c28a32)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Firehose/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Firehose",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.DeliveryStreamName": "my-DeliveryStreamName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::KinesisFirehose::DeliveryStream",
+   "name": "my-DeliveryStreamName",
+   "providerResourceId": "arn:aws:firehose:us-east-1:123456789012:deliverystream/my-DeliveryStreamName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Firehose",
+    "Dimensions.DeliveryStreamName": "my-DeliveryStreamName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:981b0efd1eb065d427cd9b968a76b2f3c09a3148",
+   "names": [
+    "my-DeliveryStreamName",
+    "my-DeliveryStreamName (Data Firehose Stream)",
+    "my-DeliveryStreamName (Data Firehose Stream, us-east-1)",
+    "my-DeliveryStreamName (Data Firehose Stream, us-east-1, 123456789012)",
+    "my-DeliveryStreamName (981b0efd)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/AmazonMQ/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/AmazonMQ",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.Broker": "my-Broker"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::AmazonMQ::Broker",
+   "name": "my-Broker",
+   "providerResourceId": "AWS/AmazonMQ Broker=my-Broker",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AmazonMQ",
+    "Dimensions.Broker": "my-Broker",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:85bd539e666917c423690ff9c142e602314eabf1",
+   "names": [
+    "my-Broker",
+    "my-Broker (Amazon MQ Broker)",
+    "my-Broker (Amazon MQ Broker, us-east-1)",
+    "my-Broker (Amazon MQ Broker, us-east-1, 123456789012)",
+    "my-Broker (85bd539e)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Kafka/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Kafka",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.Cluster Name": "my-Cluster-Name"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::MSK::Cluster",
+   "name": "my-Cluster-Name",
+   "providerResourceId": "AWS/Kafka Cluster Name=my-Cluster-Name",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Kafka",
+    "Dimensions.Cluster Name": "my-Cluster-Name",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:280529bf8fa8b2fa57d307c018b1f4bb66eb11c6",
+   "names": [
+    "my-Cluster-Name",
+    "my-Cluster-Name (MSK Cluster)",
+    "my-Cluster-Name (MSK Cluster, us-east-1)",
+    "my-Cluster-Name (MSK Cluster, us-east-1, 123456789012)",
+    "my-Cluster-Name (280529bf)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Events/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Events",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.RuleName": "my-RuleName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Events::Rule",
+   "name": "my-RuleName",
+   "providerResourceId": "arn:aws:events:us-east-1:123456789012:rule/my-RuleName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "my-RuleName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:48b119016541fffe02f6306e76ce22730ee69e00",
+   "names": [
+    "my-RuleName",
+    "my-RuleName (EventBridge Rule)",
+    "my-RuleName (EventBridge Rule, us-east-1)",
+    "my-RuleName (EventBridge Rule, us-east-1, 123456789012)",
+    "my-RuleName (48b11901)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/Glue/CPUUtilization",
+  "attributes": {
+   "Namespace": "Glue",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.JobName": "my-JobName",
+   "Dimensions.JobRunId": "ALL"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Glue::Job",
+   "name": "my-JobName",
+   "providerResourceId": "arn:aws:glue:us-east-1:123456789012:job/my-JobName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "Glue",
+    "Dimensions.JobName": "my-JobName",
+    "Dimensions.JobRunId": "ALL",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:8dd48a9b517a752e23f63725dd2003b7c731931a",
+   "names": [
+    "my-JobName",
+    "my-JobName (Glue Job)",
+    "my-JobName (Glue Job, us-east-1)",
+    "my-JobName (Glue Job, us-east-1, 123456789012)",
+    "my-JobName (8dd48a9b)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Athena/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Athena",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.WorkGroup": "my-WorkGroup"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Athena::WorkGroup",
+   "name": "my-WorkGroup",
+   "providerResourceId": "arn:aws:athena:us-east-1:123456789012:workgroup/my-WorkGroup",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Athena",
+    "Dimensions.WorkGroup": "my-WorkGroup",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:d8d30d1efff9b6c712f3f14056a4bdec2e2bd7ad",
+   "names": [
+    "my-WorkGroup",
+    "my-WorkGroup (Athena Workgroup)",
+    "my-WorkGroup (Athena Workgroup, us-east-1)",
+    "my-WorkGroup (Athena Workgroup, us-east-1, 123456789012)",
+    "my-WorkGroup (d8d30d1e)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ApiGateway/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ApiGateway",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ApiName": "my-ApiName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ApiGateway::RestApi",
+   "name": "my-ApiName",
+   "providerResourceId": "AWS/ApiGateway ApiName=my-ApiName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiName": "my-ApiName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:394921817ff4556c2d65afa0fb29b934b0346a39",
+   "names": [
+    "my-ApiName",
+    "my-ApiName (API Gateway REST API)",
+    "my-ApiName (API Gateway REST API, us-east-1)",
+    "my-ApiName (API Gateway REST API, us-east-1, 123456789012)",
+    "my-ApiName (39492181)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ApiGateway/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/ApiGateway",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.ApiId": "my-ApiId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ApiGatewayV2::Api",
+   "name": "my-ApiId",
+   "providerResourceId": "arn:aws:apigateway:us-east-1::/apis/my-ApiId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ApiGateway",
+    "Dimensions.ApiId": "my-ApiId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:405d7092728ddcc932f134d02d729c2d658cfc9c",
+   "names": [
+    "my-ApiId",
+    "my-ApiId (API Gateway HTTP or WebSocket API)",
+    "my-ApiId (API Gateway HTTP or WebSocket API, us-east-1)",
+    "my-ApiId (API Gateway HTTP or WebSocket API, us-east-1, 123456789012)",
+    "my-ApiId (405d7092)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/AppSync/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/AppSync",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.GraphQLAPIId": "my-GraphQLAPIId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::AppSync::GraphQLApi",
+   "name": "my-GraphQLAPIId",
+   "providerResourceId": "arn:aws:appsync:us-east-1:123456789012:apis/my-GraphQLAPIId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppSync",
+    "Dimensions.GraphQLAPIId": "my-GraphQLAPIId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:1a5c46dbd0f547905c970d6c8196bab9bc583efb",
+   "names": [
+    "my-GraphQLAPIId",
+    "my-GraphQLAPIId (AppSync GraphQL API)",
+    "my-GraphQLAPIId (AppSync GraphQL API, us-east-1)",
+    "my-GraphQLAPIId (AppSync GraphQL API, us-east-1, 123456789012)",
+    "my-GraphQLAPIId (1a5c46db)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/CertificateManager/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/CertificateManager",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.CertificateArn": "arn:aws:acm:us-east-1:1:certificate/abc-123"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::CertificateManager::Certificate",
+   "name": "abc-123",
+   "providerResourceId": "arn:aws:acm:us-east-1:1:certificate/abc-123",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/CertificateManager",
+    "Dimensions.CertificateArn": "arn:aws:acm:us-east-1:1:certificate/abc-123",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:d121b3feedac18312b11cf32a560e1cb7b5daa04",
+   "names": [
+    "abc-123",
+    "abc-123 (ACM Certificate)",
+    "abc-123 (ACM Certificate, us-east-1)",
+    "abc-123 (ACM Certificate, us-east-1, 123456789012)",
+    "abc-123 (d121b3fe)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/KMS/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/KMS",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.KeyId": "my-KeyId"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::KMS::Key",
+   "name": "my-KeyId",
+   "providerResourceId": "arn:aws:kms:us-east-1:123456789012:key/my-KeyId",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/KMS",
+    "Dimensions.KeyId": "my-KeyId",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:b3ac933fab56ccfaebcc8c95e3519345138f39d7",
+   "names": [
+    "my-KeyId",
+    "my-KeyId (KMS Key)",
+    "my-KeyId (KMS Key, us-east-1)",
+    "my-KeyId (KMS Key, us-east-1, 123456789012)",
+    "my-KeyId (b3ac933f)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Cognito/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Cognito",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.UserPool": "my-UserPool"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Cognito::UserPool",
+   "name": "my-UserPool",
+   "providerResourceId": "arn:aws:cognito-idp:us-east-1:123456789012:userpool/my-UserPool",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Cognito",
+    "Dimensions.UserPool": "my-UserPool",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:6eff94a303cd11d754ce2fb668da70ef8579d2c4",
+   "names": [
+    "my-UserPool",
+    "my-UserPool (Cognito User Pool)",
+    "my-UserPool (Cognito User Pool, us-east-1)",
+    "my-UserPool (Cognito User Pool, us-east-1, 123456789012)",
+    "my-UserPool (6eff94a3)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/SageMaker/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/SageMaker",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.EndpointName": "Churn-Model"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::SageMaker::Endpoint",
+   "name": "Churn-Model",
+   "providerResourceId": "arn:aws:sagemaker:us-east-1:123456789012:endpoint/churn-model",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/SageMaker",
+    "Dimensions.EndpointName": "Churn-Model",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:69e081033e2357b1c1779c2921fc2eec6942c4c3",
+   "names": [
+    "Churn-Model",
+    "Churn-Model (SageMaker Endpoint)",
+    "Churn-Model (SageMaker Endpoint, us-east-1)",
+    "Churn-Model (SageMaker Endpoint, us-east-1, 123456789012)",
+    "Churn-Model (69e08103)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Logs/CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/Logs",
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "us-east-1",
+   "Dimensions.LogGroupName": "my-LogGroupName"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Logs::LogGroup",
+   "name": "my-LogGroupName",
+   "providerResourceId": "arn:aws:logs:us-east-1:123456789012:log-group:my-LogGroupName",
+   "accountId": "123456789012",
+   "region": "us-east-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Logs",
+    "Dimensions.LogGroupName": "my-LogGroupName",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "us-east-1"
+   },
+   "identifier": "aws:3765c3e9c80b4e2c2abc34db3aa94450701e153c",
+   "names": [
+    "my-LogGroupName",
+    "my-LogGroupName (CloudWatch Log Group)",
+    "my-LogGroupName (CloudWatch Log Group, us-east-1)",
+    "my-LogGroupName (CloudWatch Log Group, us-east-1, 123456789012)",
+    "my-LogGroupName (3765c3e9)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/AppRunner/Requests",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "AWS/AppRunner",
+   "Dimensions.ServiceName": "api",
+   "Dimensions.ServiceID": "8fe1e10304f84fd2b0df550fe98a71fa"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::AppRunner::Service",
+   "name": "api",
+   "providerResourceId": "arn:aws-cn:apprunner:cn-north-1:123456789012:service/api/8fe1e10304f84fd2b0df550fe98a71fa",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/AppRunner",
+    "Dimensions.ServiceName": "api",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:23e55d74674a7697223a83bb8224889c1e7e7d3e",
+   "names": [
+    "api",
+    "api (App Runner Service)",
+    "api (App Runner Service, cn-north-1)",
+    "api (App Runner Service, cn-north-1, 123456789012)",
+    "api (23e55d74)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/ElasticBeanstalk/Health",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "AWS/ElasticBeanstalk",
+   "Dimensions.EnvironmentName": "prod",
+   "Dimensions.ApplicationName": "shop"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::ElasticBeanstalk::Environment",
+   "name": "prod",
+   "providerResourceId": "arn:aws-cn:elasticbeanstalk:cn-north-1:123456789012:environment/shop/prod",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/ElasticBeanstalk",
+    "Dimensions.EnvironmentName": "prod",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:7224c10f0196d9c1e297e815190d2496829c9b76",
+   "names": [
+    "prod",
+    "prod (Elastic Beanstalk Environment)",
+    "prod (Elastic Beanstalk Environment, cn-north-1)",
+    "prod (Elastic Beanstalk Environment, cn-north-1, 123456789012)",
+    "prod (7224c10f)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Events/Invocations",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "AWS/Events",
+   "Dimensions.RuleName": "nightly",
+   "Dimensions.EventBusName": "default"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Events::Rule",
+   "name": "nightly",
+   "providerResourceId": "arn:aws-cn:events:cn-north-1:123456789012:rule/nightly",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "nightly",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:55c0e9280885f6b3fcc98ece129000c3e129e2f4",
+   "names": [
+    "nightly",
+    "nightly (EventBridge Rule)",
+    "nightly (EventBridge Rule, cn-north-1)",
+    "nightly (EventBridge Rule, cn-north-1, 123456789012)",
+    "nightly (55c0e928)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/Events/Invocations",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "AWS/Events",
+   "Dimensions.RuleName": "nightly",
+   "Dimensions.EventBusName": "orders"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Events::Rule",
+   "name": "nightly",
+   "providerResourceId": "arn:aws-cn:events:cn-north-1:123456789012:rule/orders/nightly",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/Events",
+    "Dimensions.RuleName": "nightly",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:55c0e9280885f6b3fcc98ece129000c3e129e2f4",
+   "names": [
+    "nightly",
+    "nightly (EventBridge Rule)",
+    "nightly (EventBridge Rule, cn-north-1)",
+    "nightly (EventBridge Rule, cn-north-1, 123456789012)",
+    "nightly (55c0e928)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/EC2/CPUUtilization",
+  "attributes": {
+   "Namespace": "aws/ec2",
+   "Dimensions.InstanceId": " i-1 "
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::Instance",
+   "name": "i-1",
+   "providerResourceId": "AWS/EC2 InstanceId=i-1",
+   "accountId": "",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "aws/ec2",
+    "Dimensions.InstanceId": "i-1"
+   },
+   "identifier": "aws:98b591ba61847fd490fb2d885af39ece93c1077b",
+   "names": [
+    "i-1",
+    "i-1 (EC2 Instance)",
+    "i-1 (98b591ba)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/EC2/CPUUtilization",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "AWS/EC2",
+   "Dimensions.InstanceId": "i-1",
+   "Dimensions.AutoScalingGroupName": "web"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::Instance",
+   "name": "i-1",
+   "providerResourceId": "arn:aws-cn:ec2:cn-north-1:123456789012:instance/i-1",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "Namespace": "AWS/EC2",
+    "Dimensions.InstanceId": "i-1",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:a4f1ef96e6d907e243d597733c75e343d8b2357b",
+   "names": [
+    "i-1",
+    "i-1 (EC2 Instance)",
+    "i-1 (EC2 Instance, cn-north-1)",
+    "i-1 (EC2 Instance, cn-north-1, 123456789012)",
+    "i-1 (a4f1ef96)"
+   ]
+  }
+ },
+ {
+  "metric": "amazonaws.com/AWS/WAFV2/Blocked",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "AWS/WAFV2",
+   "Dimensions.WebACL": "acl",
+   "Dimensions.Rule": "one"
+  },
+  "resource": null
+ },
+ {
+  "metric": "amazonaws.com/Custom/Thing",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "Namespace": "Custom",
+   "Dimensions.InstanceId": "i-1"
+  },
+  "resource": null
+ },
+ {
+  "metric": "CPUUtilization",
+  "attributes": {
+   "Namespace": "AWS/EC2",
+   "Dimensions.InstanceId": "i-1"
+  },
+  "resource": null
+ },
+ {
+  "metric": "CPUUtilization",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "resource.aws.cloudwatch.metric_stream_name": "stream",
+   "resource.service.namespace": "AWS",
+   "resource.service.name": "EC2",
+   "service.instance.id": "i-0abc",
+   "resource.other": "x"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::EC2::Instance",
+   "name": "i-0abc",
+   "providerResourceId": "arn:aws-cn:ec2:cn-north-1:123456789012:instance/i-0abc",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.service.name": "EC2",
+    "resource.service.namespace": "AWS",
+    "service.instance.id": "i-0abc",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:9e317daed89a64fe7cb1c059a1c3f93b9e85c7bd",
+   "names": [
+    "i-0abc",
+    "i-0abc (EC2 Instance)",
+    "i-0abc (EC2 Instance, cn-north-1)",
+    "i-0abc (EC2 Instance, cn-north-1, 123456789012)",
+    "i-0abc (9e317dae)"
+   ]
+  }
+ },
+ {
+  "metric": "Duration",
+  "attributes": {
+   "resource.cloud.account.id": "123456789012",
+   "resource.cloud.region": "cn-north-1",
+   "resource.aws.cloudwatch.metric_stream_name": "stream",
+   "resource.service.name": "Glue",
+   "JobName": "etl",
+   "JobRunId": "ALL"
+  },
+  "resource": {
+   "provider": "aws",
+   "resourceType": "AWS::Glue::Job",
+   "name": "etl",
+   "providerResourceId": "arn:aws-cn:glue:cn-north-1:123456789012:job/etl",
+   "accountId": "123456789012",
+   "region": "cn-north-1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.service.name": "Glue",
+    "JobName": "etl",
+    "JobRunId": "ALL",
+    "resource.cloud.account.id": "123456789012",
+    "resource.cloud.region": "cn-north-1"
+   },
+   "identifier": "aws:55b01bae2db72890d64b19b620c226db2224f14c",
+   "names": [
+    "etl",
+    "etl (Glue Job)",
+    "etl (Glue Job, cn-north-1)",
+    "etl (Glue Job, cn-north-1, 123456789012)",
+    "etl (55b01bae)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "gce_instance",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.instance_id": "my-instance_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "gce_instance",
+   "name": "my-instance_id",
+   "providerResourceId": "//compute.googleapis.com/projects/shop-prod/zones/europe-west1-b/instances/my-instance_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "gce_instance",
+    "resource.project_id": "shop-prod",
+    "resource.zone": "europe-west1-b",
+    "resource.instance_id": "my-instance_id"
+   },
+   "identifier": "gcp:26f7d0965872c1fd0b976789a36441756d7fa99d",
+   "names": [
+    "my-instance_id",
+    "my-instance_id (Compute Engine VM Instance)",
+    "my-instance_id (Compute Engine VM Instance, europe-west1)",
+    "my-instance_id (Compute Engine VM Instance, europe-west1, shop-prod)",
+    "my-instance_id (26f7d096)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "instance_group",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.instance_group_id": "my-instance_group_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "instance_group",
+   "name": "my-instance_group_id",
+   "providerResourceId": "instance_group project_id=shop-prod location=europe-west1 instance_group_id=my-instance_group_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "instance_group",
+    "resource.project_id": "shop-prod",
+    "resource.location": "europe-west1",
+    "resource.instance_group_id": "my-instance_group_id"
+   },
+   "identifier": "gcp:44d9556f725b150277a118dc1ead1240ca88b7d9",
+   "names": [
+    "my-instance_group_id",
+    "my-instance_group_id (Instance Group)",
+    "my-instance_group_id (Instance Group, europe-west1)",
+    "my-instance_group_id (Instance Group, europe-west1, shop-prod)",
+    "my-instance_group_id (44d9556f)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "gcs_bucket",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.bucket_name": "my-bucket_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "gcs_bucket",
+   "name": "my-bucket_name",
+   "providerResourceId": "//storage.googleapis.com/projects/_/buckets/my-bucket_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "gcs_bucket",
+    "resource.project_id": "shop-prod",
+    "resource.bucket_name": "my-bucket_name"
+   },
+   "identifier": "gcp:551dfcf96a7dff78a8e8a47908abd6a0da32df5b",
+   "names": [
+    "my-bucket_name",
+    "my-bucket_name (Cloud Storage Bucket)",
+    "my-bucket_name (Cloud Storage Bucket, europe-west1)",
+    "my-bucket_name (Cloud Storage Bucket, europe-west1, shop-prod)",
+    "my-bucket_name (551dfcf9)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "filestore_instance",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.instance_name": "my-instance_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "filestore_instance",
+   "name": "my-instance_name",
+   "providerResourceId": "//file.googleapis.com/projects/shop-prod/locations/europe-west1/instances/my-instance_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "filestore_instance",
+    "resource.project_id": "shop-prod",
+    "resource.location": "europe-west1",
+    "resource.instance_name": "my-instance_name"
+   },
+   "identifier": "gcp:06c76f0a83d22dc5f6d857ae146ac863e40d0a00",
+   "names": [
+    "my-instance_name",
+    "my-instance_name (Filestore Instance)",
+    "my-instance_name (Filestore Instance, europe-west1)",
+    "my-instance_name (Filestore Instance, europe-west1, shop-prod)",
+    "my-instance_name (06c76f0a)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "https_lb_rule",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.url_map_name": "my-url_map_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "https_lb_rule",
+   "name": "my-url_map_name",
+   "providerResourceId": "//compute.googleapis.com/projects/shop-prod/global/urlMaps/my-url_map_name",
+   "accountId": "shop-prod",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "https_lb_rule",
+    "resource.project_id": "shop-prod",
+    "resource.url_map_name": "my-url_map_name"
+   },
+   "identifier": "gcp:1f2563902fea3f38bfddc71b5001a90260f6bf33",
+   "names": [
+    "my-url_map_name",
+    "my-url_map_name (External Application Load Balancer)",
+    "my-url_map_name (External Application Load Balancer, shop-prod)",
+    "my-url_map_name (1f256390)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "internal_http_lb_rule",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.url_map_name": "my-url_map_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "internal_http_lb_rule",
+   "name": "my-url_map_name",
+   "providerResourceId": "//compute.googleapis.com/projects/shop-prod/regions/europe-west1/urlMaps/my-url_map_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "internal_http_lb_rule",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.url_map_name": "my-url_map_name"
+   },
+   "identifier": "gcp:e7392881b790456404700d1c53fa34f3fabc3825",
+   "names": [
+    "my-url_map_name",
+    "my-url_map_name (Internal Application Load Balancer)",
+    "my-url_map_name (Internal Application Load Balancer, europe-west1)",
+    "my-url_map_name (Internal Application Load Balancer, europe-west1, shop-prod)",
+    "my-url_map_name (e7392881)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "vpn_gateway",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.gateway_id": "my-gateway_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "vpn_gateway",
+   "name": "my-gateway_id",
+   "providerResourceId": "vpn_gateway project_id=shop-prod region=europe-west1 gateway_id=my-gateway_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "vpn_gateway",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.gateway_id": "my-gateway_id"
+   },
+   "identifier": "gcp:07932d57b753e4724dd78d58cec24b2dd1f9292c",
+   "names": [
+    "my-gateway_id",
+    "my-gateway_id (Cloud VPN Gateway)",
+    "my-gateway_id (Cloud VPN Gateway, europe-west1)",
+    "my-gateway_id (Cloud VPN Gateway, europe-west1, shop-prod)",
+    "my-gateway_id (07932d57)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "nat_gateway",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.router_id": "my-router_id",
+   "resource.gateway_name": "my-gateway_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "nat_gateway",
+   "name": "my-gateway_name",
+   "providerResourceId": "nat_gateway project_id=shop-prod region=europe-west1 router_id=my-router_id gateway_name=my-gateway_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "nat_gateway",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.router_id": "my-router_id",
+    "resource.gateway_name": "my-gateway_name"
+   },
+   "identifier": "gcp:629964a08cbc50629e726662f33c565e7f6ac79e",
+   "names": [
+    "my-gateway_name",
+    "my-gateway_name (Cloud NAT Gateway)",
+    "my-gateway_name (Cloud NAT Gateway, europe-west1)",
+    "my-gateway_name (Cloud NAT Gateway, europe-west1, shop-prod)",
+    "my-gateway_name (629964a0)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "gce_router",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.router_id": "my-router_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "gce_router",
+   "name": "my-router_id",
+   "providerResourceId": "gce_router project_id=shop-prod region=europe-west1 router_id=my-router_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "gce_router",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.router_id": "my-router_id"
+   },
+   "identifier": "gcp:bba6c419c2aeae535e65914e19e947234dfe99bd",
+   "names": [
+    "my-router_id",
+    "my-router_id (Cloud Router)",
+    "my-router_id (Cloud Router, europe-west1)",
+    "my-router_id (Cloud Router, europe-west1, shop-prod)",
+    "my-router_id (bba6c419)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloudsql_database",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.database_id": "shop-prod:orders"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloudsql_database",
+   "name": "orders",
+   "providerResourceId": "//cloudsql.googleapis.com/projects/shop-prod/instances/orders",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloudsql_database",
+    "resource.project_id": "shop-prod",
+    "resource.database_id": "shop-prod:orders"
+   },
+   "identifier": "gcp:d2dbabe25f5bd318dc46d0fd072c629461758c15",
+   "names": [
+    "orders",
+    "orders (Cloud SQL Instance)",
+    "orders (Cloud SQL Instance, europe-west1)",
+    "orders (Cloud SQL Instance, europe-west1, shop-prod)",
+    "orders (d2dbabe2)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "alloydb.googleapis.com/Instance",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.resource_container": "projects/shop-prod",
+   "resource.cluster_id": "my-cluster_id",
+   "resource.instance_id": "my-instance_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "alloydb.googleapis.com/Instance",
+   "name": "my-instance_id (my-cluster_id)",
+   "providerResourceId": "//alloydb.googleapis.com/projects/shop-prod/locations/europe-west1/clusters/my-cluster_id/instances/my-instance_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "alloydb.googleapis.com/Instance",
+    "resource.resource_container": "projects/shop-prod",
+    "resource.location": "europe-west1",
+    "resource.cluster_id": "my-cluster_id",
+    "resource.instance_id": "my-instance_id"
+   },
+   "identifier": "gcp:40051ff4aa8c5dd5200076cd25ab0ea00e81a726",
+   "names": [
+    "my-instance_id (my-cluster_id)",
+    "my-instance_id (my-cluster_id) (AlloyDB Instance)",
+    "my-instance_id (my-cluster_id) (AlloyDB Instance, europe-west1)",
+    "my-instance_id (my-cluster_id) (AlloyDB Instance, europe-west1, shop-prod)",
+    "my-instance_id (my-cluster_id) (40051ff4)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "redis_instance",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.instance_id": "my-instance_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "redis_instance",
+   "name": "my-instance_id",
+   "providerResourceId": "redis_instance project_id=shop-prod region=europe-west1 instance_id=my-instance_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "redis_instance",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.instance_id": "my-instance_id"
+   },
+   "identifier": "gcp:cb3962248567a7a074513dc54d95a60b258b632a",
+   "names": [
+    "my-instance_id",
+    "my-instance_id (Memorystore for Redis Instance)",
+    "my-instance_id (Memorystore for Redis Instance, europe-west1)",
+    "my-instance_id (Memorystore for Redis Instance, europe-west1, shop-prod)",
+    "my-instance_id (cb396224)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "spanner_instance",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.instance_id": "my-instance_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "spanner_instance",
+   "name": "my-instance_id",
+   "providerResourceId": "//spanner.googleapis.com/projects/shop-prod/instances/my-instance_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "spanner_instance",
+    "resource.project_id": "shop-prod",
+    "resource.instance_id": "my-instance_id"
+   },
+   "identifier": "gcp:37ac5b2f6eaac3b99e61fbb311d3ac1bc2fabdee",
+   "names": [
+    "my-instance_id",
+    "my-instance_id (Spanner Instance)",
+    "my-instance_id (Spanner Instance, europe-west1)",
+    "my-instance_id (Spanner Instance, europe-west1, shop-prod)",
+    "my-instance_id (37ac5b2f)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "bigtable_table",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.instance": "my-instance"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "bigtable_table",
+   "name": "my-instance",
+   "providerResourceId": "//bigtableadmin.googleapis.com/projects/shop-prod/instances/my-instance",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "bigtable_table",
+    "resource.project_id": "shop-prod",
+    "resource.instance": "my-instance"
+   },
+   "identifier": "gcp:b02f6b74a5e83dba29bde08a11803f3859302faf",
+   "names": [
+    "my-instance",
+    "my-instance (Bigtable Instance)",
+    "my-instance (Bigtable Instance, europe-west1)",
+    "my-instance (Bigtable Instance, europe-west1, shop-prod)",
+    "my-instance (b02f6b74)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "bigquery_dataset",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.dataset_id": "my-dataset_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "bigquery_dataset",
+   "name": "my-dataset_id",
+   "providerResourceId": "//bigquery.googleapis.com/projects/shop-prod/datasets/my-dataset_id",
+   "accountId": "shop-prod",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "bigquery_dataset",
+    "resource.project_id": "shop-prod",
+    "resource.dataset_id": "my-dataset_id"
+   },
+   "identifier": "gcp:ebbb16d78d7c0e3524504a35d88983fc49623a91",
+   "names": [
+    "my-dataset_id",
+    "my-dataset_id (BigQuery Dataset)",
+    "my-dataset_id (BigQuery Dataset, shop-prod)",
+    "my-dataset_id (ebbb16d7)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloud_function",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.function_name": "my-function_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloud_function",
+   "name": "my-function_name",
+   "providerResourceId": "//cloudfunctions.googleapis.com/projects/shop-prod/locations/europe-west1/functions/my-function_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloud_function",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.function_name": "my-function_name"
+   },
+   "identifier": "gcp:3965f88e9c4560fcd71e2d57e8268fec1eef6088",
+   "names": [
+    "my-function_name",
+    "my-function_name (Cloud Run Function)",
+    "my-function_name (Cloud Run Function, europe-west1)",
+    "my-function_name (Cloud Run Function, europe-west1, shop-prod)",
+    "my-function_name (3965f88e)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloud_run_revision",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.service_name": "my-service_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloud_run_revision",
+   "name": "my-service_name",
+   "providerResourceId": "//run.googleapis.com/projects/shop-prod/locations/europe-west1/services/my-service_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloud_run_revision",
+    "resource.project_id": "shop-prod",
+    "resource.location": "europe-west1",
+    "resource.service_name": "my-service_name"
+   },
+   "identifier": "gcp:cc9f8637f2dac9db31c5fd4abf72e518c8ecafe8",
+   "names": [
+    "my-service_name",
+    "my-service_name (Cloud Run Service)",
+    "my-service_name (Cloud Run Service, europe-west1)",
+    "my-service_name (Cloud Run Service, europe-west1, shop-prod)",
+    "my-service_name (cc9f8637)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloud_run_job",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.job_name": "my-job_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloud_run_job",
+   "name": "my-job_name",
+   "providerResourceId": "//run.googleapis.com/projects/shop-prod/locations/europe-west1/jobs/my-job_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloud_run_job",
+    "resource.project_id": "shop-prod",
+    "resource.location": "europe-west1",
+    "resource.job_name": "my-job_name"
+   },
+   "identifier": "gcp:587fb748b1e42de94f4cb2ea6368bc890b91ed85",
+   "names": [
+    "my-job_name",
+    "my-job_name (Cloud Run Job)",
+    "my-job_name (Cloud Run Job, europe-west1)",
+    "my-job_name (Cloud Run Job, europe-west1, shop-prod)",
+    "my-job_name (587fb748)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "gae_app",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.module_id": "my-module_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "gae_app",
+   "name": "my-module_id",
+   "providerResourceId": "//appengine.googleapis.com/apps/shop-prod/services/my-module_id",
+   "accountId": "shop-prod",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "gae_app",
+    "resource.project_id": "shop-prod",
+    "resource.module_id": "my-module_id"
+   },
+   "identifier": "gcp:1886b0d1577ee8c8cfda202f7cdf343f2283ff78",
+   "names": [
+    "my-module_id",
+    "my-module_id (App Engine Service)",
+    "my-module_id (App Engine Service, shop-prod)",
+    "my-module_id (1886b0d1)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "pubsub_topic",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.topic_id": "my-topic_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "pubsub_topic",
+   "name": "my-topic_id",
+   "providerResourceId": "//pubsub.googleapis.com/projects/shop-prod/topics/my-topic_id",
+   "accountId": "shop-prod",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "pubsub_topic",
+    "resource.project_id": "shop-prod",
+    "resource.topic_id": "my-topic_id"
+   },
+   "identifier": "gcp:43814b01035f0a8f4a8c3c153ae9e318d4682240",
+   "names": [
+    "my-topic_id",
+    "my-topic_id (Pub/Sub Topic)",
+    "my-topic_id (Pub/Sub Topic, shop-prod)",
+    "my-topic_id (43814b01)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "pubsub_subscription",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.subscription_id": "my-subscription_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "pubsub_subscription",
+   "name": "my-subscription_id",
+   "providerResourceId": "//pubsub.googleapis.com/projects/shop-prod/subscriptions/my-subscription_id",
+   "accountId": "shop-prod",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "pubsub_subscription",
+    "resource.project_id": "shop-prod",
+    "resource.subscription_id": "my-subscription_id"
+   },
+   "identifier": "gcp:e5d2ca0c45ccb032758ed1b9c2a5a0ef4e77997c",
+   "names": [
+    "my-subscription_id",
+    "my-subscription_id (Pub/Sub Subscription)",
+    "my-subscription_id (Pub/Sub Subscription, shop-prod)",
+    "my-subscription_id (e5d2ca0c)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloud_tasks_queue",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.queue_id": "my-queue_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloud_tasks_queue",
+   "name": "my-queue_id",
+   "providerResourceId": "//cloudtasks.googleapis.com/projects/shop-prod/locations/europe-west1/queues/my-queue_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloud_tasks_queue",
+    "resource.project_id": "shop-prod",
+    "resource.location": "europe-west1",
+    "resource.queue_id": "my-queue_id"
+   },
+   "identifier": "gcp:a9a613ce334a74b516491ded69bfff0740c57762",
+   "names": [
+    "my-queue_id",
+    "my-queue_id (Cloud Tasks Queue)",
+    "my-queue_id (Cloud Tasks Queue, europe-west1)",
+    "my-queue_id (Cloud Tasks Queue, europe-west1, shop-prod)",
+    "my-queue_id (a9a613ce)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloud_composer_environment",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.environment_name": "my-environment_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloud_composer_environment",
+   "name": "my-environment_name",
+   "providerResourceId": "//composer.googleapis.com/projects/shop-prod/locations/europe-west1/environments/my-environment_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloud_composer_environment",
+    "resource.project_id": "shop-prod",
+    "resource.location": "europe-west1",
+    "resource.environment_name": "my-environment_name"
+   },
+   "identifier": "gcp:5b8a1250f15d3b4aa2e3073c2d84e6c6e2ec012a",
+   "names": [
+    "my-environment_name",
+    "my-environment_name (Cloud Composer Environment)",
+    "my-environment_name (Cloud Composer Environment, europe-west1)",
+    "my-environment_name (Cloud Composer Environment, europe-west1, shop-prod)",
+    "my-environment_name (5b8a1250)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "dataproc_cluster",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.project_id": "shop-prod",
+   "resource.cluster_name": "my-cluster_name"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "dataproc_cluster",
+   "name": "my-cluster_name",
+   "providerResourceId": "//dataproc.googleapis.com/projects/shop-prod/regions/europe-west1/clusters/my-cluster_name",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "dataproc_cluster",
+    "resource.project_id": "shop-prod",
+    "resource.region": "europe-west1",
+    "resource.cluster_name": "my-cluster_name"
+   },
+   "identifier": "gcp:444fa4f7b6ba4ac13b19ca038adf1797b0f16006",
+   "names": [
+    "my-cluster_name",
+    "my-cluster_name (Dataproc Cluster)",
+    "my-cluster_name (Dataproc Cluster, europe-west1)",
+    "my-cluster_name (Dataproc Cluster, europe-west1, shop-prod)",
+    "my-cluster_name (444fa4f7)"
+   ]
+  }
+ },
+ {
+  "metric": "compute.googleapis.com/x",
+  "attributes": {
+   "resource.gcp.resource_type": "aiplatform.googleapis.com/Endpoint",
+   "resource.zone": "europe-west1-b",
+   "resource.region": "europe-west1",
+   "resource.location": "europe-west1",
+   "resource.resource_container": "projects/shop-prod",
+   "resource.endpoint_id": "my-endpoint_id"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "aiplatform.googleapis.com/Endpoint",
+   "name": "my-endpoint_id",
+   "providerResourceId": "//aiplatform.googleapis.com/projects/shop-prod/locations/europe-west1/endpoints/my-endpoint_id",
+   "accountId": "shop-prod",
+   "region": "europe-west1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "aiplatform.googleapis.com/Endpoint",
+    "resource.resource_container": "projects/shop-prod",
+    "resource.location": "europe-west1",
+    "resource.endpoint_id": "my-endpoint_id"
+   },
+   "identifier": "gcp:d6f455eceb49311e689b2d4e5808f67d7bd6bdc3",
+   "names": [
+    "my-endpoint_id",
+    "my-endpoint_id (Vertex AI Endpoint)",
+    "my-endpoint_id (Vertex AI Endpoint, europe-west1)",
+    "my-endpoint_id (Vertex AI Endpoint, europe-west1, shop-prod)",
+    "my-endpoint_id (d6f455ec)"
+   ]
+  }
+ },
+ {
+  "metric": "x",
+  "attributes": {
+   "resource.gcp.resource_type": "GCE_Instance",
+   "resource.project_id": "string_value: \"shop\"",
+   "resource.zone": "string_value:\"us-central1-a\"",
+   "resource.instance_id": "42",
+   "resource.name": "string_value: \"we\\\"b\""
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "gce_instance",
+   "name": "we\"b",
+   "providerResourceId": "//compute.googleapis.com/projects/shop/zones/us-central1-a/instances/we\"b",
+   "accountId": "shop",
+   "region": "us-central1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "GCE_Instance",
+    "resource.project_id": "string_value: \"shop\"",
+    "resource.zone": "string_value:\"us-central1-a\"",
+    "resource.instance_id": "42"
+   },
+   "identifier": "gcp:508ba4989616f9c7be9650f5e01737e8028e29ce",
+   "names": [
+    "we\"b",
+    "we\"b (Compute Engine VM Instance)",
+    "we\"b (Compute Engine VM Instance, us-central1)",
+    "we\"b (Compute Engine VM Instance, us-central1, shop)",
+    "we\"b (508ba498)"
+   ]
+  }
+ },
+ {
+  "metric": "x",
+  "attributes": {
+   "resource.gcp.resource_type": "redis_instance",
+   "resource.project_id": "shop",
+   "resource.region": "us-east1",
+   "resource.instance_id": "projects/shop/locations/us-east1/instances/cache"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "redis_instance",
+   "name": "cache",
+   "providerResourceId": "//redis.googleapis.com/projects/shop/locations/us-east1/instances/cache",
+   "accountId": "shop",
+   "region": "us-east1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "redis_instance",
+    "resource.project_id": "shop",
+    "resource.region": "us-east1",
+    "resource.instance_id": "projects/shop/locations/us-east1/instances/cache"
+   },
+   "identifier": "gcp:edff9103c2216db4e9c0923bfa78a5a43bd91608",
+   "names": [
+    "cache",
+    "cache (Memorystore for Redis Instance)",
+    "cache (Memorystore for Redis Instance, us-east1)",
+    "cache (Memorystore for Redis Instance, us-east1, shop)",
+    "cache (edff9103)"
+   ]
+  }
+ },
+ {
+  "metric": "x",
+  "attributes": {
+   "resource.gcp.resource_type": "instance_group",
+   "resource.project_id": "shop",
+   "resource.location": "us-central1-a",
+   "resource.instance_group_id": "77",
+   "resource.instance_group_name": "web"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "instance_group",
+   "name": "web",
+   "providerResourceId": "instance_group project_id=shop location=us-central1-a instance_group_id=77",
+   "accountId": "shop",
+   "region": "us-central1",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "instance_group",
+    "resource.project_id": "shop",
+    "resource.location": "us-central1-a",
+    "resource.instance_group_id": "77"
+   },
+   "identifier": "gcp:6b4f6f1617e88064bb1bafbf86a80540c640ccaa",
+   "names": [
+    "web",
+    "web (Instance Group)",
+    "web (Instance Group, us-central1)",
+    "web (Instance Group, us-central1, shop)",
+    "web (6b4f6f16)"
+   ]
+  }
+ },
+ {
+  "metric": "x",
+  "attributes": {
+   "resource.gcp.resource_type": "cloudsql_database",
+   "resource.project_id": "shop",
+   "resource.database_id": "orders"
+  },
+  "resource": {
+   "provider": "gcp",
+   "resourceType": "cloudsql_database",
+   "name": "orders",
+   "providerResourceId": "cloudsql_database project_id=shop database_id=orders",
+   "accountId": "shop",
+   "region": "",
+   "resourceGroup": "",
+   "telemetryAttributes": {
+    "resource.gcp.resource_type": "cloudsql_database",
+    "resource.project_id": "shop",
+    "resource.database_id": "orders"
+   },
+   "identifier": "gcp:afb4d484381217ab2c95b35af812cfbb9ec911ac",
+   "names": [
+    "orders",
+    "orders (Cloud SQL Instance)",
+    "orders (Cloud SQL Instance, shop)",
+    "orders (afb4d484)"
+   ]
+  }
+ },
+ {
+  "metric": "x",
+  "attributes": {
+   "resource.gcp.resource_type": "gce_instance",
+   "resource.project_id": "shop"
+  },
+  "resource": null
+ },
+ {
+  "metric": "x",
+  "attributes": {
+   "resource.gcp.resource_type": "something_new",
+   "resource.project_id": "shop"
+  },
+  "resource": null
+ },
+ {
+  "metric": "azure_cpu",
+  "attributes": {
+   "azuremonitor.resource_id": "/subscriptions/SUB-1/resourceGroups/Shop/providers/microsoft.compute/virtualmachines/web-1",
+   "name": "web-1",
+   "location": "westeurope",
+   "resource_group": "shop",
+   "resource.azuremonitor.subscription_id": "sub-1"
+  },
+  "resource": {
+   "provider": "azure",
+   "resourceType": "Microsoft.Compute/virtualMachines",
+   "name": "web-1",
+   "providerResourceId": "/subscriptions/SUB-1/resourceGroups/Shop/providers/microsoft.compute/virtualmachines/web-1",
+   "accountId": "SUB-1",
+   "region": "westeurope",
+   "resourceGroup": "Shop",
+   "telemetryAttributes": {
+    "azuremonitor.resource_id": "/subscriptions/SUB-1/resourceGroups/Shop/providers/microsoft.compute/virtualmachines/web-1"
+   },
+   "identifier": "azure:96d19be5163917793981f54188049c21de4d0e22",
+   "names": [
+    "web-1",
+    "web-1 (Virtual Machine)",
+    "web-1 (Virtual Machine, Shop)",
+    "web-1 (Virtual Machine, Shop, SUB-1)",
+    "web-1 (96d19be5)"
+   ]
+  }
+ },
+ {
+  "metric": "azure_x",
+  "attributes": {
+   "azuremonitor.resource_id": "/subscriptions/s/providers/Microsoft.Sql/servers/main/databases/orders",
+   "location": "westeurope",
+   "resource_group": "data"
+  },
+  "resource": {
+   "provider": "azure",
+   "resourceType": "Microsoft.Sql/servers/databases",
+   "name": "main/orders",
+   "providerResourceId": "/subscriptions/s/providers/Microsoft.Sql/servers/main/databases/orders",
+   "accountId": "s",
+   "region": "westeurope",
+   "resourceGroup": "data",
+   "telemetryAttributes": {
+    "azuremonitor.resource_id": "/subscriptions/s/providers/Microsoft.Sql/servers/main/databases/orders"
+   },
+   "identifier": "azure:afced846bf9e59c8b01ac9f2f2f0c2aa38d02a14",
+   "names": [
+    "main/orders",
+    "main/orders (SQL Database)",
+    "main/orders (SQL Database, data)",
+    "main/orders (SQL Database, data, s)",
+    "main/orders (afced846)"
+   ]
+  }
+ },
+ {
+  "metric": "azure_x",
+  "attributes": {
+   "azuremonitor.resource_id": "/subscriptions/s/resourceGroups/g"
+  },
+  "resource": null
+ },
+ {
+  "metric": "azure_x",
+  "attributes": {
+   "azuremonitor.resource_id": "/subscriptions/s/resourceGroups/g/providers/Acme.New/things/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+  },
+  "resource": {
+   "provider": "azure",
+   "resourceType": "Acme.New/things",
+   "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+   "providerResourceId": "/subscriptions/s/resourceGroups/g/providers/Acme.New/things/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+   "accountId": "s",
+   "region": "",
+   "resourceGroup": "g",
+   "telemetryAttributes": {
+    "azuremonitor.resource_id": "/subscriptions/s/resourceGroups/g/providers/Acme.New/things/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+   },
+   "identifier": "azure:f1eee771ffd57245736542449c891b89d9fc8175",
+   "names": [
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn… (Acme.New/things)",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn… (Acme.New/things, g)",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn… (Acme.New/things, g, s)",
+    "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn… (f1eee771)"
+   ]
+  }
+ },
+ {
+  "metric": "cpu",
+  "attributes": {
+   "host.name": "web"
+  },
+  "resource": null
+ }
+]

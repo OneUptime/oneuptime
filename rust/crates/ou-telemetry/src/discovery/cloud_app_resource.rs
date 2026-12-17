@@ -7,6 +7,7 @@
 //! it, else by the app's name in its environment's account and region. Two that both could
 //! be it are none.
 
+use super::cloud_monitored::AzureResourceId;
 use crate::pipelines::trim_js;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -45,52 +46,6 @@ const PLATFORMS_WITH_RESOURCE: [&str; 6] = [
     "aws_ecs",
     "aws_app_runner",
 ];
-
-/// `parseAzureResourceId`: a resource's subscription, type and name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AzureResourceId {
-    subscription_id: String,
-    resource_type: String,
-    name: String,
-}
-
-impl AzureResourceId {
-    fn parse(id: &str) -> Option<Self> {
-        let segments: Vec<&str> = trim_js(id)
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .collect();
-        let subscription_id = *segments.get(1)?;
-        if !segments.first()?.eq_ignore_ascii_case("subscriptions") {
-            return None;
-        }
-        let providers = segments
-            .iter()
-            .enumerate()
-            .skip(2)
-            .filter(|(_, segment)| segment.eq_ignore_ascii_case("providers"))
-            .map(|(index, _)| index)
-            .last()?;
-        let namespace = *segments.get(providers + 1)?;
-        let types_and_names = segments.get(providers + 2..)?;
-        if types_and_names.len() < 2 || types_and_names.len() % 2 != 0 {
-            return None;
-        }
-        let every_other = |from: usize| -> Vec<&str> {
-            types_and_names
-                .iter()
-                .copied()
-                .skip(from)
-                .step_by(2)
-                .collect()
-        };
-        Some(Self {
-            subscription_id: subscription_id.to_string(),
-            resource_type: format!("{namespace}/{}", every_other(0).join("/")),
-            name: every_other(1).join("/"),
-        })
-    }
-}
 
 /// An app, as its row names it (`CloudAppLinkSource`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

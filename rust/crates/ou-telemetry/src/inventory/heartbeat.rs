@@ -138,6 +138,15 @@ pub const STORAGE_ARRAY: HeartbeatTarget = HeartbeatTarget {
     describe: "storage array",
 };
 
+/// `CloudResourceService.recordMonitoredResourceSighting`'s row.
+pub const CLOUD_MONITORED_RESOURCE: HeartbeatTarget = HeartbeatTarget {
+    table: "CloudResource",
+    cache_namespace: "cloud-monitored-resource-sighting",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "cloud resource",
+};
+
 impl HeartbeatTarget {
     /// The namespace of the gates a write of `metadata` is held by.
     fn namespace(&self, metadata: &[(&'static str, MetadataValue)]) -> String {
@@ -163,6 +172,8 @@ pub enum MetadataValue {
     Number(f64),
     /// True or false.
     Flag(bool),
+    /// What a `jsonb` column holds.
+    Json(serde_json::Value),
 }
 
 impl MetadataValue {
@@ -174,6 +185,7 @@ impl MetadataValue {
             Self::Bigint(number) => number.to_string(),
             Self::Number(number) => js_number_to_json(*number),
             Self::Flag(flag) => flag.to_string(),
+            Self::Json(value) => value.to_string(),
         }
     }
 }
@@ -435,6 +447,7 @@ async fn update_row(
                 .push_bind(js_number_to_string(*number))
                 .push("::numeric"),
             MetadataValue::Flag(flag) => query.push_bind(*flag),
+            MetadataValue::Json(value) => query.push_bind(value.clone()),
         };
     }
     query

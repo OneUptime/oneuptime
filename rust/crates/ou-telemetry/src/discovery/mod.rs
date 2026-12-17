@@ -7,6 +7,8 @@
 
 pub mod cloud_app_resource;
 pub mod cloud_apps;
+pub mod cloud_catalog;
+pub mod cloud_monitored;
 pub mod cloud_platform;
 
 use crate::host_readings::normalize_host_ip_addresses;

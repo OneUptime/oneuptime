@@ -18,8 +18,8 @@ use crate::auth::{
 };
 use crate::container_stats_percent_unit::stored_unit;
 use crate::correlation::{
-    extract_resource_entity_keys, CloudMonitoredResources, DatabaseCallEntityKeys,
-    MessagingEntityKeys, OpenStackTraceEntityKeys,
+    extract_resource_entity_keys, DatabaseCallEntityKeys, MessagingEntityKeys,
+    OpenStackTraceEntityKeys,
 };
 use crate::decompress::{
     check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
@@ -27,6 +27,7 @@ use crate::decompress::{
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
 use crate::discovery::cloud_apps::CloudAppChange;
+use crate::discovery::cloud_monitored::MonitoredResources;
 use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
@@ -760,7 +761,7 @@ impl OtlpIngestService {
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
-        let mut cloud_collector = CloudMonitoredResources::new();
+        let mut monitored_resources = MonitoredResources::default();
         let mut metric_rows = Vec::new();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
         let mut metric_inventory = MetricInventoryBatch::new();
@@ -971,7 +972,7 @@ impl OtlpIngestService {
                         }
                         db_keys.append_to_metric(&mut row);
                         msg_keys.append_to_metric(&mut row);
-                        cloud_collector.observe_metric(&row);
+                        monitored_resources.observe(&row);
 
                         if !row.name.is_empty() {
                             let unit_opt = unit.filter(|unit| !unit.is_empty()).map(str::to_string);
@@ -1037,6 +1038,11 @@ impl OtlpIngestService {
                 self.store_swap_rates(project_id, &swap_rates, &swap_rate_rows)
                     .await;
             }
+        }
+        if !monitored_resources.is_empty() {
+            self.service_resolver
+                .keep_monitored_resources(project_id, monitored_resources)
+                .await;
         }
         Ok(stats)
     }
