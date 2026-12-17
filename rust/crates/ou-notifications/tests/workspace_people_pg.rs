@@ -59,7 +59,7 @@ async fn start_workspaces() -> TestResult<(String, Requests)> {
     }
     async fn mattermost(State(requests): State<Requests>, Json(said): Json<Value>) -> Json<Value> {
         requests.lock().push(("posts".to_string(), said));
-        Json(json!({ "id": "post1" }))
+        Json(json!({ "id": "postpostpostpostpostpost01" }))
     }
     let app = Router::new()
         .route("/api/{method}", post(slack))
@@ -131,9 +131,9 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
     let mattermost_token =
         json!({ "serverUrl": url, "accessToken": "mm-token", "teamId": MATTERMOST_TEAM })
             .to_string();
-    for (workspace, token) in [
-        ("Slack", "xoxb-acme"),
-        ("Mattermost", mattermost_token.as_str()),
+    for (workspace, token, misc) in [
+        ("Slack", "xoxb-acme", json!({ "botUserId": "U_ONEUPTIME" })),
+        ("Mattermost", mattermost_token.as_str(), json!({})),
     ] {
         add(
             &service,
@@ -143,7 +143,7 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
                 "workspaceType": workspace,
                 "workspaceProjectId": "T_ACME",
                 "authToken": token,
-                "miscData": {},
+                "miscData": misc,
             }),
         )
         .await?;
@@ -280,10 +280,11 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
         json!("📞 <@U0123ANA> is now on call until <!date^1797612607^{date_short_pretty}|2026-12-18> at <!date^1797612607^{time}|16:50 UTC>, then @channel &lt;!here&gt;."),
         "{slack}"
     );
-    // Beside the blocks, and in a notification of them: whom it names, when in UTC.
+    // Beside the blocks, for a notification of them (`WorkspaceNotificationText`): Slack's
+    // mention of her, and the moment in UTC, which nothing draws there.
     let fallback = slack["text"].as_str().unwrap_or_default();
     assert!(
-        fallback.starts_with("📞 @Ana is now on call until 2026-12-18 at 16:50 UTC"),
+        fallback.starts_with("📞 <@U0123ANA> is now on call until 2026-12-18 at 16:50 UTC"),
         "{fallback}"
     );
     let mattermost = sent("posts")?;

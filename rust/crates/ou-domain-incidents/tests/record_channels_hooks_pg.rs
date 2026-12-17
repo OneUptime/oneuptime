@@ -661,7 +661,7 @@ async fn alerts_episodes_and_maintenance_events_open_their_channels_and_hear_the
             "scheduledMaintenanceId",
         ),
     ];
-    for (event_type, _, ..) in &kinds {
+    for (event_type, ..) in &kinds {
         world
             .rule_for(
                 event_type,
