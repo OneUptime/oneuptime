@@ -3,6 +3,7 @@
 pub mod account_mailer;
 pub mod aws_sts;
 pub mod blocked_projects;
+pub mod chat_members;
 pub mod custom_channel;
 pub mod email;
 pub mod email_address;

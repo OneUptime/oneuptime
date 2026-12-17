@@ -3,12 +3,17 @@
 //!   pin/reaction note capture, and mention/DM replies.
 //! - `/api/slack/actions` & `/api/slack/interactive`: record transitions (ack/resolve/ongoing/
 //!   complete), modal opens (`views.open`) and submissions (`view_submission`), playbook
-//!   approvals, project switching, and permission checks against the caller's linked OneUptime user.
+//!   approvals and project switching.
 //! - `/api/slack/command`: `/oneuptime` subcommands (`incident`, `maintenance`, `oncall`, `page`,
 //!   `ask`, `help`) with typo suggestions.
 //! - `/api/slack/options-load`: dynamic Slack external-select options from PostgreSQL.
 //! - `/api/microsoft-bot/messages`: Bot Framework activity routing (`invoke`, `message`,
 //!   `installationUpdate`, `messageReaction`) after JWT verification.
+//!
+//! What a person does here is done as the OneUptime member their chat account is connected to,
+//! with what that member may do ([`crate::chat_members`]): a record is changed, a note saved,
+//! a list read or a count made through `PgService` with the member's props. An account that is
+//! not connected is asked to connect, and nothing is read out to it or changed for it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,483 +24,279 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
-use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use ou_db_pg::PgService;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::chat_members::{
+    assert_may_create, connected_projects, count_readable, create_as_member, find_readable,
+    member_for_record, member_in_project, member_in_workspace, read_as_member, ChatMember,
+    ChatRecordKind, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
+};
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::build_adaptive_card_v15;
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
 
-/// Linked OneUptime caller resolved from a Slack/Teams user ID.
-#[derive(Debug, Clone)]
-struct LinkedWorkspaceCaller {
-    project_id: Uuid,
-    user_id: Uuid,
-    bot_token: Option<String>,
+/// What Approve and Reject on a playbook step's message are answered with: the step is decided
+/// on its case in OneUptime, where the decision is checked and recorded.
+pub const PLAYBOOK_DECISION_NOT_AVAILABLE: &str = "Nothing was changed: approving or rejecting a playbook step from chat is not available on this server yet. Open the case in OneUptime to approve or reject it.";
+
+/// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
+/// done here.
+const PAGING_FROM_SLACK_NOT_AVAILABLE: &str =
+    "Paging from Slack is not available on this server yet: page it from OneUptime.";
+
+/// The database the handlers act on, and the service every write as a member goes through.
+fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &PgService)> {
+    let store = state.data_store.as_deref()?;
+    Some((store.pg_pool()?, store.pg_service()?.as_ref()))
 }
 
-async fn resolve_slack_caller(
-    pool: &PgPool,
+/// The bot token of `project_id`'s connection to `workspace_type`, else the server's own.
+async fn bot_token_of(
     state: &NotificationRouterState,
-    slack_team_id: Option<&str>,
-    slack_user_id: &str,
-) -> Option<LinkedWorkspaceCaller> {
-    if slack_user_id.trim().is_empty() {
-        return None;
-    }
-    let row = if let Some(team_id) = slack_team_id.filter(|s| !s.trim().is_empty()) {
-        sqlx::query(
-            r#"
-            SELECT u."projectId", u."userId"
-            FROM "WorkspaceUserAuthToken" u
-            INNER JOIN "WorkspaceProjectAuthToken" p
-              ON p."projectId" = u."projectId"
-             AND p."workspaceType" = 'Slack'
-             AND p."workspaceProjectId" = $1
-             AND p."deletedAt" IS NULL
-            WHERE u."workspaceType" = 'Slack'
-              AND u."workspaceUserId" = $2
-              AND u."deletedAt" IS NULL
-            ORDER BY u."updatedAt" DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(team_id)
-        .bind(slack_user_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    } else {
-        sqlx::query(
-            r#"
-            SELECT "projectId", "userId"
-            FROM "WorkspaceUserAuthToken"
-            WHERE "workspaceType" = 'Slack'
-              AND "workspaceUserId" = $1
-              AND "deletedAt" IS NULL
-            ORDER BY "updatedAt" DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(slack_user_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    }?;
-
-    let project_id: Uuid = row.get("projectId");
-    let user_id: Uuid = row.get("userId");
-
-    // Verify active project membership (do not act for removed/unaccepted members).
-    let member_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)
-        FROM "TeamMember"
-        WHERE "projectId" = $1
-          AND "userId" = $2
-          AND "hasAcceptedInvitation" = true
-          AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    if member_count == 0 {
-        return None;
-    }
-
-    let mut bot_token = None;
+    project_id: Uuid,
+    workspace_type: &str,
+) -> Option<String> {
     if let Some(store) = &state.data_store {
         if let Ok(Some(rec)) = store
-            .find_workspace_auth_token(&project_id.to_string(), "Slack")
+            .find_workspace_auth_token(&project_id.to_string(), workspace_type)
             .await
         {
-            bot_token = Some(rec.auth_token);
+            return Some(rec.auth_token);
         }
     }
-    if bot_token.is_none() {
-        bot_token = state.slack_bot_token.clone();
+    if workspace_type == "Slack" {
+        state.slack_bot_token.clone()
+    } else {
+        state.teams_bot_token.clone()
     }
+}
 
-    Some(LinkedWorkspaceCaller {
-        project_id,
-        user_id,
-        bot_token,
+/// The bot token of the project connected to the Slack team last, for an answer to somebody
+/// who is not a member of any project yet.
+async fn slack_bot_token_for_team(
+    pool: &PgPool,
+    state: &NotificationRouterState,
+    team_id: &str,
+) -> Option<String> {
+    let projects = connected_projects(pool, ChatWorkspace::Slack(team_id))
+        .await
+        .ok()?;
+    match projects.first() {
+        Some(project_id) => bot_token_of(state, *project_id, "Slack").await,
+        None => None,
+    }
+}
+
+/// What a button does to a record (`WorkspaceMemberActions`): the state it moves the record
+/// into and the timeline that move is written to.
+#[derive(Debug, Clone, Copy)]
+struct RecordMove {
+    kind: ChatRecordKind,
+    /// The project's first state, by order, the move goes to (`$1` the project).
+    state_sql: &'static str,
+    /// The record's state timeline, and its column for the state.
+    timeline: &'static str,
+    state_column: &'static str,
+    /// What the move is, after "You do not have permission to".
+    action: &'static str,
+    /// The record at the start of the answer: "Incident marked as Acknowledged."
+    subject: &'static str,
+    /// What a project without the state is answered with.
+    missing_state: &'static str,
+}
+
+const INCIDENT_ACKNOWLEDGED: &str = r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const INCIDENT_RESOLVED: &str = r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const ALERT_ACKNOWLEDGED: &str = r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const ALERT_RESOLVED: &str = r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const MAINTENANCE_ONGOING: &str = r#"SELECT "_id", "name" FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "isOngoingState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+const MAINTENANCE_ENDED: &str = r#"SELECT "_id", "name" FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "isEndedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
+
+const INCIDENT_STATE_MISSING: &str = "Target incident state is not configured.";
+const ALERT_STATE_MISSING: &str = "Target alert state is not configured.";
+const MAINTENANCE_STATE_MISSING: &str = "Target maintenance state is not configured.";
+
+/// The record move a button's action id asks for, if it is one.
+fn record_move(action_id: &str) -> Option<RecordMove> {
+    let incident = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::Incident,
+        state_sql,
+        timeline: "IncidentStateTimeline",
+        state_column: "incidentStateId",
+        action,
+        subject: "Incident",
+        missing_state: INCIDENT_STATE_MISSING,
+    };
+    let alert = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::Alert,
+        state_sql,
+        timeline: "AlertStateTimeline",
+        state_column: "alertStateId",
+        action,
+        subject: "Alert",
+        missing_state: ALERT_STATE_MISSING,
+    };
+    let incident_episode = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::IncidentEpisode,
+        state_sql,
+        timeline: "IncidentEpisodeStateTimeline",
+        state_column: "incidentStateId",
+        action,
+        subject: "Incident episode",
+        missing_state: INCIDENT_STATE_MISSING,
+    };
+    let alert_episode = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::AlertEpisode,
+        state_sql,
+        timeline: "AlertEpisodeStateTimeline",
+        state_column: "alertStateId",
+        action,
+        subject: "Alert episode",
+        missing_state: ALERT_STATE_MISSING,
+    };
+    let maintenance = |state_sql, action| RecordMove {
+        kind: ChatRecordKind::ScheduledMaintenance,
+        state_sql,
+        timeline: "ScheduledMaintenanceStateTimeline",
+        state_column: "scheduledMaintenanceStateId",
+        action,
+        subject: "Scheduled maintenance",
+        missing_state: MAINTENANCE_STATE_MISSING,
+    };
+    Some(match action_id {
+        "AcknowledgeIncident" => incident(INCIDENT_ACKNOWLEDGED, "acknowledge this incident"),
+        "ResolveIncident" => incident(INCIDENT_RESOLVED, "resolve this incident"),
+        "AcknowledgeAlert" => alert(ALERT_ACKNOWLEDGED, "acknowledge this alert"),
+        "ResolveAlert" => alert(ALERT_RESOLVED, "resolve this alert"),
+        "AcknowledgeIncidentEpisode" => {
+            incident_episode(INCIDENT_ACKNOWLEDGED, "acknowledge this incident episode")
+        }
+        "ResolveIncidentEpisode" => {
+            incident_episode(INCIDENT_RESOLVED, "resolve this incident episode")
+        }
+        "AcknowledgeAlertEpisode" => {
+            alert_episode(ALERT_ACKNOWLEDGED, "acknowledge this alert episode")
+        }
+        "ResolveAlertEpisode" => alert_episode(ALERT_RESOLVED, "resolve this alert episode"),
+        "MarkAsOngoing" => maintenance(
+            MAINTENANCE_ONGOING,
+            "mark this scheduled maintenance event as ongoing",
+        ),
+        "MarkAsComplete" => maintenance(
+            MAINTENANCE_ENDED,
+            "mark this scheduled maintenance event as complete",
+        ),
+        _ => return None,
     })
 }
 
-async fn resolve_slack_bot_token_for_team(
+/// Whether an action id is Approve or Reject on a playbook step's message.
+fn is_playbook_decision(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "ApproveSecurityPlaybookStep" | "RejectSecurityPlaybookStep"
+    )
+}
+
+/// Moves the record `record_id` as `mv` asks, as `member`: the state timeline row the
+/// dashboard's state panel creates for the same change, so it is refused where the dashboard's
+/// would be, and what follows from it - the record's current state, who is told - follows from
+/// it as from the dashboard's.
+async fn apply_record_move(
     pool: &PgPool,
+    service: &PgService,
+    member: &ChatMember,
+    mv: RecordMove,
+    record_id: Uuid,
+) -> Result<String, ChatRefusal> {
+    read_as_member(service, pool, member, mv.kind, record_id, &[], mv.action).await?;
+    let state: Option<(Uuid, Option<String>)> = sqlx::query_as(mv.state_sql)
+        .bind(member.project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error, "Could not read a project's states for a chat action.");
+            ChatRefusal::Said(TRY_AGAIN_MESSAGE.to_owned())
+        })?;
+    let Some((state_id, state_name)) = state else {
+        return Err(ChatRefusal::Said(mv.missing_state.to_owned()));
+    };
+    let mut data = Map::new();
+    data.insert(mv.kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert(mv.state_column.to_owned(), json!(state_id.to_string()));
+    create_as_member(service, member, mv.timeline, data, Map::new(), mv.action).await?;
+    Ok(format!(
+        "{} marked as {}.",
+        mv.subject,
+        state_name.unwrap_or_default()
+    ))
+}
+
+/// What a press of `action_id` on the record `value` answers, done as the member `chat_user_id`
+/// is in the record's project; `None` for a press that is no record move.
+async fn press_record_move(
     state: &NotificationRouterState,
-    slack_team_id: Option<&str>,
-) -> Option<(Uuid, String)> {
-    let team_id = slack_team_id?.trim();
-    if team_id.is_empty() {
-        return None;
-    }
-    let pid: Uuid = sqlx::query_scalar(
-        r#"
-        SELECT "projectId"
-        FROM "WorkspaceProjectAuthToken"
-        WHERE "workspaceType" = 'Slack'
-          AND "workspaceProjectId" = $1
-          AND "deletedAt" IS NULL
-        ORDER BY "updatedAt" DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(team_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()?;
-
-    if let Some(store) = &state.data_store {
-        if let Ok(Some(rec)) = store
-            .find_workspace_auth_token(&pid.to_string(), "Slack")
-            .await
-        {
-            return Some((pid, rec.auth_token));
-        }
-    }
-    state.slack_bot_token.clone().map(|tok| (pid, tok))
-}
-
-/// Applies a record state transition (`AcknowledgeIncident`, `ResolveIncident`,
-/// `AcknowledgeAlert`, `ResolveAlert`, `AcknowledgeIncidentEpisode`, `ResolveIncidentEpisode`,
-/// `AcknowledgeAlertEpisode`, `ResolveAlertEpisode`, `MarkAsOngoing`, `MarkAsComplete`).
-async fn apply_record_action(
     pool: &PgPool,
-    project_id: Uuid,
-    user_id: Uuid,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
     action_id: &str,
-    record_id_str: &str,
-) -> Result<String, String> {
-    let record_id =
-        Uuid::try_parse(record_id_str.trim()).map_err(|_| "Invalid record ID.".to_owned())?;
-    let now = Utc::now();
-
-    match action_id {
-        "AcknowledgeIncident" | "ResolveIncident" => {
-            let is_resolve = action_id == "ResolveIncident";
-            let sql_state = if is_resolve {
-                r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            } else {
-                r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            };
-            let state_row = sqlx::query(sql_state)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "Target incident state is not configured.".to_owned())?;
-            let target_state_id: Uuid = state_row.get("_id");
-            let state_name: String = state_row.get("name");
-
-            let updated = sqlx::query(
-                r#"
-                UPDATE "Incident"
-                SET "currentIncidentStateId" = $3,
-                    "lastModifiedByUserId" = $4,
-                    "updatedAt" = $5
-                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            if updated.rows_affected() == 0 {
-                return Err("Incident not found in this project.".to_owned());
-            }
-            let _ = sqlx::query(
-                r#"
-                INSERT INTO "IncidentStateTimeline" (
-                    "_id", "projectId", "incidentId", "incidentStateId",
-                    "createdByUserId", "startsAt", "createdAt", "updatedAt", "version"
-                ) VALUES ($1, $2, $3, $4, $5, $6, $6, $6, 1)
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(record_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await;
-            Ok(format!("Incident marked as {state_name}."))
-        }
-        "AcknowledgeAlert" | "ResolveAlert" => {
-            let is_resolve = action_id == "ResolveAlert";
-            let sql_state = if is_resolve {
-                r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            } else {
-                r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            };
-            let state_row = sqlx::query(sql_state)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "Target alert state is not configured.".to_owned())?;
-            let target_state_id: Uuid = state_row.get("_id");
-            let state_name: String = state_row.get("name");
-
-            let updated = sqlx::query(
-                r#"
-                UPDATE "Alert"
-                SET "currentAlertStateId" = $3,
-                    "lastModifiedByUserId" = $4,
-                    "updatedAt" = $5
-                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            if updated.rows_affected() == 0 {
-                return Err("Alert not found in this project.".to_owned());
-            }
-            let _ = sqlx::query(
-                r#"
-                INSERT INTO "AlertStateTimeline" (
-                    "_id", "projectId", "alertId", "alertStateId",
-                    "createdByUserId", "startsAt", "createdAt", "updatedAt", "version"
-                ) VALUES ($1, $2, $3, $4, $5, $6, $6, $6, 1)
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(record_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await;
-            Ok(format!("Alert marked as {state_name}."))
-        }
-        "AcknowledgeIncidentEpisode" | "ResolveIncidentEpisode" => {
-            let sql_state = if action_id == "ResolveIncidentEpisode" {
-                r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            } else {
-                r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            };
-            let state_row = sqlx::query(sql_state)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "Target incident state is not configured.".to_owned())?;
-            let target_state_id: Uuid = state_row.get("_id");
-            let state_name: String = state_row.get("name");
-            let updated = sqlx::query(
-                r#"
-                UPDATE "IncidentEpisode"
-                SET "currentIncidentStateId" = $3,
-                    "lastModifiedByUserId" = $4,
-                    "updatedAt" = $5
-                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            if updated.rows_affected() == 0 {
-                return Err("Incident episode not found in this project.".to_owned());
-            }
-            Ok(format!("Incident episode marked as {state_name}."))
-        }
-        "AcknowledgeAlertEpisode" | "ResolveAlertEpisode" => {
-            let sql_state = if action_id == "ResolveAlertEpisode" {
-                r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            } else {
-                r#"SELECT "_id", "name" FROM "AlertState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            };
-            let state_row = sqlx::query(sql_state)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "Target alert state is not configured.".to_owned())?;
-            let target_state_id: Uuid = state_row.get("_id");
-            let state_name: String = state_row.get("name");
-            let updated = sqlx::query(
-                r#"
-                UPDATE "AlertEpisode"
-                SET "currentAlertStateId" = $3,
-                    "lastModifiedByUserId" = $4,
-                    "updatedAt" = $5
-                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            if updated.rows_affected() == 0 {
-                return Err("Alert episode not found in this project.".to_owned());
-            }
-            Ok(format!("Alert episode marked as {state_name}."))
-        }
-        "MarkAsOngoing" | "MarkAsComplete" => {
-            let sql_state = if action_id == "MarkAsComplete" {
-                r#"SELECT "_id", "name" FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "isEndedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            } else {
-                r#"SELECT "_id", "name" FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "isOngoingState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#
-            };
-            let state_row = sqlx::query(sql_state)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "Target maintenance state is not configured.".to_owned())?;
-            let target_state_id: Uuid = state_row.get("_id");
-            let state_name: String = state_row.get("name");
-            let updated = sqlx::query(
-                r#"
-                UPDATE "ScheduledMaintenance"
-                SET "currentScheduledMaintenanceStateId" = $3,
-                    "lastModifiedByUserId" = $4,
-                    "updatedAt" = $5
-                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            if updated.rows_affected() == 0 {
-                return Err("Scheduled maintenance not found in this project.".to_owned());
-            }
-            let _ = sqlx::query(
-                r#"
-                INSERT INTO "ScheduledMaintenanceStateTimeline" (
-                    "_id", "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId",
-                    "createdByUserId", "startsAt", "createdAt", "updatedAt", "version"
-                ) VALUES ($1, $2, $3, $4, $5, $6, $6, $6, 1)
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(record_id)
-            .bind(target_state_id)
-            .bind(user_id)
-            .bind(now)
-            .execute(pool)
-            .await;
-            Ok(format!("Scheduled maintenance marked as {state_name}."))
-        }
-        _ => Err(format!("Unsupported action `{action_id}`.")),
+    value: &str,
+) -> Option<String> {
+    let mv = record_move(action_id)?;
+    let Ok(record_id) = Uuid::try_parse(value.trim()) else {
+        return Some("Invalid record ID.".to_owned());
+    };
+    let auth = state.auth_resolver.as_deref();
+    let moved = async {
+        let member = member_for_record(
+            pool,
+            auth,
+            workspace,
+            chat_user_id,
+            mv.kind,
+            record_id,
+            mv.action,
+        )
+        .await?;
+        apply_record_move(pool, service, &member, mv, record_id).await
     }
+    .await;
+    Some(moved.unwrap_or_else(|refusal| refusal.text(workspace)))
 }
 
-async fn apply_playbook_approval_action(
-    pool: &PgPool,
-    project_id: Uuid,
-    approved: bool,
-    value_str: &str,
-) -> Result<String, String> {
-    let parsed: Value = serde_json::from_str(value_str).unwrap_or(Value::Null);
-    let run_id_str = parsed
-        .get("runId")
-        .and_then(Value::as_str)
-        .unwrap_or(value_str);
-    let run_id =
-        Uuid::try_parse(run_id_str.trim()).map_err(|_| "Invalid playbook run ID.".to_owned())?;
-    let next_status = if approved { "Approved" } else { "Rejected" };
-    let res = sqlx::query(
-        r#"
-        UPDATE "SecurityPlaybookRun"
-        SET "status" = $3, "updatedAt" = NOW()
-        WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-        "#,
+/// A summary of the project as `member` may read it: the open incidents and alerts they see,
+/// and the on-call policies they may read.
+async fn summarize_for_member(service: &PgService, member: &ChatMember) -> String {
+    let open = |relation: &str| {
+        let mut query = Map::new();
+        query.insert(relation.to_owned(), json!({ "isResolvedState": false }));
+        query
+    };
+    let open_incidents =
+        count_readable(service, member, "Incident", open("currentIncidentState")).await;
+    let open_alerts = count_readable(service, member, "Alert", open("currentAlertState")).await;
+    let mut select = Map::new();
+    select.insert("name".to_owned(), Value::Bool(true));
+    let mut sort = Map::new();
+    sort.insert("name".to_owned(), json!("ASC"));
+    let policies: Vec<String> = find_readable(
+        service,
+        member,
+        "OnCallDutyPolicy",
+        Map::new(),
+        &select,
+        &sort,
+        10,
     )
-    .bind(run_id)
-    .bind(project_id)
-    .bind(next_status)
-    .execute(pool)
     .await
-    .map_err(|e| e.to_string())?;
-    if res.rows_affected() == 0 {
-        return Err("Security playbook run not found.".to_owned());
-    }
-    Ok(format!("Security playbook step marked as {next_status}."))
-}
-
-async fn summarize_project_status(pool: &PgPool, project_id: Uuid) -> String {
-    let open_incidents: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)
-        FROM "Incident" i
-        LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-        WHERE i."projectId" = $1
-          AND i."deletedAt" IS NULL
-          AND COALESCE(s."isResolvedState", false) = false
-        "#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    let open_alerts: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)
-        FROM "Alert" a
-        LEFT JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-        WHERE a."projectId" = $1
-          AND a."deletedAt" IS NULL
-          AND COALESCE(s."isResolvedState", false) = false
-        "#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    let policies: Vec<String> = sqlx::query(
-        r#"
-        SELECT "name"
-        FROM "OnCallDutyPolicy"
-        WHERE "projectId" = $1 AND "deletedAt" IS NULL
-        ORDER BY "name" ASC
-        LIMIT 10
-        "#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
     .into_iter()
-    .filter_map(|r| r.try_get::<String, _>("name").ok())
+    .filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
     .collect();
     let policy_line = if policies.is_empty() {
         "None configured".to_owned()
@@ -507,146 +308,143 @@ async fn summarize_project_status(pool: &PgPool, project_id: Uuid) -> String {
     )
 }
 
-async fn save_chat_message_as_note(
+/// A record whose channel a message was posted in: an incident's first, then an alert's, of
+/// the projects connected to the workspace.
+async fn record_of_channel(
     pool: &PgPool,
-    project_id: Uuid,
+    projects: &[Uuid],
     channel_id: &str,
-    message_ts: &str,
-    text: &str,
-    is_public: bool,
+) -> Option<(ChatRecordKind, Uuid)> {
+    if projects.is_empty() || channel_id.trim().is_empty() {
+        return None;
+    }
+    let pattern = format!("%{channel_id}%");
+    let incident: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Incident"
+           WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL
+             AND "postUpdatesToWorkspaceChannels"::text LIKE $2
+           ORDER BY "updatedAt" DESC LIMIT 1"#,
+    )
+    .bind(projects)
+    .bind(&pattern)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some(id) = incident {
+        return Some((ChatRecordKind::Incident, id));
+    }
+    let alert: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert"
+           WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL
+             AND "postUpdatesToWorkspaceChannels"::text LIKE $2
+           ORDER BY "updatedAt" DESC LIMIT 1"#,
+    )
+    .bind(projects)
+    .bind(&pattern)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    alert.map(|id| (ChatRecordKind::Alert, id))
+}
+
+/// The note a reaction saves on a record of `kind`, and what saving it is called in a refusal:
+/// a public note for a megaphone on an incident, a private one otherwise (an alert takes only
+/// private notes).
+fn reaction_note(kind: ChatRecordKind, is_public: bool) -> (&'static str, &'static str) {
+    match (kind, is_public) {
+        (ChatRecordKind::Incident, true) => {
+            ("IncidentPublicNote", "add a public note to this incident")
+        }
+        (ChatRecordKind::Alert, _) => ("AlertInternalNote", "add a private note to this alert"),
+        _ => (
+            "IncidentInternalNote",
+            "add a private note to this incident",
+        ),
+    }
+}
+
+/// Whether the message `message_id` is saved already as a `note_table` note on the record.
+async fn note_exists(
+    pool: &PgPool,
+    note_table: &str,
+    kind: ChatRecordKind,
+    record_id: Uuid,
+    message_id: &str,
 ) -> bool {
-    // Find an incident whose postUpdatesToWorkspaceChannels contains this channel_id.
-    let inc_row = sqlx::query(
-        r#"
-        SELECT "_id"
-        FROM "Incident"
-        WHERE "projectId" = $1
-          AND "deletedAt" IS NULL
-          AND "postUpdatesToWorkspaceChannels"::text LIKE $2
-        ORDER BY "updatedAt" DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(project_id)
-    .bind(format!("%{channel_id}%"))
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(row) = inc_row {
-        let incident_id: Uuid = row.get("_id");
-        let now = Utc::now();
-        if is_public {
-            let exists: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(incident_id)
-            .bind(message_ts)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if exists == 0 {
-                return sqlx::query(
-                    r#"
-                    INSERT INTO "IncidentPublicNote" (
-                        "_id", "projectId", "incidentId", "note", "postedAt",
-                        "postedFromSlackMessageId", "createdAt", "updatedAt", "version"
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $5, $5, 1)
-                    "#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(incident_id)
-                .bind(text)
-                .bind(now)
-                .bind(message_ts)
-                .execute(pool)
-                .await
-                .is_ok();
-            }
-            return false;
+    let sql = match (note_table, kind) {
+        ("IncidentPublicNote", _) => {
+            r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#
         }
-        let exists: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(incident_id)
-        .bind(message_ts)
+        ("AlertInternalNote", _) => {
+            r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#
+        }
+        _ => {
+            r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#
+        }
+    };
+    sqlx::query_scalar::<_, i64>(sql)
+        .bind(record_id)
+        .bind(message_id)
         .fetch_one(pool)
         .await
-        .unwrap_or(0);
-        if exists == 0 {
-            return sqlx::query(
-                r#"
-                INSERT INTO "IncidentInternalNote" (
-                    "_id", "projectId", "incidentId", "note", "postedAt",
-                    "postedFromSlackMessageId", "createdAt", "updatedAt", "version"
-                ) VALUES ($1, $2, $3, $4, $5, $6, $5, $5, 1)
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(incident_id)
-            .bind(text)
-            .bind(now)
-            .bind(message_ts)
-            .execute(pool)
-            .await
-            .is_ok();
-        }
-        return false;
-    }
+        .unwrap_or(0)
+        > 0
+}
 
-    // Fall back to Alert channel match (internal notes only).
-    let alert_row = sqlx::query(
-        r#"
-        SELECT "_id"
-        FROM "Alert"
-        WHERE "projectId" = $1
-          AND "deletedAt" IS NULL
-          AND "postUpdatesToWorkspaceChannels"::text LIKE $2
-        ORDER BY "updatedAt" DESC
-        LIMIT 1
-        "#,
+/// Saves a message reacted to (or pinned) in a record's channel as a note on the record, by
+/// the person who reacted, as the member they are in the record's project: `text` reads the
+/// message once that member is known. `Ok(false)` when there is nothing to save: no record has
+/// this channel, the message is saved already, or it has no text. A refusal is what the person
+/// is told.
+#[allow(clippy::too_many_arguments)]
+async fn save_reaction_note<F, Fut>(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    person: &str,
+    channel_id: &str,
+    message_id: &str,
+    is_public: bool,
+    text: F,
+) -> Result<bool, ChatRefusal>
+where
+    F: FnOnce(Uuid) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let projects = connected_projects(pool, workspace).await?;
+    let Some((kind, record_id)) = record_of_channel(pool, &projects, channel_id).await else {
+        return Ok(false);
+    };
+    let (note_table, action) = reaction_note(kind, is_public);
+    let member = member_for_record(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        person,
+        kind,
+        record_id,
+        action,
     )
-    .bind(project_id)
-    .bind(format!("%{channel_id}%"))
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    if let Some(row) = alert_row {
-        let alert_id: Uuid = row.get("_id");
-        let now = Utc::now();
-        let exists: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "AlertInternalNote" WHERE "alertId" = $1 AND "postedFromSlackMessageId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(alert_id)
-        .bind(message_ts)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-        if exists == 0 {
-            return sqlx::query(
-                r#"
-                INSERT INTO "AlertInternalNote" (
-                    "_id", "projectId", "alertId", "note", "postedAt",
-                    "postedFromSlackMessageId", "createdAt", "updatedAt", "version"
-                ) VALUES ($1, $2, $3, $4, $5, $6, $5, $5, 1)
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(alert_id)
-            .bind(text)
-            .bind(now)
-            .bind(message_ts)
-            .execute(pool)
-            .await
-            .is_ok();
-        }
+    .await?;
+    if note_exists(pool, note_table, kind, record_id, message_id).await {
+        return Ok(false);
     }
-    false
+    read_as_member(service, pool, &member, kind, record_id, &[], action).await?;
+    let Some(text) = text(member.project_id)
+        .await
+        .filter(|t| !t.trim().is_empty())
+    else {
+        return Ok(false);
+    };
+    let mut data = Map::new();
+    data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+    data.insert("note".to_owned(), json!(text));
+    data.insert("postedFromSlackMessageId".to_owned(), json!(message_id));
+    create_as_member(service, &member, note_table, data, Map::new(), action).await?;
+    Ok(true)
 }
 
 fn suggest_subcommand(input: &str) -> Option<&'static str> {
@@ -686,6 +484,42 @@ fn slack_client_for_state(state: &NotificationRouterState) -> SlackClient {
     state.slack_client.as_deref().cloned().unwrap_or_default()
 }
 
+/// The App Home a person sees: what they may see of their project and its buttons, or why
+/// they see nothing yet.
+fn home_view(text: &str, project_id: Option<Uuid>) -> Value {
+    let mut blocks = vec![
+        json!({
+            "type": "header",
+            "text": { "type": "plain_text", "text": "OneUptime Home" }
+        }),
+        json!({
+            "type": "section",
+            "text": { "type": "mrkdwn", "text": text }
+        }),
+    ];
+    if let Some(pid) = project_id {
+        blocks.push(json!({
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": { "type": "plain_text", "text": "Declare Incident" },
+                    "style": "primary",
+                    "action_id": "NewIncident",
+                    "value": pid.to_string()
+                },
+                {
+                    "type": "button",
+                    "text": { "type": "plain_text", "text": "Who Is On Call" },
+                    "action_id": "ShowOnCall",
+                    "value": pid.to_string()
+                }
+            ]
+        }));
+    }
+    json!({ "type": "home", "blocks": blocks })
+}
+
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
     State(state): State<Arc<NotificationRouterState>>,
@@ -703,10 +537,12 @@ pub(crate) async fn handle_slack_events(
         return (StatusCode::OK, Json(json!({ "challenge": challenge }))).into_response();
     }
 
-    let Some(pool) = state.data_store.as_deref().and_then(|s| s.pg_pool()) else {
+    let Some((pool, service)) = database_of(&state) else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
     let team_id = parsed.get("team_id").and_then(Value::as_str);
+    let workspace = ChatWorkspace::Slack(team_id.unwrap_or(""));
+    let auth = state.auth_resolver.as_deref();
     let Some(event) = parsed.get("event") else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
@@ -762,41 +598,21 @@ pub(crate) async fn handle_slack_events(
         }
         "app_home_opened" => {
             if let Some(slack_user) = event.get("user").and_then(Value::as_str) {
-                if let Some((pid, bot_token)) =
-                    resolve_slack_bot_token_for_team(pool, &state, team_id).await
-                {
-                    let summary = summarize_project_status(pool, pid).await;
-                    let view = json!({
-                        "type": "home",
-                        "blocks": [
-                            {
-                                "type": "header",
-                                "text": { "type": "plain_text", "text": "OneUptime Home" }
-                            },
-                            {
-                                "type": "section",
-                                "text": { "type": "mrkdwn", "text": summary }
-                            },
-                            {
-                                "type": "actions",
-                                "elements": [
-                                    {
-                                        "type": "button",
-                                        "text": { "type": "plain_text", "text": "Declare Incident" },
-                                        "style": "primary",
-                                        "action_id": "NewIncident",
-                                        "value": pid.to_string()
-                                    },
-                                    {
-                                        "type": "button",
-                                        "text": { "type": "plain_text", "text": "Who Is On Call" },
-                                        "action_id": "ShowOnCall",
-                                        "value": pid.to_string()
-                                    }
-                                ]
-                            }
-                        ]
-                    });
+                let (bot_token, view) =
+                    match member_in_workspace(pool, auth, workspace, slack_user).await {
+                        Ok(member) => {
+                            let summary = summarize_for_member(service, &member).await;
+                            (
+                                bot_token_of(&state, member.project_id, "Slack").await,
+                                home_view(&summary, Some(member.project_id)),
+                            )
+                        }
+                        Err(refusal) => (
+                            slack_bot_token_for_team(pool, &state, workspace.id()).await,
+                            home_view(&refusal.text(workspace), None),
+                        ),
+                    };
+                if let Some(bot_token) = bot_token {
                     let _ = slack.views_publish(&bot_token, slack_user, &view).await;
                 }
             }
@@ -806,6 +622,7 @@ pub(crate) async fn handle_slack_events(
             let is_pin_event = event_type == "pin_added";
             let is_internal_rxn = is_pin_event || matches!(reaction, "pushpin" | "round_pushpin");
             let is_public_rxn = matches!(reaction, "mega" | "loudspeaker");
+            let person = event.get("user").and_then(Value::as_str).unwrap_or("");
             if is_internal_rxn || is_public_rxn {
                 let channel_id = event
                     .pointer("/item/channel")
@@ -815,28 +632,56 @@ pub(crate) async fn handle_slack_events(
                     .pointer("/item/ts")
                     .or_else(|| event.pointer("/item/message/ts"))
                     .and_then(Value::as_str);
-                if let (Some(ch), Some(ts), Some((pid, bot_token))) = (
-                    channel_id,
-                    msg_ts,
-                    resolve_slack_bot_token_for_team(pool, &state, team_id).await,
-                ) {
+                if let (Some(ch), Some(ts)) = (channel_id, msg_ts) {
                     let direct_text = event
                         .pointer("/item/message/text")
                         .and_then(Value::as_str)
                         .map(str::to_owned);
-                    let fetched_text = if direct_text.is_some() {
-                        direct_text
-                    } else {
-                        slack
-                            .conversations_history_single(&bot_token, ch, ts)
-                            .await
-                            .ok()
-                            .flatten()
-                            .and_then(|m| m.get("text").and_then(Value::as_str).map(str::to_owned))
+                    let read_text = |project_id: Uuid| {
+                        let state = Arc::clone(&state);
+                        let slack = slack.clone();
+                        async move {
+                            if direct_text.is_some() {
+                                return direct_text;
+                            }
+                            let bot_token = bot_token_of(&state, project_id, "Slack").await?;
+                            slack
+                                .conversations_history_single(&bot_token, ch, ts)
+                                .await
+                                .ok()
+                                .flatten()
+                                .and_then(|m| {
+                                    m.get("text").and_then(Value::as_str).map(str::to_owned)
+                                })
+                        }
                     };
-                    if let Some(text) = fetched_text.filter(|t| !t.trim().is_empty()) {
-                        let _ = save_chat_message_as_note(pool, pid, ch, ts, &text, is_public_rxn)
-                            .await;
+                    let saved = save_reaction_note(
+                        &state,
+                        pool,
+                        service,
+                        workspace,
+                        person,
+                        ch,
+                        ts,
+                        is_public_rxn,
+                        read_text,
+                    )
+                    .await;
+                    // Told to the person who reacted, alone, in the channel.
+                    if let Err(refusal) = saved {
+                        if let Some(bot_token) =
+                            slack_bot_token_for_team(pool, &state, workspace.id()).await
+                        {
+                            let _ = slack
+                                .chat_post_ephemeral(
+                                    &bot_token,
+                                    ch,
+                                    person,
+                                    &refusal.text(workspace),
+                                    None,
+                                )
+                                .await;
+                        }
                     }
                 }
             }
@@ -847,26 +692,43 @@ pub(crate) async fn handle_slack_events(
                 || event.get("user").and_then(Value::as_str).is_none();
             let is_im = event.get("channel_type").and_then(Value::as_str) == Some("im");
             if !is_bot && (event_type == "app_mention" || is_im) {
-                if let (Some(ch), Some(ts), Some((pid, bot_token))) = (
+                let person = event.get("user").and_then(Value::as_str).unwrap_or("");
+                if let (Some(ch), Some(ts)) = (
                     event.get("channel").and_then(Value::as_str),
                     event
                         .get("thread_ts")
                         .or_else(|| event.get("ts"))
                         .and_then(Value::as_str),
-                    resolve_slack_bot_token_for_team(pool, &state, team_id).await,
                 ) {
-                    let summary = summarize_project_status(pool, pid).await;
-                    let reply = format!(
-                        "{summary}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`, `ask`)."
-                    );
-                    let built = build_slack_blocks(
-                        &[SlackBlockInput::Markdown(reply.clone())],
-                        &HashMap::new(),
-                        false,
-                    );
-                    let _ = slack
-                        .chat_post_message(&bot_token, ch, &reply, &built, Some(ts))
-                        .await;
+                    let (bot_token, reply) = match member_in_workspace(
+                        pool, auth, workspace, person,
+                    )
+                    .await
+                    {
+                        Ok(member) => {
+                            let summary = summarize_for_member(service, &member).await;
+                            (
+                                    bot_token_of(&state, member.project_id, "Slack").await,
+                                    format!(
+                                        "{summary}\nUse `/oneuptime help` for commands (`incident`, `maintenance`, `oncall`, `page`, `ask`)."
+                                    ),
+                                )
+                        }
+                        Err(refusal) => (
+                            slack_bot_token_for_team(pool, &state, workspace.id()).await,
+                            refusal.text(workspace),
+                        ),
+                    };
+                    if let Some(bot_token) = bot_token {
+                        let built = build_slack_blocks(
+                            &[SlackBlockInput::Markdown(reply.clone())],
+                            &HashMap::new(),
+                            false,
+                        );
+                        let _ = slack
+                            .chat_post_message(&bot_token, ch, &reply, &built, Some(ts))
+                            .await;
+                    }
                 }
             }
         }
@@ -874,6 +736,105 @@ pub(crate) async fn handle_slack_events(
     }
 
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+/// The Add Note form a press opens, for a record of `kind`.
+fn note_form(callback_id: &str, record_id: &str) -> Value {
+    json!({
+        "type": "modal",
+        "callback_id": callback_id,
+        "private_metadata": record_id,
+        "title": { "type": "plain_text", "text": "Add Note" },
+        "submit": { "type": "plain_text", "text": "Save" },
+        "close": { "type": "plain_text", "text": "Cancel" },
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": "note_block",
+                "label": { "type": "plain_text", "text": "Note" },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "note_input",
+                    "multiline": true
+                }
+            }
+        ]
+    })
+}
+
+/// The private note a form of `callback_id` saves: its record's kind and table.
+fn note_of_form(callback_id: &str) -> Option<(ChatRecordKind, &'static str)> {
+    match callback_id {
+        "AddIncidentNoteModal" | "AddIncidentNote" => {
+            Some((ChatRecordKind::Incident, "IncidentInternalNote"))
+        }
+        "AddAlertNoteModal" | "AddAlertNote" => Some((ChatRecordKind::Alert, "AlertInternalNote")),
+        _ => None,
+    }
+}
+
+/// A submitted Add Note form: the note saved on its record as the member who submitted it,
+/// or the form kept open with why not.
+async fn note_form_submitted(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    slack_user_id: &str,
+    payload: &Value,
+) -> Response {
+    let clear = || (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response();
+    let callback_id = payload
+        .pointer("/view/callback_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let private_metadata = payload
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let note_text = payload
+        .pointer("/view/state/values/note_block/note_input/value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let Some((kind, note_table)) = note_of_form(callback_id) else {
+        return clear();
+    };
+    if note_text.is_empty() {
+        return clear();
+    }
+    let action = format!("add a private note to this {}", kind.noun());
+    let saved = async {
+        let record_id = Uuid::try_parse(private_metadata.trim())
+            .map_err(|_| ChatRefusal::Said("Invalid record ID.".to_owned()))?;
+        let member = member_for_record(
+            pool,
+            state.auth_resolver.as_deref(),
+            workspace,
+            slack_user_id,
+            kind,
+            record_id,
+            &action,
+        )
+        .await?;
+        read_as_member(service, pool, &member, kind, record_id, &[], &action).await?;
+        let mut data = Map::new();
+        data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+        data.insert("note".to_owned(), json!(note_text));
+        create_as_member(service, &member, note_table, data, Map::new(), &action).await
+    }
+    .await;
+    match saved {
+        Ok(_) => clear(),
+        Err(refusal) => (
+            StatusCode::OK,
+            Json(json!({
+                "response_action": "errors",
+                "errors": { "note_block": refusal.text(workspace) }
+            })),
+        )
+            .into_response(),
+    }
 }
 
 /// `POST /api/slack/actions` and `POST /api/slack/interactive`
@@ -890,12 +851,17 @@ pub(crate) async fn handle_slack_actions(
     else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
-    let Some(pool) = state.data_store.as_deref().and_then(|s| s.pg_pool()) else {
+    let Some((pool, service)) = database_of(&state) else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
 
     let payload_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
-    let team_id = payload.pointer("/team/id").and_then(Value::as_str);
+    let team_id = payload
+        .pointer("/team/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let workspace = ChatWorkspace::Slack(team_id);
+    let auth = state.auth_resolver.as_deref();
     let slack_user_id = payload
         .pointer("/user/id")
         .and_then(Value::as_str)
@@ -904,89 +870,12 @@ pub(crate) async fn handle_slack_actions(
     let trigger_id = payload.get("trigger_id").and_then(Value::as_str);
     let slack = slack_client_for_state(&state);
 
-    let Some(caller) = resolve_slack_caller(pool, &state, team_id, slack_user_id).await else {
-        if let Some(url) = response_url {
-            let _ = slack
-                .post_response_url(
-                    url,
-                    &json!({
-                        "response_type": "ephemeral",
-                        "replace_original": false,
-                        "text": "Please connect your Slack account in OneUptime before performing actions."
-                    }),
-                )
-                .await;
-        }
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "response_type": "ephemeral",
-                "text": "Please connect your Slack account in OneUptime before performing actions."
-            })),
-        )
-            .into_response();
-    };
-
     if payload_type == "view_submission" {
-        let callback_id = payload
-            .pointer("/view/callback_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let private_metadata = payload
-            .pointer("/view/private_metadata")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let note_text = payload
-            .pointer("/view/state/values/note_block/note_input/value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if callback_id == "AddIncidentNoteModal" && !note_text.is_empty() {
-            if let Ok(inc_id) = Uuid::try_parse(private_metadata) {
-                let now = Utc::now();
-                let _ = sqlx::query(
-                    r#"
-                    INSERT INTO "IncidentInternalNote" (
-                        "_id", "projectId", "incidentId", "note", "createdByUserId",
-                        "postedAt", "createdAt", "updatedAt", "version"
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $6, $6, 1)
-                    "#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(caller.project_id)
-                .bind(inc_id)
-                .bind(note_text)
-                .bind(caller.user_id)
-                .bind(now)
-                .execute(pool)
-                .await;
-            }
-        } else if callback_id == "AddAlertNoteModal" && !note_text.is_empty() {
-            if let Ok(alert_id) = Uuid::try_parse(private_metadata) {
-                let now = Utc::now();
-                let _ = sqlx::query(
-                    r#"
-                    INSERT INTO "AlertInternalNote" (
-                        "_id", "projectId", "alertId", "note", "createdByUserId",
-                        "postedAt", "createdAt", "updatedAt", "version"
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $6, $6, 1)
-                    "#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(caller.project_id)
-                .bind(alert_id)
-                .bind(note_text)
-                .bind(caller.user_id)
-                .bind(now)
-                .execute(pool)
-                .await;
-            }
-        }
-        return (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response();
+        return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
+            .await;
     }
 
-    let mut message = "Action completed.".to_owned();
+    let mut message: Option<String> = None;
     if let Some(actions) = payload.get("actions").and_then(Value::as_array) {
         for act in actions {
             let raw_action_id = act.get("action_id").and_then(Value::as_str).unwrap_or("");
@@ -1009,97 +898,103 @@ pub(crate) async fn handle_slack_actions(
                     (raw_action_id, value)
                 };
 
+            if let Some(answer) = press_record_move(
+                &state,
+                pool,
+                service,
+                workspace,
+                slack_user_id,
+                action_id,
+                action_val,
+            )
+            .await
+            {
+                message = Some(answer);
+                continue;
+            }
+            if is_playbook_decision(action_id) {
+                message = Some(PLAYBOOK_DECISION_NOT_AVAILABLE.to_owned());
+                continue;
+            }
             match action_id {
-                "AcknowledgeIncident"
-                | "ResolveIncident"
-                | "AcknowledgeAlert"
-                | "ResolveAlert"
-                | "AcknowledgeIncidentEpisode"
-                | "ResolveIncidentEpisode"
-                | "AcknowledgeAlertEpisode"
-                | "ResolveAlertEpisode"
-                | "MarkAsOngoing"
-                | "MarkAsComplete" => {
-                    message = match apply_record_action(
-                        pool,
-                        caller.project_id,
-                        caller.user_id,
-                        action_id,
-                        action_val,
-                    )
-                    .await
-                    {
-                        Ok(msg) => msg,
-                        Err(err) => err,
-                    };
-                }
-                "ApproveSecurityPlaybookStep" | "RejectSecurityPlaybookStep" => {
-                    let approved = action_id == "ApproveSecurityPlaybookStep";
-                    message = match apply_playbook_approval_action(
-                        pool,
-                        caller.project_id,
-                        approved,
-                        action_val,
-                    )
-                    .await
-                    {
-                        Ok(msg) => msg,
-                        Err(err) => err,
-                    };
-                }
                 "AddIncidentNote" | "AddAlertNote" => {
-                    if let (Some(tid), Some(bot_token)) = (trigger_id, caller.bot_token.as_deref())
-                    {
-                        let modal_id = if action_id == "AddAlertNote" {
-                            "AddAlertNoteModal"
-                        } else {
-                            "AddIncidentNoteModal"
-                        };
-                        let view = json!({
-                            "type": "modal",
-                            "callback_id": modal_id,
-                            "private_metadata": action_val,
-                            "title": { "type": "plain_text", "text": "Add Note" },
-                            "submit": { "type": "plain_text", "text": "Save" },
-                            "close": { "type": "plain_text", "text": "Cancel" },
-                            "blocks": [
-                                {
-                                    "type": "input",
-                                    "block_id": "note_block",
-                                    "label": { "type": "plain_text", "text": "Note" },
-                                    "element": {
-                                        "type": "plain_text_input",
-                                        "action_id": "note_input",
-                                        "multiline": true
-                                    }
-                                }
-                            ]
-                        });
-                        let _ = slack.views_open(bot_token, tid, &view).await;
+                    let Some((kind, note_table)) = note_of_form(action_id) else {
+                        continue;
+                    };
+                    let modal_id = if kind == ChatRecordKind::Alert {
+                        "AddAlertNoteModal"
+                    } else {
+                        "AddIncidentNoteModal"
+                    };
+                    let action = format!("add a private note to this {}", kind.noun());
+                    let opened = async {
+                        let record_id = Uuid::try_parse(action_val.trim())
+                            .map_err(|_| ChatRefusal::Said("Invalid record ID.".to_owned()))?;
+                        let member = member_for_record(
+                            pool,
+                            auth,
+                            workspace,
+                            slack_user_id,
+                            kind,
+                            record_id,
+                            &action,
+                        )
+                        .await?;
+                        read_as_member(service, pool, &member, kind, record_id, &[], &action)
+                            .await?;
+                        // The form is opened only for somebody who could save what they type.
+                        let mut data = Map::new();
+                        data.insert(kind.key().to_owned(), json!(record_id.to_string()));
+                        data.insert("note".to_owned(), json!("-"));
+                        assert_may_create(service, &member, note_table, data, &action).await?;
+                        if let (Some(tid), Some(bot_token)) = (
+                            trigger_id,
+                            bot_token_of(&state, member.project_id, "Slack").await,
+                        ) {
+                            let view = note_form(modal_id, &record_id.to_string());
+                            let _ = slack.views_open(&bot_token, tid, &view).await;
+                        }
+                        Ok::<String, ChatRefusal>("Opened note dialog.".to_owned())
                     }
-                    message = "Opened note dialog.".to_owned();
+                    .await;
+                    message = Some(opened.unwrap_or_else(|refusal| refusal.text(workspace)));
                 }
                 "ShowOnCall" => {
-                    message = summarize_project_status(pool, caller.project_id).await;
+                    message = Some(
+                        match member_in_workspace(pool, auth, workspace, slack_user_id).await {
+                            Ok(member) => summarize_for_member(service, &member).await,
+                            Err(refusal) => refusal.text(workspace),
+                        },
+                    );
                 }
                 "SwitchHomeProject" => {
-                    if let Ok(new_pid) = Uuid::try_parse(action_val) {
-                        let now = Utc::now();
-                        let _ = sqlx::query(
-                            r#"
-                            INSERT INTO "WorkspaceHomeChoice" (
-                                "_id", "projectId", "workspaceType", "workspaceUserId",
-                                "chosenAt", "createdAt", "updatedAt", "version"
-                            ) VALUES ($1, $2, 'Slack', $3, $4, $4, $4, 1)
-                            "#,
-                        )
-                        .bind(Uuid::new_v4())
-                        .bind(new_pid)
-                        .bind(slack_user_id)
-                        .bind(now)
-                        .execute(pool)
-                        .await;
-                        message = "Switched active OneUptime project.".to_owned();
+                    if let Ok(new_pid) = Uuid::try_parse(action_val.trim()) {
+                        // Only a project they are a member of, connected to this workspace.
+                        message = Some(
+                            match member_in_project(pool, auth, workspace, new_pid, slack_user_id)
+                                .await
+                            {
+                                Ok(member) => {
+                                    let now = Utc::now();
+                                    let _ = sqlx::query(
+                                        r#"
+                                        INSERT INTO "WorkspaceHomeChoice" (
+                                            "_id", "projectId", "workspaceType", "workspaceUserId",
+                                            "chosenAt", "createdAt", "updatedAt", "version"
+                                        ) VALUES ($1, $2, 'Slack', $3, $4, $4, $4, 1)
+                                        "#,
+                                    )
+                                    .bind(Uuid::new_v4())
+                                    .bind(member.project_id)
+                                    .bind(slack_user_id)
+                                    .bind(now)
+                                    .execute(pool)
+                                    .await;
+                                    "Switched active OneUptime project.".to_owned()
+                                }
+                                Err(refusal) => refusal.text(workspace),
+                            },
+                        );
                     }
                 }
                 _ => {}
@@ -1107,6 +1002,9 @@ pub(crate) async fn handle_slack_actions(
         }
     }
 
+    let Some(message) = message else {
+        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    };
     if let Some(url) = response_url {
         let _ = slack
             .post_response_url(
@@ -1125,6 +1023,123 @@ pub(crate) async fn handle_slack_actions(
         Json(json!({ "ok": true, "message": message })),
     )
         .into_response()
+}
+
+/// The object `value` is: a select or a query written as JSON.
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+/// A field of a row read as a member: a string, else `None`.
+fn text_of(row: &Map<String, Value>, key: &str) -> Option<String> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|s| !s.is_empty())
+}
+
+/// The name of the related row `relation` a row was read with.
+fn related_name(row: &Map<String, Value>, relation: &str) -> Option<String> {
+    row.get(relation)
+        .and_then(Value::as_object)
+        .and_then(|related| text_of(related, "name"))
+}
+
+/// The open incidents `member` may read, newest first, as `/oneuptime incident` lists them.
+async fn open_incidents_of(service: &PgService, member: &ChatMember) -> String {
+    let mut query = Map::new();
+    query.insert(
+        "currentIncidentState".to_owned(),
+        json!({ "isResolvedState": false }),
+    );
+    let select = object(json!({
+        "title": true,
+        "incidentNumberWithPrefix": true,
+        "currentIncidentState": { "name": true }
+    }));
+    let mut sort = Map::new();
+    sort.insert("createdAt".to_owned(), json!("DESC"));
+    let rows = find_readable(service, member, "Incident", query, &select, &sort, 10).await;
+    if rows.is_empty() {
+        return "No open incidents in this project.".to_owned();
+    }
+    let mut lines = vec!["*Open Incidents:*".to_owned()];
+    for row in rows {
+        let num =
+            text_of(&row, "incidentNumberWithPrefix").unwrap_or_else(|| "Incident".to_owned());
+        let title = text_of(&row, "title").unwrap_or_default();
+        let st = related_name(&row, "currentIncidentState").unwrap_or_else(|| "Open".to_owned());
+        lines.push(format!("• *{num}* — {title} ({st})"));
+    }
+    lines.join("\n")
+}
+
+/// The scheduled maintenance events `member` may read that have not ended, soonest first.
+async fn upcoming_maintenance_of(service: &PgService, member: &ChatMember) -> String {
+    let mut query = Map::new();
+    query.insert(
+        "currentScheduledMaintenanceState".to_owned(),
+        json!({ "isEndedState": false }),
+    );
+    let select = object(json!({
+        "title": true,
+        "scheduledMaintenanceNumberWithPrefix": true,
+        "currentScheduledMaintenanceState": { "name": true }
+    }));
+    let mut sort = Map::new();
+    sort.insert("startsAt".to_owned(), json!("ASC"));
+    let rows = find_readable(
+        service,
+        member,
+        "ScheduledMaintenance",
+        query,
+        &select,
+        &sort,
+        10,
+    )
+    .await;
+    if rows.is_empty() {
+        return "No upcoming or ongoing scheduled maintenance events.".to_owned();
+    }
+    let mut lines = vec!["*Scheduled Maintenance:*".to_owned()];
+    for row in rows {
+        let num = text_of(&row, "scheduledMaintenanceNumberWithPrefix")
+            .unwrap_or_else(|| "Maintenance".to_owned());
+        let title = text_of(&row, "title").unwrap_or_default();
+        let st = related_name(&row, "currentScheduledMaintenanceState")
+            .unwrap_or_else(|| "Scheduled".to_owned());
+        lines.push(format!("• *{num}* — {title} ({st})"));
+    }
+    lines.join("\n")
+}
+
+/// The first on-call policy `member` may read whose name has `words` in it.
+async fn policy_named(service: &PgService, member: &ChatMember, words: &str) -> Option<String> {
+    let mut query = Map::new();
+    query.insert(
+        "name".to_owned(),
+        json!({ "_type": "Search", "value": words }),
+    );
+    let mut select = Map::new();
+    select.insert("name".to_owned(), Value::Bool(true));
+    let mut sort = Map::new();
+    sort.insert("name".to_owned(), json!("ASC"));
+    find_readable(
+        service,
+        member,
+        "OnCallDutyPolicy",
+        query,
+        &select,
+        &sort,
+        1,
+    )
+    .await
+    .into_iter()
+    .next()
+    .and_then(|row| text_of(&row, "name"))
 }
 
 /// `POST /api/slack/command`
@@ -1146,7 +1161,8 @@ pub(crate) async fn handle_slack_command(
     let team_id = form
         .get("team_id")
         .and_then(|v| v.first())
-        .map(String::as_str);
+        .map(String::as_str)
+        .unwrap_or("");
     let slack_user_id = form
         .get("user_id")
         .and_then(|v| v.first())
@@ -1160,154 +1176,65 @@ pub(crate) async fn handle_slack_command(
     let help_text = format!(
         "*{command} commands:*\n• `{command} incident [title]` — list open incidents or view status\n• `{command} maintenance` — list scheduled maintenance events\n• `{command} oncall` — see who is currently on call\n• `{command} page <policy>` — page an on-call duty policy\n• `{command} ask <question>` — ask OneUptime about current incidents and alerts\n• `{command} help` — show this help"
     );
-
-    if sub == "help" || raw_text.is_empty() {
-        return (
+    let ephemeral = |text: String| {
+        (
             StatusCode::OK,
             Json(json!({
                 "response_type": "ephemeral",
-                "text": help_text,
+                "text": text,
             })),
         )
-            .into_response();
-    }
-
-    let Some(pool) = state.data_store.as_deref().and_then(|s| s.pg_pool()) else {
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "response_type": "ephemeral",
-                "text": format!("Received command `{command} {sub}`."),
-            })),
-        )
-            .into_response();
+            .into_response()
     };
 
-    let project_id =
-        if let Some(caller) = resolve_slack_caller(pool, &state, team_id, slack_user_id).await {
-            Some(caller.project_id)
-        } else {
-            resolve_slack_bot_token_for_team(pool, &state, team_id)
-                .await
-                .map(|(pid, _)| pid)
-        };
+    if sub == "help" || raw_text.is_empty() {
+        return ephemeral(help_text);
+    }
 
-    let Some(pid) = project_id else {
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "response_type": "ephemeral",
-                "text": "This Slack workspace is not connected to a OneUptime project yet."
-            })),
-        )
-            .into_response();
+    let Some((pool, service)) = database_of(&state) else {
+        return ephemeral(format!("Received command `{command} {sub}`."));
+    };
+
+    let workspace = ChatWorkspace::Slack(team_id);
+    let member = match member_in_workspace(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        slack_user_id,
+    )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => {
+            let connected = connected_projects(pool, workspace)
+                .await
+                .unwrap_or_default();
+            if connected.is_empty() {
+                return ephemeral(
+                    "This Slack workspace is not connected to a OneUptime project yet.".to_owned(),
+                );
+            }
+            return ephemeral(refusal.text(workspace));
+        }
     };
 
     let reply = match sub.as_str() {
-        "incident" | "incidents" | "new" | "declare" => {
-            let rows = sqlx::query(
-                r#"
-                SELECT i."title", i."incidentNumberWithPrefix", s."name" AS "stateName"
-                FROM "Incident" i
-                LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-                WHERE i."projectId" = $1
-                  AND i."deletedAt" IS NULL
-                  AND COALESCE(s."isResolvedState", false) = false
-                ORDER BY i."createdAt" DESC
-                LIMIT 10
-                "#,
-            )
-            .bind(pid)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            if rows.is_empty() {
-                "No open incidents in this project.".to_owned()
-            } else {
-                let mut lines = vec!["*Open Incidents:*".to_owned()];
-                for r in rows {
-                    let num = r
-                        .try_get::<Option<String>, _>("incidentNumberWithPrefix")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "Incident".to_owned());
-                    let title: String = r.try_get("title").unwrap_or_default();
-                    let st = r
-                        .try_get::<Option<String>, _>("stateName")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "Open".to_owned());
-                    lines.push(format!("• *{num}* — {title} ({st})"));
-                }
-                lines.join("\n")
-            }
-        }
-        "maintenance" => {
-            let rows = sqlx::query(
-                r#"
-                SELECT m."title", m."scheduledMaintenanceNumberWithPrefix", s."name" AS "stateName"
-                FROM "ScheduledMaintenance" m
-                LEFT JOIN "ScheduledMaintenanceState" s ON s."_id" = m."currentScheduledMaintenanceStateId"
-                WHERE m."projectId" = $1
-                  AND m."deletedAt" IS NULL
-                  AND COALESCE(s."isEndedState", false) = false
-                ORDER BY m."startsAt" ASC NULLS LAST
-                LIMIT 10
-                "#,
-            )
-            .bind(pid)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            if rows.is_empty() {
-                "No upcoming or ongoing scheduled maintenance events.".to_owned()
-            } else {
-                let mut lines = vec!["*Scheduled Maintenance:*".to_owned()];
-                for r in rows {
-                    let num = r
-                        .try_get::<Option<String>, _>("scheduledMaintenanceNumberWithPrefix")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "Maintenance".to_owned());
-                    let title: String = r.try_get("title").unwrap_or_default();
-                    let st = r
-                        .try_get::<Option<String>, _>("stateName")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "Scheduled".to_owned());
-                    lines.push(format!("• *{num}* — {title} ({st})"));
-                }
-                lines.join("\n")
-            }
-        }
-        "oncall" | "on-call" => summarize_project_status(pool, pid).await,
+        "incident" | "incidents" | "new" | "declare" => open_incidents_of(service, &member).await,
+        "maintenance" => upcoming_maintenance_of(service, &member).await,
+        "oncall" | "on-call" => summarize_for_member(service, &member).await,
         "page" => {
             if rest.is_empty() {
                 format!("Usage: `{command} page <policy name>`")
             } else {
-                let found: Option<String> = sqlx::query_scalar(
-                    r#"
-                    SELECT "name"
-                    FROM "OnCallDutyPolicy"
-                    WHERE "projectId" = $1
-                      AND LOWER("name") LIKE LOWER($2)
-                      AND "deletedAt" IS NULL
-                    LIMIT 1
-                    "#,
-                )
-                .bind(pid)
-                .bind(format!("%{rest}%"))
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten();
-                match found {
-                    Some(name) => format!("Matched on-call policy *{name}* for paging."),
+                match policy_named(service, &member, &rest).await {
+                    Some(name) => format!(
+                        "Matched on-call policy *{name}*. {PAGING_FROM_SLACK_NOT_AVAILABLE}"
+                    ),
                     None => format!("No on-call duty policy matched `{rest}`."),
                 }
             }
         }
-        "ask" => summarize_project_status(pool, pid).await,
+        "ask" => summarize_for_member(service, &member).await,
         other => match suggest_subcommand(other) {
             Some(suggestion) => format!(
                 "Unknown command `{other}`. Did you mean `{command} {suggestion}`?\n\n{help_text}"
@@ -1316,17 +1243,11 @@ pub(crate) async fn handle_slack_command(
         },
     };
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "response_type": "ephemeral",
-            "text": reply,
-        })),
-    )
-        .into_response()
+    ephemeral(reply)
 }
 
-/// `POST /api/slack/options-load`
+/// `POST /api/slack/options-load`: the choices of a form's menu, of the records the person who
+/// opened it may read.
 pub(crate) async fn handle_slack_options_load(
     State(state): State<Arc<NotificationRouterState>>,
     body: Bytes,
@@ -1337,15 +1258,23 @@ pub(crate) async fn handle_slack_options_load(
         .and_then(|v| v.first())
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .or_else(|| serde_json::from_slice::<Value>(&body).ok());
+    let none = || (StatusCode::OK, Json(json!({ "options": [] }))).into_response();
 
-    let Some(pool) = state.data_store.as_deref().and_then(|s| s.pg_pool()) else {
-        return (StatusCode::OK, Json(json!({ "options": [] }))).into_response();
+    let Some((pool, service)) = database_of(&state) else {
+        return none();
     };
     let Some(payload) = payload else {
-        return (StatusCode::OK, Json(json!({ "options": [] }))).into_response();
+        return none();
     };
 
-    let team_id = payload.pointer("/team/id").and_then(Value::as_str);
+    let team_id = payload
+        .pointer("/team/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let person = payload
+        .pointer("/user/id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let action_id = payload
         .get("action_id")
         .and_then(Value::as_str)
@@ -1357,38 +1286,50 @@ pub(crate) async fn handle_slack_options_load(
         .unwrap_or("")
         .trim();
 
-    let Some((pid, _)) = resolve_slack_bot_token_for_team(pool, &state, team_id).await else {
-        return (StatusCode::OK, Json(json!({ "options": [] }))).into_response();
+    let Ok(member) = member_in_workspace(
+        pool,
+        state.auth_resolver.as_deref(),
+        ChatWorkspace::Slack(team_id),
+        person,
+    )
+    .await
+    else {
+        return none();
     };
 
-    let sql = if action_id.contains("severity") {
-        r#"SELECT "_id", "name" FROM "IncidentSeverity" WHERE "projectId" = $1 AND LOWER("name") LIKE LOWER($2) AND "deletedAt" IS NULL ORDER BY "name" ASC LIMIT 25"#
+    let table = if action_id.contains("severity") {
+        "IncidentSeverity"
     } else if action_id.contains("state") {
-        r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND LOWER("name") LIKE LOWER($2) AND "deletedAt" IS NULL ORDER BY "name" ASC LIMIT 25"#
+        "IncidentState"
     } else if action_id.contains("monitor") {
-        r#"SELECT "_id", "name" FROM "Monitor" WHERE "projectId" = $1 AND LOWER("name") LIKE LOWER($2) AND "deletedAt" IS NULL ORDER BY "name" ASC LIMIT 25"#
+        "Monitor"
     } else if action_id.contains("policy") || action_id.contains("oncall") {
-        r#"SELECT "_id", "name" FROM "OnCallDutyPolicy" WHERE "projectId" = $1 AND LOWER("name") LIKE LOWER($2) AND "deletedAt" IS NULL ORDER BY "name" ASC LIMIT 25"#
+        "OnCallDutyPolicy"
     } else if action_id.contains("team") {
-        r#"SELECT "_id", "name" FROM "Team" WHERE "projectId" = $1 AND LOWER("name") LIKE LOWER($2) AND "deletedAt" IS NULL ORDER BY "name" ASC LIMIT 25"#
+        "Team"
     } else {
-        r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND LOWER("name") LIKE LOWER($2) AND "deletedAt" IS NULL ORDER BY "name" ASC LIMIT 25"#
+        "IncidentState"
     };
-    let rows = sqlx::query(sql)
-        .bind(pid)
-        .bind(format!("%{filter}%"))
-        .fetch_all(pool)
+    let mut query = Map::new();
+    if !filter.is_empty() {
+        query.insert(
+            "name".to_owned(),
+            json!({ "_type": "Search", "value": filter }),
+        );
+    }
+    let mut select = Map::new();
+    select.insert("name".to_owned(), Value::Bool(true));
+    let mut sort = Map::new();
+    sort.insert("name".to_owned(), json!("ASC"));
+    let options: Vec<Value> = find_readable(service, &member, table, query, &select, &sort, 25)
         .await
-        .unwrap_or_default();
-
-    let options: Vec<Value> = rows
         .into_iter()
-        .filter_map(|r| {
-            let id: Uuid = r.try_get("_id").ok()?;
-            let name: String = r.try_get("name").ok()?;
+        .filter_map(|row| {
+            let id = text_of(&row, "_id")?;
+            let name = text_of(&row, "name")?;
             Some(json!({
                 "text": { "type": "plain_text", "text": name },
-                "value": id.to_string()
+                "value": id
             }))
         })
         .collect();
@@ -1426,7 +1367,7 @@ pub(crate) async fn handle_microsoft_bot_messages(
         Err(e) => return json_error(StatusCode::UNAUTHORIZED, e.to_string()),
     };
 
-    let Some(pool) = state.data_store.as_deref().and_then(|s| s.pg_pool()) else {
+    let Some((pool, service)) = database_of(&state) else {
         return (
             StatusCode::OK,
             Json(json!({ "ok": true, "service_url": claims.service_url })),
@@ -1442,7 +1383,9 @@ pub(crate) async fn handle_microsoft_bot_messages(
     let tenant_id = activity
         .pointer("/conversation/tenantId")
         .or_else(|| activity.pointer("/channelData/tenant/id"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let workspace = ChatWorkspace::MicrosoftTeams(tenant_id);
     let conversation_id = activity
         .pointer("/conversation/id")
         .and_then(Value::as_str)
@@ -1453,27 +1396,11 @@ pub(crate) async fn handle_microsoft_bot_messages(
         .and_then(Value::as_str)
         .unwrap_or("");
 
-    // Resolve project from tenantId if available.
-    let project_id: Option<Uuid> = if let Some(tid) = tenant_id.filter(|s| !s.trim().is_empty()) {
-        sqlx::query_scalar(
-            r#"
-            SELECT "projectId"
-            FROM "WorkspaceProjectAuthToken"
-            WHERE "workspaceType" = 'MicrosoftTeams'
-              AND "workspaceProjectId" = $1
-              AND "deletedAt" IS NULL
-            ORDER BY "updatedAt" DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(tid)
-        .fetch_optional(pool)
+    // The project the tenant is connected to, last first.
+    let project_id: Option<Uuid> = connected_projects(pool, workspace)
         .await
         .ok()
-        .flatten()
-    } else {
-        None
-    };
+        .and_then(|projects| projects.first().copied());
 
     // Capture personal 1:1 conversation ID for future Microsoft Teams DMs (`#14450` F8).
     let conv_type = activity
@@ -1541,50 +1468,23 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 .and_then(Value::as_str)
                 .unwrap_or("");
 
-            // Resolve caller's OneUptime userId from WorkspaceUserAuthToken.
-            let user_row = if !teams_user_id.is_empty() {
-                sqlx::query(
-                    r#"
-                    SELECT "projectId", "userId"
-                    FROM "WorkspaceUserAuthToken"
-                    WHERE "workspaceType" = 'MicrosoftTeams'
-                      AND "workspaceUserId" = $1
-                      AND "deletedAt" IS NULL
-                    ORDER BY "updatedAt" DESC
-                    LIMIT 1
-                    "#,
-                )
-                .bind(teams_user_id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
+            let status_msg = if is_playbook_decision(action_id) {
+                PLAYBOOK_DECISION_NOT_AVAILABLE.to_owned()
             } else {
-                None
-            };
-
-            let status_msg = if let Some(row) = user_row {
-                let pid: Uuid = row.get("projectId");
-                let uid: Uuid = row.get("userId");
-                if matches!(
+                match press_record_move(
+                    &state,
+                    pool,
+                    service,
+                    workspace,
+                    teams_user_id,
                     action_id,
-                    "ApproveSecurityPlaybookStep" | "RejectSecurityPlaybookStep"
-                ) {
-                    apply_playbook_approval_action(
-                        pool,
-                        pid,
-                        action_id == "ApproveSecurityPlaybookStep",
-                        action_val,
-                    )
-                    .await
-                    .unwrap_or_else(|e| e)
-                } else {
-                    apply_record_action(pool, pid, uid, action_id, action_val)
-                        .await
-                        .unwrap_or_else(|e| e)
+                    action_val,
+                )
+                .await
+                {
+                    Some(answer) => answer,
+                    None => format!("Unsupported action `{action_id}`."),
                 }
-            } else {
-                "Please connect your Microsoft Teams account in OneUptime first.".to_owned()
             };
 
             let card = build_adaptive_card_v15("OneUptime", &status_msg, &[], 28_000, true);
@@ -1601,20 +1501,30 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 .into_response();
         }
         "message" => {
-            if let (Some(pid), Some(teams), Some(bot_token)) = (
+            if let (Some(_), Some(teams), Some(bot_token)) = (
                 project_id,
                 state.teams_client.as_deref(),
                 state.teams_bot_token.as_deref(),
             ) {
                 if !conversation_id.is_empty() {
-                    let summary = summarize_project_status(pool, pid).await;
+                    let reply = match member_in_workspace(
+                        pool,
+                        state.auth_resolver.as_deref(),
+                        workspace,
+                        teams_user_id,
+                    )
+                    .await
+                    {
+                        Ok(member) => summarize_for_member(service, &member).await,
+                        Err(refusal) => refusal.text(workspace),
+                    };
                     let _ = teams
                         .send_proactive_card(
                             service_url,
                             conversation_id,
                             bot_token,
                             "OneUptime",
-                            &summary,
+                            &reply,
                             &[],
                         )
                         .await;
@@ -1622,36 +1532,42 @@ pub(crate) async fn handle_microsoft_bot_messages(
             }
         }
         "messageReaction" => {
-            if let Some(pid) = project_id {
-                let added = activity
-                    .get("reactionsAdded")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| {
-                        arr.iter().any(|r| {
-                            let kind = r.get("type").and_then(Value::as_str).unwrap_or("");
-                            matches!(kind, "📌" | "pushpin" | "megaphone" | "📣")
-                        })
-                    });
-                if added {
-                    let reply_id = activity
-                        .get("replyToId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let note_text = activity
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Saved Teams reaction note");
-                    if !reply_id.is_empty() && !conversation_id.is_empty() {
-                        let _ = save_chat_message_as_note(
-                            pool,
-                            pid,
-                            conversation_id,
-                            reply_id,
-                            note_text,
-                            false,
-                        )
-                        .await;
-                    }
+            let added = activity
+                .get("reactionsAdded")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter().any(|r| {
+                        let kind = r.get("type").and_then(Value::as_str).unwrap_or("");
+                        matches!(kind, "📌" | "pushpin" | "megaphone" | "📣")
+                    })
+                });
+            let reply_id = activity
+                .get("replyToId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if added && !reply_id.is_empty() && !conversation_id.is_empty() {
+                let note_text = activity
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Saved Teams reaction note")
+                    .to_owned();
+                let saved = save_reaction_note(
+                    &state,
+                    pool,
+                    service,
+                    workspace,
+                    teams_user_id,
+                    conversation_id,
+                    reply_id,
+                    false,
+                    |_| async move { Some(note_text) },
+                )
+                .await;
+                if let Err(refusal) = saved {
+                    tracing::debug!(
+                        refusal = %refusal.text(workspace),
+                        "A Microsoft Teams reaction was not saved as a note."
+                    );
                 }
             }
         }
@@ -1663,4 +1579,93 @@ pub(crate) async fn handle_microsoft_bot_messages(
         Json(json!({ "ok": true, "service_url": claims.service_url })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_record_button_moves_its_own_kind_of_record() {
+        let cases = [
+            (
+                "AcknowledgeIncident",
+                ChatRecordKind::Incident,
+                "IncidentStateTimeline",
+            ),
+            (
+                "ResolveIncident",
+                ChatRecordKind::Incident,
+                "IncidentStateTimeline",
+            ),
+            (
+                "AcknowledgeAlert",
+                ChatRecordKind::Alert,
+                "AlertStateTimeline",
+            ),
+            ("ResolveAlert", ChatRecordKind::Alert, "AlertStateTimeline"),
+            (
+                "AcknowledgeIncidentEpisode",
+                ChatRecordKind::IncidentEpisode,
+                "IncidentEpisodeStateTimeline",
+            ),
+            (
+                "ResolveIncidentEpisode",
+                ChatRecordKind::IncidentEpisode,
+                "IncidentEpisodeStateTimeline",
+            ),
+            (
+                "AcknowledgeAlertEpisode",
+                ChatRecordKind::AlertEpisode,
+                "AlertEpisodeStateTimeline",
+            ),
+            (
+                "ResolveAlertEpisode",
+                ChatRecordKind::AlertEpisode,
+                "AlertEpisodeStateTimeline",
+            ),
+            (
+                "MarkAsOngoing",
+                ChatRecordKind::ScheduledMaintenance,
+                "ScheduledMaintenanceStateTimeline",
+            ),
+            (
+                "MarkAsComplete",
+                ChatRecordKind::ScheduledMaintenance,
+                "ScheduledMaintenanceStateTimeline",
+            ),
+        ];
+        for (action_id, kind, timeline) in cases {
+            let mv = record_move(action_id);
+            assert!(
+                mv.is_some_and(|mv| mv.kind == kind && mv.timeline == timeline),
+                "{action_id} moves a {} through {timeline}",
+                kind.noun()
+            );
+        }
+        assert!(record_move("ApproveSecurityPlaybookStep").is_none());
+        assert!(record_move("ShowOnCall").is_none());
+    }
+
+    #[test]
+    fn a_reaction_saves_a_public_note_only_on_an_incident() {
+        assert_eq!(
+            reaction_note(ChatRecordKind::Incident, true).0,
+            "IncidentPublicNote"
+        );
+        assert_eq!(
+            reaction_note(ChatRecordKind::Incident, false).0,
+            "IncidentInternalNote"
+        );
+        assert_eq!(
+            reaction_note(ChatRecordKind::Alert, true).0,
+            "AlertInternalNote"
+        );
+    }
+
+    #[test]
+    fn suggests_the_closest_subcommand() {
+        assert_eq!(suggest_subcommand("incdent"), Some("incident"));
+        assert_eq!(suggest_subcommand("zzzzzzzzzz"), None);
+    }
 }
