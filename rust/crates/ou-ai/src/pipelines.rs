@@ -26,7 +26,7 @@ use crate::code_fix::github_review::{
 };
 use crate::code_fix::github_run_reply::with_opened_pull_request_urls;
 use crate::code_fix::pull_request_opener::{
-    self, is_branch_of_run, FixPullRequestRequest, ASKED_IN_ANOTHER_REPOSITORY_MESSAGE,
+    self, is_branch_of_run, FixPullRequestRequest, OpenedFix, ASKED_IN_ANOTHER_REPOSITORY_MESSAGE,
     GITHUB_APP_NOT_CONFIGURED_MESSAGE, GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE,
     NOT_THE_RUNS_BRANCH_MESSAGE, NO_TASK_MESSAGE, OPENS_NO_PULL_REQUEST_MESSAGE,
     REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
@@ -5247,7 +5247,10 @@ async fn code_fix_open_pr(
         })));
     }
 
-    let opened = pull_request_opener::open(
+    let OpenedFix {
+        pull_request: opened,
+        asked,
+    } = pull_request_opener::open(
         state.pipeline_store.as_ref(),
         state.github_app.as_deref(),
         state.code_hosts.as_ref(),
@@ -5320,7 +5323,7 @@ async fn code_fix_open_pr(
         is_new = opened.is_new,
         "Opened the code fix's pull request"
     );
-    Ok(Json(json!({
+    let mut answer = json!({
         "success": true,
         "pullRequestId": recorded.id,
         "pullRequestUrl": opened.html_url,
@@ -5328,7 +5331,14 @@ async fn code_fix_open_pr(
         "hostPullRequestId": opened.id,
         "title": opened.title,
         "isNew": opened.is_new,
-    })))
+    });
+    if !asked.reviewers.is_empty() {
+        answer["requestedReviewers"] = json!(asked.reviewers);
+    }
+    if !asked.team_reviewers.is_empty() {
+        answer["requestedTeamReviewers"] = json!(asked.team_reviewers);
+    }
+    Ok(Json(answer))
 }
 
 /// `POST /api/ai-agent-data/record-pull-request` (Node's `AIAgentDataAPI`): a pull (or

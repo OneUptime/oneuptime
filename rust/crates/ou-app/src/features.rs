@@ -1780,6 +1780,14 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
 
+/// The OneUptime GitHub App this server is on GitHub as, when it is configured with one.
+fn github_app(env: &EnvSource) -> Option<ou_ai::GitHubApp> {
+    ou_ai::GitHubApp::from_settings(
+        env.get_non_empty("GITHUB_APP_ID").as_deref(),
+        env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
+    )
+}
+
 /// Whether the GitLab, Forgejo, Gitea and Git servers this server reaches are reached with
 /// private addresses kept out: on OneUptime Cloud, and wherever
 /// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so (`DataSourceEgressGuard`).
@@ -1840,25 +1848,46 @@ fn ai(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let code_state = Arc::new(
-        ou_ai::code_task::CodeTaskApiState::new(
-            Arc::clone(&resolver),
-            context.database.service(),
-            context.datastores.postgres.clone(),
-            ai_core.store.clone(),
-            ai_core.store.clone(),
-            ai_core.usage.clone(),
-            ai_core.billing.clone(),
-        )
-        .with_server_products(server_products)
-        .with_try_again_counters(context.datastores.atomic_cache())
-        .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
-            context.datastores.cache.as_deref(),
-        ))
-        .with_connection_tokens_kept_off_global_runners(
-            keeps_connection_tokens_off_global_runners(context),
-        ),
+    let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
+        Arc::clone(&resolver),
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.usage.clone(),
+        ai_core.billing.clone(),
+    )
+    .with_server_products(server_products)
+    .with_try_again_counters(context.datastores.atomic_cache())
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        context.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners(
+        context,
+    ))
+    // A repository's branches and files are read from its Git server: GitHub as the GitHub
+    // App, every other through its connection and the egress guard.
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
+    ));
+    if let Some(github_app) = github_app(context.env) {
+        code_state = code_state.with_github_app(Arc::new(github_app));
+    }
+    // What a code-fix run does reaches its open pages as it happens.
+    let live = ou_ai::code_fix::live::CodeTaskLive::new(
+        context.datastores.postgres.clone(),
+        context.database.emitters().realtime,
     );
+    // The traces and logs a person adds to a request, as their own pages show them.
+    let telemetry = crate::code_task_telemetry::AnalyticsTelemetryReads::new(analytics_state(
+        context,
+        Arc::clone(&resolver),
+    ));
+    code_state = code_state
+        .with_live(live.clone())
+        .with_telemetry(Arc::new(telemetry));
+    let code_state = Arc::new(code_state);
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
@@ -1918,7 +1947,8 @@ fn ai(
         .with_encryption_keys(
             keys::encryption_secret(context.env),
             context.env.previous_encryption_secret(),
-        ),
+        )
+        .with_live(live),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
     let external_mcp = external_mcp_access(context.env, context.datastores, context.database);
@@ -1978,13 +2008,7 @@ fn ai(
     }
     // Code fixes' pull requests are opened, and AI reviews posted, as the OneUptime GitHub
     // App; with none configured, both are refused, saying so.
-    if let Some(github_app) = ou_ai::GitHubApp::from_settings(
-        context.env.get_non_empty("GITHUB_APP_ID").as_deref(),
-        context
-            .env
-            .get_non_empty("GITHUB_APP_PRIVATE_KEY")
-            .as_deref(),
-    ) {
+    if let Some(github_app) = github_app(context.env) {
         state_builder = state_builder.with_github_app(Arc::new(github_app));
     }
     // Global Runners stay out of repositories reached with their connection's own token on
