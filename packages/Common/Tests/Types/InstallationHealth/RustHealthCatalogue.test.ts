@@ -49,6 +49,10 @@ import DatastoreErrorsUtil, {
   InstallationHealthPingedDatastore,
 } from "../../../Types/InstallationHealth/DatastoreErrors";
 import { InstallKindWords } from "../../../Types/InstallationHealth/InstallKindWords";
+import {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  INSTALLATION_HEALTH_UPDATE_WORDS,
+} from "../../../Types/InstallationHealth/UpdateAvailableHealth";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
 import {
@@ -433,6 +437,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
             },
           ),
         ),
+        // A newer release, by what lies in between (update_available.rs).
+        update: INSTALLATION_HEALTH_UPDATE_WORDS,
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -620,6 +626,7 @@ const catalogue: () => Record<string, unknown> = (): Record<
         clickhouseQueuedFiles: INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
         scheduledJobRuns: INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
         severalScheduledJobs: INSTALLATION_HEALTH_SCHEDULED_JOB_COUNT,
+        breakingChanges: INSTALLATION_HEALTH_BREAKING_CHANGES,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

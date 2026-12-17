@@ -26,7 +26,8 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::DbError;
 use ou_security::{
-    CacheRateLimitStore, ClientIpResolver, IdentityRateLimit, IdentityRateLimitConfig,
+    CacheRateLimitStore, CaptchaVerifier, ClientIpResolver, IdentityRateLimit,
+    IdentityRateLimitConfig,
 };
 
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
@@ -179,6 +180,7 @@ where
     .with_mailer(mailer)
     .with_attempt_limits(attempt_limits)
     .with_message_limits(message_limits)
+    .with_captcha(CaptchaVerifier::from_env(env))
     .with_permission_refresher(resolver);
     if let Some(source) = session_lengths {
         state = state.with_session_lengths(source);

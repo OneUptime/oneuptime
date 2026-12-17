@@ -1331,6 +1331,7 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         record_title: "API Outage".to_string(),
         template: template.map(str::to_string),
         reader: InteractionProps::root(),
+        llm_provider_id: None,
     };
     let pm = provider
         .generate_draft(&draft_of(

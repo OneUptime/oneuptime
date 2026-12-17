@@ -115,15 +115,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-chat/respond-to-approval",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
-        answer: "Asking OneUptime AI about an investigation is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-investigation/conversation/cancel-run",
             "POST /api/ai-investigation/conversation/respond-to-approval",
-            "POST /api/ai-investigation/conversation/send-message",
         ],
         issue: 14462,
     },
@@ -237,10 +229,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/tables/lineage/answer",
             "POST /api/data-observability/tables/sensitivity",
             "POST /api/data-observability/watched-tables",
-            "POST /host-ai-agent-ingest/data-observability/result",
-            "POST /host-ai-agent-ingest/data-observability/work",
-            "POST /resource-ai-agent-ingest/data-observability/result",
-            "POST /resource-ai-agent-ingest/data-observability/work",
         ],
         issue: 14516,
     },
@@ -340,7 +328,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-investigation/evidence",
         ],
@@ -561,11 +549,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-triage/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Triaging an AI insight again is not served by this OneUptime server yet.",
-        routes: &["POST /api/ai-insight/triage-try-again"],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Turning blocking on and off is not served by this OneUptime server yet.",
@@ -816,13 +799,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
-    },
-    NotPortedHook {
-        table: "SecurityPlaybook",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
     },
     NotPortedHook {
         table: "ServiceAINote",
