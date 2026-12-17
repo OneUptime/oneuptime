@@ -2412,9 +2412,10 @@ A list of addresses tells the CDN apart from everyone else, but not one of the
 CDN's customers from another: someone who sends requests for `host` to the
 gateway's address through an account of their own at the same CDN connects
 from its addresses too, past your rules there. Cloudflare's Authenticated
-Origin Pulls closes that gap with a client certificate the gateway asks every
-connection for, one of your own zone's rather than the one Cloudflare shares
-among all its customers; this setting does not set that up.
+Origin Pulls closes that gap: Cloudflare shows a client certificate on each
+connection, which the gateway would then require, one of your own zone's
+rather than the one Cloudflare shares among all its customers. The chart does
+not set that up.
 
 ## HTTPS
 
