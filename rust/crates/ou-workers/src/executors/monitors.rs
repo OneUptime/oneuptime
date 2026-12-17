@@ -126,12 +126,14 @@ impl DomainJobExecutor for MonitorsExecutor {
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }
-            "Probe:UpdateBehind" => update_probe_behind(&self.deps, &ctx.deadline).await?,
+            "Probe:UpdateBehind" | "ProbeStatusMonitor:CheckProbeStatus" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_monitor's probe executors (ou_monitor::probe_behind, ou_monitor::telemetry_monitor), which this process did not register.",
+                    spec.name
+                )));
+            }
             "Probe:NotifyMajorReleaseBehind" => {
                 notify_probe_major_release_behind(&self.deps, &ctx.deadline).await?
-            }
-            "ProbeStatusMonitor:CheckProbeStatus" => {
-                check_probe_status_monitors(&self.deps, &ctx.deadline).await?
             }
             "TelemetryMonitor:MonitorTelemetryMonitor" => {
                 monitor_telemetry_monitors(&self.deps, &ctx.deadline).await?
@@ -3276,38 +3278,6 @@ async fn update_probe_connection_status(
     Ok(updated_count)
 }
 
-/// Clears probe lag markers when probes are disconnected and have no overdue checks.
-async fn update_probe_behind(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Probe"
-           SET "checksLateSince" = NULL,
-               "devicePollsLateSince" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Probe"
-               WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'disconnected'
-                 AND ("checksLateSince" IS NOT NULL OR "devicePollsLateSince" IS NOT NULL)
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// Audits probes running behind the current major release.
 async fn notify_probe_major_release_behind(
     deps: &ExecutorDeps,
@@ -3322,28 +3292,6 @@ async fn notify_probe_major_release_behind(
            WHERE "deletedAt" IS NULL
              AND "connectionStatus" = 'connected'
              AND "reportedVersion" IS NOT NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// Evaluates monitors watching probe connectivity (`monitorType = 'Probe'`).
-async fn check_probe_status_monitors(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Monitor"
-           WHERE "deletedAt" IS NULL
-             AND "monitorType" = 'Probe'
-             AND "disableActiveMonitoring" = FALSE
-             AND "isArchived" = FALSE"#,
     )
     .fetch_one(&deps.pool)
     .await

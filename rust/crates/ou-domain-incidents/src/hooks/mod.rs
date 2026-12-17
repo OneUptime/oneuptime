@@ -85,6 +85,9 @@ pub struct IncidentsHookDeps {
     pub dashboard_url: DashboardUrl,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
+    /// The project's AI service, once the server hands it over. A new incident's or alert's
+    /// automatic investigation asks it whether today's AI budget still lets one be queued.
+    pub project_llm: ou_ai::ProjectLlmRelay,
 }
 
 impl fmt::Debug for IncidentsHookDeps {
@@ -110,6 +113,7 @@ impl IncidentsHookDeps {
             previous_encryption_secret: None,
             dashboard_url: DashboardUrl::default(),
             postmortem_markdown_reader: None,
+            project_llm: ou_ai::ProjectLlmRelay::new(),
         }
     }
 
@@ -147,6 +151,14 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_postmortem_markdown_reader(mut self, reader: PostmortemMarkdownReader) -> Self {
         self.postmortem_markdown_reader = Some(reader);
+        self
+    }
+
+    /// These deps, asking the AI service `relay` holds before an automatic investigation is
+    /// queued.
+    #[must_use]
+    pub fn with_project_llm(mut self, relay: ou_ai::ProjectLlmRelay) -> Self {
+        self.project_llm = relay;
         self
     }
 }
