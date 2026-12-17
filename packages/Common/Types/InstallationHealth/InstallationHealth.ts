@@ -1580,9 +1580,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     words: translationKey(
       "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
     ),
-    fix: translationKey(
-      "Give Valkey more memory: raise its maxmemory.",
-    ),
+    fix: translationKey("Give Valkey more memory: raise its maxmemory."),
   },
   [InstallationHealthFindingId.ValkeyEvictions]: {
     title: translationKey("Valkey key evictions"),
