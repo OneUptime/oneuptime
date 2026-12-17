@@ -9,7 +9,7 @@ use ou_ai::auto_remediation::RemediationServices;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -65,7 +65,7 @@ impl WorkspaceMessaging for Channels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
 
     async fn invite_users(
         &self,

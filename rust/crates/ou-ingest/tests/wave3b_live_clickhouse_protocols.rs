@@ -936,7 +936,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    // 18. Verify budget gate enforcement returns 429 on compatible protocol when exhausted
+    // 18. A used-up daily budget is answered 403, which no Loki client sends again, and says why
     let tight_budget = Arc::new(InMemoryBudgetGate::default());
     tight_budget.set_project_total_limits(
         &project_id,
@@ -946,7 +946,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
         },
     );
     let gated_app = compatible::router(state.clone().with_budget_gate(tight_budget));
-    let (st_429, _, _) = send(
+    let (status, _, refusal) = send(
         &gated_app,
         Request::builder()
             .method(Method::POST)
@@ -956,7 +956,10 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
             .body(Body::from(loki_body.to_string()))?,
     )
     .await?;
-    assert_eq!(st_429, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let refusal: Value = serde_json::from_slice(&refusal)?;
+    assert_eq!(refusal["error"], "daily-budget-exhausted");
+    assert!(refusal["message"].is_string() && refusal["resetsAt"].is_string());
 
     // === FLUSH WAL TO LIVE CLICKHOUSE AND QUERY EVERY TABLE BACK ===
     let report = ch_client.flush_wal_detailed(wal.as_ref()).await?;

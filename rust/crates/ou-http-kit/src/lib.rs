@@ -16,8 +16,8 @@ pub mod webhook;
 pub use client::{
     backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, send_pinned_request, send_pinned_request_direct,
-    unanswered_reason, BoundedResponse, HttpClientError, PinnedRequest, PinnedRequestError,
-    RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
+    unanswered_code, unanswered_reason, BoundedResponse, HttpClientError, PinnedRequest,
+    PinnedRequestError, RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,

@@ -1,14 +1,20 @@
-//! The custom domains' certificate jobs with this server's own ACME client (#14509): a status
-//! page's verified domain is ordered its certificate from a certificate authority of the
-//! test's own (`ou_frontend_host::acme_testing`), which checks the HTTP-01 challenge the
-//! server keeps for it and issues a real certificate; the certificate is kept where the
-//! ingress reads it. Nothing reaches Let's Encrypt.
+//! The certificate jobs with this server's own ACME client (#14509): a status page's verified
+//! domain, and the installation's own host, are ordered their certificates from a certificate
+//! authority of the test's own (`ou_frontend_host::acme_testing`), which checks the HTTP-01
+//! challenge the server keeps for each and issues a real certificate; the certificate is kept
+//! where the ingress reads it. Nothing reaches Let's Encrypt.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::extract::{Path, Query};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::certificates::{CertificateRows, EncryptionSecrets, PgCertificateRows};
+use ou_admin::tls_certificates::{read_certificate_order_failure, TlsCertificateSettings};
 use ou_app::custom_domain_certificates::AcmeAuthority;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
@@ -21,18 +27,22 @@ use ou_domain_core::custom_domain_certificates::jobs::{self, CertificateStep};
 use ou_domain_core::custom_domain_certificates::orders::{
     failures_of, CertificateAuthority, CertificateOrders,
 };
+use ou_domain_core::custom_domain_certificates::primary_host::ENSURE_PRIMARY_HOST_CERTIFICATE;
 use ou_domain_core::custom_domain_certificates::reach::{DnsLookup, DomainReach};
 use ou_domain_core::custom_domains::DnsLookupAnswer;
 use ou_domain_core::state::CustomDomainKind;
 use ou_frontend_host::acme::AcmeProblemDetails;
-use ou_frontend_host::acme_testing::{executor_for, ChallengeCheck, MockAcmeServer};
+use ou_frontend_host::acme_testing::{
+    executor_proving_with, ChallengeCheck, MockAcmeServer, TxtRecords,
+};
+use ou_frontend_host::dns01::{AcmeDnsProvider, CloudflareDns};
 use ou_frontend_host::tls::compile_certified_key;
 use ou_workers::catalog::{core_job_catalog, DomainExecutorRegistry, InMemoryDomainExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -40,6 +50,8 @@ use crate::support::TestResult;
 
 const SECRET: &str = "custom-domain-certificates-app-secret";
 const TARGET: &str = "oneuptime.acme.test";
+/// The installation's own host.
+const HOST: &str = "oneuptime.acme.test";
 
 /// The domains answer their verification address: they reach this installation.
 #[derive(Debug, Default)]
@@ -85,15 +97,96 @@ impl DnsLookup for NoRecords {
     }
 }
 
+/// Cloudflare's API, as far as a DNS-01 challenge asks it: the zone `acme.test`, and its TXT
+/// records, where the certificate authority looks them up.
+struct FakeCloudflare {
+    url: String,
+    records: TxtRecords,
+    /// What it refuses a record with.
+    refusing: Arc<Mutex<Option<Value>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeCloudflare {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FakeCloudflare {
+    async fn start() -> std::io::Result<Self> {
+        let records = TxtRecords::default();
+        let refusing: Arc<Mutex<Option<Value>>> = Arc::default();
+        let zones = |Query(query): Query<HashMap<String, String>>| async move {
+            let found = query.get("name").is_some_and(|name| name == "acme.test");
+            let zones = if found {
+                json!([{ "id": "zone-1", "name": "acme.test" }])
+            } else {
+                json!([])
+            };
+            Json(json!({ "success": true, "result": zones }))
+        };
+        let (added, refused) = (Arc::clone(&records), Arc::clone(&refusing));
+        let add = move |Json(record): Json<Value>| {
+            let (added, refused) = (Arc::clone(&added), Arc::clone(&refused));
+            async move {
+                if let Some(errors) = refused.lock().clone() {
+                    let answer = json!({ "success": false, "errors": errors });
+                    return (StatusCode::FORBIDDEN, Json(answer));
+                }
+                let text = |name: &str| record[name].as_str().unwrap_or_default().to_string();
+                added.lock().insert(text("name"), text("content"));
+                let answer = json!({ "success": true, "result": { "id": text("name") } });
+                (StatusCode::OK, Json(answer))
+            }
+        };
+        let removed = Arc::clone(&records);
+        let remove = move |Path(id): Path<String>| {
+            let removed = Arc::clone(&removed);
+            async move {
+                removed.lock().remove(&id);
+                Json(json!({ "success": true }))
+            }
+        };
+        let app = Router::new()
+            .route("/zones", get(zones))
+            .route("/zones/zone-1/dns_records", post(add))
+            .route("/zones/zone-1/dns_records/{id}", delete(remove));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Self {
+            url,
+            records,
+            refusing,
+            task,
+        })
+    }
+}
+
 struct Installation {
     pool: PgPool,
     cache: Arc<LocalCacheBackend>,
     reach: Arc<Reaching>,
     certs: Arc<CustomDomainCertificates>,
+    host: TlsCertificateSettings,
 }
 
 impl Installation {
+    /// One that orders from the ACME server at `directory_url`, and proves every name on
+    /// port 80.
     fn new(pool: PgPool, directory_url: String) -> Self {
+        Self::proving_host_with(pool, directory_url, None)
+    }
+
+    /// The same, its own host proved over DNS through `cloudflare`.
+    fn proving_host_with(
+        pool: PgPool,
+        directory_url: String,
+        cloudflare: Option<&FakeCloudflare>,
+    ) -> Self {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
         let reach = Arc::new(Reaching::default());
         let mut env = EnvSource::new();
@@ -101,10 +194,27 @@ impl Installation {
         // encrypted with the installation's secret as every private key it keeps.
         env.set("CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt");
         env.set("ENCRYPTION_SECRET", SECRET);
+        env.set("HOST", HOST);
+        env.set("PROVISION_SSL", "true");
+        if cloudflare.is_some() {
+            env.set("ACME_DNS_PROVIDER", "cloudflare");
+            env.set("ACME_DNS_CLOUDFLARE_API_TOKEN", "token-1");
+        }
+        let host = TlsCertificateSettings::from_env(&env);
+        let cloudflare = cloudflare.map(|fake| fake.url.clone());
         let authority = AcmeAuthority::with_executor(
             env,
             pool.clone(),
-            Arc::new(move |_env: &EnvSource| Ok(executor_for(&directory_url))),
+            Arc::new(move |_env: &EnvSource, may_prove_over_dns: bool| {
+                let dns = match cloudflare.as_ref().filter(|_| may_prove_over_dns) {
+                    Some(url) => Some(
+                        Arc::new(CloudflareDns::new("token-1")?.with_api(url.clone()))
+                            as Arc<dyn AcmeDnsProvider>,
+                    ),
+                    None => None,
+                };
+                Ok(executor_proving_with(&directory_url, dns))
+            }),
         );
         let orders = CertificateOrders::new(
             pool.clone(),
@@ -136,6 +246,7 @@ impl Installation {
             cache,
             reach,
             certs,
+            host,
         }
     }
 
@@ -190,15 +301,20 @@ impl Installation {
     }
 
     async fn run(&self, step: CertificateStep) -> TestResult {
+        self.run_job(&step.job_name(CustomDomainKind::StatusPage))
+            .await
+    }
+
+    async fn run_job(&self, name: &str) -> TestResult {
         let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
         jobs::register_executors(&mut registry, &self.certs);
-        let name = step.job_name(CustomDomainKind::StatusPage);
+        jobs::register_primary_host_executor(&mut registry, &self.certs, self.host.clone());
         let spec = core_job_catalog()
             .iter()
             .find(|spec| spec.name == name)
             .ok_or("the job is not in the catalog")?;
         let ctx = WorkerJobContext::new(
-            name.clone(),
+            name,
             QueueName::Worker,
             Value::Null,
             JobDeadline::with_timeout(std::time::Duration::from_secs(600)),
@@ -295,7 +411,10 @@ async fn an_order_the_ca_refuses_is_kept_with_its_reason_and_cause_and_nothing_i
         .get("caa.acme.test")
         .ok_or("the failure was not kept")?;
     assert_eq!(failure.cause.as_deref(), Some("caa"));
-    assert!(failure.error.contains("CAA"), "{}", failure.error);
+    assert_eq!(
+        failure.error,
+        "Let's Encrypt refused the certificate for caa.acme.test: CAA record for acme.test prevents issuance. Add letsencrypt.org to that CAA record (0 issue \"letsencrypt.org\"), or remove the record."
+    );
     let kept: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "AcmeCertificate" WHERE "domain" = 'caa.acme.test'"#,
     )
@@ -308,5 +427,109 @@ async fn an_order_the_ca_refuses_is_kept_with_its_reason_and_cause_and_nothing_i
     // The next run waits out the domain's back-off: the CA is not asked again.
     installation.run(CertificateStep::OrderSsl).await?;
     assert_eq!(ca.ordered_domains().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosts_certificate_is_ordered_as_every_other_and_its_failure_kept() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let ca = MockAcmeServer::start(ChallengeCheck::Postgres(pool.clone())).await?;
+    let installation = Installation::new(pool.clone(), ca.directory_url());
+
+    // Port 80 of HOST closed: OneUptime Health reads why, and what to do about it.
+    ca.fail_challenges_with(Some(AcmeProblemDetails {
+        problem_type: "urn:ietf:params:acme:error:connection".to_string(),
+        detail: "203.0.113.7: Fetching http://oneuptime.acme.test/: Timeout during connect"
+            .to_string(),
+        status: Some(400),
+        subproblems: Vec::new(),
+    }));
+    let failed = installation.run_job(ENSURE_PRIMARY_HOST_CERTIFICATE).await;
+    let failed = failed.err().ok_or("an order that failed")?.to_string();
+    let kept = read_certificate_order_failure(installation.cache.as_ref(), HOST)
+        .await
+        .ok_or("the failure was not kept")?;
+    assert_eq!(kept.cause.as_deref(), Some("connection"));
+    assert!(
+        kept.error
+            .contains("must reach oneuptime.acme.test on port 80"),
+        "{}",
+        kept.error
+    );
+    assert!(failed.contains(&kept.error), "{failed}");
+
+    // Opened: the next run orders it, and the failure is forgotten.
+    ca.fail_challenges_with(None);
+    installation
+        .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .await?;
+    let rows = PgCertificateRows::new(pool, EncryptionSecrets::new(SECRET, None));
+    let certificate = rows
+        .acme_certificate_of(HOST)
+        .await?
+        .ok_or("no certificate kept")?;
+    compile_certified_key(
+        &certificate.certificate.ok_or("the certificate is empty")?,
+        &certificate.key.ok_or("the key is empty")?,
+    )?;
+    assert!(
+        read_certificate_order_failure(installation.cache.as_ref(), HOST)
+            .await
+            .is_none()
+    );
+    assert_eq!(ca.ordered_domains(), vec![HOST.to_string(); 2]);
+
+    // Nothing more to do: the CA is not asked again.
+    installation
+        .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .await?;
+    assert_eq!(ca.ordered_domains().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosts_name_is_proved_through_its_dns_provider_with_port_80_closed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cloudflare = FakeCloudflare::start().await?;
+    // The CA finds nothing on port 80: the TXT record is all it has.
+    let ca = MockAcmeServer::start(ChallengeCheck::Dns(Arc::clone(&cloudflare.records))).await?;
+    let installation =
+        Installation::proving_host_with(pool.clone(), ca.directory_url(), Some(&cloudflare));
+
+    // A token that may not add the record: the reason is kept, where OneUptime Health reads it.
+    *cloudflare.refusing.lock() =
+        Some(json!([{ "code": 10000, "message": "Authentication error" }]));
+    let refused = installation.run_job(ENSURE_PRIMARY_HOST_CERTIFICATE).await;
+    assert!(refused.is_err());
+    let kept = read_certificate_order_failure(installation.cache.as_ref(), HOST)
+        .await
+        .ok_or("the failure was not kept")?;
+    assert_eq!(
+        kept.error,
+        "Cloudflare refused to add the TXT record _acme-challenge.oneuptime.acme.test: Authentication error (10000). Check ACME_DNS_CLOUDFLARE_API_TOKEN: an API token of the Cloudflare account whose zone holds HOST, with Zone > Zone > Read and Zone > DNS > Edit for that zone."
+    );
+    assert!(ca.validated_domains().is_empty());
+
+    // One that may: the certificate is issued, and the record removed again.
+    *cloudflare.refusing.lock() = None;
+    installation
+        .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .await?;
+    assert_eq!(ca.validated_domains(), vec![HOST.to_string()]);
+    assert!(cloudflare.records.lock().is_empty());
+    let rows = PgCertificateRows::new(pool, EncryptionSecrets::new(SECRET, None));
+    let certificate = rows
+        .acme_certificate_of(HOST)
+        .await?
+        .ok_or("no certificate kept")?;
+    compile_certified_key(
+        &certificate.certificate.ok_or("the certificate is empty")?,
+        &certificate.key.ok_or("the key is empty")?,
+    )?;
+    assert!(
+        read_certificate_order_failure(installation.cache.as_ref(), HOST)
+            .await
+            .is_none()
+    );
     Ok(())
 }

@@ -337,6 +337,31 @@ true
 {{- end -}}
 
 {{/*
+Whether host takes everyone although nginx.trustedEdge.enabled is on: "true"
+or empty. The gateway answers host only to connections from the CDN's
+addresses and the cluster's private networks, by the address each one
+reaches it from (templates/nginx.yaml). Its Service is one visitors reach
+from outside the cluster, and its externalTrafficPolicy is not Local, so
+kube-proxy hands the gateway every connection from the address of the node
+it came through, a private one; and the gateway takes no PROXY protocol,
+which would name the address the load balancer took it from. An ingress
+controller or Gateway of yours in front of the gateway is refused in
+templates/nginx.yaml. NOTES.txt warns on it ("nginx.trustedEdge.enabled
+lets everyone in") and _chart-findings.tpl lists the finding
+trusted-edge-at-node on it.
+*/}}
+{{- define "oneuptime.gateway.trustedEdgeAtNode" -}}
+{{- $trustedEdge := eq (toString (dig "enabled" false (.Values.nginx.trustedEdge | default (dict)))) "true" -}}
+{{- $proxyProtocol := eq (toString (dig "enabled" false (.Values.nginx.proxyProtocol | default (dict)))) "true" -}}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $trustedEdge (not $proxyProtocol) -}}
+{{- $service := include "oneuptime.gateway.service" . | fromYaml -}}
+{{- if and $service.external (ne (toString .Values.nginx.service.externalTrafficPolicy) "Local") -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The Ingress's annotations: ingress.annotations, over what the controller of
 its class needs to serve OneUptime (what you set wins):
   - nginx: request bodies of up to 50 MB (uploads; ingress-nginx refuses
