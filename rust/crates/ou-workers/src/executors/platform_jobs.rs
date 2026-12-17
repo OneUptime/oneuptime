@@ -256,7 +256,7 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
+    let encryption_secret = deps.env.encryption_secret_or_default();
     let previous_secret = deps.env.previous_encryption_secret();
     let cfg = load_server_telephony_config_with_pool(
         &deps.pool,

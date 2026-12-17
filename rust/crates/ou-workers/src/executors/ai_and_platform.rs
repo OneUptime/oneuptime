@@ -2686,10 +2686,7 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.encryption_secret() else {
-        tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
-        return Ok(0);
-    };
+    let secret = deps.env.encryption_secret_or_default();
     let previous_secret = deps.env.previous_encryption_secret();
 
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
