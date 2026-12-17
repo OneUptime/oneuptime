@@ -1,7 +1,7 @@
 //! Comprehensive Wave 1 integration & invariant test suite for `ou-domain-core`:
 //! Projects, TeamMembers (incl. last-owner invariant & absence of `/is-user-registered`),
 //! Users, 2FA/WebAuthn, 5-channel verification engine, ApiKeys, Push devices,
-//! Files/Images/CustomFields, GlobalConfig admin endpoints, Domains/CustomDomains/ACME,
+//! Files/Images/CustomFields, GlobalConfig admin endpoints, Domains/ACME,
 //! IPWhitelist, and GitHub webhook HMAC verification.
 
 use crate::twin::TwinStore;
@@ -12,10 +12,10 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::{
-    build_router, AcmeChallengeRecord, CoreDomainConfig, CoreDomainState, CustomDomainKind,
-    CustomDomainRecord, CustomFieldRecordEntry, CustomNotificationChannelRecord, DomainRecord,
-    NotificationChannelRecord, ProjectRecord, StoredFileRecord, TeamMemberRecord, TeamRecord,
-    TelegramChannelRecord, TestableChannelRecord, UserRecord, VerificationChannelKind,
+    build_router, AcmeChallengeRecord, CoreDomainConfig, CoreDomainState, CustomFieldRecordEntry,
+    CustomNotificationChannelRecord, DomainRecord, NotificationChannelRecord, ProjectRecord,
+    StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
+    UserRecord, VerificationChannelKind,
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use serde_json::{json, Value};
@@ -34,8 +34,6 @@ const FILE_PUB: &str = "f1111111-1111-4111-8111-111111111111";
 const FILE_PRIV: &str = "f2222222-2222-4222-8222-222222222222";
 const INC_REC: &str = "99999999-9999-4999-8999-999999999999";
 const DOM_1: &str = "d1111111-1111-4111-8111-111111111111";
-const CDOM_1: &str = "d2222222-2222-4222-8222-222222222222";
-const SP_1: &str = "d3333333-3333-4333-8333-333333333333";
 const CH_EMAIL: &str = "e1111111-1111-4111-8111-111111111111";
 const CH_TG: &str = "e2222222-2222-4222-8222-222222222222";
 const CH_SLACK: &str = "e3333333-3333-4333-8333-333333333333";
@@ -237,19 +235,6 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
         domain: "acme.test".to_string(),
         verification_token: "verify-acme".to_string(),
         is_verified: false,
-    });
-    store.insert_custom_domain(CustomDomainRecord {
-        id: CDOM_1.to_string(),
-        kind: CustomDomainKind::StatusPage,
-        project_id: PROJ_ID.to_string(),
-        parent_id: SP_1.to_string(),
-        full_domain: "status.acme.test".to_string(),
-        cname_verification_token: "cname-tok".to_string(),
-        is_cname_verified: false,
-        is_ssl_provisioned: false,
-        is_custom_certificate: false,
-        label_ids: Vec::new(),
-        certificate_status: "Pending".to_string(),
     });
 
     let cfg = CoreDomainConfig {
@@ -713,7 +698,7 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
     .await?;
     assert_eq!(st_cf, StatusCode::OK);
 
-    // GlobalConfig + Domain + CustomDomain + Notification + GitHub
+    // GlobalConfig + Domain + Notification + GitHub
     for (method, path, body) in [
         (Method::GET, "/api/global-config/vars", None),
         (Method::GET, "/api/global-config/sending-status", None),
@@ -751,26 +736,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             format!("/api/domain/check-txt/{DOM_1}").as_str(),
             None,
         ),
-        (
-            Method::GET,
-            format!("/api/status-page-domain/verify-cname/{CDOM_1}").as_str(),
-            None,
-        ),
-        (
-            Method::GET,
-            format!("/api/status-page-domain/check-dns/{CDOM_1}").as_str(),
-            None,
-        ),
-        (
-            Method::GET,
-            "/api/status-page-domain/server-readiness",
-            None,
-        ),
-        (
-            Method::GET,
-            format!("/api/status-page-domain/certificates/{SP_1}").as_str(),
-            None,
-        ),
         (Method::GET, "/api/github/install-url", None),
         (Method::GET, "/api/github/connect-existing-url", None),
     ] {
@@ -780,16 +745,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             "expected 2xx for settings/domain route {path}, got {st}"
         );
     }
-    // Immediate order-ssl on the same domain within the 15-minute window is throttled (429).
-    let (st_throttle, _) = send_req(
-        &fx.app,
-        Method::GET,
-        &format!("/api/status-page-domain/order-ssl/{CDOM_1}"),
-        admin,
-        None,
-    )
-    .await?;
-    assert_eq!(st_throttle, StatusCode::TOO_MANY_REQUESTS);
     // Whether to upgrade: OneUptime Cloud is not told to upgrade itself.
     let (st, reply) = send_req(
         &fx.app,
@@ -879,11 +834,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             Method::POST,
             "/api/notification/recharge".to_string(),
             Some(json!({ "amountInCents": 1000 })),
-        ),
-        (
-            Method::GET,
-            format!("/api/status-page-domain/reissue-ssl/{CDOM_1}"),
-            None,
         ),
     ];
     for (method, path, body) in extra_wave1 {

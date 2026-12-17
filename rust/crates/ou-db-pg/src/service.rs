@@ -7457,6 +7457,26 @@ impl PgService {
             .await;
     }
 
+    /// The audit log's entry of a change to a record written around `update_by` - the labels a
+    /// rule adds to it - by `props`.
+    pub async fn record_update_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        record_id: Uuid,
+        project_id: Uuid,
+        props: &InteractionProps,
+    ) {
+        let (record, project) = (record_id.to_string(), project_id.to_string());
+        self.emit_audit(
+            table,
+            DatabaseRequestType::Update,
+            &record,
+            Some(project),
+            props,
+        )
+        .await;
+    }
+
     async fn emit_audit(
         &self,
         table: &PgTableDescriptor,
