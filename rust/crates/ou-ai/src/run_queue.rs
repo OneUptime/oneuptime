@@ -16,6 +16,33 @@ use uuid::Uuid;
 
 use crate::service::ProjectLlm;
 
+/// The code a record keeps when its investigation was not queued because the lane's daily
+/// autonomous token budget was used up (`daily_budget_exhausted`).
+pub const DAILY_BUDGET_EXHAUSTED: &str = "daily_budget_exhausted";
+
+/// The code a record keeps when that budget could not be read (`budget_check_failed`):
+/// nothing is queued that might go over it.
+pub const BUDGET_CHECK_FAILED: &str = "budget_check_failed";
+
+/// The code a record keeps when the project had reached one of its own daily AI limits
+/// (`project_daily_limit_reached`). After midnight UTC, the limit catch-up queues the record
+/// if it is still open.
+pub const PROJECT_DAILY_LIMIT_REACHED: &str = "project_daily_limit_reached";
+
+/// Node's words for a budget that could not be read, as the record keeps them.
+pub const BUDGET_CHECK_FAILED_REASON: &str = "The system could not check the daily AI token limit, so it did not queue an investigation that might go over it.";
+
+/// Why automatic AI work about a record is not queued at all (an
+/// `InvestigationNotStartedCode` of Node's `InvestigationQueue.enqueue`). The record keeps it
+/// as its `aiInvestigationDecision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueingSkip {
+    /// The code, such as [`PROJECT_DAILY_LIMIT_REACHED`].
+    pub code: &'static str,
+    /// What the record says about it.
+    pub reason: String,
+}
+
 /// The fewest investigations a cap lets a lane run at once
 /// (`MIN_AI_MAX_CONCURRENT_INVESTIGATIONS`). Pausing has its own switches, so a cap of 0 reads
 /// as 1 rather than as "never run".
@@ -131,40 +158,18 @@ impl QueuedAiRun {
     /// The products the run works on (`getProductsOfAIRun`): a switched-off product's data
     /// does not change, not even by OneUptime AI.
     pub fn products(&self) -> Vec<ProductKey> {
-        let mut products: Vec<ProductKey> = match self.run_type.as_str() {
-            // A conversation with OneUptime AI: Ask AI's, or the investigation box's.
-            "Chat" => vec![ProductKey::AIChat],
-            // A pull request in one of Code's repositories.
-            "CodeFix" => vec![ProductKey::Code],
-            // The runbook that fits, picked from Runbooks'.
-            "RemediationPlan" => vec![ProductKey::Runbooks],
-            _ => Vec::new(),
-        };
-        let mut add = |product: ProductKey, when: bool| {
-            if when && !products.contains(&product) {
-                products.push(product);
-            }
-        };
-        add(ProductKey::Incidents, self.incident_id.is_some());
-        add(
-            ProductKey::Alerts,
-            self.alert_id.is_some() || self.follow_up_for_alert_id.is_some(),
-        );
-        add(
-            ProductKey::Exceptions,
-            self.telemetry_exception_id.is_some(),
-        );
-        add(ProductKey::AIInsights, self.insight_id.is_some());
-        add(ProductKey::SecurityEvents, self.security_case_id.is_some());
-        add(
-            ProductKey::DataSecurity,
-            self.data_security_issue_id.is_some(),
-        );
-        add(
-            ProductKey::Code,
-            self.code_task_id.is_some() || self.code_repository_id.is_some(),
-        );
-        products
+        crate::hooks::ai_run::products_of_ai_run(&self.run_type, |column| match column {
+            "triggeredByIncidentId" => self.incident_id.is_some(),
+            "triggeredByAlertId" => self.alert_id.is_some(),
+            "followUpForAlertId" => self.follow_up_for_alert_id.is_some(),
+            "triggeredByTelemetryExceptionId" => self.telemetry_exception_id.is_some(),
+            "triggeredByAiInsightId" => self.insight_id.is_some(),
+            "triggeredBySecurityCaseId" => self.security_case_id.is_some(),
+            "triggeredByDataSecurityIssueId" => self.data_security_issue_id.is_some(),
+            "codeTaskId" => self.code_task_id.is_some(),
+            "codeRepositoryId" => self.code_repository_id.is_some(),
+            _ => false,
+        })
     }
 
     /// The run's lane.

@@ -7,7 +7,6 @@ const { spawnSync } = require("child_process");
 
 const {
   archiveFileName,
-  detectLibc,
   downloadUrl,
   resolvePlatform,
 } = require("./platform.cjs");
@@ -419,15 +418,7 @@ async function installBinary(options = {}) {
   const version = options.version || pkg.version;
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
-  // This computer's C library decides whether the Linux build starts here; a
-  // platform given for another computer has none to read.
-  const libc =
-    options.libc !== undefined
-      ? options.libc
-      : platform === process.platform
-        ? detectLibc()
-        : null;
-  const targetInfo = resolvePlatform(platform, arch, libc);
+  const targetInfo = resolvePlatform(platform, arch);
 
   const vendorDir = path.join(packageDir, "vendor");
   const destBinaryPath = path.join(vendorDir, targetInfo.binaryName);

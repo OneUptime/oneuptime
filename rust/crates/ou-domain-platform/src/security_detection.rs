@@ -443,121 +443,6 @@ async fn fetch_events_from_connection(
     Ok(raw_events.len() as u64)
 }
 
-/// Scans ClickHouse `LogItemV3` for enabled `"SecurityLogSource"` rows and writes
-/// matched security events to `SecurityEventItemV1`.
-pub async fn scan_logs_for_security_events(deps: &ExecutorDeps) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot scan logs for security events.".to_string());
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "lastScannedAt"
-           FROM "SecurityLogSource"
-           WHERE "deletedAt" IS NULL AND COALESCE("isEnabled", false) = true
-           LIMIT 50"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch SecurityLogSource rows: {err}"))?;
-
-    let now = Utc::now();
-    let mut total_emitted = 0u64;
-    for r in rows {
-        let src_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let since = r
-            .try_get::<Option<DateTime<Utc>>, _>("lastScannedAt")
-            .unwrap_or(None)
-            .unwrap_or_else(|| now - Duration::minutes(15));
-
-        let mut stmt = Statement::from_sql(
-            "SELECT _id, time, severityText, body, traceId, spanId, sessionId, attributes \
-             FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".LogItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND time > ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-        stmt.push_sql(
-            " AND (body ILIKE '%CEF:%' OR body ILIKE '%LEEF:%' \
-             OR body ILIKE '%Failed password%' OR body ILIKE '%authentication failure%' \
-             OR body ILIKE '%unauthorized%' OR body ILIKE '%forbidden%') LIMIT 200",
-        );
-
-        match ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-        {
-            Ok(logs) => {
-                let mut ndjson = String::new();
-                let proj_str = project_id.to_string();
-                let src_str = src_id.to_string();
-                let now_ms = now.timestamp_millis();
-                for log_row in &logs {
-                    let body = log_row.get("body").and_then(Value::as_str).unwrap_or("");
-                    let payload = if body.starts_with("CEF:") || body.starts_with("LEEF:") {
-                        Value::String(body.to_string())
-                    } else {
-                        json!({
-                            "message": body,
-                            "severity": log_row.get("severityText").and_then(Value::as_str).unwrap_or("Medium"),
-                            "traceId": log_row.get("traceId").and_then(Value::as_str).unwrap_or(""),
-                            "spanId": log_row.get("spanId").and_then(Value::as_str).unwrap_or(""),
-                            "sessionId": log_row.get("sessionId").and_then(Value::as_str).unwrap_or(""),
-                            "vendor": "OneUptime",
-                            "product": "Log Scanner",
-                        })
-                    };
-                    let norm = normalize_security_event(
-                        &proj_str,
-                        &src_str,
-                        &payload,
-                        None,
-                        90,
-                        Some(now_ms),
-                    );
-                    ndjson.push_str(&norm.to_clickhouse_json().to_string());
-                    ndjson.push('\n');
-                }
-                if !ndjson.is_empty() {
-                    ch.insert_json_each_row_bytes("SecurityEventItemV1", ndjson.as_bytes())
-                        .await
-                        .map_err(|err| format!("Failed inserting scanned log events: {err}"))?;
-                }
-                let found = logs.len() as u64;
-                total_emitted += found;
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityLogSource"
-                       SET "lastScannedAt" = $2,
-                           "lastEventFoundAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastEventFoundAt" END,
-                           "lastScanResult" = $4,
-                           "lastError" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(src_id)
-                .bind(now)
-                .bind(found as i64)
-                .bind(json!({ "eventsEmitted": found }))
-                .execute(&deps.pool)
-                .await;
-            }
-            Err(err) => {
-                let _ = sqlx::query(
-                    r#"UPDATE "SecurityLogSource" SET "lastError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-                )
-                .bind(src_id)
-                .bind(err.to_string().chars().take(1000).collect::<String>())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-    Ok(total_emitted)
-}
-
 /// Scans ClickHouse `SpanItemV3` for enabled `"SecurityTelemetrySource"` rows.
 pub async fn scan_telemetry_for_security_events(deps: &ExecutorDeps) -> Result<u64, String> {
     let Some(ch) = deps.clickhouse.as_ref() else {
@@ -2561,12 +2446,22 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEvents:ScanLogsForSecurityEvents" => {
-                let n = scan_logs_for_security_events(&self.deps)
+                // A scan stops while a minute of the job's time is left; the next goes on from
+                // where it got to.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let s = crate::security_log_scan::scan_logs_for_security_events(&self.deps, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Scanned logs and emitted {n} security events"),
+                    records_processed: s.events_found,
+                    summary: format!(
+                        "Scanned {} log sources ({} failed): read {} candidate lines, stored {} security events, opened {} cases",
+                        s.sources_scanned, s.sources_failed, s.logs_read, s.events_found, s.cases_opened
+                    ),
                 })
             }
             "SecurityEvents:ScanTelemetryForSecurityEvents" => {
