@@ -17,7 +17,9 @@ use chrono::{DateTime, Utc};
 use ou_crypto::{
     decrypt_with_rotation, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
+use ou_db_pg::encrypted_json::{encrypted_fields, map_encrypted_texts};
 use parking_lot::Mutex;
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::fmt;
@@ -83,6 +85,16 @@ impl KeySecrets {
             self.previous_encryption_secret.as_deref(),
         )
         .ok()
+    }
+
+    /// A JSON column's value as Node reads it (`EncryptedColumnValue.decrypt`):
+    /// the texts `column` of `table` keeps encrypted in it, each read as
+    /// [`Self::reveal`] reads one, and empty when it cannot be decrypted -
+    /// a ciphertext is nobody's credential. The rest is as it is stored.
+    pub fn reveal_json(&self, table: &str, column: &str, stored: &Value) -> Value {
+        map_encrypted_texts(stored, encrypted_fields(table, column), &|text| {
+            Some(self.reveal(text).unwrap_or_default())
+        })
     }
 
     /// A key's lookup hash under the current secret, and under the previous

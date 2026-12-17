@@ -15,7 +15,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, ServerMonitorRecord};
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
 use ou_ingest::probe_work::PgProbeWorkStore;
@@ -689,6 +689,122 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         .ok_or("expected website offline job")?;
     assert_eq!(off_job2.payload["needsEmail"], json!(true));
 
+    Ok(())
+}
+
+/// A network device's deprecated `snmpV3Auth` object and a discovery scan's credential sets,
+/// saved through the service as the API saves them, are kept encrypted inside their JSON, and
+/// their probe is handed the credentials themselves (#14798).
+#[tokio::test]
+async fn snmp_credentials_kept_encrypted_inside_json_reach_their_probe_decrypted() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: test_secret(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let save = |table: &'static str, row: Value| {
+        let service = &service;
+        async move {
+            let table = find_table(table).ok_or("table")?;
+            let row = row.as_object().cloned().ok_or("row")?;
+            let saved = service
+                .create(table, row, &InteractionProps::root(), Vec::new())
+                .await?;
+            let id = saved.record["_id"].as_str().ok_or("_id")?.to_string();
+            Ok::<String, Box<dyn Error + Send + Sync>>(id)
+        }
+    };
+    let device_id = save(
+        "NetworkDevice",
+        json!({
+            "projectId": project_id.to_string(),
+            "probeId": probe_id.to_string(),
+            "name": "old-core",
+            "slug": "old-core",
+            "hostname": "10.20.0.1",
+            "snmpVersion": "V3",
+            "snmpV3Auth": {
+                "username": "netops",
+                "securityLevel": "authPriv",
+                "authProtocol": "SHA256",
+                "authKey": "legacy-auth-key",
+                "privProtocol": "AES128",
+                "privKey": "legacy-priv-key",
+            },
+            "isPollingEnabled": true,
+            "pollingIntervalInMinutes": 5,
+        }),
+    )
+    .await?;
+    let scan_id = save(
+        "NetworkDeviceDiscoveryScan",
+        json!({
+            "projectId": project_id.to_string(),
+            "probeId": probe_id.to_string(),
+            "name": "Branch",
+            "cidr": "10.20.0.0/30",
+            "status": "Pending",
+            "isSnmpEnabled": true,
+            "snmpConfigs": [
+                { "id": "a", "name": "Read only", "snmpVersion": "V2c", "snmpCommunityString": "branch-ro" },
+                { "id": "b", "name": "v3", "snmpVersion": "V3", "snmpV3Username": "netops", "snmpV3AuthKey": "scan-auth", "snmpV3PrivKey": "scan-priv" },
+            ],
+        }),
+    )
+    .await?;
+
+    let is_ciphertext = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|text| text.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX))
+    };
+    let (auth, configs): (Value, Value) = sqlx::query_as(
+        r#"SELECT d."snmpV3Auth", s."snmpConfigs"
+           FROM "NetworkDevice" d, "NetworkDeviceDiscoveryScan" s"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(auth["username"], "netops");
+    assert!(is_ciphertext(&auth["authKey"]) && is_ciphertext(&auth["privKey"]));
+    assert_eq!(configs[0]["name"], "Read only");
+    assert!(is_ciphertext(&configs[0]["snmpCommunityString"]));
+    assert!(is_ciphertext(&configs[1]["snmpV3AuthKey"]));
+
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "nextPollAt" = now() - interval '1 minute'"#)
+        .execute(&pool)
+        .await?;
+    let asks = json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 10 });
+    let (status, listed) = post_json(&router, "/probe/network-device/list", asks.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    let device = &listed["devices"][0];
+    assert_eq!(device["networkDeviceId"], device_id);
+    assert_eq!(
+        device["snmpMonitor"]["snmpV3Auth"],
+        json!({
+            "username": "netops",
+            "securityLevel": "authPriv",
+            "authProtocol": "SHA256",
+            "authKey": "legacy-auth-key",
+            "privProtocol": "AES128",
+            "privKey": "legacy-priv-key",
+        })
+    );
+
+    let (status, scans) = post_json(&router, "/probe/discovery-scan/list", asks).await?;
+    assert_eq!(status, StatusCode::OK);
+    let scan = &scans["scans"][0];
+    assert_eq!(scan["_id"], scan_id);
+    assert_eq!(scan["snmpConfigs"][0]["snmpCommunityString"], "branch-ro");
+    assert_eq!(scan["snmpConfigs"][1]["snmpV3AuthKey"], "scan-auth");
+    assert_eq!(scan["snmpConfigs"][1]["snmpV3PrivKey"], "scan-priv");
     Ok(())
 }
 
