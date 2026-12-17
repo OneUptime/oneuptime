@@ -226,8 +226,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         (
             "/api/ai-agent-task/update-task-status",
             json!({"taskId": "t", "status": "done"}),
-            missing,
-            "task 't' not found",
+            bad,
+            "Invalid status. Must be one of: InProgress, Completed, NoFixFound, Error",
+        ),
+        (
+            "/api/ai-agent-task/update-task-status",
+            json!({"taskId": "t", "status": "Completed"}),
+            bad,
+            "Task not found",
         ),
         (
             "/api/ai-agent-data/record-pull-request",

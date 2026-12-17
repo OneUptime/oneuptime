@@ -69,9 +69,12 @@ fn project_advisory_lock_key(project_id: Uuid) -> i64 {
     hi ^ lo ^ 0x4352_5359_4E43_0001_i64
 }
 
+/// A role's scope as its copies hold it (Node's `getCopyScope`): the role's, All when it has
+/// none or one that is no scope.
 fn normalize_scope(scope: Option<&str>) -> String {
     match scope.map(str::trim) {
         Some("Owned") => "Owned".to_string(),
+        Some("Labels") => "Labels".to_string(),
         _ => "All".to_string(),
     }
 }
@@ -148,11 +151,21 @@ pub async fn sync_custom_role(
     let role_perms: Vec<RolePerm> = role_perm_rows
         .into_iter()
         .filter(|(_, perm, _)| is_assignable_to_tenant(perm))
-        .map(|(id, permission, scope)| RolePerm {
-            labels: role_perm_labels.remove(&id).unwrap_or_default(),
-            id,
-            permission,
-            scope: normalize_scope(scope.as_deref()),
+        .map(|(id, permission, scope)| {
+            let scope = normalize_scope(scope.as_deref());
+            let labels = role_perm_labels.remove(&id).unwrap_or_default();
+            RolePerm {
+                // The labels go only with the scope Labels (Node's `getCopyScope`): a row of
+                // another scope that has some reaches what that scope reaches.
+                labels: if scope == "Labels" {
+                    labels
+                } else {
+                    BTreeSet::new()
+                },
+                id,
+                permission,
+                scope,
+            }
         })
         .collect();
 
@@ -609,6 +622,154 @@ impl std::fmt::Debug for CustomRoleSyncDeps {
     }
 }
 
+/// Why someone whose grant to change custom roles is scoped to the teams they own may not
+/// change a role (Node's `CUSTOM_ROLE_OWNED_ONLY_MESSAGE`): a role is given to teams of every
+/// owner.
+pub const CUSTOM_ROLE_OWNED_ONLY_MESSAGE: &str = "A custom role can be given to any team, so changing one needs Edit Team Permissions for the whole project, not only for the teams you own. You can still give the project's custom roles to the teams you own, and take them away.";
+
+/// Node's `CustomRoleService.assertNotLimitedToOwnedTeams`: a custom role and its permissions
+/// are changed only with a grant over the whole project, never one scoped to the teams the
+/// caller owns.
+fn assert_not_limited_to_owned_teams(
+    ctx: &HookContext<'_>,
+    props: &ou_db_pg::InteractionProps,
+    op: ou_db_pg::DatabaseRequestType,
+) -> Result<(), DbError> {
+    if ou_db_pg::owned_scope::is_granted_only_as_owned(ctx.table, props, op) {
+        return Err(DbError::NotAuthorized(
+            CUSTOM_ROLE_OWNED_ONLY_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The ids of the labels a write sends, lower-cased.
+fn written_label_ids(labels: Option<&Value>) -> Vec<String> {
+    labels
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(relation_id::read)
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// The role `role_id` of `project_id`, read as OneUptime (Node's `getRole`): its name, or
+/// "Invalid Custom Role ID".
+async fn role_name_of(
+    ctx: &HookContext<'_>,
+    role_id: &str,
+    project_id: &str,
+) -> Result<String, DbError> {
+    let roles = ou_db_pg::find_table("CustomRole").ok_or_else(|| {
+        DbError::Database("The CustomRole table is not in the schema.".to_string())
+    })?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(role_id.to_string()));
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    select.insert("name".to_string(), Value::Bool(true));
+    let role = ctx
+        .service
+        .find_by(
+            roles,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &ou_db_pg::InteractionProps::root(),
+            false,
+        )
+        .await?
+        .rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| DbError::BadData("Invalid Custom Role ID".to_string()))?;
+    Ok(role
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Refuses a second row of `permission` in a role, `except_id` aside (Node's
+/// `assertNotInRoleAlready`), in Node's words.
+async fn assert_not_in_role_already(
+    ctx: &HookContext<'_>,
+    role_id: &str,
+    role_name: &str,
+    project_id: &str,
+    permission: &str,
+    except_id: Option<&str>,
+) -> Result<(), DbError> {
+    let mut query = Map::new();
+    query.insert(
+        "customRoleId".to_string(),
+        Value::String(role_id.to_string()),
+    );
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert(
+        "permission".to_string(),
+        Value::String(permission.to_string()),
+    );
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let same = ctx
+        .service
+        .find_by(
+            ctx.table,
+            query,
+            Some(&select),
+            None,
+            0,
+            2,
+            &ou_db_pg::InteractionProps::root(),
+            false,
+        )
+        .await?
+        .rows;
+    let clash = same.iter().any(|row| {
+        except_id.is_none_or(|except| {
+            row.get("_id")
+                .and_then(relation_id::read)
+                .is_none_or(|id| !id.eq_ignore_ascii_case(except))
+        })
+    });
+    if clash {
+        let role = if role_name.is_empty() {
+            "This role"
+        } else {
+            role_name
+        };
+        return Err(DbError::BadData(
+            grant_ceiling::custom_role_duplicate_permission_message(role, permission),
+        ));
+    }
+    Ok(())
+}
+
+/// The permission as a role would hold it, or the refusal of it (Node's
+/// `assertPermissionCanBeInRole`).
+fn assert_permission_can_be_in_role(
+    permission: &Value,
+    scope: &Value,
+    label_count: usize,
+) -> Result<(), DbError> {
+    match grant_ceiling::custom_role_permission_problem(permission, scope, label_count) {
+        Some(problem) => Err(DbError::BadData(problem)),
+        None => Ok(()),
+    }
+}
+
 /// Hook for `CustomRolePermission` (`CustomRolePermissionService`): syncs copies on create,
 /// update, and delete.
 #[derive(Debug, Clone, Default)]
@@ -620,6 +781,80 @@ struct RolePairsCarry(Vec<(Uuid, Uuid)>);
 
 #[async_trait]
 impl ModelHooks for CustomRolePermissionHooks {
+    /// Node's `CustomRolePermissionService.onBeforeCreate`: the role is the request's project's,
+    /// changed with a grant over the whole project; the permission is one a role may hold, at a
+    /// scope it takes; once per role; and only someone who could give it to a team directly
+    /// may put it into a role - a role is given to teams and API keys, so this is giving it.
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let props = create_by.props.clone();
+        assert_not_limited_to_owned_teams(&ctx, &props, ou_db_pg::DatabaseRequestType::Create)?;
+        let is_oneuptime = props.is_root || props.is_master_admin;
+        let tenant = props.normalized_tenant_id();
+        let data_project =
+            relation_id::read_consistent(&create_by.data, &["projectId", "project"], "Project")?;
+        let project_id = if is_oneuptime {
+            data_project.or(tenant)
+        } else {
+            tenant.or(data_project)
+        }
+        .ok_or_else(|| {
+            DbError::BadData(
+                "Project ID is required to add a permission to a custom role.".to_string(),
+            )
+        })?;
+        grant_ceiling::assert_project_is_tenant(
+            &project_id,
+            &props,
+            "Custom roles can only be changed inside the current project.",
+        )?;
+        let role_id = relation_id::read_consistent(
+            &create_by.data,
+            &["customRoleId", "customRole"],
+            "Custom Role",
+        )?
+        .ok_or_else(|| {
+            DbError::BadData(
+                "Custom Role ID is required to add a permission to a custom role.".to_string(),
+            )
+        })?;
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
+        relation_id::stamp(
+            &mut create_by.data,
+            &["customRoleId", "customRole"],
+            Some(&role_id),
+        );
+        let labels = written_label_ids(create_by.data.get("labels"));
+        let permission = create_by
+            .data
+            .get("permission")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let scope = create_by.data.get("scope").cloned().unwrap_or(Value::Null);
+        assert_permission_can_be_in_role(&permission, &scope, labels.len())?;
+        let permission = permission.as_str().unwrap_or_default().to_string();
+        let role_name = role_name_of(&ctx, &role_id, &project_id).await?;
+        assert_not_in_role_already(&ctx, &role_id, &role_name, &project_id, &permission, None)
+            .await?;
+        // Putting a permission into a role gives it to every team with the role, now and
+        // later: only someone who could give it to a team directly may.
+        grant_ceiling::assert_can_grant_team_permission(
+            &props,
+            &permission,
+            grant_ceiling::scope_of(Some(&scope)),
+            &labels,
+            None,
+        )?;
+        Ok(OnCreate::new(create_by))
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -643,19 +878,102 @@ impl ModelHooks for CustomRolePermissionHooks {
         Ok(created)
     }
 
+    /// Node's `CustomRolePermissionService.onBeforeUpdate`: what each row will give every team
+    /// with the role is checked as giving it to a team directly is, whatever the change is;
+    /// a role holds each permission once.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        let props = update_by.props.clone();
+        assert_not_limited_to_owned_teams(&ctx, &props, ou_db_pg::DatabaseRequestType::Update)?;
         let mut select = Map::new();
-        select.insert("_id".to_string(), Value::Bool(true));
-        select.insert("projectId".to_string(), Value::Bool(true));
-        select.insert("customRoleId".to_string(), Value::Bool(true));
+        for column in ["_id", "projectId", "customRoleId", "permission", "scope"] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        select.insert("labels".to_string(), serde_json::json!({ "_id": true }));
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
+        let data = update_by.data.clone();
+        if data.get("scope") == Some(&Value::Null) {
+            return Err(DbError::BadData(
+                grant_ceiling::UNKNOWN_SCOPE_MESSAGE.to_string(),
+            ));
+        }
+        for row in &rows {
+            let project_id = row
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
+            grant_ceiling::assert_project_is_tenant(
+                &project_id,
+                &props,
+                "Custom roles can only be changed inside the current project.",
+            )?;
+            let stored_permission = row.get("permission").cloned().unwrap_or(Value::Null);
+            let requested_permission = match data.get("permission") {
+                None => stored_permission.clone(),
+                Some(Value::String(text)) => Value::String(text.clone()),
+                Some(_) => Value::Null,
+            };
+            let requested_labels = match data.get("labels") {
+                Some(Value::Null) => Vec::new(),
+                Some(labels @ Value::Array(_)) => written_label_ids(Some(labels)),
+                _ => written_label_ids(row.get("labels")),
+            };
+            // A scope that is not text is none, as Node reads it: All.
+            let requested_scope = match data.get("scope") {
+                None => row.get("scope").cloned().unwrap_or(Value::Null),
+                Some(Value::String(text)) => Value::String(text.clone()),
+                Some(_) => Value::Null,
+            };
+            assert_permission_can_be_in_role(
+                &requested_permission,
+                &requested_scope,
+                requested_labels.len(),
+            )?;
+            let permission = requested_permission.as_str().unwrap_or_default();
+            if requested_permission != stored_permission {
+                let role_id = row
+                    .get("customRoleId")
+                    .and_then(relation_id::read)
+                    .unwrap_or_default();
+                let role_name = role_name_of(&ctx, &role_id, &project_id).await?;
+                let except = row.get("_id").and_then(relation_id::read);
+                assert_not_in_role_already(
+                    &ctx,
+                    &role_id,
+                    &role_name,
+                    &project_id,
+                    permission,
+                    except.as_deref(),
+                )
+                .await?;
+            }
+            grant_ceiling::assert_can_grant_team_permission(
+                &props,
+                permission,
+                grant_ceiling::scope_of(Some(&requested_scope)),
+                &requested_labels,
+                None,
+            )?;
+        }
+        if data.get("permission").is_some_and(Value::is_string) && rows.len() > 1 {
+            let roles: BTreeSet<String> = rows
+                .iter()
+                .filter_map(|row| row.get("customRoleId").and_then(relation_id::read))
+                .map(|id| id.to_ascii_lowercase())
+                .collect();
+            if roles.len() < rows.len() {
+                // Two rows of one role made the same permission would be one permission twice.
+                return Err(DbError::BadData(
+                    "Change the permission of one row of a role at a time: a role holds each permission once.".to_string(),
+                ));
+            }
+        }
         let pairs: Vec<(Uuid, Uuid)> = rows
             .iter()
             .filter_map(|r| {
@@ -701,6 +1019,11 @@ impl ModelHooks for CustomRolePermissionHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        assert_not_limited_to_owned_teams(
+            &ctx,
+            &delete_by.props,
+            ou_db_pg::DatabaseRequestType::Delete,
+        )?;
         let mut select = Map::new();
         select.insert("_id".to_string(), Value::Bool(true));
         select.insert("projectId".to_string(), Value::Bool(true));
@@ -770,67 +1093,140 @@ struct TeamRoleDeleteCarry(Vec<(Uuid, Uuid, Uuid)>);
 
 #[async_trait]
 impl ModelHooks for TeamCustomRoleHooks {
+    /// Node's `TeamCustomRoleService.onBeforeCreate`: the team and the role are the request's
+    /// project's, read with it; the team's permissions can be changed; and the giver could give
+    /// the team each permission of the role directly (`assertCanGiveRole`); then the same role
+    /// is given to a team once.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let project_id = read_uuid_field(&create_by.data, "projectId").or_else(|| {
-            create_by
-                .props
-                .normalized_tenant_id()
-                .and_then(|s| Uuid::parse_str(&s).ok())
-        });
-        if !create_by.props.is_root && !create_by.props.is_master_admin {
-            if let (Some(pid), Some(tid)) = (
-                project_id,
-                create_by
-                    .props
-                    .normalized_tenant_id()
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-            ) {
-                if pid != tid {
-                    return Err(DbError::NotAuthorized(
-                        "Custom roles can only be given to teams inside the current project."
-                            .to_string(),
-                    ));
-                }
-            }
+        let is_oneuptime = create_by.props.is_root || create_by.props.is_master_admin;
+        let tenant = create_by.props.normalized_tenant_id();
+        let data_project =
+            relation_id::read_consistent(&create_by.data, &["projectId", "project"], "Project")?;
+        let project_id = if is_oneuptime {
+            data_project.or(tenant)
+        } else {
+            tenant.or(data_project)
         }
-        if let Some(pid) = project_id {
-            create_by
-                .data
-                .insert("projectId".to_string(), Value::String(pid.to_string()));
+        .ok_or_else(|| {
+            DbError::BadData("Project ID is required to give a custom role to a team.".to_string())
+        })?;
+        grant_ceiling::assert_project_is_tenant(
+            &project_id,
+            &create_by.props,
+            "Custom roles can only be given to teams inside the current project.",
+        )?;
+        let team_id = relation_id::read_consistent(&create_by.data, &["teamId", "team"], "Team")?
+            .ok_or_else(|| {
+            DbError::BadData("Team ID is required to give a custom role to a team.".to_string())
+        })?;
+        let role_id = relation_id::read_consistent(
+            &create_by.data,
+            &["customRoleId", "customRole"],
+            "Custom Role",
+        )?
+        .ok_or_else(|| {
+            DbError::BadData(
+                "Custom Role ID is required to give a custom role to a team.".to_string(),
+            )
+        })?;
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
+        relation_id::stamp(&mut create_by.data, &["teamId", "team"], Some(&team_id));
+        relation_id::stamp(
+            &mut create_by.data,
+            &["customRoleId", "customRole"],
+            Some(&role_id),
+        );
+        let (Ok(project_uuid), Ok(team_uuid), Ok(role_uuid)) = (
+            Uuid::parse_str(project_id.trim()),
+            Uuid::parse_str(team_id.trim()),
+            Uuid::parse_str(role_id.trim()),
+        ) else {
+            return Err(DbError::BadData("Invalid Team ID".to_string()));
+        };
+
+        // The team is read together with the project: an id from another project is never
+        // enough to give anything.
+        let teams = ou_db_pg::find_table("Team")
+            .ok_or_else(|| DbError::Database("The Team table is not in the schema.".to_string()))?;
+        let mut in_project = Map::new();
+        in_project.insert("_id".to_string(), Value::String(team_uuid.to_string()));
+        in_project.insert(
+            "projectId".to_string(),
+            Value::String(project_uuid.to_string()),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("isPermissionsEditable".to_string(), Value::Bool(true));
+        let team = ctx
+            .service
+            .find_by(
+                teams,
+                in_project,
+                Some(&select),
+                None,
+                0,
+                1,
+                &ou_db_pg::InteractionProps::root(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| DbError::BadData("Invalid Team ID".to_string()))?;
+        if team.get("isPermissionsEditable").and_then(Value::as_bool) != Some(true) {
+            return Err(DbError::BadData(
+                grant_ceiling::TEAM_NOT_EDITABLE_FOR_ROLES_MESSAGE.to_string(),
+            ));
         }
-        // Prevent duplicate (teamId, customRoleId) assignment.
-        if let (Some(pool), Some(pid), Some(team_id), Some(role_id)) = (
-            resolve_pool(&self.deps.pool, &ctx),
-            project_id,
-            read_uuid_field(&create_by.data, "teamId")
-                .or_else(|| read_uuid_field(&create_by.data, "team")),
-            read_uuid_field(&create_by.data, "customRoleId")
-                .or_else(|| read_uuid_field(&create_by.data, "customRole")),
-        ) {
+        grant_ceiling::assert_can_give_role_to_team(
+            ctx.service,
+            &role_uuid.to_string(),
+            &project_uuid.to_string(),
+            &create_by.props,
+        )
+        .await?;
+
+        // The same role is given to a team once (`@UniqueColumnsTogether`), in its words.
+        if let Some(pool) = resolve_pool(&self.deps.pool, &ctx) {
             let exists: i64 = sqlx::query_scalar(
                 r#"SELECT COUNT(*) FROM "TeamCustomRole"
                    WHERE "projectId" = $1 AND "teamId" = $2 AND "customRoleId" = $3
                      AND "deletedAt" IS NULL"#,
             )
-            .bind(pid)
-            .bind(team_id)
-            .bind(role_id)
+            .bind(project_uuid)
+            .bind(team_uuid)
+            .bind(role_uuid)
             .fetch_one(pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
             if exists > 0 {
-                return Err(DbError::BadData(
-                    "This team already has this custom role.".to_string(),
-                ));
+                return Err(DbError::ValueTaken {
+                    message: grant_ceiling::TEAM_ALREADY_HAS_ROLE_MESSAGE.to_string(),
+                    key_columns: vec![
+                        "teamId".to_string(),
+                        "customRoleId".to_string(),
+                        "projectId".to_string(),
+                    ],
+                    constraint: None,
+                    field: None,
+                });
             }
         }
         Ok(OnCreate::new(create_by))
     }
 
+    /// Node's `TeamCustomRoleService.onCreateSuccess`: the team's copies of the role's
+    /// permissions are made, and its members' cached permissions rebuilt; when the copies
+    /// cannot be made, the role is taken from the team again and the give refused.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -842,14 +1238,31 @@ impl ModelHooks for TeamCustomRoleHooks {
             read_uuid_field(&created, "projectId"),
             read_uuid_field(&created, "customRoleId"),
         ) {
-            sync_and_refresh(
+            if let Err(err) = sync_and_refresh(
                 pool,
                 self.deps.cache.as_ref(),
                 &self.deps.permissions,
                 pid,
                 rid,
             )
-            .await?;
+            .await
+            {
+                warn!(error = %err, project_id = %pid, "the team could not be given the custom role's permissions; the role is taken from it again");
+                if let Some(given) = read_uuid_field(&created, "_id") {
+                    sqlx::query(
+                        r#"DELETE FROM "TeamCustomRole" WHERE _id = $1 AND "projectId" = $2"#,
+                    )
+                    .bind(given)
+                    .bind(pid)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
+                }
+                if let Some(team) = read_uuid_field(&created, "teamId") {
+                    refresh_team_members(pool, &self.deps.permissions, pid, &[team]).await;
+                }
+                return Err(err);
+            }
         }
         Ok(created)
     }
@@ -1201,11 +1614,44 @@ pub struct CustomRoleSyncCleanupHooks {
 
 #[async_trait]
 impl ModelHooks for CustomRoleSyncCleanupHooks {
+    /// A role is created, renamed and deleted only with a grant over the whole project (Node's
+    /// `CustomRoleService.assertNotLimitedToOwnedTeams`).
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        assert_not_limited_to_owned_teams(
+            &ctx,
+            &create_by.props,
+            ou_db_pg::DatabaseRequestType::Create,
+        )?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        assert_not_limited_to_owned_teams(
+            &ctx,
+            &update_by.props,
+            ou_db_pg::DatabaseRequestType::Update,
+        )?;
+        Ok(OnUpdate::new(update_by))
+    }
+
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        assert_not_limited_to_owned_teams(
+            &ctx,
+            &delete_by.props,
+            ou_db_pg::DatabaseRequestType::Delete,
+        )?;
         let mut select = Map::new();
         select.insert("_id".to_string(), Value::Bool(true));
         select.insert("projectId".to_string(), Value::Bool(true));

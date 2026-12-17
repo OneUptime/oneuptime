@@ -911,12 +911,14 @@ impl ModelHooks for MetricPipelineRuleValidationHooks {
     }
 }
 
-/// Save-time validation hook for `MetricRecordingRule.outputMetricName` (`#14435` / `#14439`).
+/// Save-time validation hook for the `outputMetricName` of `MetricRecordingRule`,
+/// `LogRecordingRule` and `TraceRecordingRule` (`#14435` / `#14439`): all three write into the
+/// metric store, past the ingest that refuses OneUptime's own metric names.
 #[derive(Debug, Clone, Copy, Default)]
-struct MetricRecordingRuleValidationHooks;
+struct RecordingRuleValidationHooks;
 
 #[async_trait]
-impl ModelHooks for MetricRecordingRuleValidationHooks {
+impl ModelHooks for RecordingRuleValidationHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
@@ -944,14 +946,19 @@ impl ModelHooks for MetricRecordingRuleValidationHooks {
     ) -> Result<OnUpdate, DbError> {
         if !update_by.props.ignore_hooks {
             if let Some(raw) = update_by.data.get("outputMetricName") {
-                if !raw.is_null() {
-                    let name = raw.as_str().unwrap_or_default();
-                    let normalized = validate_metric_recording_rule_output_name(name)
-                        .map_err(|err| DbError::BadData(err.to_string()))?;
-                    update_by
-                        .data
-                        .insert("outputMetricName".to_string(), Value::String(normalized));
+                // `assertOutputMetricNameNotCleared`: a rule always writes somewhere.
+                let name = raw.as_str().unwrap_or_default();
+                if name.trim().is_empty() {
+                    return Err(DbError::BadData(
+                        "A recording rule needs an output metric name. Enter the name of the metric it writes."
+                            .to_string(),
+                    ));
                 }
+                let normalized = validate_metric_recording_rule_output_name(name)
+                    .map_err(|err| DbError::BadData(err.to_string()))?;
+                update_by
+                    .data
+                    .insert("outputMetricName".to_string(), Value::String(normalized));
             }
         }
         Ok(OnUpdate::new(update_by))
@@ -1189,10 +1196,13 @@ pub fn register_telemetry_validation_hooks(
         "MetricPipelineRule",
         Arc::new(MetricPipelineRuleValidationHooks),
     )?;
-    registry.register_additional(
+    for table in [
         "MetricRecordingRule",
-        Arc::new(MetricRecordingRuleValidationHooks),
-    )?;
+        "LogRecordingRule",
+        "TraceRecordingRule",
+    ] {
+        registry.register_additional(table, Arc::new(RecordingRuleValidationHooks))?;
+    }
     let retention_hooks: Arc<dyn ModelHooks> = Arc::new(TelemetryRetentionValidationHooks);
     for table in TELEMETRY_RETENTION_RESOURCE_TABLES {
         registry.register_additional(table, Arc::clone(&retention_hooks))?;
