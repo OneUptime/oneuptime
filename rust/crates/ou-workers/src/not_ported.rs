@@ -761,11 +761,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
-    ),
-    partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
         14514,
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
