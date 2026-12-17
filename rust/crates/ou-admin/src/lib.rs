@@ -143,6 +143,7 @@ pub struct AdminState {
     scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
     updates: Option<Arc<dyn update_available::UpdateSource>>,
     license: Option<Arc<dyn enterprise_license::LicenseSource>>,
+    process_registry_keys: process_registry::ProcessRegistryKeys,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -404,6 +405,7 @@ impl AdminState {
             scheduled_jobs: None,
             updates: None,
             license: None,
+            process_registry_keys: process_registry::ProcessRegistryKeys::default(),
         }
     }
 
@@ -495,6 +497,21 @@ impl AdminState {
     ) -> Self {
         self.license = Some(license);
         self
+    }
+
+    /// Where the server's processes keep their record: the Node release's
+    /// keys, or a test's own, so a test reads no process another one left.
+    pub fn with_process_registry_keys(
+        mut self,
+        keys: process_registry::ProcessRegistryKeys,
+    ) -> Self {
+        self.process_registry_keys = keys;
+        self
+    }
+
+    /// Where the server's processes keep their record.
+    pub fn process_registry_keys(&self) -> &process_registry::ProcessRegistryKeys {
+        &self.process_registry_keys
     }
 
     /// The pending migrations, run as a start of this server runs them:
@@ -718,7 +735,8 @@ impl AdminState {
             .with_server_products(&self.health_settings.server_products)
             .with_scheduled_jobs(self.scheduled_jobs.clone())
             .with_update_source(self.updates.clone())
-            .with_license_source(self.license.clone());
+            .with_license_source(self.license.clone())
+            .with_process_registry_keys(self.process_registry_keys.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
