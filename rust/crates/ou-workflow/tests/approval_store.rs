@@ -530,6 +530,65 @@ async fn a_projects_pending_list_is_newest_first_without_repeats_up_to_500() -> 
     Ok(())
 }
 
+#[tokio::test]
+async fn the_inbox_lists_what_can_still_be_decided_and_drops_the_rest_from_the_list() -> TestResult
+{
+    let storage = Arc::new(InMemoryApprovalStorage::default());
+    let store = ApprovalStore::new(Arc::clone(&storage) as Arc<dyn ApprovalStorage>);
+    let project = new_project();
+    let request = node_record("created", &project)?;
+    for node_id in ["step-a", "step-b", "step-c"] {
+        store
+            .create(&ApprovalRecord {
+                approval_id: approval(node_id),
+                node_id: node_id.to_string(),
+                ..request.clone()
+            })
+            .await?;
+    }
+    // Decided since it was listed: kept, but no longer waiting on anyone.
+    storage
+        .put_record(
+            &ApprovalRecord {
+                approval_id: approval("step-b"),
+                node_id: "step-b".to_string(),
+                status: ApprovalStatus::Dismissed,
+                ..request.clone()
+            },
+            600,
+        )
+        .await?;
+
+    let listed: Vec<String> = store
+        .list_pending(&project, at(MINUTE), 10)
+        .await?
+        .into_iter()
+        .map(|record| record.node_id)
+        .collect();
+    assert_eq!(listed, vec!["step-c".to_string(), "step-a".to_string()]);
+    assert_eq!(
+        storage.get_pending_ids(&project).await?,
+        vec![approval("step-c"), approval("step-a")]
+    );
+    let first = store.list_pending(&project, at(MINUTE), 1).await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        store.list_pending(&new_project(), at(MINUTE), 10).await?,
+        Vec::new()
+    );
+
+    // Expired at 01:30: nothing is listed, and the list is emptied.
+    assert_eq!(
+        store.list_pending(&project, at(91 * MINUTE), 10).await?,
+        Vec::new()
+    );
+    assert_eq!(
+        storage.get_pending_ids(&project).await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
 /// Storage whose lists of pending requests cannot be read once `broken`.
 #[derive(Debug, Default)]
 struct Unlistable {

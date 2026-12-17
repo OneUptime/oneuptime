@@ -8,6 +8,8 @@
 
 use crate::backup_scheduler::BackupScheduler;
 use crate::billing::{BillingProvider, BillingService};
+use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
+use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::custom_channel_rules::add_custom_channels_to_everyones_rules;
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::marketplace::{
@@ -18,7 +20,10 @@ use crate::pg_billing::{
     billing_settings_from_env, subscription_plans_from_env, BillingMailer, PgBillingStore,
     PgPayAsYouGoService,
 };
-use crate::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
+use crate::pg_governance::{
+    AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
+    AUDIT_LOG_EXPORT_RUN_BUDGET,
+};
 use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
 use crate::server::is_billing_enabled;
@@ -38,7 +43,8 @@ use ou_workers::queues::QueueName;
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Shared dependencies for all 21 Enterprise worker job executors.
@@ -71,6 +77,9 @@ pub struct EnterpriseJobContext {
             Arc<HttpSelfHostedUsageTransport>,
         )>,
     >,
+    /// The cloud marketplaces OneUptime Cloud sells through, made once from its
+    /// settings (`MarketplaceAdapters`): each holds a client that caches its token.
+    cloud_marketplace_adapters: OnceLock<Arc<CloudMarketplaceAdapters>>,
     /// Optional shared cache backend (Valkey or local) for pass cursors and PAYG cache.
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Where telemetry is, for the metered report to stage its usage from.
@@ -124,6 +133,7 @@ impl EnterpriseJobContext {
             billing_provider,
             self_hosted_transport: None,
             self_hosted_reporter: Mutex::new(None),
+            cloud_marketplace_adapters: OnceLock::new(),
             cache: None,
             clickhouse: None,
             semaphore,
@@ -165,6 +175,20 @@ impl EnterpriseJobContext {
             *cached = Some((config.clone(), Arc::clone(&reporter)));
             reporter
         })
+    }
+
+    /// Replaces the cloud marketplaces' adapters (their APIs on other origins).
+    pub fn with_cloud_marketplace_adapters(self, adapters: CloudMarketplaceAdapters) -> Self {
+        let _ = self.cloud_marketplace_adapters.set(Arc::new(adapters));
+        self
+    }
+
+    /// The adapters of the marketplaces this server is set up for (`MarketplaceAdapters`).
+    fn cloud_marketplace_adapters(&self) -> Arc<CloudMarketplaceAdapters> {
+        Arc::clone(self.cloud_marketplace_adapters.get_or_init(|| {
+            let settings = CloudMarketplaceSettings::from_env(&self.env);
+            Arc::new(CloudMarketplaceAdapters::from_settings(&settings))
+        }))
     }
 
     /// Attaches a shared cache backend (Valkey or local).
@@ -316,13 +340,50 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 (count, format!("ended {count} expired user session(s)"))
             }
             "AuditLogExport:ExportAuditLogs" => {
-                let count = self
+                if let Some(mailer) = &self.ctx.billing_mailer {
+                    self.ctx
+                        .governance_store
+                        .set_mailer(Some(Arc::clone(mailer)));
+                }
+                // Exporting runs while recording does: with billing on always (each project's
+                // plan is asked on its own), self-hosted while the license covers audit logs.
+                let is_exporting_active = self
+                    .feature_is_active(EnterpriseFeature::AuditLogs, now)
+                    .await;
+                let host = self.ctx.env.get_non_empty("HOST").unwrap_or_default();
+                let run = self
                     .ctx
                     .governance_store
-                    .run_pending_audit_exports(now)
+                    .run_pending_audit_exports(
+                        AuditLogExportRunOptions {
+                            is_exporting_active,
+                            is_billing_enabled: crate::server::is_billing_enabled(&self.ctx.env),
+                            semaphore: &self.ctx.semaphore,
+                            run_budget: AUDIT_LOG_EXPORT_RUN_BUDGET,
+                            retry_delay: Duration::from_secs(1),
+                            lock_timeout: AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
+                            dashboard_url: &self.ctx.dashboard_url,
+                            host: &host,
+                        },
+                        now,
+                    )
                     .await
                     .map_err(job_err)?;
-                (count, format!("processed {count} audit log export(s)"))
+                // An export an error stopped fails the run once the others are sent.
+                ctx.report.partial(
+                    "audit log exports",
+                    run.failed,
+                    run.exports,
+                    run.first_error.clone(),
+                );
+                let summary = match run.skipped {
+                    Some(_) => "nothing was exported: the license does not cover audit logs".to_string(),
+                    None => format!(
+                        "sent {} entries in {} batch(es) of {} export(s); {} export(s) failed at their destination",
+                        run.delivered, run.batches, run.exports, run.destination_failures
+                    ),
+                };
+                (run.delivered, summary)
             }
             "Backup:RunBackups" => {
                 self.ctx
@@ -370,23 +431,31 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "EnterpriseLicense:SendCustomerLicenseEmails" => {
-                let count = license_store
+                // Licenses are issued on OneUptime Cloud (billing enabled): a self-hosted
+                // installation's license table is empty, and the run does nothing.
+                let run = license_store
                     .process_pending_customer_emails(now)
                     .await
                     .map_err(job_err)?;
                 (
-                    count,
-                    format!("processed {count} customer license email(s)"),
+                    run.sent,
+                    format!(
+                        "sent {} license or renewal email(s); {} the mail service took for nobody, tried again in a quarter hour; {} new license(s) wait for a contact; {} license(s) took their expiry as their customer's; {} license(s) failed and are tried again by the next run",
+                        run.sent, run.undelivered, run.waiting, run.started, run.failed
+                    ),
                 )
             }
             "EnterpriseLicense:SendLicenseNotificationEmails" => {
-                let count = license_store
+                let run = license_store
                     .process_expiry_reminders(now)
                     .await
                     .map_err(job_err)?;
                 (
-                    count,
-                    format!("processed {count} license expiry reminder(s)"),
+                    run.user_limit_emails + run.expiry_reminders,
+                    format!(
+                        "sent {} user limit email(s) and {} expiry reminder(s); {} license(s) failed and are tried again by the next run",
+                        run.user_limit_emails, run.expiry_reminders, run.failed
+                    ),
                 )
             }
             "EnterpriseMarketplace:ReportUsage" => {
@@ -415,22 +484,51 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                     .await
                     .map_err(job_err)?
             }
-            "Marketplace:ReportUsage" => {
-                let count = marketplace_store
-                    .report_cloud_usage(now)
-                    .await
-                    .map_err(job_err)?;
-                (
-                    count,
-                    format!("filed {count} cloud marketplace usage report(s)"),
-                )
-            }
-            "Marketplace:SyncPurchases" => {
-                let count = marketplace_store.sync_purchases().await.map_err(job_err)?;
-                (
-                    count,
-                    format!("synced {count} cloud marketplace purchase(s)"),
-                )
+            "Marketplace:ReportUsage" | "Marketplace:SyncPurchases" => {
+                // Only OneUptime Cloud sells through the marketplaces (Node's
+                // `IsBillingEnabled` check at the top of both jobs).
+                if !is_billing_enabled(&self.ctx.env) {
+                    tracing::debug!("{} Billing is not enabled. Skipping job.", spec.name);
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "billing is not enabled: no marketplace bills a project here"
+                            .to_string(),
+                    });
+                }
+                let adapters = self.ctx.cloud_marketplace_adapters();
+                let local_cache = LocalCacheBackend::new(64);
+                let billing = CloudMarketplaceBilling {
+                    pool: &self.ctx.pool,
+                    adapters: &adapters,
+                    plans: &plans,
+                    semaphore: &self.ctx.semaphore,
+                    cache: self.ctx.cache.as_deref().unwrap_or(&local_cache),
+                };
+                if spec.name == "Marketplace:ReportUsage" {
+                    let run = billing
+                        .report_all(spec.name, &ctx.deadline)
+                        .await
+                        .map_err(job_err)?;
+                    let done = run.started - run.failed;
+                    // A purchase whose report failed fails the run once the others
+                    // are reported, saying how many (#13242).
+                    ctx.report
+                        .partial("purchases", run.failed, done, run.first_error.clone());
+                    (
+                        done,
+                        format!(
+                            "reported the usage of {done} of {} marketplace purchase(s)",
+                            run.started
+                        ),
+                    )
+                } else {
+                    let run = billing
+                        .sync_all(spec.name, &ctx.deadline)
+                        .await
+                        .map_err(job_err)?;
+                    let done = run.started - run.failed;
+                    (done, run.sync_summary())
+                }
             }
             "Marketplace:VercelBilling" => {
                 let count = marketplace_store

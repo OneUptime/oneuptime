@@ -3,11 +3,13 @@
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
 mod admin;
+mod approval_inbox;
 mod auth;
 mod boot;
 mod client_routes;
 mod compose;
 mod custom_domain_certificates;
+mod data_observability_agent;
 mod database;
 mod datastores;
 mod edition;

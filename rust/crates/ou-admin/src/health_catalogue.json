@@ -1248,6 +1248,17 @@
   "words": {
     "backgroundJobsFailing.one": "{{failures}} in the {{queue}} queue in the last 15 minutes. The latest, {{job}}, failed with: {{reason}}",
     "backgroundJobsFailing.several": "{{failures}} in the {{queue}} queue in the last 15 minutes, and jobs keep failing in {{queues}} too. The latest, {{job}}, failed with: {{reason}}",
+    "datastoreError.authentication": "{{datastore}} authentication failed: it turned down the user name or password OneUptime connects with ({{error}}).",
+    "datastoreError.database-missing": "{{datastore}} has no database by the name OneUptime connects to ({{error}}).",
+    "datastoreError.disk-full": "{{datastore}} refuses writes because it cannot write to its disk ({{error}}).",
+    "datastoreError.host-not-found": "OneUptime cannot find {{datastore}}: its host name does not resolve ({{error}}).",
+    "datastoreError.pool-exhausted": "OneUptime's pool is full while PostgreSQL answers: all {{max}} connections this process may open are in use, so its queries wait for one and fail.",
+    "datastoreError.refused": "{{datastore}} refused the connection: nothing listens at the address OneUptime connects to ({{error}}).",
+    "datastoreError.starting": "{{datastore}} is starting up or recovering, and takes no queries yet ({{error}}).",
+    "datastoreError.tls": "OneUptime could not set up TLS with {{datastore}} ({{error}}).",
+    "datastoreError.too-many-connections": "{{datastore}} turned OneUptime away because it has all the clients it allows ({{error}}).",
+    "datastoreError.unknown": "{{datastore}} did not answer: {{error}}.",
+    "datastoreError.unreachable": "OneUptime cannot reach {{datastore}} ({{error}}).",
     "globalProbeDisconnected.fewer": "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
     "globalProbeDisconnected.unchecked": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
     "globalProbeDisconnected.unused": "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
@@ -1300,7 +1311,12 @@
     "telemetryLost.body-expired": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: it waited in the queue longer than OneUptime keeps it, as the workers were too far behind.",
     "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the queue's Valkey lost what it held, as when it restarts without keeping its data.",
     "telemetryLost.scrub-rules-unreadable": "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
-    "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up."
+    "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
+    "update.behind": "This server runs OneUptime {{current}}, more than 30 days behind: a newer release came out on {{time}}. {{latest}} is the latest.",
+    "update.breakingChanges": "This server runs OneUptime {{current}}. {{latest}} is out, with {{changes}} in between. Read them before you update.",
+    "update.routine": "This server runs OneUptime {{current}}. {{latest}} is out, and no release in between lists a breaking change.",
+    "update.securityAdvisory": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out.",
+    "update.securityAdvisoryAndBreakingChanges": "A published security advisory affects OneUptime {{current}}, which this server runs. {{latest}} is out, with {{changes}} in between. Read them before you update."
   },
   "sentences": {
     "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
@@ -1314,6 +1330,8 @@
     "postgresIdleSlotFix": "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
     "postgresMultixactWraparound": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
+    "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",
+    "slowPingFix": "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
     "telemetryLostQueues": "The queue's Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data: the jobs waiting then were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
     "tlsExpiredReason": "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections. Its last order failed: {{reason}}",
     "tlsExpiring": "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
@@ -1340,6 +1358,177 @@
       "docker-compose": "Check that the global-runner service is running, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, then run npm start.",
       "docker-compose-quickstart": "Check that the global-runner service is running, and read its log for the reason: docker compose -f compose.quickstart.yml logs global-runner. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
       "kubernetes": "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade."
+    },
+    "datastoreError.authentication": {
+      "both": "Set {{settings}} to the user name and password {{datastore}} holds, and restart OneUptime.",
+      "docker-compose": "Set {{settings}} in config.env to the user name and password {{datastore}} holds, then run npm start.",
+      "docker-compose-quickstart": "Set {{settings}} in .env beside compose.quickstart.yml to the user name and password {{datastore}} holds, then run docker compose -f compose.quickstart.yml up -d --force-recreate app ingress.",
+      "kubernetes": "Set {{settings}} in your Helm values to the user name and password {{datastore}} holds, then run helm upgrade."
+    },
+    "datastoreError.database-missing": {
+      "both": "Set {{settings}} to a database {{datastore}} has, or create that database.",
+      "docker-compose": "Set {{settings}} in config.env to a database {{datastore}} has, or create that database, then run npm start.",
+      "docker-compose-quickstart": "Set {{settings}} in .env beside compose.quickstart.yml to a database {{datastore}} has, or create that database, then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Set {{settings}} in your Helm values to a database {{datastore}} has, or create that database, then run helm upgrade."
+    },
+    "datastoreError.disk-full": {
+      "both": "Free space on the disk {{datastore}} writes to, or move it to a larger one, and read its log for what it could not write.",
+      "docker-compose": "Free space on this host's disk, where Docker keeps the {{datastore}} volume (docker system df shows what Docker holds), and read its log for what it could not write.",
+      "docker-compose-quickstart": "Free space on this host's disk, where Docker keeps the {{datastore}} volume (docker system df shows what Docker holds), and read its log for what it could not write.",
+      "kubernetes": "Grow the {{datastore}} volume: raise {{settings}} in your Helm values, on a StorageClass that allows volume expansion, then run helm upgrade. Its log says what it could not write."
+    },
+    "datastoreError.host-not-found": {
+      "both": "Check that {{settings}} give a host name that resolves, and that {{datastore}} is running.",
+      "docker-compose": "Set {{settings}} in config.env to a host name that resolves, then run npm start. A stopped container's name does not resolve either: npm start starts the {{datastore}} container if it has stopped.",
+      "docker-compose-quickstart": "Set {{settings}} in .env beside compose.quickstart.yml to a host name that resolves, then run docker compose -f compose.quickstart.yml up -d. A stopped container's name does not resolve either: docker compose -f compose.quickstart.yml up -d starts the {{datastore}} container if it has stopped.",
+      "kubernetes": "Set {{settings}} in your Helm values to a host name that resolves, then run helm upgrade. For the {{datastore}} the chart runs, check that its Service exists with kubectl get svc."
+    },
+    "datastoreError.pool-exhausted": {
+      "both": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in config.env, or deployment.databaseMaxOpenConnections in the Helm values, within PostgreSQL's max_connections.",
+      "docker-compose": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in config.env, within PostgreSQL's max_connections (POSTGRES_MAX_CONNECTIONS), then run npm start.",
+      "docker-compose-quickstart": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in .env beside compose.quickstart.yml, within PostgreSQL's max_connections (POSTGRES_MAX_CONNECTIONS), then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise deployment.databaseMaxOpenConnections, or the component's own databaseMaxOpenConnections, in your Helm values, within PostgreSQL's max_connections, then run helm upgrade."
+    },
+    "datastoreError.refused": {
+      "both": "Check that {{datastore}} is running, and that {{settings}} give its address.",
+      "docker-compose": "Start {{datastore}} with npm start, which starts every OneUptime container that has stopped. If it runs elsewhere, set {{settings}} in config.env to its address, then run npm start.",
+      "docker-compose-quickstart": "Start {{datastore}} with docker compose -f compose.quickstart.yml up -d, which starts every OneUptime container that has stopped. If it runs elsewhere, set {{settings}} in .env beside compose.quickstart.yml to its address, then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Check that the {{datastore}} pod is running and ready with kubectl get pods. If it runs outside the cluster, set {{settings}} in your Helm values to its address, then run helm upgrade."
+    },
+    "datastoreError.starting": {
+      "both": "Wait for {{datastore}} to finish starting. If it has not within a few minutes, read its log: a recovery after a crash, or a standby catching up, takes time."
+    },
+    "datastoreError.tls": {
+      "both": "Set {{settings}} to match {{datastore}}'s TLS: whether it takes TLS at all, and the certificate authority that signed its certificate.",
+      "docker-compose": "Set {{settings}} in config.env to match {{datastore}}'s TLS: whether it takes TLS at all, and the certificate authority that signed its certificate. Then run npm start.",
+      "docker-compose-quickstart": "Set {{settings}} in .env beside compose.quickstart.yml to match {{datastore}}'s TLS: whether it takes TLS at all, and the certificate authority that signed its certificate. Then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Set {{settings}} in your Helm values to match {{datastore}}'s TLS: whether it takes TLS at all, and the certificate authority that signed its certificate. Then run helm upgrade."
+    },
+    "datastoreError.unreachable": {
+      "both": "Check that {{datastore}} is running and not overloaded, and that no firewall or network policy between it and OneUptime drops the connection."
+    },
+    "datastoreSettings.clickhouse.authentication": {
+      "both": "CLICKHOUSE_USER, CLICKHOUSE_PASSWORD (config.env); clickhouse.auth.password, externalClickhouse.username, externalClickhouse.password, externalClickhouse.existingSecret (Helm)",
+      "docker-compose": "CLICKHOUSE_USER, CLICKHOUSE_PASSWORD",
+      "docker-compose-quickstart": "CLICKHOUSE_USER, CLICKHOUSE_PASSWORD",
+      "kubernetes": "clickhouse.auth.password, externalClickhouse.username, externalClickhouse.password, externalClickhouse.existingSecret"
+    },
+    "datastoreSettings.clickhouse.database-missing": {
+      "both": "CLICKHOUSE_DATABASE (config.env); externalClickhouse.database (Helm)",
+      "docker-compose": "CLICKHOUSE_DATABASE",
+      "docker-compose-quickstart": "CLICKHOUSE_DATABASE",
+      "kubernetes": "externalClickhouse.database"
+    },
+    "datastoreSettings.clickhouse.disk-full": {
+      "both": "clickhouse.persistence.size (Helm)",
+      "docker-compose": "",
+      "docker-compose-quickstart": "",
+      "kubernetes": "clickhouse.persistence.size"
+    },
+    "datastoreSettings.clickhouse.host-not-found": {
+      "both": "CLICKHOUSE_HOST, CLICKHOUSE_PORT (config.env); externalClickhouse.host, externalClickhouse.port (Helm)",
+      "docker-compose": "CLICKHOUSE_HOST, CLICKHOUSE_PORT",
+      "docker-compose-quickstart": "CLICKHOUSE_HOST, CLICKHOUSE_PORT",
+      "kubernetes": "externalClickhouse.host, externalClickhouse.port"
+    },
+    "datastoreSettings.clickhouse.refused": {
+      "both": "CLICKHOUSE_HOST, CLICKHOUSE_PORT (config.env); externalClickhouse.host, externalClickhouse.port (Helm)",
+      "docker-compose": "CLICKHOUSE_HOST, CLICKHOUSE_PORT",
+      "docker-compose-quickstart": "CLICKHOUSE_HOST, CLICKHOUSE_PORT",
+      "kubernetes": "externalClickhouse.host, externalClickhouse.port"
+    },
+    "datastoreSettings.clickhouse.tls": {
+      "both": "CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT, CLICKHOUSE_TLS_KEY (config.env); externalClickhouse.isHostHttps, externalClickhouse.tls.enabled, externalClickhouse.tls.ca, externalClickhouse.tls.cert, externalClickhouse.tls.key (Helm)",
+      "docker-compose": "CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT, CLICKHOUSE_TLS_KEY",
+      "docker-compose-quickstart": "CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT, CLICKHOUSE_TLS_KEY",
+      "kubernetes": "externalClickhouse.isHostHttps, externalClickhouse.tls.enabled, externalClickhouse.tls.ca, externalClickhouse.tls.cert, externalClickhouse.tls.key"
+    },
+    "datastoreSettings.postgres.authentication": {
+      "both": "DATABASE_USERNAME, DATABASE_PASSWORD (config.env); postgresql.auth.postgresPassword, externalPostgres.username, externalPostgres.password, externalPostgres.existingSecret (Helm)",
+      "docker-compose": "DATABASE_USERNAME, DATABASE_PASSWORD",
+      "docker-compose-quickstart": "DATABASE_USERNAME, DATABASE_PASSWORD",
+      "kubernetes": "postgresql.auth.postgresPassword, externalPostgres.username, externalPostgres.password, externalPostgres.existingSecret"
+    },
+    "datastoreSettings.postgres.database-missing": {
+      "both": "DATABASE_NAME (config.env); externalPostgres.database (Helm)",
+      "docker-compose": "DATABASE_NAME",
+      "docker-compose-quickstart": "DATABASE_NAME",
+      "kubernetes": "externalPostgres.database"
+    },
+    "datastoreSettings.postgres.disk-full": {
+      "both": "postgresql.primary.persistence.size (Helm)",
+      "docker-compose": "",
+      "docker-compose-quickstart": "",
+      "kubernetes": "postgresql.primary.persistence.size"
+    },
+    "datastoreSettings.postgres.host-not-found": {
+      "both": "DATABASE_HOST, DATABASE_PORT (config.env); externalPostgres.host, externalPostgres.port (Helm)",
+      "docker-compose": "DATABASE_HOST, DATABASE_PORT",
+      "docker-compose-quickstart": "DATABASE_HOST, DATABASE_PORT",
+      "kubernetes": "externalPostgres.host, externalPostgres.port"
+    },
+    "datastoreSettings.postgres.refused": {
+      "both": "DATABASE_HOST, DATABASE_PORT (config.env); externalPostgres.host, externalPostgres.port (Helm)",
+      "docker-compose": "DATABASE_HOST, DATABASE_PORT",
+      "docker-compose-quickstart": "DATABASE_HOST, DATABASE_PORT",
+      "kubernetes": "externalPostgres.host, externalPostgres.port"
+    },
+    "datastoreSettings.postgres.tls": {
+      "both": "DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY, DATABASE_SSL_REJECT_UNAUTHORIZED (config.env); externalPostgres.ssl.enabled, externalPostgres.ssl.verify, externalPostgres.ssl.ca, externalPostgres.ssl.cert, externalPostgres.ssl.key (Helm)",
+      "docker-compose": "DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY, DATABASE_SSL_REJECT_UNAUTHORIZED",
+      "docker-compose-quickstart": "DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY, DATABASE_SSL_REJECT_UNAUTHORIZED",
+      "kubernetes": "externalPostgres.ssl.enabled, externalPostgres.ssl.verify, externalPostgres.ssl.ca, externalPostgres.ssl.cert, externalPostgres.ssl.key"
+    },
+    "datastoreSettings.valkey.authentication": {
+      "both": "VALKEY_USERNAME, VALKEY_PASSWORD (config.env); valkey.auth.password, externalValkey.username, externalValkey.password, externalValkey.existingSecret (Helm)",
+      "docker-compose": "VALKEY_USERNAME, VALKEY_PASSWORD",
+      "docker-compose-quickstart": "VALKEY_USERNAME, VALKEY_PASSWORD",
+      "kubernetes": "valkey.auth.password, externalValkey.username, externalValkey.password, externalValkey.existingSecret"
+    },
+    "datastoreSettings.valkey.database-missing": {
+      "both": "VALKEY_DB (config.env); externalValkey.database (Helm)",
+      "docker-compose": "VALKEY_DB",
+      "docker-compose-quickstart": "VALKEY_DB",
+      "kubernetes": "externalValkey.database"
+    },
+    "datastoreSettings.valkey.disk-full": {
+      "both": "valkey.master.persistence.size (Helm)",
+      "docker-compose": "",
+      "docker-compose-quickstart": "",
+      "kubernetes": "valkey.master.persistence.size"
+    },
+    "datastoreSettings.valkey.host-not-found": {
+      "both": "VALKEY_HOST, VALKEY_PORT (config.env); externalValkey.host, externalValkey.port (Helm)",
+      "docker-compose": "VALKEY_HOST, VALKEY_PORT",
+      "docker-compose-quickstart": "VALKEY_HOST, VALKEY_PORT",
+      "kubernetes": "externalValkey.host, externalValkey.port"
+    },
+    "datastoreSettings.valkey.refused": {
+      "both": "VALKEY_HOST, VALKEY_PORT (config.env); externalValkey.host, externalValkey.port (Helm)",
+      "docker-compose": "VALKEY_HOST, VALKEY_PORT",
+      "docker-compose-quickstart": "VALKEY_HOST, VALKEY_PORT",
+      "kubernetes": "externalValkey.host, externalValkey.port"
+    },
+    "datastoreSettings.valkey.tls": {
+      "both": "VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT, VALKEY_TLS_KEY (config.env); externalValkey.tls.enabled, externalValkey.tls.ca, externalValkey.tls.cert, externalValkey.tls.key (Helm)",
+      "docker-compose": "VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT, VALKEY_TLS_KEY",
+      "docker-compose-quickstart": "VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT, VALKEY_TLS_KEY",
+      "kubernetes": "externalValkey.tls.enabled, externalValkey.tls.ca, externalValkey.tls.cert, externalValkey.tls.key"
+    },
+    "datastoreTooManyClients.clickhouse": {
+      "both": "Raise ClickHouse's max_concurrent_queries, or lower the queries OneUptime runs at once: CLICKHOUSE_MAX_OPEN_CONNECTIONS in config.env, clickhouseMaxOpenConnections in the Helm values.",
+      "docker-compose": "Raise ClickHouse's max_concurrent_queries with CLICKHOUSE_MAX_CONCURRENT_QUERIES in config.env, or lower the queries each OneUptime container runs at once with CLICKHOUSE_MAX_OPEN_CONNECTIONS, then run npm start.",
+      "docker-compose-quickstart": "Raise ClickHouse's max_concurrent_queries with CLICKHOUSE_MAX_CONCURRENT_QUERIES in .env beside compose.quickstart.yml, or lower the queries each OneUptime container runs at once with CLICKHOUSE_MAX_OPEN_CONNECTIONS, then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Raise ClickHouse's max_concurrent_queries, in clickhouse.configuration for the ClickHouse the chart runs, or lower the queries each pod runs at once with each component's clickhouseMaxOpenConnections in your Helm values, then run helm upgrade."
+    },
+    "datastoreTooManyClients.postgres": {
+      "both": "Raise PostgreSQL's max_connections, or lower the connections OneUptime opens: DATABASE_MAX_OPEN_CONNECTIONS in config.env, deployment.databaseMaxOpenConnections in the Helm values.",
+      "docker-compose": "Raise PostgreSQL's max_connections with POSTGRES_MAX_CONNECTIONS in config.env, or lower the connections each OneUptime container opens with DATABASE_MAX_OPEN_CONNECTIONS, then run npm start.",
+      "docker-compose-quickstart": "Raise PostgreSQL's max_connections with POSTGRES_MAX_CONNECTIONS in .env beside compose.quickstart.yml, or lower the connections each OneUptime container opens with DATABASE_MAX_OPEN_CONNECTIONS, then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Raise PostgreSQL's max_connections, in postgresql.primary.configuration for the PostgreSQL the chart runs, or lower the connections each pod opens with deployment.databaseMaxOpenConnections in your Helm values, then run helm upgrade."
+    },
+    "datastoreTooManyClients.valkey": {
+      "both": "Find the client that holds {{datastore}}'s connections with CLIENT LIST, or raise its maxclients."
     },
     "notReceivingOngoing": {
       "both": "Check that the containers or pods that take in data are running, and read their log. A process with RECEIVES_INGRESS_TRAFFIC=false does not count.",
@@ -1446,6 +1635,10 @@
     }
   },
   "plurals": {
+    "breakingChanges": {
+      "one": "{{count}} breaking change",
+      "other": "{{count}} breaking changes"
+    },
     "clickhouseQueuedFiles": {
       "one": "{{count}} file",
       "other": "{{count}} files"

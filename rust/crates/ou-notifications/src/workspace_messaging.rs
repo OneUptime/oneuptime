@@ -32,6 +32,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::chat_members::{
+    create_as_member, member_in_project, read_as_member, ChatRecordKind, ChatWorkspace,
+};
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 use crate::rules::{does_condition_value_match, ConditionType, ConditionValue};
 use crate::slack::{
@@ -40,6 +43,22 @@ use crate::slack::{
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
 use crate::workspace_people::without_mentions;
 use crate::{mattermost_text, workspace_message_time, workspace_people};
+
+/// How many pages of a channel's messages are read at most.
+pub(crate) const MAX_CHANNEL_HISTORY_PAGES: usize = 10;
+
+/// One message of a Slack or Microsoft Teams channel (`WorkspaceChannelMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelMessage {
+    /// What it says.
+    pub text: String,
+    /// The chat's id of its author.
+    pub user_id: Option<String>,
+    /// The chat's name of its author.
+    pub username: Option<String>,
+    /// When it was posted.
+    pub timestamp: DateTime<Utc>,
+}
 
 /// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
 #[derive(Debug, Clone)]
@@ -907,6 +926,76 @@ impl LiveWorkspaceMessaging {
             }
         }
         (resolved, missing)
+    }
+
+    /// What was said in a record's channels since `oldest`, oldest first, at most `limit`
+    /// messages of each (`getWorkspaceMessagesForIncident`). `channels` is the record's
+    /// `postUpdatesToWorkspaceChannels`; one that cannot be read adds nothing.
+    pub async fn channel_messages(
+        &self,
+        project_id: &str,
+        channels: &Value,
+        limit: usize,
+        oldest: Option<DateTime<Utc>>,
+    ) -> Vec<ChannelMessage> {
+        let channels = parse_record_channels(Some(channels));
+        if channels.is_empty() {
+            return Vec::new();
+        }
+        let auths = self.load_project_workspace_auths(project_id).await;
+        let mut messages = Vec::new();
+        for channel in &channels {
+            let Some(auth) = auths
+                .iter()
+                .find(|auth| auth.workspace_type == channel.workspace_type)
+            else {
+                continue;
+            };
+            let read = match (channel.workspace_type, channel.team_id.as_deref()) {
+                (WorkspaceType::Slack, _) => self
+                    .slack
+                    .channel_messages(&auth.auth_token, &channel.id, limit, oldest)
+                    .await
+                    .map_err(|error| error.to_string()),
+                (WorkspaceType::MicrosoftTeams, Some(team_id)) => {
+                    let token = self.teams_graph_token(auth).await;
+                    self.teams
+                        .channel_messages(&token, team_id, &channel.id, limit, oldest)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                _ => continue,
+            };
+            match read {
+                Ok(read) => messages.extend(read),
+                Err(error) => {
+                    tracing::error!(project_id, channel_id = %channel.id, "could not read a channel's messages: {error}");
+                }
+            }
+        }
+        messages.sort_by_key(|message| message.timestamp);
+        messages
+    }
+
+    /// The token Microsoft Graph is read with for a project's Microsoft Teams: one for its
+    /// tenant with the app's credentials, else the connection's own (`getValidAccessToken`).
+    async fn teams_graph_token(&self, auth: &DecryptedWorkspaceAuth) -> String {
+        let set = |name: &str| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
+        let tenant_id = auth.workspace_project_id.trim();
+        if let (Some(client_id), Some(client_secret), false) = (
+            set("MICROSOFT_TEAMS_APP_CLIENT_ID"),
+            set("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
+            tenant_id.is_empty(),
+        ) {
+            if let Ok(token) = self
+                .teams
+                .get_graph_access_token(tenant_id, &client_id, &client_secret)
+                .await
+            {
+                return token;
+            }
+        }
+        auth.auth_token.clone()
     }
 
     /// The bot's token for a project's Microsoft Teams: one from Entra ID with
@@ -3579,13 +3668,14 @@ pub fn compute_next_summary_send_at(
         .and_then(|m| m.get("intervalCount").and_then(Value::as_i64))
         .unwrap_or(1)
         .max(1);
-    match interval_type.as_str() {
-        "minute" | "minutes" => now + ChronoDuration::minutes(count),
-        "hour" | "hours" => now + ChronoDuration::hours(count),
-        "week" | "weeks" => now + ChronoDuration::weeks(count),
-        "month" | "months" => now + ChronoDuration::days(30 * count),
-        _ => now + ChronoDuration::days(count),
-    }
+    let interval = match interval_type.as_str() {
+        "minute" | "minutes" => ChronoDuration::try_minutes(count),
+        "hour" | "hours" => ChronoDuration::try_hours(count),
+        "week" | "weeks" => ChronoDuration::try_weeks(count),
+        "month" | "months" => ChronoDuration::try_days(count.saturating_mul(30)),
+        _ => ChronoDuration::try_days(count),
+    };
+    ou_tz::later(now, interval)
 }
 
 /// Sends one `WorkspaceNotificationSummary` to its configured channels FIRST and only
@@ -3643,7 +3733,7 @@ pub async fn send_workspace_notification_summary(
         .ok()
         .flatten();
 
-    let since = Utc::now() - ChronoDuration::days(i64::from(days));
+    let since = ou_tz::earlier(Utc::now(), ChronoDuration::try_days(i64::from(days)));
     let incident_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
     )
@@ -3734,7 +3824,10 @@ pub fn build_workspace_app_health_status(ok: bool, error: Option<&str>) -> Value
 }
 
 /// Polls Microsoft Teams channel messages for reaction-saved notes (📌 / pushpin / megaphone)
-/// on active incidents with Teams channels and inserts deduplicated `IncidentInternalNote` rows (`#14450` Finding 8).
+/// on active incidents with Teams channels (`#14450` Finding 8): a message is saved once, as a
+/// private note on the incident, by the first person who reacted whose Microsoft Teams account
+/// is connected in the incident's project and who may add the note - created as that member
+/// through `PgService` ([`crate::chat_members`]). A reaction of anybody else saves nothing.
 pub async fn sync_microsoft_teams_reaction_notes(
     pool: &PgPool,
     service: &Arc<PgService>,
@@ -3813,17 +3906,8 @@ pub async fn sync_microsoft_teams_reaction_notes(
                 let Some(msg_id) = msg.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                let has_note_reaction =
-                    msg.get("reactions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|rxns| {
-                            rxns.iter().any(|r| {
-                                let kind =
-                                    r.get("reactionType").and_then(Value::as_str).unwrap_or("");
-                                matches!(kind, "📌" | "pushpin" | "megaphone" | "📣")
-                            })
-                        });
-                if !has_note_reaction {
+                let reactors = note_reactors(msg);
+                if reactors.is_empty() {
                     continue;
                 }
                 let content = msg
@@ -3856,25 +3940,17 @@ pub async fn sync_microsoft_teams_reaction_notes(
                 if exists > 0 {
                     continue;
                 }
-                let note_id = Uuid::new_v4();
-                let now = Utc::now();
-                if sqlx::query(
-                    r#"
-                    INSERT INTO "IncidentInternalNote" (
-                        "_id", "projectId", "incidentId", "note", "postedAt",
-                        "savedFromChatMessage", "createdAt", "updatedAt", "version"
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $5, $5, 1)
-                    "#,
+                if save_teams_reaction_note(
+                    pool,
+                    service,
+                    ChatWorkspace::MicrosoftTeams(&auth.workspace_project_id),
+                    project_id,
+                    incident_id,
+                    &reactors,
+                    note_text,
+                    &marker,
                 )
-                .bind(note_id)
-                .bind(project_id)
-                .bind(incident_id)
-                .bind(note_text)
-                .bind(now)
-                .bind(marker)
-                .execute(pool)
                 .await
-                .is_ok()
                 {
                     created_notes += 1;
                 }
@@ -3882,6 +3958,95 @@ pub async fn sync_microsoft_teams_reaction_notes(
         }
     }
     created_notes
+}
+
+/// Who reacted to a Microsoft Teams message with a note's reaction (📌, 📣), as Microsoft Graph
+/// names them: their Microsoft Teams (Azure AD) account ids, in the order they reacted.
+pub fn note_reactors(message: &Value) -> Vec<String> {
+    let mut reactors: Vec<String> = Vec::new();
+    for reaction in message
+        .get("reactions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = reaction
+            .get("reactionType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !matches!(kind, "📌" | "pushpin" | "megaphone" | "📣") {
+            continue;
+        }
+        let Some(id) = reaction
+            .pointer("/user/user/id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if !reactors.iter().any(|kept| kept == id) {
+            reactors.push(id.to_owned());
+        }
+    }
+    reactors
+}
+
+/// Saves `note_text` as a private note on the incident `incident_id`, as the first of
+/// `reactors` whose Microsoft Teams account is connected in `project_id` and who may add it:
+/// created through `PgService` as that member, so their permissions, the plan, private
+/// incidents and the note's hooks hold. `marker` - which message it came from - is written by
+/// OneUptime itself. Whether a note was saved.
+#[allow(clippy::too_many_arguments)]
+pub async fn save_teams_reaction_note(
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    project_id: Uuid,
+    incident_id: Uuid,
+    reactors: &[String],
+    note_text: &str,
+    marker: &Value,
+) -> bool {
+    const ACTION: &str = "add a private note to this incident";
+    for reactor in reactors {
+        let saved = async {
+            let member = member_in_project(pool, None, workspace, project_id, reactor).await?;
+            read_as_member(
+                service,
+                pool,
+                &member,
+                ChatRecordKind::Incident,
+                incident_id,
+                &[],
+                ACTION,
+            )
+            .await?;
+            let mut data = Map::new();
+            data.insert("incidentId".to_owned(), json!(incident_id.to_string()));
+            data.insert("note".to_owned(), json!(note_text));
+            let mut server_set = Map::new();
+            server_set.insert("savedFromChatMessage".to_owned(), marker.clone());
+            create_as_member(
+                service,
+                &member,
+                "IncidentInternalNote",
+                data,
+                server_set,
+                ACTION,
+            )
+            .await
+        }
+        .await;
+        match saved {
+            Ok(_) => return true,
+            Err(refusal) => tracing::debug!(
+                refusal = %refusal.text(workspace),
+                "A Microsoft Teams reaction was not saved as a note for this person."
+            ),
+        }
+    }
+    false
 }
 
 #[cfg(test)]

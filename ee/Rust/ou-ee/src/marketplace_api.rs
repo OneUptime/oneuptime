@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
+use url::Position;
 
 /// How long any marketplace request may take (`DEFAULT_MARKETPLACE_HTTP_TIMEOUT_IN_MS`):
 /// a marketplace that takes a connection and never answers would otherwise hold
@@ -113,10 +114,13 @@ pub struct MarketplaceHttpResponse {
 pub async fn send_marketplace_request(
     request: reqwest::RequestBuilder,
 ) -> Result<MarketplaceHttpResponse, String> {
-    let response = request.send().await.map_err(|err| describe_error(&err))?;
-    let status = response.status().as_u16();
-    let body = response.text().await.map_err(|err| describe_error(&err))?;
-    Ok(MarketplaceHttpResponse { status, body })
+    let answer = async {
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        Ok::<_, reqwest::Error>(MarketplaceHttpResponse { status, body })
+    };
+    answer.await.map_err(|err| describe_error(&err))
 }
 
 /// A transport error's words, with the cause reqwest keeps under its own.
@@ -225,15 +229,12 @@ pub async fn send_aws_json_request(
     now: DateTime<Utc>,
 ) -> Result<MarketplaceHttpResponse, String> {
     let parsed = url::Url::parse(url).map_err(|err| err.to_string())?;
-    let host = match (parsed.host_str(), parsed.port()) {
-        (Some(host), Some(port)) => format!("{host}:{port}"),
-        (Some(host), None) => host.to_string(),
-        (None, _) => return Err(format!("{url} names no host")),
-    };
+    // With its port, when that is not the protocol's own.
+    let host = &parsed[Position::BeforeHost..Position::AfterPort];
     let body = payload.to_string();
     let headers = sign_aws_request(&AwsSignInput {
         method: "POST",
-        host: &host,
+        host,
         path: parsed.path(),
         query: &[],
         headers: &[("Content-Type", content_type), ("X-Amz-Target", target)],
@@ -288,6 +289,8 @@ const TOKEN_EXPIRY_SLACK_MS: i64 = 120_000;
 /// Google refuses an assertion issued in its future as `invalid_grant`, which reads
 /// exactly like a bad key: `iat` is a minute back, for a host clock a little fast.
 const TOKEN_CLOCK_SKEW_SECS: i64 = 60;
+/// The most pages of entitlements read for one account.
+const MAX_ENTITLEMENT_PAGES: usize = 20;
 
 /// A Google service account's key, as Google Cloud gives it for download.
 #[derive(Clone, PartialEq, Eq)]
@@ -373,7 +376,9 @@ impl GoogleServiceAccountKey {
             signing_input.as_bytes(),
             &mut signature,
         );
-        signed.map_err(|_| "the service account's private key could not sign".to_string())?;
+        signed
+            .ok()
+            .ok_or("the service account's private key could not sign")?;
         Ok(format!(
             "{signing_input}.{}",
             URL_SAFE_NO_PAD.encode(signature)
@@ -406,6 +411,88 @@ fn rsa_key_pair(pem: &str) -> Result<RsaKeyPair, String> {
         RsaKeyPair::from_pkcs8(&der)
     };
     key.map_err(|_| "the service account's private key is not an RSA key".to_string())
+}
+
+/// One entitlement - a buyer's order - as the Procurement API returns it, only what
+/// OneUptime reads (`GoogleCloudEntitlement`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleCloudEntitlement {
+    /// Its resource name (`providers/<provider>/entitlements/<id>`).
+    pub name: String,
+    /// The last segment of its name.
+    pub id: String,
+    /// The buyer's procurement account.
+    pub account_id: String,
+    /// `ENTITLEMENT_ACTIVE`, `ENTITLEMENT_CANCELLED`...
+    pub state: String,
+    /// The plan bought.
+    pub plan: Option<String>,
+    /// The plan it changes to, while that waits.
+    pub new_pending_plan: Option<String>,
+    /// The product ordered: its service's name, or the product ID that begins it.
+    pub product: Option<String>,
+    /// Who its usage is reported against.
+    pub usage_reporting_id: Option<String>,
+    /// When it was made.
+    pub create_time: Option<String>,
+    /// When it last changed.
+    pub update_time: Option<String>,
+}
+
+/// The last segment of a resource name (`providers/x/accounts/ID` -> `ID`).
+fn last_segment(name: &str) -> String {
+    name.rsplit('/').next().unwrap_or_default().to_string()
+}
+
+impl GoogleCloudEntitlement {
+    /// An entitlement, `None` without a name and an account (`parseEntitlement`).
+    pub fn parse(raw: &Map<String, Value>) -> Option<Self> {
+        let name = raw.get("name").and_then(Value::as_str)?;
+        let account = raw.get("account").and_then(Value::as_str)?;
+        let read = |key: &str| {
+            raw.get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        Some(Self {
+            name: name.to_string(),
+            id: last_segment(name),
+            account_id: last_segment(account),
+            state: read("state").unwrap_or_else(|| "ENTITLEMENT_STATE_UNSPECIFIED".to_string()),
+            plan: read("plan"),
+            new_pending_plan: read("newPendingPlan"),
+            product: read("productExternalName").or_else(|| read("product")),
+            usage_reporting_id: read("usageReportingId"),
+            create_time: read("createTime"),
+            update_time: read("updateTime"),
+        })
+    }
+}
+
+/// An ID put into a Procurement API path or filter, checked first (`pathId`). The
+/// IDs come from Google, and are still held to the shape of Google's IDs here, so
+/// no value can send a request to another path of the API than the resource it
+/// names. Not retryable: a redelivered message carries the same ID.
+fn google_resource_id<'a>(kind: &str, id: &'a str) -> Result<&'a str, MarketplaceApiError> {
+    let starts_well = id
+        .bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric());
+    let is_id = starts_well
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if is_id {
+        Ok(id)
+    } else {
+        Err(MarketplaceApiError::new(
+            format!("Not a Google Cloud Marketplace {kind} ID."),
+            None,
+            false,
+        ))
+    }
 }
 
 /// One usage operation for Service Control (`GoogleCloudUsageOperation`).
@@ -508,6 +595,48 @@ impl GoogleCloudMarketplaceApi {
         self
     }
 
+    /// Every entitlement (order) of one account, across pages (`listEntitlements`).
+    pub async fn list_entitlements(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<GoogleCloudEntitlement>, MarketplaceApiError> {
+        let provider = google_resource_id("provider", &self.provider_id)?;
+        let filter = format!("account={}", google_resource_id("account", account_id)?);
+        let mut entitlements = Vec::new();
+        let mut page_token: Option<String> = None;
+        // A buyer has a handful of orders; the page bound only stops a runaway loop.
+        for _ in 0..MAX_ENTITLEMENT_PAGES {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("filter", &filter)
+                .extend_pairs(page_token.iter().map(|token| ("pageToken", token)))
+                .finish();
+            let url = format!(
+                "{}/providers/{provider}/entitlements?{query}",
+                self.endpoints.procurement_base_url
+            );
+            let body = self.call(Method::GET, &url, None, now).await?;
+            entitlements.extend(
+                body.get("entitlements")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object)
+                    .filter_map(GoogleCloudEntitlement::parse)
+                    .filter(|entitlement| entitlement.account_id == account_id),
+            );
+            page_token = body
+                .get("nextPageToken")
+                .and_then(Value::as_str)
+                .filter(|token| !token.is_empty())
+                .map(str::to_string);
+            if page_token.is_none() {
+                break;
+            }
+        }
+        Ok(entitlements)
+    }
+
     /// Service Control's `check` of one usage operation: the errors it answered,
     /// none when the consumer can be billed. It is what says the consumer can no
     /// longer be billed, so a report is sent only after a check with no errors. The
@@ -523,7 +652,7 @@ impl GoogleCloudMarketplaceApi {
             self.service_name_in_path()?
         );
         let body = json!({ "operation": service_control_operation(operation, false) });
-        let answer = self.call(Method::POST, &url, &body, now).await?;
+        let answer = self.call(Method::POST, &url, Some(&body), now).await?;
         Ok(read_service_control_errors(answer.get("checkErrors")))
     }
 
@@ -539,7 +668,7 @@ impl GoogleCloudMarketplaceApi {
             self.service_name_in_path()?
         );
         let body = json!({ "operations": [service_control_operation(operation, true)] });
-        let answer = self.call(Method::POST, &url, &body, now).await?;
+        let answer = self.call(Method::POST, &url, Some(&body), now).await?;
         Ok(read_service_control_errors(answer.get("reportErrors")))
     }
 
@@ -561,16 +690,19 @@ impl GoogleCloudMarketplaceApi {
         &self,
         method: Method,
         url: &str,
-        body: &Value,
+        body: Option<&Value>,
         now: DateTime<Utc>,
     ) -> Result<Map<String, Value>, MarketplaceApiError> {
         let access_token = self.access_token(now).await?;
-        let request = self
+        let mut request = self
             .http
             .request(method.clone(), url)
-            .header("Authorization", format!("Bearer {access_token}"))
-            .header("Content-Type", "application/json")
-            .body(body.to_string());
+            .header("Authorization", format!("Bearer {access_token}"));
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        }
         let described = url.split('?').next().unwrap_or(url);
         let response = send_marketplace_request(request).await.map_err(|reason| {
             MarketplaceApiError::new(
@@ -603,16 +735,8 @@ impl GoogleCloudMarketplaceApi {
                 return Ok(token);
             }
         }
-        let assertion = self
-            .key
-            .assertion(&self.key.token_uri, now)
-            .map_err(|reason| {
-                MarketplaceApiError::new(
-                    format!("Could not get a Google access token: {reason}"),
-                    None,
-                    false,
-                )
-            })?;
+        let signed = self.key.assertion(&self.key.token_uri, now);
+        let assertion = signed.map_err(|reason| no_access_token(&reason, false))?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
             .append_pair("assertion", &assertion)
@@ -622,13 +746,8 @@ impl GoogleCloudMarketplaceApi {
             .post(&self.endpoints.token_url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form);
-        let response = send_marketplace_request(request).await.map_err(|reason| {
-            MarketplaceApiError::new(
-                format!("Could not get a Google access token: {reason}"),
-                None,
-                true,
-            )
-        })?;
+        let sent = send_marketplace_request(request).await;
+        let response = sent.map_err(|reason| no_access_token(&reason, true))?;
         let answer = parse_json_object(&response.body);
         let access_token = answer
             .as_ref()
@@ -658,6 +777,15 @@ impl GoogleCloudMarketplaceApi {
         *self.token.lock() = Some((access_token.to_string(), expires_at_ms));
         Ok(access_token.to_string())
     }
+}
+
+/// Why Google was not asked: there is no access token to ask with.
+fn no_access_token(reason: &str, is_retryable: bool) -> MarketplaceApiError {
+    MarketplaceApiError::new(
+        format!("Could not get a Google access token: {reason}"),
+        None,
+        is_retryable,
+    )
 }
 
 /// A number as JavaScript's `Number(value)` reads a JSON number or numeric string.
@@ -773,6 +901,7 @@ mod tests {
         assert_eq!(read_aws_error_type(r#"{"__type":7}"#), "");
         assert_eq!(read_aws_error_type("not json"), "");
         assert_eq!(number_of(&json!("12")), Some(12.0));
+        assert_eq!(number_of(&json!(12.5)), Some(12.5));
         assert_eq!(number_of(&json!(true)), None);
     }
 

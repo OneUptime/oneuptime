@@ -15,6 +15,7 @@ use ou_runbook::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -125,6 +126,7 @@ fn passed() -> VerificationOutcome {
         summary: "Setup, build and test all passed.".to_string(),
         repair_attempts_used: 0,
         repair_summaries: Vec::new(),
+        repair_paths: Vec::new(),
         failed_stage: None,
         failed_command: None,
         output_tail: None,
@@ -140,6 +142,9 @@ fn ask(verification: &VerificationOutcome) -> RunnerPullRequestAsk<'_> {
         title: "Fix the divide by zero".to_string(),
         body: "Guards the divisor.".to_string(),
         verification,
+        // No clone, and so no CODEOWNERS, unless a test makes one.
+        repository_path: Path::new("/nonexistent-clone"),
+        changed_files: &[],
     }
 }
 
@@ -176,6 +181,7 @@ async fn a_gitlab_merge_request_is_opened_with_the_token_and_recorded_with_what_
         opened.url,
         "https://gitlab.example.com/team/app/-/merge_requests/7"
     );
+    assert_eq!(opened.number, 7);
     assert_eq!(opened.unrecorded, None);
     // GitLab was asked for the merge request of the pushed branch, with the token in a
     // header, on the project GitLab knows it by.
@@ -256,6 +262,64 @@ async fn a_forgejo_pull_request_is_opened_with_the_token_in_an_authorization_hea
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1["pullRequestNumber"], json!(4));
     assert_eq!(recorded[0].1["pullRequestId"], json!(31));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_code_owners_the_clone_names_are_asked_to_review_it() -> TestResult {
+    let forgejo = Recorder::answering(
+        201,
+        json!({ "id": 31, "number": 4, "html_url": "https://forgejo.example.com/team/app/pulls/4" }),
+    );
+    let forgejo_url = serve(&forgejo).await?;
+    let oneuptime = Recorder::answering(200, json!({ "success": true }));
+    let client = CodeFixBackendClient::new(&serve(&oneuptime).await?, "runner-1", "runner-key")?;
+    let redactor = Arc::new(SecretRedactor::new());
+    let (log, _lines) = CodeFixTaskLog::to_channel("Fix Exception", Arc::clone(&redactor));
+    let verification = passed();
+    let clone = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let token = token(CodeRepositoryType::Forgejo, &forgejo_url, "/api/v1");
+    let changed = vec!["src/math.rs".to_string()];
+    let open = || {
+        open_and_record_on_code_host(
+            &client,
+            &log,
+            &redactor,
+            &token,
+            transport(),
+            RunnerPullRequestAsk {
+                repository_path: clone.path(),
+                changed_files: &changed,
+                ..ask(&verification)
+            },
+        )
+    };
+    let reviewers = "/api/v1/repos/team/app/pulls/4/requested_reviewers";
+
+    // A link out of the clone is not followed: nobody is asked by a file that is not its own.
+    std::fs::write(outside.path().join("owners"), "* @mallory\n")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        outside.path().join("owners"),
+        clone.path().join("CODEOWNERS"),
+    )?;
+    open().await?;
+    assert!(forgejo.requests_to(reviewers).is_empty());
+
+    // The token's own account is never asked, nor a team of another organization.
+    std::fs::create_dir(clone.path().join(".forgejo"))?;
+    std::fs::write(
+        clone.path().join(".forgejo/CODEOWNERS"),
+        "* @grace\nsrc/ @ada @oauth2 @team/maths @other/team\n",
+    )?;
+    open().await?;
+    let asked = forgejo.requests_to(reviewers);
+    assert_eq!(asked.len(), 1, "{:?}", forgejo.seen.lock());
+    assert_eq!(
+        asked[0].1,
+        json!({ "reviewers": ["ada"], "team_reviewers": ["maths"] })
+    );
     Ok(())
 }
 

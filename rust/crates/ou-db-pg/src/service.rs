@@ -4,19 +4,18 @@
 //! async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
+use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
 use crate::hooks::{
     id_query, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks,
     OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
 };
+use crate::labelled_references::LabelJoin;
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
-    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, is_replaced_on_create,
+    is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
+    list_relation_columns, operational_wildcard_for, target_table_of, OwnerTableRegistry,
 };
-use crate::project_references::{
-    self, refusal_message, resolve_reference_id, resolve_reference_ids,
-};
+use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
@@ -35,6 +34,7 @@ use crate::record_privacy::{
     PRIVATE_WRITE_REASON,
 };
 use crate::relation_id;
+use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
     unique_when_required_spec,
@@ -2306,6 +2306,25 @@ fn eval_branch(
     true
 }
 
+/// Whether the record `row` names in `column` carries one of `label_ids`, in the join table of one
+/// of `kinds`.
+fn names_a_record_carrying(
+    state: &InMemoryState,
+    row: &PgRow,
+    column: &str,
+    kinds: &[LabelJoin],
+    label_ids: &[Uuid],
+) -> bool {
+    let Some(named) = row.get(column).and_then(|id| extract_uuid(id).ok()) else {
+        return false;
+    };
+    kinds
+        .iter()
+        .filter_map(|kind| state.m2m.get(&kind.join_table))
+        .flatten()
+        .any(|(record, label)| *record == named && label_ids.contains(label))
+}
+
 fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) -> bool {
     let row_id = row.get("_id").and_then(|v| extract_uuid(v).ok());
     match pred {
@@ -2315,22 +2334,14 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
             .all(|col| row.get(col).is_none_or(Value::is_null)),
         ScopePredicate::KeyLinkedToNoLabel {
             column,
-            join_table,
+            kinds,
             label_ids,
-            ..
-        } => {
-            let Some(named) = row.get(column).filter(|v| !v.is_null()) else {
-                return true;
-            };
-            let Ok(named) = extract_uuid(named) else {
-                return true;
-            };
-            !state.m2m.get(join_table).is_some_and(|pairs| {
-                pairs
-                    .iter()
-                    .any(|(record, label)| *record == named && label_ids.contains(label))
-            })
-        }
+        } => !names_a_record_carrying(state, row, column, kinds, label_ids),
+        ScopePredicate::KeyLinkedToAnyLabel {
+            column,
+            kinds,
+            label_ids,
+        } => names_a_record_carrying(state, row, column, kinds, label_ids),
         ScopePredicate::NotHasAnyLabel {
             join_table,
             label_ids,
@@ -2444,6 +2455,7 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
             parent_table,
             parent_predicates,
             on_one,
+            is_live,
             ..
         } => {
             let parent_ids: Vec<Uuid> = state
@@ -2456,7 +2468,7 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                 .collect();
             let meets = state.tables.get(parent_table).is_some_and(|rows| {
                 rows.iter().any(|pr| {
-                    pr.get("deletedAt").is_none_or(Value::is_null)
+                    (!is_live || pr.get("deletedAt").is_none_or(Value::is_null))
                         && pr
                             .get("_id")
                             .and_then(|v| extract_uuid(v).ok())
@@ -3731,6 +3743,56 @@ fn writes_any_row(props: &InteractionProps) -> bool {
     props.is_root || props.is_master_admin
 }
 
+/// The columns nobody may set (an empty create list) that a caller's create gives a value:
+/// what OneUptime writes there, a balance, a verified mark, a global flag. Not the columns a
+/// create leaves out or writes itself (server-owned, a slug, a value every create defaults), nor
+/// the project the request names. None for OneUptime itself or a master admin.
+fn server_only_columns_sent(
+    table: &PgTableDescriptor,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Vec<String> {
+    if writes_any_row(props) {
+        return Vec::new();
+    }
+    data.keys()
+        .filter(|column| {
+            find_column(table, column).is_some_and(|col| {
+                effective_column_permissions(table, col, DatabaseRequestType::Create).is_empty()
+                    && !is_server_owned_on_create(col)
+                    && !is_replaced_on_create(table.table_name, col)
+                    && table.tenant_column != Some(col.name)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Node's `checkCreatePermissionsOnRecord`, for the columns nobody may set: a value the caller
+/// gave one is refused once the hooks have had their turn, on the record as it will be written -
+/// a hook may refuse the create first, in its own words, or take the value out, as Node's
+/// hooks take out a project's goals. One a hook wrote over it is refused all the same: the
+/// caller sent it. What a hook writes there of its own is OneUptime's
+/// ([`PgService::check_columns_hook_wrote`]).
+fn refuse_server_only_columns_sent(
+    table: &PgTableDescriptor,
+    sent: &[String],
+    create_by: &CreateBy,
+) -> Result<(), DbError> {
+    match sent
+        .iter()
+        .find(|column| create_by.data.contains_key(column.as_str()))
+    {
+        Some(column) => Err(DbError::BadData(column_write_refusal(
+            DatabaseRequestType::Create.verb(),
+            column,
+            table.singular_name,
+            &[],
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Node's `pinQueryToRows`: holds a write a caller makes through hooks to `ids`, the rows they
 /// may write. A write by one id that is its row's stays as it is; one that names rows otherwise
 /// is held to these by id, as is one of a single row; one of several rows that names none is
@@ -4106,6 +4168,7 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
         // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
@@ -4129,13 +4192,9 @@ impl PgService {
         let parent = self
             .check_created_under_private_parent(table, &create_by, None)
             .await?;
-        self.check_parents_readable(
-            table,
-            &create_by.data,
-            &create_by.props,
-            DatabaseRequestType::Create,
-        )
-        .await?;
+        let parents = self
+            .check_create_parents(table, &create_by.data, &create_by.props, None)
+            .await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
@@ -4144,24 +4203,26 @@ impl PgService {
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 // And after them, when they named another parent.
-                let named = self
-                    .check_created_under_private_parent(table, &on_create.create_by, parent)
+                self.check_created_under_private_parent(table, &on_create.create_by, parent)
                     .await?;
-                if named != parent {
-                    self.check_parents_readable(
-                        table,
-                        &on_create.create_by.data,
-                        &on_create.create_by.props,
-                        DatabaseRequestType::Create,
-                    )
-                    .await?;
-                }
                 on_create
             }
-            None => handed_back.insert(OnCreate::new(create_by)),
+            None => {
+                refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+                handed_back.insert(OnCreate::new(create_by))
+            }
         };
+        // Under the parent the hooks left it with, or under none. See the helper.
+        self.check_create_parents(
+            table,
+            &on_create.create_by.data,
+            &on_create.create_by.props,
+            Some(&parents),
+        )
+        .await?;
         // Node's DatabaseService.checkCreateScope, on the record as it will be saved.
         self.check_create_scope_of(
             table,
@@ -5170,6 +5231,34 @@ impl PgService {
         })
     }
 
+    /// The rows `update_by` is about to write, of those `branches` reach, as they are now, read
+    /// with `select` and their ids.
+    pub(crate) async fn rows_an_update_writes(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        branches: &[ScopedQueryBranch],
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let branches = narrowed(branches.to_vec(), &update_by.narrowed_by);
+        let page = (update_by.skip, update_by.limit);
+        self.read_rows_of_write(table, branches, select, page, (&update_by.props, false))
+            .await
+    }
+
+    /// Of `ids`, the records `join_table` links, each with what it is linked to: a record's labels.
+    pub(crate) async fn linked_ids(
+        &self,
+        join_table: &str,
+        source_fk: &str,
+        target_fk: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        self.executor
+            .read_m2m_pairs(join_table, source_fk, target_fk, ids)
+            .await
+    }
+
     /// The rows of a write `branches` reach, a page of them, with `select` and their ids.
     async fn read_rows_of_write(
         &self,
@@ -5305,15 +5394,16 @@ impl PgService {
             )?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
-            self.check_moved_private_parent(table, &update_by, pre_query.branches.clone())
+            self.check_moved_private_parent(table, &update_by, &pre_query.branches)
                 .await?;
-            self.check_parents_readable(
-                table,
-                &update_by.data,
-                &update_by.props,
-                DatabaseRequestType::Update,
-            )
-            .await?;
+            // And only to a parent its editor may read; and a change of the labels a record carries
+            // leaves it within its editor's permission to change it (UpdateScopePermission).
+            let parents = self
+                .check_update_parents(table, &update_by, &pre_query.branches, &[])
+                .await?;
+            let labels = self
+                .check_update_label_scope(table, &update_by, &pre_query.branches, None)
+                .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             self.check_owned_update(table, &update_by.data, &update_by.props)
                 .await?;
@@ -5351,6 +5441,12 @@ impl PgService {
             )?;
             self.check_owned_update(table, &update_by.data, &update_by.props)
                 .await?;
+            // And what the hooks changed of either (checkUpdateParentsAfterHooks,
+            // checkUpdateNamedRecordsAfterHooks).
+            self.check_update_parents(table, update_by, &checked.branches, &parents)
+                .await?;
+            self.check_update_label_scope(table, update_by, &checked.branches, Some(&labels))
+                .await?;
             (on_update, checked)
         } else {
             let checked = self.config.rbac.check_update_permission(
@@ -5361,15 +5457,14 @@ impl PgService {
             )?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
-            self.check_moved_private_parent(table, &update_by, checked.branches.clone())
+            self.check_moved_private_parent(table, &update_by, &checked.branches)
                 .await?;
-            self.check_parents_readable(
-                table,
-                &update_by.data,
-                &update_by.props,
-                DatabaseRequestType::Update,
-            )
-            .await?;
+            // And only to a parent its editor may read; and a change of the labels a record carries
+            // leaves it within its editor's permission to change it (UpdateScopePermission).
+            self.check_update_parents(table, &update_by, &checked.branches, &[])
+                .await?;
+            self.check_update_label_scope(table, &update_by, &checked.branches, None)
+                .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             self.check_owned_update(table, &update_by.data, &update_by.props)
                 .await?;
@@ -6093,6 +6188,7 @@ impl PgService {
             self.config
                 .rbac
                 .check_create_permission(table, &data, props, fields_left_out)?;
+        let server_only_sent = server_only_columns_sent(table, &checked.data, props);
         let mut create_by = CreateBy {
             data: checked.data,
             misc_data_props: Map::new(),
@@ -6102,20 +6198,24 @@ impl PgService {
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
-        self.check_parents_readable(table, &create_by.data, props, DatabaseRequestType::Create)
+        let parents = self
+            .check_create_parents(table, &create_by.data, props, None)
             .await?;
         let ctx = HookContext {
             service: self,
             table,
         };
         project_references::check_create(ctx, None, &mut create_by).await?;
+        refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
+        self.check_create_parents(table, &create_by.data, props, Some(&parents))
+            .await?;
         self.check_create_scope_of(table, &create_by.data, props, None)
             .await
     }
 
     /// Of `ids`, the records of `table` in the project `props` acts in (when it acts in one)
     /// that meet `condition`, read as OneUptime (Node's `findIdsInProject`).
-    async fn find_ids_in_project(
+    pub(crate) async fn find_ids_in_project(
         &self,
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
@@ -6196,94 +6296,6 @@ impl PgService {
         )))
     }
 
-    /// Node's `CreatePermission.checkParentIds`, of the parents a part is created under or moved
-    /// to (`op`): every parent the write names - the one a key names, or those of a list (an
-    /// announcement's status pages) - is one the caller may read, read as the caller; one they
-    /// may not is refused as a record that does not exist, in the words of every reference
-    /// check. Nothing to ask of a caller not held to the parent's read (a model whose parent read
-    /// is optional, by a caller who reads none of the parents), whose write the reference checks
-    /// hold to the project, nor of root or a master admin. A private parent the write does not
-    /// reach is refused before this (`check_private_parent`).
-    async fn check_parents_readable(
-        &self,
-        table: &'static PgTableDescriptor,
-        data: &PgRow,
-        props: &InteractionProps,
-        op: DatabaseRequestType,
-    ) -> Result<(), DbError> {
-        if props.is_root || props.is_master_admin {
-            return Ok(());
-        }
-        let (parent_table, named) = match (parent_access_rule(table), parent_list_rule(table)) {
-            (Some(rule), _) => {
-                let sent = data
-                    .get(&rule.parent_fk_column)
-                    .or_else(|| data.get(&rule.parent_relation));
-                let named: Vec<String> = sent.and_then(resolve_reference_id).into_iter().collect();
-                (rule.parent_table, named)
-            }
-            (None, Some(list)) => {
-                let named = data
-                    .get(&list.parent_relation)
-                    .map(resolve_reference_ids)
-                    .unwrap_or_default();
-                (list.parent_table, named)
-            }
-            (None, None) => return Ok(()),
-        };
-        let Some(parent) = find_table(&parent_table) else {
-            return Ok(());
-        };
-        let named: Vec<String> = named
-            .iter()
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty())
-            .collect();
-        if named.is_empty()
-            || !self
-                .config
-                .rbac
-                .is_held_to_parent_read(table, parent, props, op)?
-        {
-            return Ok(());
-        }
-        let ids: Vec<Uuid> = named
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect();
-        let readable: Vec<Uuid> = if ids.is_empty() {
-            Vec::new()
-        } else {
-            let mut query = Map::new();
-            let wanted: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-            query.insert(
-                "_id".to_string(),
-                json!({ "_type": "Includes", "value": wanted }),
-            );
-            let mut select = Map::new();
-            select.insert("_id".to_string(), Value::Bool(true));
-            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-            self.find_by(parent, query, Some(&select), None, 0, limit, props, false)
-                .await?
-                .rows
-                .iter()
-                .filter_map(|row| row.get("_id").and_then(|id| extract_uuid(id).ok()))
-                .collect()
-        };
-        let refused: Vec<String> = named
-            .iter()
-            .filter(|id| Uuid::parse_str(id).map_or(true, |id| !readable.contains(&id)))
-            .map(|id| format!("{} \"{id}\"", parent.singular_name))
-            .collect();
-        if refused.is_empty() {
-            return Ok(());
-        }
-        Err(DbError::BadData(refusal_message(
-            Some(&table.singular_name.to_lowercase()),
-            &refused,
-        )))
-    }
-
     /// Node's `CreatePermission.checkParentPermission`, for a parent that can be private: the
     /// parent `create_by` names, held as a create under it (`check_private_parent`) unless it
     /// is `checked`, the one asked about before the hooks ran. The parent it names.
@@ -6311,7 +6323,7 @@ impl PgService {
         &self,
         table: &'static PgTableDescriptor,
         update_by: &UpdateBy,
-        branches: Vec<ScopedQueryBranch>,
+        branches: &[ScopedQueryBranch],
     ) -> Result<(), DbError> {
         let props = &update_by.props;
         let Some(named) = parent_named(table, &update_by.data) else {
@@ -6323,10 +6335,8 @@ impl PgService {
         let (parent, _, id) = named;
         let mut select = Map::new();
         select.insert(parent.column.to_string(), Value::Bool(true));
-        let page = (update_by.skip, update_by.limit);
-        let branches = narrowed(branches, &update_by.narrowed_by);
         let rows = self
-            .read_rows_of_write(table, branches, &select, page, (props, false))
+            .rows_an_update_writes(table, update_by, branches, &select)
             .await?;
         if rows.iter().all(|row| id_in(row, parent.column) == Some(id)) {
             return Ok(());
@@ -7183,6 +7193,17 @@ impl PgService {
             let Some(val) = row.get(col.name).cloned() else {
                 continue;
             };
+            // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
+            // An empty text is read below as any secret's is.
+            if is_encrypted_json(col) && !val.is_null() && val.as_str() != Some("") {
+                let stored = encrypt_json(
+                    &val,
+                    encrypted_fields(table.table_name, col.name),
+                    &self.config.encryption_secret,
+                );
+                row.insert(col.name.to_string(), stored);
+                continue;
+            }
             let raw_str_opt = match &val {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
@@ -7254,6 +7275,18 @@ impl PgService {
     fn decrypt_row(&self, table: &PgTableDescriptor, row: &mut PgRow) {
         for col in table.columns() {
             if !col.encrypted {
+                continue;
+            }
+            if is_encrypted_json(col) {
+                if let Some(stored) = row.get(col.name).filter(|stored| !stored.is_null()) {
+                    let read = decrypt_json(
+                        stored,
+                        encrypted_fields(table.table_name, col.name),
+                        &self.config.encryption_secret,
+                        self.config.previous_encryption_secret.as_deref(),
+                    );
+                    row.insert(col.name.to_string(), read);
+                }
                 continue;
             }
             let Some(val) = row.get(col.name).and_then(Value::as_str) else {
@@ -12266,7 +12299,7 @@ mod tests {
         };
         let to_private = json!({"incidentId": private.to_string()});
         let said = service
-            .check_moved_private_parent(notes, &update(to_private.clone(), &member), branches())
+            .check_moved_private_parent(notes, &update(to_private.clone(), &member), &branches())
             .await;
         assert_eq!(
             said,
@@ -12282,7 +12315,7 @@ mod tests {
         for (data, props) in [(stays, &member), (renamed, &member), (to_private, &admin)] {
             let update_by = update(data, props);
             service
-                .check_moved_private_parent(notes, &update_by, branches())
+                .check_moved_private_parent(notes, &update_by, &branches())
                 .await?;
         }
         Ok(())
@@ -12348,7 +12381,7 @@ mod tests {
                 page_row(deleted_page, json!("2026-01-01T00:00:00Z")),
             ],
         );
-        let carrying = |label_id: Uuid, on_one: bool| ScopePredicate::ParentListReadable {
+        let carrying_of = |label_id: Uuid, on_one, is_live| ScopePredicate::ParentListReadable {
             join_table: "AnnouncementStatusPage".into(),
             child_fk: "announcementId".into(),
             parent_fk: "statusPageId".into(),
@@ -12360,7 +12393,9 @@ mod tests {
                 label_ids: vec![label_id],
             }],
             on_one,
+            is_live,
         };
+        let carrying = |label_id: Uuid, on_one: bool| carrying_of(label_id, on_one, true);
         let row_of = |id: Uuid| {
             let mut row = Map::new();
             row.insert("_id".into(), json!(id.to_string()));
@@ -12369,7 +12404,11 @@ mod tests {
         let on = row_of(announcement);
         assert!(eval_scope_pred(&state, &on, &carrying(label, true)));
         assert!(!eval_scope_pred(&state, &on, &carrying(label, false)));
-        // A deleted parent carries nothing.
+        // A deleted parent carries nothing a read reaches, but its labels still weigh the row.
+        for on_one in [true, false] {
+            let of_every_parent = carrying_of(deleted_label, on_one, false);
+            assert_eq!(eval_scope_pred(&state, &on, &of_every_parent), on_one);
+        }
         assert!(!eval_scope_pred(
             &state,
             &on,
@@ -12427,6 +12466,97 @@ mod tests {
         let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
         check_required_fields(monitor, &mut monitor_row, &InteractionProps::root())?;
         assert!(!monitor_row.contains_key("disableActiveMonitoring"));
+        Ok(())
+    }
+
+    /// A JSON column's secrets are encrypted inside it on every write, its shape and the rest of
+    /// it readable, and read back as they were given (Node's `EncryptedColumnValue`).
+    #[tokio::test]
+    async fn a_json_column_keeps_its_secrets_encrypted_and_its_shape_readable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+        let root = InteractionProps::root();
+        let is_ciphertext = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.starts_with(ENCRYPTED_VALUE_PREFIX))
+        };
+
+        // The named fields of an object, and of each object of a list.
+        let devices = find_pg_table("NetworkDevice").ok_or("NetworkDevice")?;
+        let auth = json!({ "username": "netops", "securityLevel": "authPriv", "authKey": "auth-key", "privKey": "priv-key" });
+        let device = svc
+            .create(
+                devices,
+                row_of(json!({ "projectId": P1, "name": "core-1", "hostname": "10.0.0.1", "snmpV3Auth": auth })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(device.record["snmpV3Auth"], auth);
+        let stored = exec.all_rows("NetworkDevice");
+        assert_eq!(stored[0]["snmpV3Auth"]["username"], "netops");
+        assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["authKey"]));
+        assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["privKey"]));
+
+        // Each value of an object whose model names no fields, whatever its name is.
+        let sources = find_pg_table("DataSource").ok_or("DataSource")?;
+        let headers = json!({ "X-API-Key": "key-1", "value": "v" });
+        let source = svc
+            .create(
+                sources,
+                row_of(json!({ "projectId": P1, "name": "Metrics", "dataSourceType": "Prometheus", "customHeaders": headers })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(source.record["customHeaders"], headers);
+        let stored = exec.all_rows("DataSource");
+        assert!(is_ciphertext(&stored[0]["customHeaders"]["X-API-Key"]));
+        assert!(is_ciphertext(&stored[0]["customHeaders"]["value"]));
+
+        // An update encrypts what it writes, a read gives it back, and an empty text leaves
+        // what is stored, as an edit form that shows no secret sends it.
+        let id = validate_uuid(source.record["_id"].as_str().ok_or("_id")?)?;
+        svc.update_one_by_id(
+            sources,
+            id,
+            row_of(json!({ "customHeaders": { "X-API-Key": "key-2" } })),
+            None,
+            &root,
+        )
+        .await?;
+        let written = exec.all_rows("DataSource")[0]["customHeaders"].clone();
+        assert!(is_ciphertext(&written["X-API-Key"]));
+        svc.update_one_by_id(
+            sources,
+            id,
+            row_of(json!({ "name": "Renamed", "customHeaders": "" })),
+            None,
+            &root,
+        )
+        .await?;
+        assert_eq!(exec.all_rows("DataSource")[0]["customHeaders"], written);
+        let found = svc
+            .find_one_by_id(sources, id, None, &root)
+            .await?
+            .ok_or("data source")?;
+        assert_eq!(found["customHeaders"], json!({ "X-API-Key": "key-2" }));
+
+        // A value stored before its column was kept encrypted reads as it is.
+        let scans = find_pg_table("NetworkDeviceDiscoveryScan").ok_or("scans")?;
+        let scan = Uuid::new_v4();
+        let sets = json!([{ "name": "Core", "snmpCommunityString": "core-ro" }]);
+        exec.seed_row(
+            "NetworkDeviceDiscoveryScan",
+            row_of(json!({ "_id": scan.to_string(), "projectId": P1, "snmpConfigs": sets })),
+        );
+        let found = svc
+            .find_one_by_id(scans, scan, None, &root)
+            .await?
+            .ok_or("scan")?;
+        assert_eq!(found["snmpConfigs"], sets);
         Ok(())
     }
 

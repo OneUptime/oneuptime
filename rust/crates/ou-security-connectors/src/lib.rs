@@ -16,7 +16,11 @@
 
 pub mod catalog;
 pub mod crowdstrike_falcon;
+mod microsoft;
+pub mod microsoft_defender_xdr;
+pub mod microsoft_sentinel;
 pub mod okta;
+mod ordered_read;
 pub mod redaction;
 pub mod response_http;
 pub mod settings;
@@ -36,7 +40,10 @@ use std::sync::Arc;
 pub const fn is_read_by_this_server(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::OktaSystemLog | Provider::CrowdStrikeFalcon
+        Provider::OktaSystemLog
+            | Provider::CrowdStrikeFalcon
+            | Provider::MicrosoftDefenderXdr
+            | Provider::MicrosoftSentinel
     )
 }
 
@@ -54,6 +61,19 @@ pub fn connector(
         Provider::OktaSystemLog => Arc::new(okta::OktaConnector::new(transport)),
         Provider::CrowdStrikeFalcon => {
             Arc::new(crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport))
+        }
+        Provider::MicrosoftDefenderXdr => Arc::new(
+            microsoft_defender_xdr::MicrosoftDefenderXdrConnector::new(transport),
+        ),
+        Provider::MicrosoftSentinel => {
+            Arc::new(microsoft_sentinel::MicrosoftSentinelConnector::new(transport))
+        }
+        // A product that sends its alerts is never polled: only its test is asked of it here.
+        other if other.definition().alerts_are_pushed() => {
+            return Err(ConnectorError::new(format!(
+                "{} connections are not tested by this OneUptime server yet.",
+                other.definition().title
+            )))
         }
         other => {
             return Err(ConnectorError::new(format!(

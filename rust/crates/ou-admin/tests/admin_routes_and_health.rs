@@ -685,10 +685,15 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         .and_then(|arr| arr.iter().find(|f| f["id"] == "clickhouse"))
         .ok_or("expected clickhouse finding")?;
     assert_eq!(ch_finding["level"], "fix");
-    assert_eq!(
-        ch_finding["sentence"],
-        "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved."
+    // It says why, with the error's first line, as Node's doctor said it.
+    let sentence = ch_finding["sentence"].as_str().unwrap_or_default();
+    assert!(
+        sentence.starts_with(
+            "ClickHouse refused the connection: nothing listens at the address OneUptime connects to ("
+        ),
+        "{sentence}"
     );
+    assert!(sentence.contains("Connection refused"), "{sentence}");
     assert_eq!(ch_finding["adminPath"], "/admin/health/clickhouse");
     // ClickHouse's disks are not read while it does not answer.
     assert!(bad_ch_body["unchecked"]
@@ -2111,7 +2116,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         );
     }
 
-    // Health > Processes is refused, never read as no run having ended (#14399).
+    // Health > Processes, as the Node release answered it: without a Valkey
+    // to read, the processes cannot be listed, and the page says why (#14998).
     let (st, _, processes) = send(
         &router,
         Method::GET,
@@ -2120,9 +2126,8 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert!(processes["error"].as_str().is_some_and(|message| message
-        .starts_with("This OneUptime release does not keep its processes' runs yet")));
+    assert_eq!(st, StatusCode::OK, "{processes}");
+    assert_eq!(processes, json!({ "processes": null }));
 
     // Running processes, in the Node release's shape: without a Valkey to
     // read, this process alone, saying why.
@@ -2743,6 +2748,153 @@ async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners(
     assert_eq!(runners[0].hostname, "runner-7c9d");
     assert_eq!(runners[0].version.as_deref(), Some("18.8.0"));
     assert_eq!(runners[0].started_at, None);
+    Ok(())
+}
+
+/// Each server process records its start, its view every ten seconds and
+/// its clean stop, and Health > Processes reads them back, as the Node
+/// release's `ProcessRegistry` (#14998): a boot that said nothing before the
+/// next one started on its host ended uncleanly, and counts as a restart; a
+/// stopped one stopped. Keys of this test's own, taken out after.
+#[tokio::test]
+async fn each_process_records_its_boots_and_its_view_and_the_fleet_reads_them() -> TestResult {
+    use ou_admin::process_health::ProcessEnd;
+    use ou_admin::process_registry::{
+        process_config, read_fleet, ProcessIdentity, ProcessRegistry, ProcessRegistryKeys,
+    };
+
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let prefix = format!("ou-admin-test:{}", Uuid::new_v4());
+    let keys = ProcessRegistryKeys {
+        views: format!("{prefix}:process-registry:views"),
+        boots: format!("{prefix}:process-registry:boots"),
+    };
+    let now = Utc::now();
+    let worker_env = EnvSource::from_pairs([
+        ("POD_NAME", "oneuptime-worker-1"),
+        ("ENCRYPTION_SECRET", "a-secret-never-sent"),
+    ]);
+    let registry = |env: &EnvSource, role: &str, started: chrono::DateTime<Utc>| {
+        ProcessRegistry::new(
+            ProcessIdentity::new(role, "18.8.0", env, started),
+            process_config(env),
+            Arc::clone(&valkey),
+            keys.clone(),
+        )
+    };
+
+    // A worker that ran, then was killed: it said nothing as it ended.
+    let killed = registry(&worker_env, "worker", now - ChronoDuration::minutes(30));
+    killed
+        .announce_start(now - ChronoDuration::minutes(30))
+        .await?;
+    killed.report(now - ChronoDuration::minutes(2)).await?;
+    // Its host's next boot starts with what the killed one last reported.
+    let worker = registry(&worker_env, "worker", now - ChronoDuration::minutes(1));
+    worker
+        .announce_start(now - ChronoDuration::minutes(1))
+        .await?;
+    worker.report(now).await?;
+    // An app process on a host of its own, stopped cleanly, once.
+    let app_env = EnvSource::from_pairs([("POD_NAME", "oneuptime-app-1")]);
+    let app = registry(&app_env, "all", now - ChronoDuration::minutes(20));
+    app.announce_start(now - ChronoDuration::minutes(20))
+        .await?;
+    app.report(now).await?;
+    app.record_stopped().await;
+    app.record_stopped().await;
+    // A stopped process writes no view again.
+    app.report(now).await?;
+
+    let fleet = read_fleet(&valkey, &keys, None, Utc::now(), "kubernetes").await?;
+    assert_eq!(fleet.install_kind, "kubernetes");
+    assert_eq!(
+        fleet
+            .running
+            .iter()
+            .map(|process| (
+                process.view.hostname.as_str(),
+                process.view.role.as_str(),
+                process.unclean_restarts_last_hour
+            ))
+            .collect::<Vec<_>>(),
+        vec![("oneuptime-worker-1", "worker", 1)]
+    );
+    assert_eq!(
+        fleet
+            .ended
+            .iter()
+            .map(|boot| (boot.boot_id.as_str(), boot.end, boot.is_restarted))
+            .collect::<Vec<_>>(),
+        vec![
+            (app.identity().boot_id.as_str(), ProcessEnd::Stopped, false),
+            (
+                killed.identity().boot_id.as_str(),
+                ProcessEnd::Unclean,
+                true
+            ),
+        ]
+    );
+    assert!(fleet.missing_roles.is_empty(), "{:?}", fleet.missing_roles);
+    // The view says what the process reads of its settings: a fingerprint of
+    // each setting every process must share, never a value.
+    let config = fleet.running[0]
+        .view
+        .config
+        .as_ref()
+        .ok_or("the worker's settings")?;
+    assert_eq!(config.fingerprints.len(), 7);
+    assert!(!serde_json::to_string(&fleet)?.contains("a-secret-never-sent"));
+    assert_eq!(fleet.running[0].view.heap_used_bytes, None);
+    assert_eq!(fleet.running[0].view.samples.len(), 1);
+
+    // The boots, newest first: the app's stop, then the starts.
+    let boots = valkey.list_range(&keys.boots, 0, -1).await?;
+    assert_eq!(boots.len(), 4, "{boots:?}");
+    let newest: Value = serde_json::from_str(&boots[0])?;
+    assert_eq!(newest["event"], "stopped");
+    assert_eq!(newest["hostname"], "oneuptime-app-1");
+    let restart: Value = serde_json::from_str(&boots[2])?;
+    assert_eq!(restart["event"], "started");
+    assert_eq!(
+        restart["previous"]["bootId"],
+        json!(killed.identity().boot_id)
+    );
+
+    // The reader's own view is taken live, in place of what it last wrote;
+    // a view no process rewrote for an hour is forgotten.
+    let gone_view = json!({
+        "bootId": "gone", "hostname": "oneuptime-worker-9", "role": "worker",
+        "version": "18.8.0",
+        "startedAt": (now - ChronoDuration::hours(3)).to_rfc3339(),
+        "reportedAt": (now - ChronoDuration::hours(2)).to_rfc3339(),
+    });
+    valkey
+        .hash_set_with_expiry(
+            &keys.views,
+            "oneuptime-worker-9|worker",
+            &gone_view.to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let live = read_fleet(
+        &valkey,
+        &keys,
+        Some(worker.own_view(Utc::now())),
+        Utc::now(),
+        "kubernetes",
+    )
+    .await?;
+    assert_eq!(live.running.len(), 1);
+    assert!(!valkey
+        .hash_entries(&keys.views)
+        .await?
+        .contains_key("oneuptime-worker-9|worker"));
+
+    valkey.delete(&keys.views).await?;
+    valkey.delete(&keys.boots).await?;
     Ok(())
 }
 
