@@ -20,6 +20,7 @@ use ou_auth::router::{
 };
 use ou_auth::server_sending::{ServerEmailConfig, SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE};
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
 use ou_security::{ClientIpResolver, InMemoryRateLimitStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -468,7 +469,77 @@ async fn signup_with_registration_token_claims_unclaimed_account_even_when_signu
     Ok(())
 }
 
+/// On OneUptime Cloud an invitation to an address at a disposable email
+/// service does not make its account either (`DisposableEmailDomain`): the
+/// sign-up is refused before its registration token is spent, and the
+/// account and the invitation are left as they were.
+async fn on_cloud_an_invitation_to_a_disposable_address_makes_no_account() -> TestResult {
+    let app = App::cloud()?;
+    let invitee = app
+        .store
+        .upsert_user(unclaimed_user("invited@euploading.com"))
+        .await?;
+    let proj_id = Uuid::new_v4().to_string();
+    let team_id = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(&proj_id, vec![team_id.clone()], None);
+    app.store.seed_invitation(InvitationRecord {
+        token: Uuid::new_v4().to_string(),
+        project_id: proj_id.clone(),
+        team_id,
+        email: "invited@euploading.com".to_string(),
+        accepted: false,
+    });
+    let reg_token =
+        mint_registration_token(app.store.as_ref(), &invitee.id, &invitee.email).await?;
+
+    let (st, hdrs, ans) = app
+        .post(
+            "/api/identity/signup",
+            json!({
+                "data": {
+                    "email": "invited@euploading.com",
+                    "name": "Invited Person",
+                    "password": "Very-Strong-Invited-Pass-42!",
+                },
+                "miscDataProps": {
+                    "registrationToken": reg_token,
+                    SIGN_UP_INVITATION_PROJECT_KEY: proj_id,
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{ans}");
+    assert_eq!(ans, json!({ "error": DISPOSABLE_EMAIL_SIGN_UP_MESSAGE }));
+    assert!(hdrs.get(header::SET_COOKIE).is_none());
+
+    let after = app.account("invited@euploading.com").await?;
+    assert_eq!(
+        serde_json::to_value(&after)?,
+        serde_json::to_value(&invitee)?
+    );
+    assert!(app
+        .store
+        .find_email_verification_token(&reg_token)
+        .await?
+        .is_some());
+    assert_eq!(
+        app.store
+            .find_pending_invitations("invited@euploading.com")
+            .await?
+            .len(),
+        1
+    );
+    assert!(!app
+        .store
+        .user_projects(&invitee.id)
+        .await?
+        .contains(&proj_id));
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    on_cloud_an_invitation_to_a_disposable_address_makes_no_account,
     send_sso_sign_in_links_emails_only_joined_sso_projects_and_answers_alike,
     sign_up_invitation_reads_metadata_and_sso_providers_without_spending_token,
     signup_with_registration_token_claims_unclaimed_account_even_when_signup_is_off,

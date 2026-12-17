@@ -437,6 +437,20 @@ pub struct WorkspaceMention {
     pub name: String,
 }
 
+/// The account somebody connected in a project's workspace (`WorkspaceUserAuthToken`), which a
+/// line there names them by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceAccount {
+    /// Its id in the workspace.
+    pub id: String,
+    /// What the workspace calls them, when it could be read
+    /// (`WorkspaceUtil.getUserStringForWorkspace`).
+    pub name: Option<String>,
+    /// The name the account had when it was connected: a display name, or Mattermost's
+    /// username.
+    pub connected_as: Option<String>,
+}
+
 /// A channel a message is not posted in (`WorkspaceChannelToSkip`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceChannelToSkip {
@@ -615,6 +629,24 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// Posts the messages about the many records one change moved, together where they say
     /// the same (`sendWorkspaceMarkdownNotificationsTogether`).
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]);
+
+    /// The workspaces a project is connected to (`WorkspaceProjectAuthTokenService
+    /// .getProjectAuths`): those its messages are written for. None for an engine that posts
+    /// nowhere.
+    async fn connected_workspaces(&self, _project_id: &str) -> Vec<WorkspaceType> {
+        Vec::new()
+    }
+
+    /// The account a person connected in a project's workspace, or `None` when they connected
+    /// none there.
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+        _workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        None
+    }
 
     /// Invites people to a record's channels, for `reason`
     /// (`inviteUsersBasedOnRulesAndWorkspaceChannels`).
@@ -825,6 +857,21 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
 
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
         self.target().post_messages_together(messages).await;
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.target().connected_workspaces(project_id).await
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.target()
+            .account_in_workspace(project_id, user_id, workspace_type)
+            .await
     }
 
     async fn invite_users(

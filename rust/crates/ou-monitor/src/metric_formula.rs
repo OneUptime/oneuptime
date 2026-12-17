@@ -667,14 +667,56 @@ enum PromExpr {
     },
 }
 
+/// How deep a monitor's PromQL may nest: in parentheses, calls, aggregations and signs, and in the
+/// operators that hold other operators. Every expression is read, evaluated and freed one level at
+/// a time, so one nested deeper would exhaust the stack, which ends the process; the metrics
+/// explorer holds its queries to the same depth.
+const MAX_PROMQL_DEPTH: usize = 128;
+
 struct PromParser<'a> {
     src: &'a str,
     pos: usize,
+    /// How many expressions the one being read is nested in.
+    depth: usize,
+    /// How many levels the expression read last holds, itself included.
+    height: usize,
 }
 
 impl<'a> PromParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+        Self {
+            src,
+            pos: 0,
+            depth: 0,
+            height: 0,
+        }
+    }
+
+    fn too_deep() -> FormulaError {
+        FormulaError::InvalidSyntax("The PromQL expression is nested too deeply.".to_string())
+    }
+
+    /// Reads an expression nested in the one being read, refusing one nested too deeply.
+    fn nested(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<PromExpr, FormulaError>,
+    ) -> Result<PromExpr, FormulaError> {
+        if self.depth >= MAX_PROMQL_DEPTH {
+            return Err(Self::too_deep());
+        }
+        self.depth += 1;
+        let expr = read(self);
+        self.depth -= 1;
+        expr
+    }
+
+    /// Notes an expression over one of `left_height` and the one read last.
+    fn over(&mut self, left_height: usize) -> Result<(), FormulaError> {
+        self.height = left_height.max(self.height) + 1;
+        if self.height > MAX_PROMQL_DEPTH {
+            return Err(Self::too_deep());
+        }
+        Ok(())
     }
 
     fn rest(&self) -> &'a str {
@@ -764,16 +806,18 @@ impl<'a> PromParser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<PromExpr, FormulaError> {
-        self.parse_add_sub()
+        self.nested(Self::parse_add_sub)
     }
 
     fn parse_add_sub(&mut self) -> Result<PromExpr, FormulaError> {
         let mut left = self.parse_mul_div()?;
         loop {
+            let left_height = self.height;
             match self.peek() {
                 Some('+') => {
                     self.pos += 1;
                     let right = self.parse_mul_div()?;
+                    self.over(left_height)?;
                     left = PromExpr::Binary {
                         op: '+',
                         left: Box::new(left),
@@ -783,6 +827,7 @@ impl<'a> PromParser<'a> {
                 Some('-') => {
                     self.pos += 1;
                     let right = self.parse_mul_div()?;
+                    self.over(left_height)?;
                     left = PromExpr::Binary {
                         op: '-',
                         left: Box::new(left),
@@ -799,7 +844,9 @@ impl<'a> PromParser<'a> {
         let mut left = self.parse_pow()?;
         while let Some(op @ ('*' | '/' | '%')) = self.peek() {
             self.pos += 1;
+            let left_height = self.height;
             let right = self.parse_pow()?;
+            self.over(left_height)?;
             left = PromExpr::Binary {
                 op,
                 left: Box::new(left),
@@ -812,7 +859,9 @@ impl<'a> PromParser<'a> {
     fn parse_pow(&mut self) -> Result<PromExpr, FormulaError> {
         let left = self.parse_unary()?;
         if self.consume_char('^') {
-            let right = self.parse_pow()?;
+            let left_height = self.height;
+            let right = self.nested(Self::parse_pow)?;
+            self.over(left_height)?;
             return Ok(PromExpr::Binary {
                 op: '^',
                 left: Box::new(left),
@@ -824,14 +873,16 @@ impl<'a> PromParser<'a> {
 
     fn parse_unary(&mut self) -> Result<PromExpr, FormulaError> {
         if self.consume_char('-') {
-            let inner = self.parse_unary()?;
+            let inner = self.nested(Self::parse_unary)?;
+            self.over(0)?;
             return Ok(PromExpr::Unary {
                 neg: true,
                 inner: Box::new(inner),
             });
         }
         if self.consume_char('+') {
-            let inner = self.parse_unary()?;
+            let inner = self.nested(Self::parse_unary)?;
+            self.over(0)?;
             return Ok(PromExpr::Unary {
                 neg: false,
                 inner: Box::new(inner),
@@ -841,6 +892,8 @@ impl<'a> PromParser<'a> {
     }
 
     fn parse_primary(&mut self) -> Result<PromExpr, FormulaError> {
+        // A leaf, unless what is read below holds more.
+        self.height = 1;
         self.skip_ws();
         if self.consume_char('(') {
             let expr = self.parse_expr()?;
@@ -906,6 +959,7 @@ impl<'a> PromParser<'a> {
                 } else {
                     None
                 };
+                self.over(0)?;
                 return Ok(PromExpr::Aggregation {
                     op: lower,
                     grouping: pre_group.or(post_group),
@@ -923,6 +977,7 @@ impl<'a> PromParser<'a> {
                     "Unclosed '(' in {ident}(...)."
                 )));
             }
+            self.over(0)?;
             return Ok(PromExpr::RangeFunc {
                 func: lower,
                 selector: Box::new(inner),
@@ -1072,7 +1127,7 @@ pub fn parse_promql_duration_secs(raw: &str) -> Option<i64> {
         let unit = &s[unit_start..i];
         let mult = match unit {
             "ms" => {
-                total += (amount / 1000).max(1);
+                total = total.saturating_add((amount / 1000).max(1));
                 parsed_any = true;
                 continue;
             }
@@ -1087,8 +1142,12 @@ pub fn parse_promql_duration_secs(raw: &str) -> Option<i64> {
         total = total.saturating_add(amount.saturating_mul(mult));
         parsed_any = true;
     }
-    (parsed_any && total > 0).then_some(total)
+    (parsed_any && (1..=MAX_PROMQL_DURATION_SECS).contains(&total)).then_some(total)
 }
+
+/// The longest duration PromQL holds, in seconds: 292 years, Prometheus's own (Go's
+/// `time.Duration`). A longer one is refused, as Prometheus refuses it.
+const MAX_PROMQL_DURATION_SECS: i64 = i64::MAX / 1_000_000_000;
 
 /// One series produced by a PromQL evaluation.
 #[derive(Debug, Clone, PartialEq)]
@@ -1597,8 +1656,10 @@ async fn fetch_selector_series(
 ) -> Result<BTreeMap<BTreeMap<String, String>, Vec<(i64, f64)>>, FormulaError> {
     let first_ms = eval_timestamps.first().copied().unwrap_or(0);
     let last_ms = eval_timestamps.last().copied().unwrap_or(0);
-    let query_start = DateTime::from_timestamp_millis(first_ms).unwrap_or_else(Utc::now)
-        - ChronoDuration::seconds(lookback_secs);
+    let query_start = ou_tz::earlier(
+        DateTime::from_timestamp_millis(first_ms).unwrap_or_else(Utc::now),
+        ChronoDuration::try_seconds(lookback_secs),
+    );
     let query_end = DateTime::from_timestamp_millis(last_ms).unwrap_or_else(Utc::now);
 
     let mut clauses = vec![
@@ -1906,5 +1967,53 @@ mod tests {
         );
         let parsed = p.parse_expr();
         assert!(parsed.is_ok());
+    }
+
+    fn parse_whole(query: &str) -> Result<PromExpr, FormulaError> {
+        PromParser::new(query).parse_expr()
+    }
+
+    /// Each level is read, evaluated and freed on the one above it: a query nested deeper than any
+    /// person writes is refused where it is read.
+    #[test]
+    fn promql_nested_too_deeply_is_refused() {
+        let levels = 50_000;
+        for query in [
+            format!("{}up{}", "(".repeat(levels), ")".repeat(levels)),
+            format!("{}up", "-".repeat(levels)),
+            format!("up{}", " + up".repeat(levels)),
+            format!("up{}", " * up".repeat(levels)),
+            format!("up{}", "^2".repeat(levels)),
+            format!("{}up{}", "sum(".repeat(levels), ")".repeat(levels)),
+            format!("{}up{}", "abs(".repeat(levels), ")".repeat(levels)),
+        ] {
+            let refused = parse_whole(&query);
+            assert!(
+                matches!(&refused, Err(FormulaError::InvalidSyntax(why)) if why.contains("nested too deeply")),
+                "{}: {:?}",
+                query.chars().take(12).collect::<String>(),
+                refused.err()
+            );
+        }
+        for query in [
+            format!("{}up{}", "(".repeat(100), ")".repeat(100)),
+            format!("up{}", " + up".repeat(100)),
+            "sum by (job) (rate(http_requests_total[5m])) / -2 ^ 3 * 100".to_string(),
+        ] {
+            assert!(parse_whole(&query).is_ok(), "{query}");
+        }
+    }
+
+    /// Prometheus holds no duration past 292 years, and says so.
+    #[test]
+    fn a_range_longer_than_prometheus_holds_is_refused() {
+        for range in ["300000y", "9223372036854775807w", "9999999999999999999y"] {
+            assert_eq!(parse_promql_duration_secs(range), None, "{range}");
+            assert!(
+                parse_whole(&format!("rate(up[{range}])")).is_err(),
+                "{range}"
+            );
+        }
+        assert_eq!(parse_promql_duration_secs("290y"), Some(290 * 365 * 86_400));
     }
 }

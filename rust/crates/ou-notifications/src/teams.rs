@@ -9,6 +9,7 @@ use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceMention;
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{
     is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
@@ -1505,18 +1506,45 @@ struct ProactiveCard<'a> {
     title: &'a str,
     markdown: &'a str,
     buttons: &'a [TeamsCardButton],
+    /// Who the Markdown mentions, as it writes them (`<at>Ana</at>`).
+    mentions: &'a [WorkspaceMention],
 }
 
 impl ProactiveCard<'_> {
     fn card(&self, budget: usize, include_images: bool) -> Value {
-        build_adaptive_card_v15(
+        let mut card = build_adaptive_card_v15(
             self.title,
             self.markdown,
             self.buttons,
             budget,
             include_images,
-        )
+        );
+        let entities = mention_entities(self.markdown, self.mentions);
+        if !entities.is_empty() {
+            card["msteams"] = json!({ "entities": entities });
+        }
+        card
     }
+}
+
+/// The entities Teams reads a card's mentions by
+/// (`WorkspaceMentions.getMicrosoftTeamsEntities`): one for each of `mentions` `markdown`
+/// writes, once.
+fn mention_entities(markdown: &str, mentions: &[WorkspaceMention]) -> Vec<Value> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut entities = Vec::new();
+    for mention in mentions {
+        if seen.contains(&mention.text.as_str()) || !markdown.contains(&mention.text) {
+            continue;
+        }
+        seen.push(&mention.text);
+        entities.push(json!({
+            "type": "mention",
+            "text": mention.text,
+            "mentioned": { "id": mention.workspace_user_id, "name": mention.name },
+        }));
+    }
+    entities
 }
 
 /// Whether an Adaptive Card's body shows an `Image` element.
@@ -1964,6 +1992,28 @@ impl MicrosoftTeamsClient {
         markdown: &str,
         buttons: &[TeamsCardButton],
     ) -> Result<TeamsActivityResult, TeamsError> {
+        self.send_proactive_card_mentioning(
+            service_url,
+            conversation_id,
+            bot_token,
+            (title, markdown),
+            buttons,
+            &[],
+        )
+        .await
+    }
+
+    /// [`Self::send_proactive_card`] of a `(title, Markdown)` that mentions people: Teams
+    /// notifies each of `mentions` the Markdown writes.
+    pub async fn send_proactive_card_mentioning(
+        &self,
+        service_url: Option<&str>,
+        conversation_id: &str,
+        bot_token: &str,
+        (title, markdown): (&str, &str),
+        buttons: &[TeamsCardButton],
+        mentions: &[WorkspaceMention],
+    ) -> Result<TeamsActivityResult, TeamsError> {
         let send = ProactiveCard {
             service_url: self.resolve_service_url(service_url)?,
             conversation_id,
@@ -1971,6 +2021,7 @@ impl MicrosoftTeamsClient {
             title,
             markdown,
             buttons,
+            mentions,
         };
         let [first_budget, smaller_budgets @ ..] = MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES;
         let mut include_images = true;

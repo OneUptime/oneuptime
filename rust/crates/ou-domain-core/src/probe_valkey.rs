@@ -116,67 +116,103 @@ fn iso_from_ms(ms: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
 }
 
-/// Evaluates `GET /probe/work-status` from `"probe-scheduling-metrics"`.
-/// Returns `(is_known, refused_since_iso)`.
+/// A probe's page says OneUptime is not handing it work while a replica refuses, and this
+/// long after (`PROBE_WORK_REFUSED_PAGE_AFTER_MS`).
+pub const PROBE_WORK_REFUSED_PAGE_AFTER_MS: i64 = 10 * 60 * 1000;
+
+/// Whether a value counts in JavaScript's sense: present, and not `null`, `false`, `0` or "".
+fn is_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// A replica's view as one App replica writes it into `probe-scheduling-metrics`
+/// (`ProbeSchedulingFleetMetrics.isSnapshot`): anything else is dropped.
+pub fn is_scheduling_view(view: &Value) -> bool {
+    view.get("at").is_some_and(Value::is_number)
+        && view.get("replica").is_some_and(Value::is_string)
+        && view.get("lanes").is_some_and(Value::is_object)
+        && is_truthy(view.get("dispatchLagSeconds"))
+        && is_truthy(view.get("monitorTestWaitSeconds"))
+}
+
+/// The views of `probe-scheduling-metrics` written in the last 30 seconds: those of the
+/// App replicas still running (`STALE_AFTER_MS`). `None` when the hash cannot be read.
+pub async fn read_scheduling_views(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    now_ms: i64,
+) -> Option<Vec<Value>> {
+    let entries = read_hash_all(cache, PROBE_SCHEDULING_METRICS_KEY).await?;
+    Some(
+        entries
+            .values()
+            .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+            .filter(|view| {
+                is_scheduling_view(view)
+                    && view
+                        .get("at")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|at| now_ms - at <= SCHEDULING_STALE_AFTER_MS)
+            })
+            .collect(),
+    )
+}
+
+/// One App replica's episode of refusing the probes their work (`getWorkRefusal`): the
+/// first of its work, monitor list and network device lanes' episodes read strictly, as
+/// `(since, lastRefusingAt, isRefusingNow)` in ms. Never its Test Monitor lane's.
+fn work_refusal(view: &Value) -> Option<(i64, i64, bool)> {
+    view.get("refusalEpisodes")?
+        .as_array()?
+        .iter()
+        .find_map(|episode| {
+            let lane = episode.get("lane").and_then(Value::as_str)?;
+            if !matches!(lane, "work" | "monitor-list" | "network-devices") {
+                return None;
+            }
+            let count = |name: &str| {
+                episode
+                    .get(name)
+                    .and_then(Value::as_f64)
+                    .filter(|count| count.is_finite() && *count >= 0.0)
+            };
+            let since = count("since")?;
+            let last_refusing_at = count("lastRefusingAt")?;
+            count("asked")?;
+            count("refused")?;
+            count("probes")?;
+            Some((
+                since as i64,
+                last_refusing_at as i64,
+                episode.get("isRefusingNow") == Some(&Value::Bool(true)),
+            ))
+        })
+}
+
+/// Evaluates `GET /probe/work-status` from `"probe-scheduling-metrics"`
+/// (`ProbeWorkRefusalsUtil.getWorkStatus` over `readWorkRefusals`): known whenever the
+/// replicas' views can be read, and since when the replicas that refuse the probes their
+/// work now, or did in the last ten minutes, began. Returns `(is_known, refused_since_iso)`.
 pub async fn read_probe_work_status(
     cache: Option<&Arc<dyn CacheBackend>>,
     now_ms: i64,
 ) -> (bool, Option<String>) {
-    let Some(entries) = read_hash_all(cache, PROBE_SCHEDULING_METRICS_KEY).await else {
+    let Some(views) = read_scheduling_views(cache, now_ms).await else {
         return (false, None);
     };
-    let mut fresh_replicas = 0usize;
-    let mut earliest_refusal_ms: Option<i64> = None;
-
-    for raw in entries.values() {
-        let Ok(snap) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        let reported_ms = parse_iso_ms(
-            snap.get("reportedAt")
-                .or_else(|| snap.get("updatedAt"))
-                .or_else(|| snap.get("timestamp")),
-        );
-        if let Some(ts) = reported_ms {
-            if now_ms.saturating_sub(ts) > SCHEDULING_STALE_AFTER_MS {
-                continue;
-            }
-        }
-        fresh_replicas += 1;
-
-        if let Some(episodes) = snap.get("refusalEpisodes").and_then(Value::as_array) {
-            for ep in episodes {
-                let lane = ep.get("lane").and_then(Value::as_str).unwrap_or_default();
-                if !matches!(lane, "Work" | "MonitorList" | "NetworkDevices") {
-                    continue;
-                }
-                let is_open = ep
-                    .get("endedAt")
-                    .is_none_or(|v| v.is_null() || v.as_str().is_some_and(str::is_empty));
-                if !is_open {
-                    continue;
-                }
-                if let Some(since_ms) =
-                    parse_iso_ms(ep.get("startedAt").or_else(|| ep.get("since")))
-                {
-                    earliest_refusal_ms = Some(match earliest_refusal_ms {
-                        Some(prev) => prev.min(since_ms),
-                        None => since_ms,
-                    });
-                }
-            }
-        }
-        // Also honor direct refusedSince / isRefusingWork fields if present on snapshot.
-        if let Some(since_ms) = parse_iso_ms(snap.get("refusedSince")) {
-            earliest_refusal_ms = Some(match earliest_refusal_ms {
-                Some(prev) => prev.min(since_ms),
-                None => since_ms,
-            });
-        }
-    }
-
-    let is_known = fresh_replicas > 0;
-    (is_known, earliest_refusal_ms.map(iso_from_ms))
+    let since = views
+        .iter()
+        .filter_map(work_refusal)
+        .filter(|(_, last_refusing_at, is_refusing_now)| {
+            *is_refusing_now || now_ms - last_refusing_at < PROBE_WORK_REFUSED_PAGE_AFTER_MS
+        })
+        .map(|(since, _, _)| since)
+        .min();
+    (true, since.map(iso_from_ms))
 }
 
 /// Reads `probe-refusal-<probeId>` (hyphenated `GlobalCache` key) matching Node's `ProbeKeyRefusalStore`.

@@ -743,8 +743,8 @@ fn parse_rfc3164(
     if trimmed.len() < 16 {
         return None;
     }
-    let month_str = &trimmed[..3];
-    let month = match month_str {
+    // `get`: a line may start with any letters, and its fourth byte be inside one.
+    let month = match trimmed.get(..3)? {
         "Jan" => 1,
         "Feb" => 2,
         "Mar" => 3,
@@ -5282,6 +5282,20 @@ async fn android_agent_log_sessions(
 // 7. Internal Telemetry Writer & Metrics Endpoints
 // ============================================================================
 
+/// Node's answer to rows for a table this server does not write
+/// (`handleParsedWriterInsert`): 503, for a worker that runs a newer image
+/// than this writer asks again.
+fn known_writer_table(table: &str) -> Result<(), Response> {
+    if ou_db_ch::schema::is_analytics_table(table) {
+        return Ok(());
+    }
+    let shown: String = table.chars().take(100).collect();
+    Err(json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("Unknown analytics table: {shown}. If this writer pod is mid-rolling-upgrade, retries will succeed once it runs the newer image."),
+    ))
+}
+
 async fn telemetry_writer_insert(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
@@ -5329,6 +5343,7 @@ async fn telemetry_writer_insert(
                 "tableName is required in NDJSON header.",
             ));
         }
+        known_writer_table(table)?;
         let mut rows = Vec::new();
         for line in lines {
             let v: Value = serde_json::from_str(line)
@@ -5362,6 +5377,7 @@ async fn telemetry_writer_insert(
             "tableName is required.",
         ));
     }
+    known_writer_table(table)?;
 
     write_rows_http(state.ingest_buffer.as_ref(), table, rows).await?;
 

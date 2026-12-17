@@ -56,6 +56,8 @@ const INC_1: &str = "55555555-5555-4555-8555-555555555551";
 const INC_2: &str = "55555555-5555-4555-8555-555555555552";
 /// An incident with nothing recorded but its title.
 const INC_3: &str = "55555555-5555-4555-8555-555555555553";
+const INC_4: &str = "55555555-5555-4555-8555-555555555554";
+const INC_5: &str = "55555555-5555-4555-8555-555555555555";
 const ALERT_1: &str = "66666666-6666-4666-8666-666666666661";
 const EP_1: &str = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const SM_1: &str = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
@@ -845,6 +847,8 @@ impl World {
 async fn a_resolved_incident_gets_its_postmortem_by_itself() -> TestResult {
     let w = ou_testkit::or_skip!(World::new().await?);
     let (service, drafter) = w.drafter()?;
+    // An incident is resolved as a person resolves it: a new entry of its state timeline. A
+    // resolved incident does not move back to an earlier state, so each step has its own.
     let resolve = |incident: &'static str| {
         let service = Arc::clone(&service);
         async move {
@@ -870,34 +874,37 @@ async fn a_resolved_incident_gets_its_postmortem_by_itself() -> TestResult {
     assert_eq!(drafter.write_wanted().await?, 0);
     assert!(!w.postmortem_of(INC_3).await?.1);
 
+    // Two more open incidents, the second with a postmortem a person wrote.
     w.run(&format!(
         r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = '{PROJ}';
-           UPDATE "Incident" SET "currentIncidentStateId" = '{INC_STATE}' WHERE "_id" = '{INC_3}';"#
+           INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "postmortemNote", "isPrivate", "version", "createdAt", "updatedAt")
+           VALUES ('{INC_4}', '{PROJ}', 'Queue backlog', 'queue-backlog-4', '{INC_STATE}', '{INC_SEV}', 4, 'INC-4', NULL, false, 1, now(), now()),
+                  ('{INC_5}', '{PROJ}', 'Disk full', 'disk-full-5', '{INC_STATE}', '{INC_SEV}', 5, 'INC-5', 'Written by the on-call engineer', false, 1, now(), now());"#
     ))
     .await?;
-    resolve(INC_3).await?;
-    assert!(w.postmortem_of(INC_3).await?.1);
+    resolve(INC_4).await?;
+    assert!(w.postmortem_of(INC_4).await?.1);
     assert_eq!(drafter.write_wanted().await?, 1);
-    let (note, waits, feed) = w.postmortem_of(INC_3).await?;
+    let (note, waits, feed) = w.postmortem_of(INC_4).await?;
     assert_eq!((note.as_str(), waits), (REPLY, false));
     assert_eq!(
         feed,
-        vec!["## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident #3 from the incident timeline, its notes and the project's AI context. It has been saved on the incident for you to review and edit."]
+        vec!["## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident #4 from the incident timeline, its notes and the project's AI context. It has been saved on the incident for you to review and edit."]
     );
     let asked = w.llm.taken();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].feature, "Incident Postmortem");
-    assert_eq!(asked[0].incident_id, Some(Uuid::parse_str(INC_3)?));
+    assert_eq!(asked[0].incident_id, Some(Uuid::parse_str(INC_4)?));
     assert!(asked[0].user_id.is_none());
 
     // One that has a postmortem already keeps it.
-    w.run(&format!(
-        r#"UPDATE "Incident" SET "currentIncidentStateId" = '{INC_STATE}' WHERE "_id" = '{INC_3}'"#
-    ))
-    .await?;
-    resolve(INC_3).await?;
+    resolve(INC_5).await?;
     assert_eq!(drafter.write_wanted().await?, 0);
     assert!(w.llm.taken().is_empty());
+    assert_eq!(
+        w.postmortem_of(INC_5).await?.0,
+        "Written by the on-call engineer"
+    );
     Ok(())
 }
 

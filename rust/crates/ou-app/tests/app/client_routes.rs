@@ -66,13 +66,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/notification/whatsapp/templates-status", "#14411"),
     ("POST", "/api/notification/whatsapp/test", "#14411"),
     ("POST", "/api/notification/whatsapp/verify-connection", "#14411"),
-    ("POST", "/api/product-feedback", "#14411"),
-    ("DELETE", "/api/product-feedback/admin/answer/{}", "#14411"),
-    ("ANY", "/api/product-feedback/admin/list", "#14411"),
-    ("ANY", "/api/product-feedback/admin/summary", "#14411"),
-    ("POST", "/api/product-feedback/ask", "#14411"),
-    ("POST", "/api/product-feedback/details", "#14411"),
-    ("GET", "/api/product-feedback/settings", "#14411"),
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
@@ -114,16 +107,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
     ("POST", "/api/llm-observability-connection/test", "#14466"),
     ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
-    // #14468: cloud cost.
-    ("POST", "/api/cloud-budget/forecast", "#14468"),
-    ("POST", "/api/cloud-budget/{}/spend", "#14468"),
-    ("POST", "/api/cloud-cost-group/{}/spend", "#14597"),
-    ("POST", "/api/cloud-cost-report/{}/preview", "#14597"),
-    ("POST", "/api/cloud-cost-report/{}/send-copy", "#14597"),
-    ("POST", "/api/cloud-cost-view/{}/allocation", "#14597"),
-    ("POST", "/api/cloud-cost-view/{}/make-groups", "#14597"),
-    ("POST", "/api/cloud-cost/breakdown", "#14597"),
-    ("POST", "/api/cloud-required-tag/coverage", "#14468"),
+    // #14468: cloud savings.
     ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
@@ -154,14 +138,11 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/ai-response/actions/{}/decline", "#14511"),
     ("POST", "/api/security-case/{}/ai-response/start", "#14511"),
     ("POST", "/api/security-case/{}/ai-triage/start", "#14511"),
-    ("POST", "/api/security-event-connection/field-choices", "#14511"),
-    ("POST", "/api/security-event-connection/test", "#14511"),
     ("POST", "/api/security-event-connection/{}/blocking/check", "#14511"),
     ("POST", "/api/security-event-connection/{}/blocking/put-back", "#14511"),
     ("POST", "/api/security-event-connection/{}/blocking/turn-off", "#14511"),
     ("POST", "/api/security-event-connection/{}/blocking/turn-on", "#14511"),
     ("POST", "/api/security-event-connection/{}/crowdsec/lift-ban", "#14511"),
-    ("POST", "/api/security-event-connection/{}/run", "#14511"),
     ("POST", "/api/security-event-destination/test", "#14511"),
     ("POST", "/api/security-event/attack-campaigns", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block", "#14511"),
@@ -271,8 +252,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
     // #14503: Kubernetes clusters (ou_app::not_ported).
     ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
-    ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
-    ("POST", "/api/kubernetes-resource/part/{}", "#14503"),
     // #14672: Setup Health, which refuses an answer a check it does not work
     // out yet would change (ou_app::not_ported).
     ("ANY", "/api/setup-health", "#14672"),

@@ -3,14 +3,23 @@ import InstallationHealthUtil, {
   CLICKHOUSE_DISK_WARN_FREE_PERCENT,
   INSTALLATION_HEALTH_ADMIN_PATHS,
   INSTALLATION_HEALTH_BEHIND_BY,
+  INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+  INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
+  INSTALLATION_HEALTH_CHECK_ADMIN_PATHS,
   INSTALLATION_HEALTH_CHECK_TITLES,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+  INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
   INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
+  INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
   INSTALLATION_HEALTH_GUIDES,
   INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
   INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+  INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
+  INSTALLATION_HEALTH_SLOW_PING_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
@@ -31,8 +40,21 @@ import InstallationHealthUtil, {
   TLS_CERT_REPEATED_FAILURE_FIX_COUNT,
   TLS_REASON_LENGTH,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import DatastoreErrorsUtil, {
+  INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES,
+  INSTALLATION_HEALTH_DATASTORE_ERROR_WORDS,
+  INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_POOL_FULL_WORDS,
+  InstallationHealthDatastoreErrorKind,
+  InstallationHealthPingedDatastore,
+} from "../../../Types/InstallationHealth/DatastoreErrors";
 import { InstallKindWords } from "../../../Types/InstallationHealth/InstallKindWords";
+import {
+  INSTALLATION_HEALTH_BREAKING_CHANGES,
+  INSTALLATION_HEALTH_UPDATE_WORDS,
+} from "../../../Types/InstallationHealth/UpdateAvailableHealth";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
+import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
 import {
   INSTALLATION_HEALTH_ACTION_DONE_WORDS,
   INSTALLATION_HEALTH_ACTION_WORDS,
@@ -55,8 +77,45 @@ import {
 } from "../../../Types/InstallationHealth/QueueJobFailuresHealth";
 import {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+  INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
   INSTALLATION_HEALTH_SCHEDULED_JOBS,
 } from "../../../Types/InstallationHealth/QueueWorkersHealth";
+import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../../../Types/InstanceCapacity/PgBouncerPools";
+import {
+  INSTALLATION_HEALTH_POSTGRES_DEAD_ROWS,
+  INSTALLATION_HEALTH_POSTGRES_LOCK_WAITS_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_LONG_TRANSACTION_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_QUERIES,
+  INSTALLATION_HEALTH_POSTGRES_TABLE_BLOAT_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_TRANSACTION_IDS,
+} from "../../../Types/InstallationHealth/PostgresFindings";
+import {
+  INSTALLATION_HEALTH_POSTGRES_DISK_FIXES,
+  INSTALLATION_HEALTH_POSTGRES_DISK_WORDS,
+  INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+} from "../../../Types/InstallationHealth/PostgresDisk";
+import {
+  NOT_RECEIVING_ONGOING_FIX_ON,
+  NOT_RECEIVING_TIMES,
+  NOT_RECEIVING_WORDS,
+  TELEMETRY_LOST_QUEUES_WORDS,
+  TELEMETRY_LOST_WORDS,
+} from "../../../Types/InstallationHealth/ReceivingHistory";
+import {
+  INSTALLATION_HEALTH_SCHEDULED_JOB_COUNT,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
+  INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
+} from "../../../Types/InstallationHealth/ScheduledJobsHealth";
+import { VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS } from "../../../Types/InstallationHealth/TelemetryRefusals";
+import {
+  INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
+  INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
+  INSTALLATION_HEALTH_VALKEY_RESTARTED,
+  INSTALLATION_HEALTH_VALKEY_RESTARTED_WITHOUT_QUEUES,
+} from "../../../Types/InstallationHealth/ValkeyFindings";
 import { INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import {
   INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
@@ -120,6 +179,137 @@ const sortedObject: <T>(entries: Array<[string, T]>) => Record<string, T> = <T>(
   );
   return Object.fromEntries(sorted) as Record<string, T>;
 };
+
+/*
+ * A finding's words by case, each with its own fix: `session` is what it
+ * says, `sessionFix` what to do (in_words_of in postgres_health.rs).
+ */
+const wordsWithFixes: (
+  cases: Readonly<Record<string, { words: string; fix: string }>>,
+) => Record<string, string> = (
+  cases: Readonly<Record<string, { words: string; fix: string }>>,
+): Record<string, string> => {
+  return Object.fromEntries(
+    Object.entries(cases).flatMap(
+      ([name, said]: [string, { words: string; fix: string }]): Array<
+        [string, string]
+      > => {
+        return [
+          [name, said.words],
+          [`${name}Fix`, said.fix],
+        ];
+      },
+    ),
+  );
+};
+
+// A fix in each install's own words, and in the ones any install reads.
+const installWords: (words: {
+  both: string;
+  byInstallKind: Readonly<Partial<Record<ServerInstallKind, string>>>;
+}) => Record<string, string> = (words: {
+  both: string;
+  byInstallKind: Readonly<Partial<Record<ServerInstallKind, string>>>;
+}): Record<string, string> => {
+  return sortedObject([
+    ["both", words.both],
+    ...(Object.entries(words.byInstallKind) as Array<[string, string]>),
+  ]);
+};
+
+type InstallWordsEntry = [string, Record<string, string>];
+
+/*
+ * What to do when a datastore does not answer its ping, by what its error
+ * was, and the settings the fix names for that datastore (DatastoreErrors).
+ */
+const datastoreErrorFixes: () => Array<InstallWordsEntry> =
+  (): Array<InstallWordsEntry> => {
+    // The queues have no Valkey of their own on this server: it keeps jobs in PostgreSQL.
+    const datastores: Array<InstallationHealthPingedDatastore> = [
+      InstallationHealthPingedDatastore.Postgres,
+      InstallationHealthPingedDatastore.Clickhouse,
+      InstallationHealthPingedDatastore.Valkey,
+    ];
+    const installKinds: Array<ServerInstallKind> = [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.DockerComposeQuickstart,
+      ServerInstallKind.Kubernetes,
+    ];
+
+    return [
+      ...Object.entries(INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES).map(
+        ([kind, said]: [
+          string,
+          { both: string; byInstallKind?: InstallKindWords | undefined },
+        ]): InstallWordsEntry => {
+          return [
+            `datastoreError.${kind}`,
+            installWords({
+              both: said.both,
+              byInstallKind: said.byInstallKind || {},
+            }),
+          ];
+        },
+      ),
+      ...datastores.map(
+        (datastore: InstallationHealthPingedDatastore): InstallWordsEntry => {
+          const said: {
+            both: string;
+            byInstallKind?: InstallKindWords | undefined;
+          } = INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES[datastore];
+
+          return [
+            `datastoreTooManyClients.${datastore}`,
+            installWords({
+              both: said.both,
+              byInstallKind: said.byInstallKind || {},
+            }),
+          ];
+        },
+      ),
+      ...datastores.flatMap(
+        (
+          datastore: InstallationHealthPingedDatastore,
+        ): Array<InstallWordsEntry> => {
+          return Object.values(InstallationHealthDatastoreErrorKind).flatMap(
+            (
+              kind: InstallationHealthDatastoreErrorKind,
+            ): Array<InstallWordsEntry> => {
+              const settingsOn: (
+                installKind: ServerInstallKind | null,
+              ) => string = (installKind: ServerInstallKind | null): string => {
+                return DatastoreErrorsUtil.getSettings({
+                  datastore: datastore,
+                  kind: kind,
+                  installKind: installKind,
+                });
+              };
+              const both: string = settingsOn(null);
+
+              return both
+                ? [
+                    [
+                      `datastoreSettings.${datastore}.${kind}`,
+                      sortedObject([
+                        ["both", both],
+                        ...installKinds.map(
+                          (
+                            installKind: ServerInstallKind,
+                          ): [string, string] => {
+                            return [installKind, settingsOn(installKind)];
+                          },
+                        ),
+                      ]),
+                    ],
+                  ]
+                : [];
+            },
+          );
+        },
+      ),
+    ];
+  };
 
 const catalogue: () => Record<string, unknown> = (): Record<
   string,
@@ -192,6 +382,10 @@ const catalogue: () => Record<string, unknown> = (): Record<
       Object.entries(INSTALLATION_HEALTH_ACTION_AUDIT_WORDS),
     ),
     adminPaths: sortedObject(Object.entries(INSTALLATION_HEALTH_ADMIN_PATHS)),
+    // The page the finding of a check that could not run links to, by check.
+    checkAdminPaths: sortedObject(
+      Object.entries(INSTALLATION_HEALTH_CHECK_ADMIN_PATHS),
+    ),
     guides: sortedObject(Object.entries(INSTALLATION_HEALTH_GUIDES)),
     // The words a finding chooses between, by "<group>.<case>".
     words: sortedObject(
@@ -207,6 +401,49 @@ const catalogue: () => Record<string, unknown> = (): Record<
         raisedLogLevelAuditServices: RAISED_LOG_LEVEL_AUDIT_SERVICES,
         // The issuer a TLS finding names for a certificate whose issuer names itself not.
         servedCertificate: { unnamedIssuer: SERVED_CERTIFICATE_UNNAMED_ISSUER },
+        // PostgreSQL's health (postgres_health.rs): who holds a lock, what holds vacuum back, its disk.
+        postgresLockWaits: wordsWithFixes(
+          INSTALLATION_HEALTH_POSTGRES_LOCK_WAITS_WORDS,
+        ),
+        postgresLongTransaction: wordsWithFixes(
+          INSTALLATION_HEALTH_POSTGRES_LONG_TRANSACTION_WORDS,
+        ),
+        postgresTableBloat: {
+          neverVacuumed:
+            INSTALLATION_HEALTH_POSTGRES_TABLE_BLOAT_WORDS.neverVacuumed,
+          heldBySessionFix:
+            INSTALLATION_HEALTH_POSTGRES_TABLE_BLOAT_WORDS.heldBy.session,
+          heldByPreparedFix:
+            INSTALLATION_HEALTH_POSTGRES_TABLE_BLOAT_WORDS.heldBy.prepared,
+          heldBySlotFix:
+            INSTALLATION_HEALTH_POSTGRES_TABLE_BLOAT_WORDS.heldBy.slot,
+        },
+        // Why a datastore did not answer its ping, by what its error was (datastore_failure.rs).
+        datastoreError: {
+          ...INSTALLATION_HEALTH_DATASTORE_ERROR_WORDS,
+          [InstallationHealthDatastoreErrorKind.PoolExhausted]:
+            INSTALLATION_HEALTH_POSTGRES_POOL_FULL_WORDS.withMax,
+        },
+        // One scheduled job that is wrong, or several (scheduled_jobs.rs).
+        scheduledJobNotRunning:
+          INSTALLATION_HEALTH_SCHEDULED_JOB_NOT_RUNNING_WORDS,
+        scheduledJobFailing: INSTALLATION_HEALTH_SCHEDULED_JOB_FAILING_WORDS,
+        scheduledJobSkipped: INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
+        // Telemetry OneUptime accepted and lost, by why (receiving_history.rs).
+        telemetryLost: Object.fromEntries(
+          Object.entries(TELEMETRY_LOST_WORDS).map(
+            ([reason, said]: [string, { words: string }]): [string, string] => {
+              return [reason, said.words];
+            },
+          ),
+        ),
+        // A newer release, by what lies in between (update_available.rs).
+        update: INSTALLATION_HEALTH_UPDATE_WORDS,
+        postgresDisk: {
+          usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
+          chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
+          cnpgFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
+        },
       }).flatMap(
         ([group, cases]: [string, Record<string, string>]): Array<
           [string, string]
@@ -222,6 +459,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
     sentences: sortedObject(
       Object.entries({
         selfHeartbeatRefused: INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+        // A datastore that took longer than its ping may.
+        slowPing: INSTALLATION_HEALTH_SLOW_PING_WORDS.words,
+        slowPingFix: INSTALLATION_HEALTH_SLOW_PING_WORDS.fix,
         databaseMigratedBy: INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
         unusedGlobalProbeFix: INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
         trustedCaNoCertificates:
@@ -236,8 +476,78 @@ const catalogue: () => Record<string, unknown> = (): Record<
           INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
         tlsExpiring: INSTALLATION_HEALTH_TLS_EXPIRING_WORDS,
         tlsExpiringReason: INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
+        postgresMultixactWraparound:
+          INSTALLATION_HEALTH_POSTGRES_MULTIXACT_WRAPAROUND_WORDS,
+        postgresIdleSlotFix: INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+        clockSkewBehind: CLOCK_SKEW_BEHIND_WORDS,
+        // Valkey's health, of a server whose jobs are kept in PostgreSQL (valkey_health.rs).
+        valkeyMemoryRefusingTelemetry: VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
+        valkeyNoMemoryLimit: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
+        valkeyEvictedLately:
+          INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.evicted,
+        valkeyRefusedLately:
+          INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.refused,
+        valkeyRestartedKept: INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheKept,
+        valkeyRestartedKeptFix: INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix,
+        valkeyRestartedEmpty:
+          INSTALLATION_HEALTH_VALKEY_RESTARTED_WITHOUT_QUEUES,
+        valkeyRestartedEmptyFix: INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheFix,
+        clickhouseReadOnlySessionExpired:
+          INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
+        ownChecksCapacity: INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+        globalRunnerSilentWithOthers:
+          INSTALLATION_HEALTH_GLOBAL_RUNNER_SILENT_WITH_OTHERS_WORDS,
+        telemetryLostQueues: TELEMETRY_LOST_QUEUES_WORDS,
+        notReceivingSeveral: NOT_RECEIVING_WORDS.several,
+        notReceivingOngoing: NOT_RECEIVING_WORDS.ongoing,
+        notReceivingOngoingDatastoresFix:
+          NOT_RECEIVING_WORDS.ongoingDatastoresFix,
       }),
     ),
+    // Fixes each install has its own words for (getInstallKindWords).
+    installWords: sortedObject<Record<string, string>>([
+      [
+        "bundledGlobalRunner",
+        installWords({
+          both: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+          byInstallKind: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
+        }),
+      ],
+      [
+        "postgresConnectionsBehindPgBouncer",
+        installWords(INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX),
+      ],
+      [
+        "postgresDiskExternal",
+        installWords(INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external),
+      ],
+      [
+        "valkeyNoMemoryLimit",
+        installWords({
+          both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
+          byInstallKind: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+        }),
+      ],
+      [
+        "notReceivingOngoing",
+        installWords({
+          both: NOT_RECEIVING_WORDS.ongoingFix,
+          byInstallKind: NOT_RECEIVING_ONGOING_FIX_ON,
+        }),
+      ],
+      ...Object.entries(TELEMETRY_LOST_WORDS).map(
+        ([reason, said]: [
+          string,
+          { fix: string; fixOn?: InstallKindWords | undefined },
+        ]): [string, Record<string, string>] => {
+          return [
+            `telemetryLost.${reason}`,
+            installWords({ both: said.fix, byInstallKind: said.fixOn || {} }),
+          ];
+        },
+      ),
+      ...datastoreErrorFixes(),
+    ]),
     // HOST's TLS fix by what its last order failed on (INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).
     tlsFixByCause: sortedObject(
       Object.entries(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).flatMap(
@@ -303,7 +613,20 @@ const catalogue: () => Record<string, unknown> = (): Record<
           INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
         monitorsCheckedFromFewerProbes:
           INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+        seconds: INSTALLATION_HEALTH_SECONDS,
+        minutes: INSTALLATION_HEALTH_BEHIND_BY.minute,
+        hours: INSTALLATION_HEALTH_BEHIND_BY.hour,
         days: INSTALLATION_HEALTH_BEHIND_BY.day,
+        postgresQueries: INSTALLATION_HEALTH_POSTGRES_QUERIES,
+        postgresTransactionIds: INSTALLATION_HEALTH_POSTGRES_TRANSACTION_IDS,
+        postgresDeadRows: INSTALLATION_HEALTH_POSTGRES_DEAD_ROWS,
+        notReceivingTimes: NOT_RECEIVING_TIMES,
+        clickhouseReadOnlyTables:
+          INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_TABLES,
+        clickhouseQueuedFiles: INSTALLATION_HEALTH_CLICKHOUSE_QUEUED_FILES,
+        scheduledJobRuns: INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
+        severalScheduledJobs: INSTALLATION_HEALTH_SCHEDULED_JOB_COUNT,
+        breakingChanges: INSTALLATION_HEALTH_BREAKING_CHANGES,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

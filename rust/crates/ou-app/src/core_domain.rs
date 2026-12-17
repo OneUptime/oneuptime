@@ -18,6 +18,7 @@ use ou_base_api::AuthResolver;
 use ou_billing::BillingProvider;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
+use ou_domain_core::custom_domain_certificates::domains::CnameTargets;
 use ou_domain_core::state::{CoreDomainConfig, CoreDomainState, SslOrderer};
 use ou_domain_core::{build_router_without_webauthn, DomainError, PgCoreStore};
 use ou_frontend_host::acme::{
@@ -37,6 +38,7 @@ use crate::enterprise;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
 /// read their environment.
@@ -54,18 +56,18 @@ pub fn config(app: &AppConfig, env: &EnvSource) -> CoreDomainConfig {
         .get_non_empty("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN")
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .unwrap_or(10);
+    let cname_targets = CnameTargets::from_env(env);
     CoreDomainConfig {
         encryption_secret: keys::encryption_secret(env),
         previous_encryption_secret: env.previous_encryption_secret(),
         github_webhook_secret: env.get_non_empty("GITHUB_APP_WEBHOOK_SECRET"),
         ip_whitelist_csv: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
-        status_page_cname_record: env
-            .get_non_empty("STATUS_PAGE_CNAME_RECORD")
-            .unwrap_or_default(),
-        dashboard_cname_record: env
-            .get_non_empty("DASHBOARD_CNAME_RECORD")
-            .unwrap_or_default(),
-        form_cname_record: env.get_non_empty("FORM_CNAME_RECORD").unwrap_or_default(),
+        // As the certificate jobs read them (Node's `StatusPageCNameRecord`,
+        // `DashboardCNameRecord`, `FormCNameRecord`): HOST's name for the shipped
+        // placeholder, and the status pages' record for forms without one of their own.
+        status_page_cname_record: cname_targets.status_page,
+        dashboard_cname_record: cname_targets.dashboard,
+        form_cname_record: cname_targets.form,
         verification_code_expiry_minutes: 15,
         verification_max_attempts: 5,
         verification_resend_cooldown_seconds: 60,
@@ -135,12 +137,30 @@ where
         env,
     );
     let cache_backend: Arc<dyn CacheBackend> = cache;
-    core.savings_mail = Some(Arc::new(crate::mail::mail_service(
+    core.code_webhooks = Some(crate::code_webhooks::live(
+        app,
+        env,
+        datastores,
+        database,
+        edition,
+        Arc::clone(&cache_backend),
+    ));
+    let mail = Arc::new(crate::mail::mail_service(
         app,
         env,
         database,
         Some(Arc::clone(&cache_backend)),
-    )));
+    ));
+    core.savings_mail = Some(Arc::clone(&mail));
+    core.mail = Some(mail);
+    // Which Enterprise features work now (Node's `isFeatureActive`): by the
+    // license once the Enterprise module hands it over; none without one.
+    if edition.is_enterprise() {
+        core.enterprise_features = Arc::new(LicensedFeatures::new(
+            crate::billing_enabled(env),
+            database.licensing(),
+        ));
+    }
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =

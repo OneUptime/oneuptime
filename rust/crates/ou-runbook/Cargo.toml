@@ -23,10 +23,13 @@ ou-cache.workspace = true
 ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+# What a Database Agent says of Data Observability in its posture, read as it writes it.
+ou-database-agent.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
+ou-markdown.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-security.workspace = true

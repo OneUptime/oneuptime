@@ -20,7 +20,9 @@ use ou_ai::{
     QueuedRunServices, StopReason,
 };
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{DbError, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -119,7 +121,14 @@ fn app(f: &Fixture, llm: Arc<Answering>) -> Result<App, Failure> {
             Arc::new(AlwaysSucceedCharger),
         )),
         Arc::new(Unasked),
-        Arc::new(PgAiPipelinesStore::new(f.pool.clone())) as Arc<dyn AiPipelineStore>,
+        // The routes read investigations through the model service, as the server's store does.
+        Arc::new(PgAiPipelinesStore::with_service(
+            f.pool.clone(),
+            Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(f.pool.clone(), None)),
+                PgServiceConfig::default(),
+            )),
+        )) as Arc<dyn AiPipelineStore>,
     )
     .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
     .with_project_llm(llm as Arc<dyn ProjectLlm>);

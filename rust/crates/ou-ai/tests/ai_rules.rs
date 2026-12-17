@@ -123,6 +123,34 @@ impl Fixture {
         )
     }
 
+    /// Has `rule` propose a runbook of the project, as the rule form saves one that suggests a
+    /// runbook: a rule that leaves the fix to OneUptime AI starts nothing on this server yet.
+    async fn proposes_a_runbook(&self, rule: Uuid) -> Result<(), Failure> {
+        let runbook: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isEnabled", steps)
+               VALUES (1, $1, 'Restart', $2, TRUE, $3) RETURNING "_id""#,
+        )
+        .bind(self.project)
+        .bind(format!("runbook-{}", Uuid::new_v4().simple()))
+        .bind(json!([{"id": "1", "title": "Restart", "type": "Manual", "order": 1}]))
+        .fetch_one(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "AutoRemediationRule" SET "remediationAction" = 'Runbooks', "executionMode" = 'Suggest' WHERE "_id" = $1"#,
+        )
+        .bind(rule)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRuleRunbook" ("autoRemediationRuleId", "runbookId") VALUES ($1, $2)"#,
+        )
+        .bind(rule)
+        .bind(runbook)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// What a rule proposed or did for an incident.
     async fn suggestions(&self, incident: Uuid) -> Result<Vec<Uuid>, Failure> {
         Ok(sqlx::query_scalar(
@@ -244,14 +272,18 @@ async fn a_rule_fixes_only_what_its_conditions_match() -> TestResult {
         )
         .await?;
     // Conditions that cannot be read match nothing, rather than everything.
-    f.rule(
-        "Malformed",
-        false,
-        Some(json!({ "filters": "all" })),
-        None,
-        None,
-    )
-    .await?;
+    let malformed = f
+        .rule(
+            "Malformed",
+            false,
+            Some(json!({ "filters": "all" })),
+            None,
+            None,
+        )
+        .await?;
+    for rule in [on_production, malformed] {
+        f.proposes_a_runbook(rule).await?;
+    }
 
     let staging = f.incident("Staging API down", &[]).await?;
     let production = f.incident("Checkout API down", &[f.prod]).await?;
