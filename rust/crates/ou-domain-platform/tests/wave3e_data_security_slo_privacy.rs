@@ -23,9 +23,9 @@ use ou_db_ch::{
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::data_observability::collection::DatabaseHostGuard;
-use ou_domain_platform::data_observability::store_scanner::{
-    classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
-    server_database_host_guard, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
+use ou_domain_platform::data_observability::store_scanner::server_database_host_guard;
+use ou_domain_platform::data_security::content_scan::runner::{
+    queue_due_scans, scan_store, ScanContext, ScanOutcome,
 };
 use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::privacy_erasure::{
@@ -36,7 +36,7 @@ use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityData
 use ou_domain_platform::slo_evaluator::evaluate_single_slo;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::ExecutorDeps;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -204,6 +204,17 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
 // TEST 1 (#14477): Live Data Security PII scan & Data Observability table health
 // ============================================================================
 
+/// The scan's rows: its status, what it read and found, and why it stopped.
+async fn scans_of(pool: &PgPool, store_id: Uuid) -> TestResult<Vec<(String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "status", "message" FROM "DataSecurityScan"
+           WHERE "dataStoreId" = $1 ORDER BY "createdAt", "_id""#,
+    )
+    .bind(store_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[tokio::test]
 async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -212,40 +223,36 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     let Some(target_db) = TestPgDatabase::create_empty().await? else {
         return Ok(());
     };
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let target_pool = PgPool::connect(target_db.url()).await?;
     let project_id = seed_project(&pool).await?;
     let deps = build_deps(pool.clone(), None)?;
 
-    // Seed a live target table containing real email, SSN, and Luhn-valid credit card
+    // A customer table holding email addresses and card numbers.
     sqlx::query(
-        "CREATE TABLE customer_records (id SERIAL PRIMARY KEY, email TEXT, ssn TEXT, card_number TEXT)",
+        "CREATE TABLE customer_records (id SERIAL PRIMARY KEY, email TEXT, card_number TEXT, note TEXT)",
     )
     .execute(&target_pool)
     .await?;
     sqlx::query(
-        "INSERT INTO customer_records (email, ssn, card_number) VALUES
-         ('alice@acme.org', '123-45-6789', '4111-1111-1111-1111'),
-         ('bob@acme.org', '987-65-4321', '4242-4242-4242-4242')",
+        "INSERT INTO customer_records (email, card_number, note)
+         SELECT 'customer' || n || '@acme.org',
+                (ARRAY['4211953387409805', '4490416775527879', '4830528788864088',
+                       '4131952955321407', '4054703020085805', '4317890040291498',
+                       '4676773934262327', '4408705955328343'])[1 + n % 8],
+                'order ' || n
+         FROM generate_series(1, 40) AS n",
     )
     .execute(&target_pool)
     .await?;
     target_pool.close().await;
 
-    // Pure classifier sanity checks
-    assert!(classify_sensitive_value("4111-1111-1111-1111", "card")
-        .iter()
-        .any(|m| m.data_type.id == "credit-card-number"));
-    assert!(classify_sensitive_value("123-45-6789", "ssn")
-        .iter()
-        .any(|m| m.data_type.id == "us-ssn"));
-    assert!(classify_sensitive_value("AKIAIOSFODNN7EXAMPLE", "key")
-        .iter()
-        .any(|m| m.data_type.id == "aws-access-key-id"));
-
     let encrypted_conn = encrypt(target_db.url(), TEST_SECRET);
     let live_store_id = Uuid::new_v4();
     let probe_store_id = Uuid::new_v4();
-    let unsupported_store_id = Uuid::new_v4();
+    let bucket_store_id = Uuid::new_v4();
     let probe_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Probe" (
@@ -261,45 +268,82 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
 
     sqlx::query(
         r#"INSERT INTO "DataStore" (
-               "_id", "version", "projectId", "name", "storeKey", "kind", "exposure",
+               "_id", "version", "projectId", "name", "storeKey", "kind", "provider", "exposure",
                "connectionString", "isContentScanEnabled", "isTableHealthEnabled",
                "scanProbeId", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES
-           ($1, 1, $4, 'Live PG Store', 'manual:live-pg', 'PostgreSQL', 'Public', $5, true, true, NULL, 'System', NOW(), NOW()),
-           ($2, 1, $4, 'Probe Store', 'manual:probe-pg', 'PostgreSQL', 'Private', $5, true, true, $6, 'System', NOW(), NOW()),
-           ($3, 1, $4, 'S3 Bucket', 'manual:s3', 'Amazon S3', 'Private', 's3://bucket', true, true, NULL, 'System', NOW(), NOW())"#,
+           ($1, 1, $4, 'Live PG Store', 'manual:live-pg', 'PostgreSQL', 'self-managed', 'Public', $5, true, true, NULL, 'System', NOW(), NOW()),
+           ($2, 1, $4, 'Probe Store', 'manual:probe-pg', 'PostgreSQL', 'self-managed', 'Private', $5, true, true, $6, 'System', NOW(), NOW()),
+           ($3, 1, $4, 'Bucket', 'cloud:aws:bucket', 'AWS S3 Bucket', 'aws', 'Private', NULL, true, true, NULL, 'System', NOW(), NOW())"#,
     )
     .bind(live_store_id)
     .bind(probe_store_id)
-    .bind(unsupported_store_id)
+    .bind(bucket_store_id)
     .bind(project_id)
     .bind(&encrypted_conn)
     .bind(probe_id)
     .execute(&pool)
     .await?;
 
-    // The server never connects to its own machine: the scan says why, and reads nothing.
     let server_guard = server_database_host_guard(&deps);
-    let refused = scan_single_data_store(&deps, &server_guard, project_id, live_store_id).await?;
-    assert_eq!(refused.status, SCAN_STATUS_FAILED);
-    assert!(
-        refused
-            .message
-            .as_deref()
-            .is_some_and(|why| why.contains("is not allowed")),
-        "{refused:?}"
-    );
-    assert_eq!((refused.objects_read, refused.findings_found), (0, 0));
+    let refusing = ScanContext {
+        pool: &pool,
+        service: &deps.service,
+        guard: &server_guard,
+        secrets: (TEST_SECRET, None),
+    };
+    let allowing = ScanContext {
+        guard: &ThisMachine,
+        ..refusing
+    };
 
-    // 1. Live PG content scan finds real email + SSN + credit card and sets `Succeeded` (never `Completed`)!
-    let scan_out = scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
-    assert_eq!(scan_out.status, SCAN_STATUS_SUCCEEDED);
-    assert!(scan_out.findings_found >= 3);
+    // The server never connects to its own machine: the scan says why, and reads nothing.
+    let refused = scan_store(&refusing, project_id, live_store_id).await?;
+    let ScanOutcome::NotRead(why) = &refused else {
+        return Err(format!("{refused:?}").into());
+    };
+    assert!(why.contains("is not allowed"), "{why}");
+    assert_eq!(
+        scans_of(&pool, live_store_id).await?,
+        vec![("Failed".to_string(), Some(why.clone()))]
+    );
+
+    // Where it may connect, the table is sampled and what it holds is found: masked, never kept.
+    let read = scan_store(&allowing, project_id, live_store_id).await?;
+    let ScanOutcome::Read { tables, findings } = read else {
+        return Err(format!("{read:?}").into());
+    };
+    assert_eq!(tables, 1);
+    assert!(findings >= 2, "{findings}");
+    let found: Vec<(String, String, Value)> = sqlx::query_as(
+        r#"SELECT "dataTypeId", "location", "maskedSamples" FROM "DataStoreFinding"
+           WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL ORDER BY "dataTypeId""#,
+    )
+    .bind(live_store_id)
+    .fetch_all(&pool)
+    .await?;
+    let types: Vec<&str> = found.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert!(types.contains(&"email-address"), "{found:?}");
+    assert!(types.contains(&"credit-card-number"), "{found:?}");
+    for (_, location, samples) in &found {
+        assert!(location.contains("customer_records"), "{location}");
+        let samples = samples.to_string();
+        assert!(!samples.contains("4211953387409805"), "{samples}");
+        assert!(!samples.contains("customer1@acme.org"), "{samples}");
+    }
+    assert_eq!(
+        scans_of(&pool, live_store_id)
+            .await?
+            .last()
+            .map(|scan| scan.0.clone()),
+        Some("Succeeded".to_string())
+    );
 
     // The evaluation the scan queues judges what it found.
     evaluate_project(&deps, project_id, chrono::Utc::now()).await?;
     let store_after = sqlx::query(
-        r#"SELECT "contentScanStatus", "findingCount", "openIssueCount" FROM "DataStore" WHERE "_id" = $1"#,
+        r#"SELECT "contentScanStatus", "findingCount", "openIssueCount", "sensitivity"
+           FROM "DataStore" WHERE "_id" = $1"#,
     )
     .bind(live_store_id)
     .fetch_one(&pool)
@@ -308,38 +352,66 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
         store_after
             .try_get::<Option<String>, _>("contentScanStatus")?
             .as_deref(),
-        Some(SCAN_STATUS_SUCCEEDED)
+        Some("Succeeded")
     );
-    assert!(store_after.try_get::<i32, _>("findingCount")? >= 3);
+    assert!(store_after.try_get::<i32, _>("findingCount")? >= 2);
     assert!(store_after.try_get::<i32, _>("openIssueCount")? >= 1);
+    assert_eq!(
+        store_after
+            .try_get::<Option<String>, _>("sensitivity")?
+            .as_deref(),
+        Some("Restricted")
+    );
 
-    // 2. Probe-owned store MUST be skipped (never hijacked!)
-    let probe_scan =
-        scan_single_data_store(&deps, &ThisMachine, project_id, probe_store_id).await?;
-    assert_eq!(probe_scan.status, SCAN_STATUS_SKIPPED);
+    // A probe's store is the probe's to scan: the workers leave it, and write nothing of it.
+    let probe_scan = scan_store(&allowing, project_id, probe_store_id).await?;
+    assert_eq!(probe_scan, ScanOutcome::NotScanned);
+    assert!(scans_of(&pool, probe_store_id).await?.is_empty());
 
-    // 3. Unsupported store (S3 without connector) MUST mark `Failed` (never fake `Completed` / `Healthy`)!
-    let s3_scan =
-        scan_single_data_store(&deps, &ThisMachine, project_id, unsupported_store_id).await?;
-    assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
+    // A bucket with no connection that may read its content says so, and is tried again later.
+    let bucket_scan = scan_store(&allowing, project_id, bucket_store_id).await?;
+    assert!(
+        matches!(&bucket_scan, ScanOutcome::NotRead(why) if why.contains("content permission")),
+        "{bucket_scan:?}"
+    );
+    assert_eq!(
+        scans_of(&pool, bucket_store_id)
+            .await?
+            .first()
+            .map(|scan| scan.0.clone()),
+        Some("Skipped".to_string())
+    );
 
-    // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
-    sqlx::query(
-        r#"INSERT INTO "DataSecuritySetting" (
-               "_id", "version", "projectId", "isContentScanEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, false, 'System', NOW(), NOW())"#,
+    // The schedule claims what is due - the store a person runs, not the probe's - and queues
+    // a scan of each.
+    sqlx::query(r#"UPDATE "DataStore" SET "nextContentScanAt" = NOW() - INTERVAL '1 minute' WHERE "_id" = ANY($1)"#)
+        .bind(vec![live_store_id, probe_store_id])
+        .execute(&pool)
+        .await?;
+    assert_eq!(queue_due_scans(&pool, Utc::now()).await?, 1);
+    let queued: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "payload" FROM "ou_jobs" WHERE "payload"->>'jobName' = 'DataSecurity:ScanStore'"#,
     )
-    .bind(Uuid::new_v4())
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(
+        queued[0]["data"]["dataStoreId"],
+        json!(live_store_id.to_string())
+    );
+    // Claimed for an hour: the next run does not take it again.
+    assert_eq!(queue_due_scans(&pool, Utc::now()).await?, 0);
+
+    // A project that turned content scanning off is not scanned (the evaluation made the
+    // project's settings, as Node's `getOrCreateForProject` did).
+    sqlx::query(
+        r#"UPDATE "DataSecuritySetting" SET "isContentScanEnabled" = false WHERE "projectId" = $1"#,
+    )
     .bind(project_id)
     .execute(&pool)
     .await?;
-    let disabled_scan =
-        scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
-    assert_eq!(disabled_scan.status, SCAN_STATUS_SKIPPED);
-
-    // Verify due sweeps execute without error
-    let _ = scan_due_data_stores(&deps, &server_guard).await?;
+    let disabled_scan = scan_store(&allowing, project_id, live_store_id).await?;
+    assert_eq!(disabled_scan, ScanOutcome::NotScanned);
     Ok(())
 }
 

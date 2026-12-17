@@ -311,7 +311,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataSecurity:ScanDueStores",
         14516,
-        "Scans PostgreSQL, MySQL and ClickHouse stores in place with its own classifiers and fails every other kind; Node queued scans of nine kinds of store.",
+        "Samples the PostgreSQL, MySQL, MariaDB and SQL Server databases that are due with Node's classifiers; Node also read buckets and BigQuery datasets through their cloud connection and Elasticsearch and OpenSearch, and ran its names-and-addresses model on free text.",
     ),
     not_run(
         "DataSecurity:ScanProjectTelemetry",
