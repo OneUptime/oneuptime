@@ -122,7 +122,12 @@ impl Project {
     }
 
     /// What the project's owner is answered.
-    async fn run(&self, rule_type: &str, rule: &str, body: Value) -> TestResult<(StatusCode, Value)> {
+    async fn run(
+        &self,
+        rule_type: &str,
+        rule: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
         let headers = user_headers(&self.owner, &self.id);
         self.run_as(&headers, (rule_type, rule), body).await
     }
@@ -222,9 +227,7 @@ async fn a_label_rule_labels_the_incidents_before_it() -> TestResult {
 async fn an_owner_rule_adds_its_owners_for_who_ran_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = Project::over(pool).await?;
-    for (user, email) in [
-        (&project.owner, "owner@example.com"),
-    ] {
+    for (user, email) in [(&project.owner, "owner@example.com")] {
         project
             .store
             .seed_row("User", json!({ "_id": user, "email": email }))
@@ -390,8 +393,18 @@ async fn a_rule_that_cannot_run_says_why() -> TestResult {
             json!({}),
             "This rule has no owners to add, so running it would do nothing.",
         ),
-        ("IncidentLabelRule", &elsewhere, json!({}), "Rule not found."),
-        ("IncidentLabelRule", "this-one", json!({}), "Invalid Rule ID."),
+        (
+            "IncidentLabelRule",
+            &elsewhere,
+            json!({}),
+            "Rule not found.",
+        ),
+        (
+            "IncidentLabelRule",
+            "this-one",
+            json!({}),
+            "Invalid Rule ID.",
+        ),
         (
             "IncidentLabelRule",
             &empty,

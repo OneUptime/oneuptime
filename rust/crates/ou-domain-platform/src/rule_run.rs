@@ -173,14 +173,22 @@ mod tests {
         assert_eq!(read_cursor(&json!({})), Ok(None));
         assert_eq!(read_cursor(&json!({ "cursor": null })), Ok(None));
         assert_eq!(read_cursor(&json!({ "cursor": id })), Ok(Some(id)));
-        for cursor in [json!("next"), json!(7), json!(""), json!(id.simple().to_string())] {
+        for cursor in [
+            json!("next"),
+            json!(7),
+            json!(""),
+            json!(id.simple().to_string()),
+        ] {
             assert_eq!(
                 read_cursor(&json!({ "cursor": cursor })),
                 Err("Invalid cursor.")
             );
         }
         assert_eq!(read_notify_owners(&json!({})), Ok(false));
-        assert_eq!(read_notify_owners(&json!({ "notifyOwners": true })), Ok(true));
+        assert_eq!(
+            read_notify_owners(&json!({ "notifyOwners": true })),
+            Ok(true)
+        );
         assert!(read_notify_owners(&json!({ "notifyOwners": "true" })).is_err());
     }
 }

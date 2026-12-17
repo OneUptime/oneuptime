@@ -105,10 +105,7 @@ pub struct RuleRunPassResult {
 }
 
 /// A rule as a run reads it: its own fields, and how many labels or owners it names.
-async fn load_rule(
-    pool: &PgPool,
-    pass: &RuleRunPass,
-) -> Result<Option<(Value, i64)>, sqlx::Error> {
+async fn load_rule(pool: &PgPool, pass: &RuleRunPass) -> Result<Option<(Value, i64)>, sqlx::Error> {
     let (kind, action) = pass.rule;
     let count = |join: &str, key: &str| {
         format!(r#"(SELECT COUNT(*) FROM "{join}" WHERE "{key}" = r."_id")"#)
@@ -298,7 +295,12 @@ mod tests {
                 assert!(find_table(&rule_type).is_some(), "{rule_type}");
             }
         }
-        for other in ["IncidentPrivacyRule", "MonitorLabelRule", "StatusPageMonitorRule", ""] {
+        for other in [
+            "IncidentPrivacyRule",
+            "MonitorLabelRule",
+            "StatusPageMonitorRule",
+            "",
+        ] {
             assert_eq!(rule_of(other), None, "{other}");
         }
     }
@@ -308,6 +310,9 @@ mod tests {
         let rule = json!({ "inheritLabelsFromHosts": true, "inheritLabelsFromMonitors": false });
         assert!(inherits(&rule, "inheritLabelsFrom"));
         assert!(!inherits(&rule, "inheritOwnersFrom"));
-        assert!(!inherits(&json!({ "inheritLabelsFromHosts": null }), "inheritLabelsFrom"));
+        assert!(!inherits(
+            &json!({ "inheritLabelsFromHosts": null }),
+            "inheritLabelsFrom"
+        ));
     }
 }

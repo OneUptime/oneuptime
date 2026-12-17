@@ -4,6 +4,7 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::rule_run::RuleRuns;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
@@ -12,7 +13,6 @@ use crate::topology::{
     TopologyCollectionSearchRequest, TopologyEntityAllTimeConnectionsRequest,
     TopologyEntityAllTimeRequest, TopologyEntityConnectionsRequest, TopologyEntityRequest,
 };
-use crate::rule_run::RuleRuns;
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
