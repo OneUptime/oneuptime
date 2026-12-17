@@ -1039,15 +1039,17 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
     .await?;
     let service = records(&pool)?;
     let picked = json!({"ownerUsers": [USER_A], "ownerTeams": [TEAM]});
-    for (table_name, create, severity) in [
+    for (table_name, create, read, severity) in [
         (
             "Incident",
             "CreateProjectIncident",
+            "ReadProjectIncident",
             json!({"incidentSeverityId": SEVERITY}),
         ),
         (
             "Alert",
             "CreateAlert",
+            "ReadAlert",
             json!({"alertSeverityId": ALERT_SEVERITY}),
         ),
     ] {
@@ -1061,8 +1063,14 @@ async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResul
             let add = |kind: &str| {
                 UserPermission::allow(format!("Create{table_name}Owner{kind}")).with_labels([LABEL])
             };
-            let grants = vec![UserPermission::allow(create), add("User"), add("Team")];
-            holding(Some(USER_A), grants)
+            let grants = vec![
+                UserPermission::allow(create),
+                UserPermission::allow(read),
+                add("User"),
+                add("Team"),
+            ];
+            // Not the person picked: the owners below are there because they were.
+            holding(Some(USER_B), grants)
         };
         let before = records_and_numbers(&pool).await?;
         let other = labelled(UNUSED_LABEL);
