@@ -29,7 +29,7 @@ use crate::pg_marketplace::{insert_marketplace_project, MarketplaceProject};
 use crate::server::is_billing_enabled;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::{
-    find_vercel_plan, sellable_plans, vercel_plan_id, VercelBilling, VercelInstallation,
+    find_vercel_plan, said, sellable_plans, vercel_plan_id, VercelBilling, VercelInstallation,
     INSTALLATION_ACTIVE,
 };
 use axum::body::Bytes;
@@ -831,7 +831,7 @@ impl VercelProvider {
         // One nobody knows: they sign in from Vercel, or reset it.
         let password =
             PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
-                .map_err(|err| err.to_string())?;
+                .map_err(said)?;
         sqlx::query(
             r#"INSERT INTO "User" (_id, version, name, email, slug, password, "passwordSalt",
                                    "isPasswordGenerated", "isEmailVerified")
@@ -1314,7 +1314,7 @@ async fn act_on(provider: &Arc<VercelProvider>, kind: &str, payload: &Value) -> 
             match read_email(&payload["userEmail"]) {
                 Some(email) => remove_member(&provider.pool, &installation, &email)
                     .await
-                    .map_err(|err| err.to_string()),
+                    .map_err(said),
                 None => Ok(()),
             }
         }

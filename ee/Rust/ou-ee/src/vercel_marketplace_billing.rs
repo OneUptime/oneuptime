@@ -254,13 +254,12 @@ pub fn share_units(reports: &[ReportedUsage]) -> [i64; 4] {
         by_cost.sort_by_key(|kind| std::cmp::Reverse(micros[*kind]));
         units[by_cost[0]] += left;
     }
-    // More whole cents than were billed: taken back from the largest charges.
+    // More whole cents than were billed: taken back from the largest charges. While any is
+    // owed back, the shares add up to more than the units billed, which are never fewer than
+    // none: the largest share has a cent to give.
     while left < 0 {
         let mut largest = [0usize, 1, 2, 3];
         largest.sort_by_key(|kind| std::cmp::Reverse(units[*kind]));
-        if units[largest[0]] <= 0 {
-            break;
-        }
         units[largest[0]] -= 1;
         left += 1;
     }
@@ -529,7 +528,8 @@ fn billing_failed(installation: &VercelInstallation) -> String {
     )
 }
 
-fn said(err: impl fmt::Display) -> String {
+/// What went wrong, in its own words.
+pub(crate) fn said(err: impl fmt::Display) -> String {
     err.to_string()
 }
 
@@ -1258,6 +1258,263 @@ impl VercelBilling<'_> {
         .execute(self.marketplace.pool)
         .await
         .map_err(said)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
+    use ou_cache::redis_semaphore::Semaphore;
+    use ou_cache::LocalCacheBackend;
+
+    fn plan(value: &str) -> SubscriptionPlan {
+        SubscriptionPlan::from_env_value(value)
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .map(|at| at.with_timezone(&Utc))
+            .unwrap_or_default()
+    }
+
+    fn report(start: &str, end: &str, quantity: i64, breakdown: Value) -> ReportedUsage {
+        ReportedUsage {
+            period_start: at(start),
+            period_end: at(end),
+            quantity,
+            breakdown,
+        }
+    }
+
+    #[test]
+    fn a_plans_vercel_id_is_its_name_in_lowercase_words() {
+        for (name, id) in [
+            ("Growth", "growth"),
+            (" Scale  Plus! ", "scale-plus"),
+            ("Pro 2", "pro-2"),
+            ("!!!", ""),
+        ] {
+            assert_eq!(
+                vercel_plan_id(&plan(&format!("{name},price_m")),),
+                id,
+                "{name}"
+            );
+        }
+        let plans = SubscriptionPlans::from_env([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,price_free,price_free_y,0,0,1,0",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_GROWTH",
+                "Growth,price_growth,price_growth_y,22,220,2,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_ENTERPRISE",
+                "Enterprise,price_ent,price_ent_y,-1,-1,4,0",
+            ),
+            ("SUBSCRIPTION_PLAN_NOPRICE", "Hidden,,,5,50,5,0"),
+            (
+                "SUBSCRIPTION_PLAN_NONAME",
+                "!!!,price_bang,price_bang_y,5,50,6,0",
+            ),
+        ]);
+        let sold: Vec<&str> = sellable_plans(&plans).map(SubscriptionPlan::name).collect();
+        assert_eq!(sold, ["Free", "Growth"]);
+        assert_eq!(
+            find_vercel_plan(&plans, "growth").map(SubscriptionPlan::name),
+            Some("Growth")
+        );
+        assert!(find_vercel_plan(&plans, "enterprise").is_none());
+        assert_eq!(
+            vercel_plan_id_of(&plans, "price_growth_y").as_deref(),
+            Some("growth")
+        );
+        assert_eq!(vercel_plan_id_of(&plans, "price_ent"), None);
+        assert_eq!(vercel_plan_id_of(&plans, "price_bang"), None);
+        assert_eq!(vercel_plan_id_of(&plans, "price_unknown"), None);
+    }
+
+    #[test]
+    fn each_line_is_named_and_priced_as_the_pricing_page_says() {
+        let growth = plan("Growth,price_growth,price_growth_y,22,220,2,14");
+        let unpriced = plan("Growth,price_growth");
+        assert_eq!(format_price_in_usd(22.0), "$22");
+        assert_eq!(format_price_in_usd(1.5), "$1.50");
+        let named: Vec<String> = CHARGE_KINDS
+            .iter()
+            .map(|kind| kind.item_name(Some(&growth)))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "Users (Growth plan)",
+                "Active monitors",
+                "Telemetry",
+                "Balance top-ups"
+            ]
+        );
+        assert_eq!(ChargeKind::Users.item_name(None), "Users");
+        let details: Vec<String> = CHARGE_KINDS
+            .iter()
+            .map(|kind| kind.item_details(Some(&growth)))
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "$22 per user per month, by the hour",
+                "$1 per active monitor per month, by the hour",
+                "logs, traces, metrics and session replay, by the GB",
+                "SMS, call and AI credit balance top-ups",
+            ]
+        );
+        assert_eq!(
+            ChargeKind::Users.item_details(Some(&unpriced)),
+            "$0 per user per month, by the hour"
+        );
+        assert_eq!(
+            ChargeKind::Users.item_details(None),
+            "$0 per user per month, by the hour"
+        );
+    }
+
+    #[test]
+    fn the_units_billed_are_shared_out_to_what_they_were_made_of() {
+        let hour = |quantity: i64, breakdown: Value| {
+            report(
+                "2026-11-01T00:00:00Z",
+                "2026-11-01T01:00:00Z",
+                quantity,
+                breakdown,
+            )
+        };
+        // Whole cents: each kind gets its own.
+        let whole = hour(
+            125,
+            json!({ "seatsInUSD": 1.0, "activeMonitorsInUSD": 0.2, "chargesInUSD": 0.05 }),
+        );
+        assert_eq!(share_units(&[whole]), [100, 20, 0, 5]);
+        // The cents the hours' fractions made go to the largest fractions.
+        let fractions = [
+            hour(
+                2,
+                json!({ "seatsInUSD": 0.006, "activeMonitorsInUSD": 0.004, "telemetryInUSD": 0.0001 }),
+            ),
+            hour(
+                1,
+                json!({ "seatsInUSD": 0.006, "activeMonitorsInUSD": 0.004, "telemetryInUSD": -1.0 }),
+            ),
+        ];
+        assert_eq!(share_units(&fractions), [2, 1, 0, 0]);
+        // A fraction carried in from before: to the largest charge.
+        let carried = hour(
+            3,
+            json!({ "seatsInUSD": 0.01, "activeMonitorsInUSD": 0.005, "telemetryInUSD": "x" }),
+        );
+        assert_eq!(share_units(&[carried]), [2, 1, 0, 0]);
+        let more = hour(
+            5,
+            json!({ "seatsInUSD": 0.02, "activeMonitorsInUSD": 0.01 }),
+        );
+        assert_eq!(share_units(&[more]), [4, 1, 0, 0]);
+        // More whole cents than were billed (one carried out): taken back from the largest.
+        let fewer = hour(
+            2,
+            json!({ "seatsInUSD": 0.02, "activeMonitorsInUSD": 0.01 }),
+        );
+        assert_eq!(share_units(&[fewer]), [1, 1, 0, 0]);
+        // Nothing billed: nothing shared.
+        assert_eq!(share_units(&[hour(-3, json!({}))]), [0, 0, 0, 0]);
+        assert_eq!(share_units(&[]), [0, 0, 0, 0]);
+        assert_eq!(units_to_usd(1234), "12.34");
+        assert_eq!(units_to_usd(5), "0.05");
+    }
+
+    #[test]
+    fn a_resource_billed_for_part_of_the_period_says_which_part() {
+        let growth = plan("Growth,price_growth,price_growth_y,22,220,2,14");
+        let usage = [ResourceUsage {
+            resource_id: "res_1".to_string(),
+            resource_name: "Shop".to_string(),
+            vercel_plan_id: "growth".to_string(),
+            plan: Some(growth),
+            reports: vec![
+                report(
+                    "2026-11-03T10:00:00Z",
+                    "2026-11-03T11:00:00Z",
+                    100,
+                    json!({ "seatsInUSD": 1.0 }),
+                ),
+                report("2026-11-20T10:00:00Z", "2026-11-20T11:00:00Z", 0, json!({})),
+            ],
+        }];
+        let items = build_invoice_items(
+            &usage,
+            at("2026-11-01T00:00:00Z"),
+            at("2026-12-01T00:00:00Z"),
+        );
+        assert_eq!(items.len(), 1, "no line for a kind it did not use");
+        assert_eq!(items[0]["start"], json!("2026-11-03T10:00:00.000Z"));
+        assert_eq!(items[0]["end"], json!("2026-11-20T11:00:00.000Z"));
+        assert_eq!(items[0]["total"], json!("1.00"));
+        // The whole period: neither is said.
+        let items = build_invoice_items(
+            &usage,
+            at("2026-11-03T10:00:00Z"),
+            at("2026-11-20T11:00:00Z"),
+        );
+        assert!(items[0].get("start").is_none() && items[0].get("end").is_none());
+    }
+
+    #[test]
+    fn counts_and_days_are_read_as_vercel_shows_them() {
+        assert_eq!(read_count(&json!({ "seats": 2.6 }), "seats"), 3);
+        assert_eq!(read_count(&json!({ "seats": "2" }), "seats"), 0);
+        assert!((round_to_cents(0.845) - 0.85).abs() < 1e-9);
+        let moment = at("2026-12-31T23:59:59Z");
+        assert_eq!(start_of_day(moment), at("2026-12-31T00:00:00Z"));
+        assert_eq!(start_of_month(moment), at("2026-12-01T00:00:00Z"));
+        assert_eq!(start_of_next_month(moment), at("2027-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn no_token_is_ever_printed() -> Result<(), Box<dyn std::error::Error>> {
+        let installation = VercelInstallation {
+            id: Uuid::nil(),
+            installation_id: "icfg_1".to_string(),
+            vercel_account_id: None,
+            account_name: None,
+            access_token: Some("the-token".to_string()),
+            status: INSTALLATION_ACTIVE.to_string(),
+            delete_requested_at: None,
+            invoiced_until: None,
+            last_billing_error: None,
+            created_at: Utc::now(),
+        };
+        let printed = format!("{installation:?}");
+        assert!(printed.contains("icfg_1") && !printed.contains("the-token"));
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:9/none")?;
+        let adapters = CloudMarketplaceAdapters::default();
+        let plans = SubscriptionPlans::default();
+        let semaphore = Semaphore::from_backend(None);
+        let cache = LocalCacheBackend::new(1);
+        let api = VercelMarketplaceApi::new(reqwest::Client::new());
+        let billing = VercelBilling {
+            marketplace: CloudMarketplaceBilling {
+                pool: &pool,
+                adapters: &adapters,
+                plans: &plans,
+                semaphore: &semaphore,
+                cache: &cache,
+            },
+            api: &api,
+            encryption_secret: "the-secret",
+            previous_encryption_secret: None,
+        };
+        assert!(!format!("{billing:?}").contains("the-secret"));
         Ok(())
     }
 }

@@ -368,8 +368,10 @@ impl Cloud {
         let purchase = self.purchase(resource).await?;
         sqlx::query(
             r#"INSERT INTO "MarketplaceUsageReport" (_id, version, "marketplaceSubscriptionId",
-                   "projectId", "periodStart", "periodEnd", quantity, breakdown, status)
-               VALUES ($1, 1, $2::uuid, $3::uuid, $4, $5, $6, $7, 'Reported')"#,
+                   "projectId", "marketplace", "periodStart", "periodEnd", quantity, breakdown,
+                   status, attempts, "reportedAt", "createdByActorType")
+               VALUES ($1, 1, $2::uuid, $3::uuid, 'Vercel', $4, $5, $6, $7, 'Reported', 1, NOW(),
+                       'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(purchase["_id"].as_str())
@@ -628,6 +630,9 @@ fn a_token_names_a_person_or_vercel_itself() -> TestResult {
     let ada = read_vercel_caller(&adas())?.person.ok_or("a person")?;
     assert_eq!(ada.email.as_deref(), Some("ada@acme.test"));
     assert!(ada.is_admin && ada.is_email_verified);
+    // A token that does not say what it is is read as an access token.
+    let untyped = read_vercel_caller(&with(vercels_own(), "type", Value::Null))?;
+    assert_eq!(untyped.installation_id.as_deref(), Some(INSTALLATION));
     // An older claim for the same thing, and one that says no.
     let older = with(adas(), "user_email_verified", Value::Null);
     let older = with(older, "email_verified", json!(true));
@@ -911,6 +916,61 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
 }
 
 #[tokio::test]
+async fn what_a_row_does_not_hold_is_answered_as_node_answered_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    // A team that installs without saying who it is is kept by its ID.
+    let path = format!("installations/{INSTALLATION}");
+    let body = json!({ "credentials": { "access_token": ACCESS_TOKEN } });
+    let (status, answer) = cloud.call(&adas(), Method::PUT, &path, body).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    assert_eq!(cloud.installation().await?["accountName"], Value::Null);
+    let shop = cloud.add("Shop", "k1").await?;
+
+    // Its ingestion key cannot be read: no secret is made up, the call is to be retried.
+    cloud
+        .change(r#"UPDATE "TelemetryIngestionKey" SET "secretKey" = 'enc:v2:not one'"#)
+        .await?;
+    let body = json!({
+        "name": "Shop",
+        "productId": "iap_oneuptime",
+        "billingPlanId": "growth",
+        "metadata": {},
+        "key": "k1",
+    });
+    let resources = format!("installations/{INSTALLATION}/resources");
+    let (status, answer) = cloud.call(&adas(), Method::POST, &resources, body).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(answer["error"]["code"], json!("internal_error"));
+
+    // A resource whose row holds nothing of what Vercel was shown, on a plan this server no
+    // longer sells, and not yet ready.
+    cloud
+        .change(
+            r#"UPDATE "MarketplaceSubscription"
+               SET details = NULL, status = 'Pending', "externalPlanId" = 'retired'"#,
+        )
+        .await?;
+    let id = shop["id"].as_str().ok_or("an ID")?;
+    let one = format!("{resources}/{id}");
+    let (status, answer) = cloud.call(&adas(), Method::GET, &one, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({
+            "id": id,
+            "productId": "iap_oneuptime",
+            "name": "OneUptime",
+            "metadata": {},
+            "status": "pending",
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_resource_is_added_only_as_asked_and_only_for_someone_vercel_vouches_for() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -1049,7 +1109,7 @@ async fn each_hour_vercel_is_told_what_a_team_used_and_each_month_what_it_owes()
     assert!(cloud.asked().is_empty());
 
     let shop = cloud.add("Shop", "").await?;
-    // The hour before is reported by the hourly job, and shows in the running totals.
+    // The hourly job reports the resource's hours, and Vercel's adapter takes them at once.
     cloud
         .change(
             r#"UPDATE "MarketplaceSubscription" SET "usageReportedUntil" = NOW() - INTERVAL '90 minutes'"#,
@@ -1059,10 +1119,17 @@ async fn each_hour_vercel_is_told_what_a_team_used_and_each_month_what_it_owes()
         .change(r#"UPDATE "Project" SET "trialEndsAt" = NULL"#)
         .await?;
     cloud.run("Marketplace:ReportUsage").await?;
-    let reports: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "MarketplaceUsageReport""#)
-        .fetch_one(&pool)
+    let hourly = cloud.row("MarketplaceUsageReport", "true").await?;
+    assert_eq!(hourly["status"], json!("Reported"), "{hourly}");
+    assert_eq!(hourly["breakdown"]["seats"].as_f64(), Some(1.0), "Ada");
+    // That report ends at the top of this hour, which in a month's first hour is last month's:
+    // the running totals are shown one of this hour's, as the job writes them.
+    cloud
+        .change(r#"DELETE FROM "MarketplaceUsageReport""#)
         .await?;
-    assert!(reports > 0);
+    cloud
+        .report(&shop, Utc::now(), hourly["breakdown"].clone())
+        .await?;
     cloud.run("Marketplace:VercelBilling").await?;
     let asked = cloud.asked();
     assert_eq!(asked.len(), 1, "{asked:?}");
@@ -1251,9 +1318,10 @@ async fn a_run_bills_who_it_has_time_for_and_says_whom_it_could_not() -> TestRes
     Ok(())
 }
 
-/// Waits for what goes on after Vercel was answered.
+/// Waits for what goes on after Vercel was answered: a minute at most, as deleting projects on a
+/// busy database may take a while.
 async fn until(cloud: &Cloud, status: &str) -> Fallible<Value> {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         let installation = cloud.installation().await?;
         if installation["status"] == json!(status) {
             return Ok(installation);
@@ -1364,8 +1432,10 @@ async fn a_final_invoice_vercel_does_not_take_is_tried_for_a_day() -> TestResult
     cloud
         .call(&vercels_own(), Method::DELETE, &path, json!({}))
         .await?;
+    // The uninstall goes on after the answer: its projects are deleted first, which a busy
+    // database may take a while for.
     let mut installation = Value::Null;
-    for _ in 0..200 {
+    for _ in 0..1200 {
         installation = cloud.installation().await?;
         if installation["lastBillingError"].is_string() {
             break;

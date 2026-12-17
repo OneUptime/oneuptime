@@ -1657,7 +1657,7 @@ pub(crate) async fn insert_marketplace_project(
     .bind(project.trial_ends_at)
     .execute(&mut **tx)
     .await?;
-    seed_marketplace_project_defaults(tx, id, Some(owner)).await
+    seed_marketplace_project_defaults(tx, id, owner).await
 }
 
 /// Seeds all default project teams, permissions, creator membership, monitor/incident/alert/
@@ -1666,7 +1666,7 @@ pub(crate) async fn insert_marketplace_project(
 async fn seed_marketplace_project_defaults(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
-    owner_user_id: Option<Uuid>,
+    owner_user_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     type DefaultTeamSeed<'a> = (&'a str, &'a str, &'a str, &'a str, bool, bool, bool, bool);
     let default_teams: [DefaultTeamSeed<'_>; 3] = [
@@ -1737,21 +1737,19 @@ async fn seed_marketplace_project_defaults(
         .await?;
 
         if name == "Owners" {
-            if let Some(uid) = owner_user_id {
-                sqlx::query(
-                    r#"INSERT INTO "TeamMember" (
-                           "_id", "version", "teamId", "projectId", "userId",
-                           "hasAcceptedInvitation", "invitationAcceptedAt"
-                       )
-                       VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(team_id)
-                .bind(project_id)
-                .bind(uid)
-                .execute(&mut **tx)
-                .await?;
-            }
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" (
+                       "_id", "version", "teamId", "projectId", "userId",
+                       "hasAcceptedInvitation", "invitationAcceptedAt"
+                   )
+                   VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(team_id)
+            .bind(project_id)
+            .bind(owner_user_id)
+            .execute(&mut **tx)
+            .await?;
         }
     }
 
