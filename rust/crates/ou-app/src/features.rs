@@ -32,6 +32,7 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::{DynamicLogLevelController, RaisedLogsOf};
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
+use ou_admin::process_registry;
 use ou_admin::{
     build_admin_router, fleet_processes, instance_changes, AdminServices, AdminSettings,
     AdminState, HealthSettings,
@@ -195,6 +196,9 @@ pub struct Composition {
     /// it applies them as it starts: OneUptime Health runs them again.
     pub migrations: Option<ou_admin::health_actions::MigrationsRunner>,
 }
+
+/// The most of the shutdown budget that saying this process stops may take.
+const PROCESS_STOP_RECORD_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
 /// to ClickHouse after queue workers finish draining (`#14396`).
@@ -547,11 +551,29 @@ impl Composition {
         if let Some(valkey) = self.datastores.cache.clone() {
             let gate = self.gate.clone();
             tokio::spawn(fleet_processes::report_fleet_process(
-                valkey,
+                Arc::clone(&valkey),
                 fleet_processes::FLEET_PROCESSES_KEY.to_string(),
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
+            // And its own record, as Node's `ProcessRegistry.start` (#14998): its
+            // view every ten seconds, which Health > Processes lists, and how
+            // each of its boots ended.
+            let gate = self.gate.clone();
+            process_registry::start(
+                process_registry::ProcessRegistry::new(
+                    process_registry::ProcessIdentity::new(
+                        app_role,
+                        &app_version(&self.env),
+                        &self.env,
+                        ou_admin::own_work::process_started_at(),
+                    ),
+                    process_registry::process_config(&self.env),
+                    valkey,
+                    process_registry::ProcessRegistryKeys::default(),
+                ),
+                async move { gate.wait_for_shutdown().await },
+            );
         }
         let pool = self.datastores.postgres.clone();
         let role = app_role.to_string();
@@ -625,7 +647,18 @@ impl Routes {
 
     /// Awaits the background worker driver (allowing in-flight jobs to finish)
     /// and then signals and awaits OTLP WAL flushing within `budget` (`#14396`).
+    /// First, that this process stops cleanly is written down before it
+    /// exits (#14998), so a restart is never read as a crash.
     pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
+        if let Some(registry) = process_registry::running() {
+            let said = budget.min(PROCESS_STOP_RECORD_BUDGET);
+            if tokio::time::timeout(said, registry.record_stopped())
+                .await
+                .is_err()
+            {
+                tracing::debug!("Could not record that this process stops in time");
+            }
+        }
         drain_handles(&self.background, budget).await
     }
 
