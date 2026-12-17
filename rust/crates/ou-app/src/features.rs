@@ -307,6 +307,10 @@ impl Composition {
                 }
             })
             .await;
+        // A new incident's or alert's automatic investigation asks the project's AI service
+        // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
+        self.database
+            .set_project_llm(build_ai_service_for_composition(self, &signing_key));
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
         let auth = self
             .started
