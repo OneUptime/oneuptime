@@ -120,9 +120,11 @@ function readGrouping(format, unit) {
 
     return part ? part.value : "";
   };
-  const isGrouped = split(format.formatToParts(1234 * unit)).number.some((part) => {
-    return part.type === "group";
-  });
+  const isGrouped = split(format.formatToParts(1234 * unit)).number.some(
+    (part) => {
+      return part.type === "group";
+    },
+  );
 
   return {
     group: of("group"),

@@ -14,7 +14,7 @@
 use super::budget::BudgetScope;
 use super::costs::{CostBasis, DailyServiceTotals, DailyTotals};
 use super::rules::{Facts, Rule};
-use super::words::{locale_order, round_cents, to_day, to_month};
+use super::words::{locale_order, round_cents};
 use chrono::NaiveDate;
 use ou_analytics_api::cloud_cost::allocation::query::{CostSql, CostSqlPart, TopDimension};
 use ou_analytics_api::cloud_cost::allocation::read::{
