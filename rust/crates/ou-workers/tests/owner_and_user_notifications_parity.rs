@@ -18,7 +18,7 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
+use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -42,9 +42,9 @@ use ou_workers::user_notifications::{
     EVENT_ALERT_OWNER_ADDED, EVENT_ALERT_STATE_CHANGED, EVENT_EXCEPTION_ASSIGNED,
     EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
     EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_OWNER_ADDED,
-    EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_OWNER_ADDED,
-    EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED, EVENT_MONITOR_OWNER_ADDED,
-    EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
+    EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
+    EVENT_INCIDENT_OWNER_ADDED, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
+    EVENT_MONITOR_OWNER_ADDED, EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
     EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED,
     EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED, EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
     EVENT_STATUS_PAGE_CREATED, EVENT_STATUS_PAGE_OWNER_ADDED,
@@ -617,6 +617,7 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
         EVENT_MONITOR_OWNER_ADDED,
         EVENT_INCIDENT_STATE_CHANGED,
         EVENT_INCIDENT_NOTE_POSTED,
+        EVENT_INCIDENT_MEMBER_ADDED,
         EVENT_ALERT_STATE_CHANGED,
         EVENT_ALERT_NOTE_POSTED,
         EVENT_ALERT_OWNER_ADDED,
@@ -1640,6 +1641,17 @@ async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_
     for (_, _, message) in &logs {
         assert!(!message.contains("secret-path"), "{message}");
     }
+
+    // An installation that never set ENCRYPTION_SECRET encrypts with Node's own key, and so
+    // reads with it.
+    let unset = EnvSource::new();
+    let dispatcher = ChannelDispatcher::new(pool, None, &unset, false, "http://localhost");
+    let address = "https://hooks.example.com/person/secret-path";
+    let stored = ou_crypto::encrypt(address, DEFAULT_ENCRYPTION_SECRET);
+    assert_eq!(
+        dispatcher.decrypt_secret(Some(stored)).as_deref(),
+        Some(address)
+    );
     Ok(())
 }
 

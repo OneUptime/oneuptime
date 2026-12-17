@@ -4,20 +4,25 @@
 //! has, and what the person may create. Pure: worked out again on every
 //! read of the preview, never stored.
 //!
-//! It plans the kinds of the tools OneUptime reads (people, teams, services,
-//! on-call schedules and policies); the other kinds come only from tools
-//! that are refused before they are read.
+//! Every kind is planned, in the order the import makes them
+//! ([`Kind::ORDER`]): what a kind refers to is planned before it.
 
+use super::monitors::{
+    is_probed, monitor_match_key, monitor_problem, to_monitoring_interval, MonitorProblem,
+};
 use super::schedule_rules::{
     group_rotations_into_schedules, group_source_id_key, is_group_source_id_of,
     resolve_imported_timezone,
 };
 use super::types::{
-    item_key, note, note_with, ImportedPerson, ImportedPolicy, ImportedSchedule, ImportedService,
-    ImportedTeam, NoteCode, NoteValue, ToolImportAction, ToolImportInviteTeam,
-    ToolImportItemSummary, ToolImportNote, ToolImportPlan, ToolImportPlanItem,
-    ToolImportResourceKind as Kind, ToolImportSnapshot, TOOL_IMPORT_MAX_ITEMS,
+    item_key, note, note_with, ImportedIncidentCustomField, ImportedIncidentRole,
+    ImportedIncidentRoleKind, ImportedIncidentState, ImportedIncidentStateKind, ImportedMonitor,
+    ImportedPerson, ImportedPolicy, ImportedSchedule, ImportedService, ImportedStatusPage,
+    ImportedStatusPageSubscriber, ImportedTeam, NoteCode, NoteValue, ToolImportAction,
+    ToolImportInviteTeam, ToolImportItemSummary, ToolImportNote, ToolImportPlan,
+    ToolImportPlanItem, ToolImportResourceKind as Kind, ToolImportSnapshot, TOOL_IMPORT_MAX_ITEMS,
 };
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// A record the project has, by name.
@@ -44,6 +49,19 @@ pub struct PreviousRecord {
     pub still_exists: bool,
 }
 
+/// A monitor the project has, with what it checks (`ToolImportExistingMonitor`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExistingMonitor {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its type.
+    pub monitor_type: String,
+    /// [`monitor_match_key`] of what it checks; `None` when it checks no address.
+    pub address_key: Option<String>,
+}
+
 /// What the project has (`ToolImportProjectState`).
 #[derive(Debug, Clone, Default)]
 pub struct ProjectState {
@@ -51,8 +69,30 @@ pub struct ProjectState {
     pub member_user_ids_by_email: HashMap<String, String>,
     /// Records of each kind, by name.
     pub existing_by_kind: HashMap<Kind, Vec<ExistingRecord>>,
+    /// The incident state OneUptime starts incidents in.
+    pub created_incident_state: Option<ExistingRecord>,
+    /// The incident state OneUptime ends incidents in.
+    pub resolved_incident_state: Option<ExistingRecord>,
+    /// The incident role that leads every incident.
+    pub primary_incident_role: Option<ExistingRecord>,
     /// What earlier imports made.
     pub previous_records: Vec<PreviousRecord>,
+    /// The project's monitors, with what they check.
+    pub existing_monitors: Vec<ExistingMonitor>,
+    /// Each status page's email subscribers (lowercase), by the page's id (lowercase).
+    pub subscriber_emails_by_status_page_id: HashMap<String, HashSet<String>>,
+}
+
+/// How many more of a kind the project's plan has room for, and its limit
+/// (`ToolImportPlanRoom`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRoom {
+    /// How many more fit; none (or fewer) when the plan is full.
+    pub room: i64,
+    /// The plan's limit, for the note.
+    pub limit: i64,
+    /// The note said when it is full, when not the kind's own.
+    pub note_code: Option<NoteCode>,
 }
 
 /// What the person may create (`ToolImportAccess`).
@@ -68,6 +108,59 @@ pub struct Access {
     pub default_invite_team_id: Option<String>,
     /// On the Free plan, a policy keeps one level.
     pub is_limited_to_one_level_per_policy: bool,
+    /// The room the project's plan has, of the kinds it counts.
+    pub plan_room_by_kind: HashMap<Kind, PlanRoom>,
+    /// Why a monitor that is checked cannot be made, where it cannot.
+    pub checked_monitor_refusal: Option<ToolImportNote>,
+    /// Why a status page's groups cannot be made, where they cannot.
+    pub status_page_group_refusal: Option<ToolImportNote>,
+    /// Why a status page cannot come over private, where it cannot. Such a
+    /// page is never made public instead: it is not brought over.
+    pub private_status_page_refusal: Option<ToolImportNote>,
+    /// Why a status page's visitors cannot choose the parts they follow on
+    /// the project's plan. The page comes over without the choice, and says so.
+    pub subscriber_choice_refusal: Option<ToolImportNote>,
+}
+
+/// The plan-limit note of each kind the plan counts (`PLAN_LIMIT_NOTE_CODES`).
+fn plan_limit_note_code(kind: Kind) -> Option<NoteCode> {
+    match kind {
+        Kind::Monitor => Some(NoteCode::MonitorPlanLimit),
+        Kind::StatusPage => Some(NoteCode::StatusPagePlanLimit),
+        Kind::StatusPageSubscriber => Some(NoteCode::SubscriberPlanLimit),
+        _ => None,
+    }
+}
+
+/// Words a tool adds to a severity's name that OneUptime's own severities
+/// spell differently: an imported "Critical" is OneUptime's "Critical
+/// Incident" (`SEVERITY_NAME_SUFFIXES`).
+const SEVERITY_NAME_SUFFIXES: [&str; 2] = [" incident", " severity"];
+
+/// `severityNameVariants`.
+fn severity_name_variants(name: &str) -> Vec<String> {
+    let normalized = normalize_import_name(name);
+    let mut variants = vec![normalized.clone()];
+    for suffix in SEVERITY_NAME_SUFFIXES {
+        match normalized.strip_suffix(suffix) {
+            Some(stripped) => variants.push(stripped.to_string()),
+            None => variants.push(format!("{normalized}{suffix}")),
+        }
+    }
+    variants
+}
+
+/// The plan a `NeedsPlan` refusal names (`planOf`).
+fn plan_of(refusal: &ToolImportNote) -> String {
+    match refusal
+        .values
+        .as_ref()
+        .and_then(|values| values.get("plan"))
+    {
+        Some(Value::String(plan)) => plan.clone(),
+        Some(Value::Number(plan)) if plan.as_f64() != Some(0.0) => plan.to_string(),
+        _ => String::new(),
+    }
 }
 
 /// `normalizeImportName`: trimmed, lowercase, one space between words.
@@ -101,23 +194,14 @@ pub fn build_plan(
         planned_names: HashMap::new(),
         created_count: 0,
         created_count_by_kind: HashMap::new(),
+        plan_room_used_by_kind: HashMap::new(),
         referenced_people: HashSet::new(),
+        status_page_items: HashMap::new(),
+        planned_subscriber_emails: HashMap::new(),
     };
     builder.collect_referenced_people();
-    for person in &snapshot.people {
-        builder.plan_person(person);
-    }
-    for team in &snapshot.teams {
-        builder.plan_team(team);
-    }
-    for service in &snapshot.services {
-        builder.plan_service(service);
-    }
-    for schedule in &snapshot.schedules {
-        builder.plan_schedule(schedule);
-    }
-    for policy in &snapshot.policies {
-        builder.plan_policy(policy);
+    for kind in Kind::ORDER {
+        builder.plan_kind(kind);
     }
     ToolImportPlan {
         source: snapshot.source,
@@ -130,6 +214,14 @@ pub fn build_plan(
     }
 }
 
+/// What a subscriber needs of the plan item of its status page.
+#[derive(Debug, Clone)]
+struct PlannedStatusPage {
+    name: String,
+    action: ToolImportAction,
+    existing_record_id: Option<String>,
+}
+
 struct PlanBuilder<'a> {
     snapshot: &'a ToolImportSnapshot,
     state: &'a ProjectState,
@@ -138,7 +230,13 @@ struct PlanBuilder<'a> {
     planned_names: HashMap<Kind, HashMap<String, String>>,
     created_count: usize,
     created_count_by_kind: HashMap<Kind, usize>,
+    /// How many of each kind the plan counts this import has taken room for.
+    plan_room_used_by_kind: HashMap<Kind, i64>,
     referenced_people: HashSet<String>,
+    /// The plan item of each status page read, by its source id.
+    status_page_items: HashMap<String, PlannedStatusPage>,
+    /// The addresses this import subscribes to each page, by the page's source id.
+    planned_subscriber_emails: HashMap<String, HashSet<String>>,
 }
 
 struct Named<'b> {
@@ -149,6 +247,10 @@ struct Named<'b> {
     summary: ToolImportItemSummary,
     references: Vec<String>,
     match_reason: Option<ToolImportNote>,
+    /// The names an existing record may have to be this one; its own name when none.
+    name_variants: Option<Vec<String>>,
+    /// Why this one item cannot be created, besides the kind's own refusal.
+    create_refusal: Option<ToolImportNote>,
 }
 
 fn unique_keys(keys: Vec<String>) -> Vec<String> {
@@ -176,6 +278,551 @@ impl PlanBuilder<'_> {
                     .extend(level.person_source_ids.iter().cloned());
             }
         }
+    }
+
+    /// `planKind`: every item of one kind.
+    fn plan_kind(&mut self, kind: Kind) {
+        let snapshot = self.snapshot;
+        match kind {
+            Kind::Person => {
+                for person in &snapshot.people {
+                    self.plan_person(person);
+                }
+            }
+            Kind::Team => {
+                for team in &snapshot.teams {
+                    self.plan_team(team);
+                }
+            }
+            Kind::Service => {
+                for service in &snapshot.services {
+                    self.plan_service(service);
+                }
+            }
+            Kind::IncidentSeverity => {
+                for severity in &snapshot.incident_severities {
+                    self.plan_named(Named {
+                        kind,
+                        source_id: &severity.source_id,
+                        name: &severity.name,
+                        notes: severity.notes.clone(),
+                        summary: ToolImportItemSummary::default(),
+                        references: Vec::new(),
+                        match_reason: None,
+                        name_variants: Some(severity_name_variants(&severity.name)),
+                        create_refusal: None,
+                    });
+                }
+            }
+            Kind::IncidentState => {
+                for state in &snapshot.incident_states {
+                    self.plan_incident_state(state);
+                }
+            }
+            Kind::IncidentRole => {
+                for role in &snapshot.incident_roles {
+                    self.plan_incident_role(role);
+                }
+            }
+            Kind::IncidentCustomField => {
+                for field in &snapshot.incident_custom_fields {
+                    self.plan_custom_field(field);
+                }
+            }
+            Kind::OnCallSchedule => {
+                for schedule in &snapshot.schedules {
+                    self.plan_schedule(schedule);
+                }
+            }
+            Kind::OnCallPolicy => {
+                for policy in &snapshot.policies {
+                    self.plan_policy(policy);
+                }
+            }
+            Kind::Monitor => self.plan_monitors(&snapshot.monitors),
+            Kind::StatusPage => {
+                for status_page in &snapshot.status_pages {
+                    self.plan_status_page(status_page);
+                }
+            }
+            Kind::StatusPageSubscriber => {
+                for subscriber in &snapshot.status_page_subscribers {
+                    self.plan_subscriber(subscriber);
+                }
+            }
+        }
+    }
+
+    /// The monitors, in the tool's order. The ones that start ticked are
+    /// planned first, so a paused monitor - offered unticked - never takes
+    /// the plan's last room from one that is on.
+    fn plan_monitors(&mut self, monitors: &[ImportedMonitor]) {
+        let start = self.items.len();
+        for is_paused in [false, true] {
+            for monitor in monitors {
+                if monitor.is_paused == is_paused {
+                    self.plan_monitor(monitor);
+                }
+            }
+        }
+        let mut order: HashMap<&str, usize> = HashMap::new();
+        for (index, monitor) in monitors.iter().enumerate() {
+            order.entry(monitor.source_id.as_str()).or_insert(index);
+        }
+        let mut planned = self.items.split_off(start);
+        planned.sort_by_key(|item| order.get(item.source_id.as_str()).copied().unwrap_or(0));
+        self.items.extend(planned);
+    }
+
+    /// A monitor. It comes over when OneUptime has a monitor that checks the
+    /// same thing at an address it can read; it is the monitor the project
+    /// already has when one of the same type and name checks the same
+    /// address; and a monitor that is checked counts towards the plan's
+    /// monitors, as one made by hand does. A monitor paused in the tool is
+    /// offered unticked, and comes over paused.
+    fn plan_monitor(&mut self, monitor: &ImportedMonitor) {
+        let monitor_type = monitor
+            .monitor_type
+            .as_deref()
+            .filter(|monitor_type| !monitor_type.is_empty());
+        let is_checked = monitor_type.is_some_and(|monitor_type| monitor_type != "Manual");
+        let summary = ToolImportItemSummary {
+            monitor_type: monitor_type.map(ToString::to_string),
+            destination: monitor
+                .destination
+                .clone()
+                .filter(|destination| !destination.is_empty()),
+            interval_seconds: monitor_type
+                .filter(|monitor_type| is_probed(monitor_type))
+                .map(|_| to_monitoring_interval(monitor.interval_seconds).seconds),
+            ..ToolImportItemSummary::default()
+        };
+        let mut item = self.new_item(
+            Kind::Monitor,
+            &monitor.source_id,
+            &monitor.name,
+            monitor.notes.clone(),
+            summary,
+            Vec::new(),
+        );
+        if let Some(reason) = monitor.skip_reason.clone() {
+            self.skip(item, reason);
+            return;
+        }
+        match monitor_problem(monitor) {
+            Some(MonitorProblem::Type) => {
+                self.skip(
+                    item,
+                    note_with(
+                        NoteCode::MonitorTypeNotSupported,
+                        [("type", NoteValue::from(&monitor.source_type))],
+                    ),
+                );
+                return;
+            }
+            Some(MonitorProblem::Address) => {
+                self.skip(
+                    item,
+                    note_with(
+                        NoteCode::MonitorAddressUnreadable,
+                        [(
+                            "address",
+                            NoteValue::from(monitor.destination.as_deref().unwrap_or_default()),
+                        )],
+                    ),
+                );
+                return;
+            }
+            None => {}
+        }
+        if self.take_previous(&mut item) {
+            self.items.push(item);
+            return;
+        }
+        let address_key = monitor_match_key(
+            monitor_type,
+            monitor.destination.as_deref(),
+            monitor.port,
+            monitor.dns_record_type.as_deref(),
+        );
+        let wanted = normalize_import_name(&monitor.name);
+        let existing = self
+            .state
+            .existing_monitors
+            .iter()
+            .find(|candidate| {
+                Some(candidate.monitor_type.as_str()) == monitor_type
+                    && candidate.address_key == address_key
+                    && normalize_import_name(&candidate.name) == wanted
+            })
+            .cloned();
+        if let Some(existing) = existing {
+            self.matched(
+                item,
+                &existing.id,
+                note_with(
+                    NoteCode::MonitorAlreadyChecked,
+                    [("name", NoteValue::from(&existing.name))],
+                ),
+            );
+            return;
+        }
+        let refusal = self
+            .access
+            .create_refusals
+            .get(&Kind::Monitor)
+            .cloned()
+            .or_else(|| {
+                is_checked
+                    .then(|| self.access.checked_monitor_refusal.clone())
+                    .flatten()
+            });
+        if let Some(refusal) = refusal {
+            self.skip(item, refusal);
+            return;
+        }
+        // Manual monitors are free: the plan counts the ones that are checked.
+        if is_checked {
+            if let Some(limit) = self.take_plan_room(Kind::Monitor) {
+                self.skip(item, limit);
+                return;
+            }
+        }
+        if !self.take_capacity(Kind::Monitor) {
+            let limit = self.over_limit(Kind::Monitor);
+            self.skip(item, limit);
+            return;
+        }
+        item.action = ToolImportAction::Create;
+        item.is_selectable = true;
+        item.is_selected_by_default = !monitor.is_paused;
+        self.items.push(item);
+    }
+
+    /// A status page, with the monitors it shows. It is the page the project
+    /// already has when one has its name, and counts towards the plan's
+    /// status pages.
+    fn plan_status_page(&mut self, status_page: &ImportedStatusPage) {
+        let mut notes = status_page.notes.clone();
+        let choice_refusal = self.access.subscriber_choice_refusal.clone();
+        let group_refusal = self.access.status_page_group_refusal.clone();
+        let has_groups = !status_page.groups.is_empty() && group_refusal.is_none();
+        // Its visitors chose what to follow: a choice the plan may not include.
+        if status_page.allows_subscribers_to_choose_resources == Some(true) {
+            if let Some(refusal) = &choice_refusal {
+                notes.push(note_with(
+                    NoteCode::StatusPageSubscriberChoiceNeedsPlan,
+                    [("plan", NoteValue::from(plan_of(refusal)))],
+                ));
+            }
+        }
+        // Groups the person or the plan may not make: everything shown ungrouped.
+        if !status_page.groups.is_empty() {
+            if let Some(refusal) = &group_refusal {
+                notes.push(if refusal.code == NoteCode::NeedsPlan {
+                    note_with(
+                        NoteCode::StatusPageGroupsNeedPlan,
+                        [("plan", NoteValue::from(plan_of(refusal)))],
+                    )
+                } else {
+                    note(NoteCode::StatusPageGroupsNotAllowed)
+                });
+            }
+        }
+        let index = self.plan_named(Named {
+            kind: Kind::StatusPage,
+            source_id: &status_page.source_id,
+            name: &status_page.name,
+            notes,
+            summary: ToolImportItemSummary {
+                resource_count: Some(status_page.resources.len()),
+                group_count: has_groups.then_some(status_page.groups.len()),
+                ..ToolImportItemSummary::default()
+            },
+            references: unique_keys(
+                status_page
+                    .resources
+                    .iter()
+                    .map(|resource| item_key(Kind::Monitor, &resource.monitor_source_id))
+                    .collect(),
+            ),
+            match_reason: None,
+            name_variants: None,
+            // A private page comes over private, or not at all: never public.
+            create_refusal: if status_page.is_public {
+                None
+            } else {
+                self.access.private_status_page_refusal.clone()
+            },
+        });
+        if let Some(item) = self.items.get(index) {
+            let planned = PlannedStatusPage {
+                name: item.name.clone(),
+                action: item.action,
+                existing_record_id: item.existing_record_id.clone(),
+            };
+            self.status_page_items
+                .insert(status_page.source_id.clone(), planned);
+        }
+    }
+
+    /// Someone who gets a status page's updates by email. They follow the page
+    /// the import brings over (or the one the project has of that name), and
+    /// are offered unticked: subscribers come over only when the person ticks
+    /// them and confirms they may move them.
+    fn plan_subscriber(&mut self, subscriber: &ImportedStatusPageSubscriber) {
+        let page = self
+            .status_page_items
+            .get(&subscriber.status_page_source_id)
+            .cloned();
+        let mut item = self.new_item(
+            Kind::StatusPageSubscriber,
+            &subscriber.source_id,
+            &subscriber.email,
+            subscriber.notes.clone(),
+            // The email is the item's name; the summary says whose page.
+            ToolImportItemSummary {
+                status_page_name: page.as_ref().map(|page| page.name.clone()),
+                ..ToolImportItemSummary::default()
+            },
+            vec![item_key(
+                Kind::StatusPage,
+                &subscriber.status_page_source_id,
+            )],
+        );
+        if let Some(reason) = subscriber.skip_reason.clone() {
+            self.skip(item, reason);
+            return;
+        }
+        let Some(page) = page.filter(|page| page.action != ToolImportAction::Skip) else {
+            self.skip(item, note(NoteCode::SubscriberPageLeftOut));
+            return;
+        };
+        if self.take_previous(&mut item) {
+            self.items.push(item);
+            return;
+        }
+        // Already following the page the project has: used as they are.
+        if let Some(page_id) = &page.existing_record_id {
+            let is_subscribed = self
+                .state
+                .subscriber_emails_by_status_page_id
+                .get(&page_id.to_lowercase())
+                .is_some_and(|emails| emails.contains(&subscriber.email));
+            if is_subscribed {
+                self.matched(item, page_id, note(NoteCode::SubscriberAlreadySubscribed));
+                return;
+            }
+        }
+        // The same address twice on one page: the first one brings them over.
+        let email = subscriber.email.to_lowercase();
+        if self
+            .planned_subscriber_emails
+            .get(&subscriber.status_page_source_id)
+            .is_some_and(|emails| emails.contains(&email))
+        {
+            self.skip(item, note(NoteCode::SubscriberAlreadySubscribed));
+            return;
+        }
+        if let Some(refusal) = self
+            .access
+            .create_refusals
+            .get(&Kind::StatusPageSubscriber)
+            .cloned()
+        {
+            self.skip(item, refusal);
+            return;
+        }
+        if let Some(limit) = self.take_plan_room(Kind::StatusPageSubscriber) {
+            self.skip(item, limit);
+            return;
+        }
+        if !self.take_capacity(Kind::StatusPageSubscriber) {
+            let limit = self.over_limit(Kind::StatusPageSubscriber);
+            self.skip(item, limit);
+            return;
+        }
+        self.planned_subscriber_emails
+            .entry(subscriber.status_page_source_id.clone())
+            .or_default()
+            .insert(email);
+        item.action = ToolImportAction::Create;
+        item.is_selectable = true;
+        item.is_selected_by_default = false;
+        self.items.push(item);
+    }
+
+    fn plan_incident_state(&mut self, state: &ImportedIncidentState) {
+        let item = self.new_item(
+            Kind::IncidentState,
+            &state.source_id,
+            &state.name,
+            state.notes.clone(),
+            ToolImportItemSummary::default(),
+            Vec::new(),
+        );
+        if state.kind == ImportedIncidentStateKind::Created {
+            if let Some(created) = self.state.created_incident_state.clone() {
+                self.matched(
+                    item,
+                    &created.id,
+                    note_with(
+                        NoteCode::StateMatchedToCreated,
+                        [("state", NoteValue::from(&created.name))],
+                    ),
+                );
+                return;
+            }
+        }
+        if state.kind == ImportedIncidentStateKind::Resolved {
+            if let Some(resolved) = self.state.resolved_incident_state.clone() {
+                self.matched(
+                    item,
+                    &resolved.id,
+                    note_with(
+                        NoteCode::StateMatchedToResolved,
+                        [("state", NoteValue::from(&resolved.name))],
+                    ),
+                );
+                return;
+            }
+        }
+        if state.kind != ImportedIncidentStateKind::InProgress {
+            self.skip(
+                item,
+                note_with(
+                    NoteCode::StateNotNeeded,
+                    [("category", NoteValue::from(&state.source_category))],
+                ),
+            );
+            return;
+        }
+        self.plan_named(Named {
+            kind: Kind::IncidentState,
+            source_id: &state.source_id,
+            name: &state.name,
+            notes: state.notes.clone(),
+            summary: ToolImportItemSummary::default(),
+            references: Vec::new(),
+            match_reason: None,
+            name_variants: None,
+            create_refusal: None,
+        });
+    }
+
+    fn plan_incident_role(&mut self, role: &ImportedIncidentRole) {
+        let item = self.new_item(
+            Kind::IncidentRole,
+            &role.source_id,
+            &role.name,
+            role.notes.clone(),
+            ToolImportItemSummary::default(),
+            Vec::new(),
+        );
+        if role.kind == ImportedIncidentRoleKind::Reporter {
+            self.skip(item, note(NoteCode::RoleReporter));
+            return;
+        }
+        if role.kind == ImportedIncidentRoleKind::Lead {
+            if let Some(primary) = self.state.primary_incident_role.clone() {
+                self.matched(
+                    item,
+                    &primary.id,
+                    note_with(
+                        NoteCode::RoleMatchedToPrimary,
+                        [("role", NoteValue::from(&primary.name))],
+                    ),
+                );
+                return;
+            }
+        }
+        self.plan_named(Named {
+            kind: Kind::IncidentRole,
+            source_id: &role.source_id,
+            name: &role.name,
+            notes: role.notes.clone(),
+            summary: ToolImportItemSummary::default(),
+            references: Vec::new(),
+            match_reason: None,
+            name_variants: None,
+            create_refusal: None,
+        });
+    }
+
+    fn plan_custom_field(&mut self, field: &ImportedIncidentCustomField) {
+        let field_type = field
+            .field_type
+            .clone()
+            .filter(|field_type| !field_type.is_empty());
+        let summary = ToolImportItemSummary {
+            field_type: field_type.clone(),
+            option_count: (!field.options.is_empty()).then_some(field.options.len()),
+            ..ToolImportItemSummary::default()
+        };
+        if field.is_from_catalog || field_type.is_none() {
+            let item = self.new_item(
+                Kind::IncidentCustomField,
+                &field.source_id,
+                &field.name,
+                field.notes.clone(),
+                summary,
+                Vec::new(),
+            );
+            self.skip(
+                item,
+                note(if field.is_from_catalog {
+                    NoteCode::CustomFieldFromCatalog
+                } else {
+                    NoteCode::CustomFieldTypeNotSupported
+                }),
+            );
+            return;
+        }
+        self.plan_named(Named {
+            kind: Kind::IncidentCustomField,
+            source_id: &field.source_id,
+            name: &field.name,
+            notes: field.notes.clone(),
+            summary,
+            references: Vec::new(),
+            match_reason: None,
+            name_variants: None,
+            create_refusal: None,
+        });
+    }
+
+    /// `takePrevious`: an item an earlier import brought over is shown as
+    /// such when its record is still there (true: it is dealt with), with a
+    /// note when it was deleted since and will be made again.
+    fn take_previous(&mut self, item: &mut ToolImportPlanItem) -> bool {
+        let Some(previous) = self.previous(item.kind, &item.source_id).cloned() else {
+            return false;
+        };
+        if previous.still_exists {
+            item.action = ToolImportAction::AlreadyImported;
+            item.existing_record_id = Some(previous.record_id);
+            item.reason = Some(note(NoteCode::AlreadyImported));
+            return true;
+        }
+        item.notes.push(note(NoteCode::ImportedBeforeDeletedSince));
+        false
+    }
+
+    /// `takePlanRoom`: room in the project's plan for one more of a kind it
+    /// counts - `None` when there is (and it is taken), else the note saying
+    /// the plan is full.
+    fn take_plan_room(&mut self, kind: Kind) -> Option<ToolImportNote> {
+        let room = self.access.plan_room_by_kind.get(&kind)?;
+        let used = self.plan_room_used_by_kind.get(&kind).copied().unwrap_or(0);
+        if used >= room.room {
+            let code = room
+                .note_code
+                .or_else(|| plan_limit_note_code(kind))
+                .unwrap_or(NoteCode::OverLimit);
+            return Some(note_with(code, [("limit", NoteValue::from(room.limit))]));
+        }
+        self.plan_room_used_by_kind.insert(kind, used + 1);
+        None
     }
 
     fn previous(&self, kind: Kind, source_id: &str) -> Option<&PreviousRecord> {
@@ -315,6 +962,8 @@ impl PlanBuilder<'_> {
                 .map(|id| item_key(Kind::Person, id))
                 .collect(),
             match_reason: Some(note(NoteCode::TeamNameExists)),
+            name_variants: None,
+            create_refusal: None,
         });
     }
 
@@ -331,6 +980,8 @@ impl PlanBuilder<'_> {
                 .map(|id| item_key(Kind::Team, id))
                 .collect(),
             match_reason: None,
+            name_variants: None,
+            create_refusal: None,
         });
         if let Some(item) = self.items.get_mut(index) {
             if item.action == ToolImportAction::Create && service.is_enabled == Some(false) {
@@ -380,6 +1031,8 @@ impl PlanBuilder<'_> {
             },
             references: unique_keys(references),
             match_reason: None,
+            name_variants: None,
+            create_refusal: None,
         });
         if let Some(item) = self.items.get_mut(index) {
             if item.action == ToolImportAction::Create && !schedule.is_enabled {
@@ -457,6 +1110,8 @@ impl PlanBuilder<'_> {
             },
             references: unique_keys(references),
             match_reason: None,
+            name_variants: None,
+            create_refusal: None,
         });
     }
 
@@ -499,6 +1154,7 @@ impl PlanBuilder<'_> {
             item.notes.push(note(NoteCode::ImportedBeforeDeletedSince));
         }
         let wanted = normalize_import_name(data.name);
+        let variants = data.name_variants.unwrap_or_else(|| vec![wanted.clone()]);
         let existing = self
             .state
             .existing_by_kind
@@ -506,7 +1162,7 @@ impl PlanBuilder<'_> {
             .and_then(|records| {
                 records
                     .iter()
-                    .find(|record| normalize_import_name(&record.name) == wanted)
+                    .find(|record| variants.contains(&normalize_import_name(&record.name)))
             })
             .cloned();
         if let Some(existing) = existing {
@@ -519,7 +1175,13 @@ impl PlanBuilder<'_> {
             self.matched(item, &existing.id, reason);
             return index;
         }
-        if let Some(refusal) = self.access.create_refusals.get(&data.kind).cloned() {
+        if let Some(refusal) = self
+            .access
+            .create_refusals
+            .get(&data.kind)
+            .cloned()
+            .or(data.create_refusal)
+        {
             self.skip(item, refusal);
             return index;
         }
@@ -541,6 +1203,10 @@ impl PlanBuilder<'_> {
                 return index;
             }
         }
+        if let Some(limit) = self.take_plan_room(data.kind) {
+            self.skip(item, limit);
+            return index;
+        }
         if !self.take_capacity(data.kind) {
             let limit = self.over_limit(data.kind);
             self.skip(item, limit);
@@ -561,7 +1227,10 @@ impl PlanBuilder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool_import::types::{ImportedPolicyLevel, ToolImportSource};
+    use crate::tool_import::types::{
+        ImportedIncidentSeverity, ImportedPolicyLevel, ImportedStatusPageGroup,
+        ImportedStatusPageResource, ToolImportSource,
+    };
 
     fn snapshot() -> ToolImportSnapshot {
         let mut snapshot = ToolImportSnapshot::empty(
@@ -712,6 +1381,808 @@ mod tests {
         assert_eq!(
             by_key["OnCallPolicy:p1"].existing_record_id.as_deref(),
             Some("rec")
+        );
+    }
+
+    // ---- Monitors, status pages and subscribers (`ToolImportPlannerMonitoring.test.ts`).
+
+    fn monitor(source_id: &str) -> ImportedMonitor {
+        ImportedMonitor {
+            source_id: source_id.into(),
+            name: format!("Site {source_id}"),
+            source_type: "http".into(),
+            monitor_type: Some("Website".into()),
+            destination: Some(format!("https://site-{source_id}.example.com")),
+            interval_seconds: Some(300.0),
+            ..ImportedMonitor::default()
+        }
+    }
+
+    fn manual(source_id: &str) -> ImportedMonitor {
+        ImportedMonitor {
+            monitor_type: Some("Manual".into()),
+            destination: None,
+            ..monitor(source_id)
+        }
+    }
+
+    fn status_page(source_id: &str, monitor_source_ids: &[&str]) -> ImportedStatusPage {
+        ImportedStatusPage {
+            source_id: source_id.into(),
+            name: format!("Page {source_id}"),
+            description: None,
+            page_title: None,
+            page_description: None,
+            is_public: true,
+            history_days: None,
+            allows_email_subscribers: None,
+            allows_subscribers_to_choose_resources: None,
+            is_hidden_from_search_engines: None,
+            groups: Vec::new(),
+            resources: monitor_source_ids
+                .iter()
+                .map(|id| ImportedStatusPageResource {
+                    key: (*id).into(),
+                    monitor_source_id: (*id).into(),
+                    group_key: None,
+                    display_name: format!("Site {id}"),
+                    display_description: None,
+                    show_uptime_percent: true,
+                    show_status_history_chart: true,
+                })
+                .collect(),
+            notes: Vec::new(),
+        }
+    }
+
+    fn subscriber(source_id: &str, status_page_source_id: &str) -> ImportedStatusPageSubscriber {
+        ImportedStatusPageSubscriber {
+            source_id: source_id.into(),
+            email: format!("{source_id}@example.com"),
+            status_page_source_id: status_page_source_id.into(),
+            resource_keys: Vec::new(),
+            skip_reason: None,
+            notes: Vec::new(),
+        }
+    }
+
+    fn uptime_snapshot() -> ToolImportSnapshot {
+        ToolImportSnapshot::empty(
+            ToolImportSource::UptimeRobot,
+            "2026-01-01T00:00:00.000Z".into(),
+        )
+    }
+
+    fn with_plan_room(kind: Kind, room: i64, limit: i64) -> Access {
+        let mut access = Access::default();
+        access.plan_room_by_kind.insert(
+            kind,
+            PlanRoom {
+                room,
+                limit,
+                note_code: None,
+            },
+        );
+        access
+    }
+
+    fn found<'p>(plan: &'p ToolImportPlan, kind: Kind, source_id: &str) -> &'p ToolImportPlanItem {
+        let key = item_key(kind, source_id);
+        plan.items
+            .iter()
+            .find(|item| item.key == key)
+            .unwrap_or_else(|| unreachable!("no item {key} in the plan"))
+    }
+
+    fn actions(plan: &ToolImportPlan) -> Vec<(String, ToolImportAction)> {
+        plan.items
+            .iter()
+            .map(|item| (item.source_id.clone(), item.action))
+            .collect()
+    }
+
+    #[test]
+    fn a_monitor_oneuptime_checks_the_same_way_is_created_ticked_saying_what_it_checks() {
+        let mut snapshot = uptime_snapshot();
+        let mut every_three_minutes = monitor("2");
+        every_three_minutes.interval_seconds = Some(180.0);
+        let heartbeat = ImportedMonitor {
+            monitor_type: Some("Incoming Request".into()),
+            destination: None,
+            interval_seconds: Some(86_400.0),
+            ..monitor("3")
+        };
+        let paused = ImportedMonitor {
+            is_paused: true,
+            ..monitor("5")
+        };
+        snapshot.monitors = vec![
+            monitor("1"),
+            every_three_minutes,
+            heartbeat,
+            manual("4"),
+            paused,
+        ];
+        let plan = build_plan(&snapshot, &ProjectState::default(), &Access::default());
+        let first = found(&plan, Kind::Monitor, "1");
+        assert_eq!(first.action, ToolImportAction::Create);
+        assert!(first.is_selectable && first.is_selected_by_default);
+        assert_eq!(
+            first.summary,
+            ToolImportItemSummary {
+                monitor_type: Some("Website".into()),
+                destination: Some("https://site-1.example.com".into()),
+                interval_seconds: Some(300),
+                ..ToolImportItemSummary::default()
+            }
+        );
+        // Every three minutes: OneUptime's closest is every two.
+        assert_eq!(
+            found(&plan, Kind::Monitor, "2").summary.interval_seconds,
+            Some(120)
+        );
+        // Heartbeats and manual monitors are not checked on an interval.
+        assert_eq!(
+            found(&plan, Kind::Monitor, "3").summary,
+            ToolImportItemSummary {
+                monitor_type: Some("Incoming Request".into()),
+                ..ToolImportItemSummary::default()
+            }
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "4").action,
+            ToolImportAction::Create
+        );
+        // Paused in the tool: offered unticked.
+        let paused = found(&plan, Kind::Monitor, "5");
+        assert_eq!(paused.action, ToolImportAction::Create);
+        assert!(paused.is_selectable && !paused.is_selected_by_default);
+    }
+
+    #[test]
+    fn a_check_or_an_address_oneuptime_cannot_take_is_named_in_the_tools_words() {
+        let mut snapshot = uptime_snapshot();
+        let port = |id: &str, port: Option<i64>| ImportedMonitor {
+            monitor_type: Some("Port".into()),
+            destination: Some("db.example.com".into()),
+            port,
+            ..monitor(id)
+        };
+        snapshot.monitors = vec![
+            ImportedMonitor {
+                monitor_type: None,
+                source_type: "UDP".into(),
+                ..monitor("udp")
+            },
+            ImportedMonitor {
+                monitor_type: None,
+                source_type: "port".into(),
+                skip_reason: Some(note(NoteCode::MonitorUpsideDown)),
+                ..monitor("upside-down")
+            },
+            ImportedMonitor {
+                monitor_type: Some("Kubernetes".into()),
+                ..monitor("kubernetes")
+            },
+            ImportedMonitor {
+                destination: Some("ftp://files.example.com".into()),
+                ..monitor("ftp")
+            },
+            ImportedMonitor {
+                destination: Some(String::new()),
+                ..monitor("empty")
+            },
+            port("no-port", None),
+            port("big-port", Some(70_000)),
+            ImportedMonitor {
+                monitor_type: Some("DNS".into()),
+                destination: Some("not a name!".into()),
+                ..monitor("dns")
+            },
+            ImportedMonitor {
+                monitor_type: Some("Ping".into()),
+                destination: Some("10.0.0.1".into()),
+                ..monitor("ping")
+            },
+        ];
+        let plan = build_plan(&snapshot, &ProjectState::default(), &Access::default());
+        let udp = found(&plan, Kind::Monitor, "udp");
+        assert_eq!(udp.action, ToolImportAction::Skip);
+        assert!(!udp.is_selectable);
+        assert_eq!(
+            udp.reason,
+            Some(note_with(
+                NoteCode::MonitorTypeNotSupported,
+                [("type", NoteValue::from("UDP"))]
+            ))
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "upside-down").reason,
+            Some(note(NoteCode::MonitorUpsideDown))
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "kubernetes")
+                .reason
+                .as_ref()
+                .map(|reason| reason.code),
+            Some(NoteCode::MonitorTypeNotSupported)
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "ftp").reason,
+            Some(note_with(
+                NoteCode::MonitorAddressUnreadable,
+                [("address", NoteValue::from("ftp://files.example.com"))]
+            ))
+        );
+        for id in ["empty", "no-port", "big-port", "dns"] {
+            let item = found(&plan, Kind::Monitor, id);
+            assert_eq!(item.action, ToolImportAction::Skip, "{id}");
+            assert_eq!(
+                item.reason.as_ref().map(|reason| reason.code),
+                Some(NoteCode::MonitorAddressUnreadable),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            found(&plan, Kind::Monitor, "ping").action,
+            ToolImportAction::Create
+        );
+        // Nothing is dropped.
+        assert_eq!(plan.items.len(), 9);
+    }
+
+    #[test]
+    fn the_projects_own_monitor_is_used_when_its_type_name_and_address_all_match() {
+        let existing = |id: &str,
+                        name: &str,
+                        monitor_type: &str,
+                        destination: &str,
+                        port: Option<i64>,
+                        record: Option<&str>| {
+            ExistingMonitor {
+                id: id.into(),
+                name: name.into(),
+                monitor_type: monitor_type.into(),
+                address_key: monitor_match_key(Some(monitor_type), Some(destination), port, record),
+            }
+        };
+        let state = ProjectState {
+            existing_monitors: vec![
+                existing(
+                    "m-home",
+                    "Home page",
+                    "Website",
+                    "https://EXAMPLE.com",
+                    None,
+                    None,
+                ),
+                existing(
+                    "m-db",
+                    "Database",
+                    "Port",
+                    "db.example.com",
+                    Some(5432),
+                    None,
+                ),
+                existing("m-mx", "Mail", "DNS", "example.com", None, Some("MX")),
+            ],
+            ..ProjectState::default()
+        };
+        let with = |id: &str, name: &str, monitor_type: &str, destination: &str| ImportedMonitor {
+            name: name.into(),
+            monitor_type: Some(monitor_type.into()),
+            destination: Some(destination.into()),
+            ..monitor(id)
+        };
+        let mut snapshot = uptime_snapshot();
+        snapshot.monitors = vec![
+            // Case and a trailing slash aside, the same check.
+            with("1", " home  PAGE ", "Website", "https://example.com/"),
+            with("2", "Home page", "Website", "https://example.org"),
+            with("3", "Home page", "API", "https://example.com"),
+            with("4", "Front page", "Website", "https://example.com"),
+            ImportedMonitor {
+                port: Some(5432),
+                ..with("5", "Database", "Port", "DB.example.com")
+            },
+            ImportedMonitor {
+                port: Some(5433),
+                ..with("6", "Database", "Port", "db.example.com")
+            },
+            ImportedMonitor {
+                dns_record_type: Some("MX".into()),
+                ..with("7", "Mail", "DNS", "example.com.")
+            },
+            ImportedMonitor {
+                dns_record_type: Some("TXT".into()),
+                ..with("8", "Mail", "DNS", "example.com")
+            },
+        ];
+        let plan = build_plan(&snapshot, &state, &Access::default());
+        let home = found(&plan, Kind::Monitor, "1");
+        assert_eq!(home.action, ToolImportAction::Match);
+        assert_eq!(home.existing_record_id.as_deref(), Some("m-home"));
+        assert!(!home.is_selectable);
+        assert_eq!(
+            home.reason,
+            Some(note_with(
+                NoteCode::MonitorAlreadyChecked,
+                [("name", NoteValue::from("Home page"))]
+            ))
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "5")
+                .existing_record_id
+                .as_deref(),
+            Some("m-db")
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "7")
+                .existing_record_id
+                .as_deref(),
+            Some("m-mx")
+        );
+        for id in ["2", "3", "4", "6", "8"] {
+            assert_eq!(
+                found(&plan, Kind::Monitor, id).action,
+                ToolImportAction::Create,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_plans_room_counts_monitors_that_are_checked_and_a_paused_one_never_takes_the_last() {
+        let mut snapshot = uptime_snapshot();
+        snapshot.monitors = vec![
+            monitor("1"),
+            manual("2"),
+            monitor("3"),
+            monitor("4"),
+            manual("5"),
+        ];
+        let plan = build_plan(
+            &snapshot,
+            &ProjectState::default(),
+            &with_plan_room(Kind::Monitor, 2, 5),
+        );
+        assert_eq!(
+            actions(&plan),
+            vec![
+                ("1".to_string(), ToolImportAction::Create),
+                ("2".to_string(), ToolImportAction::Create),
+                ("3".to_string(), ToolImportAction::Create),
+                ("4".to_string(), ToolImportAction::Skip),
+                ("5".to_string(), ToolImportAction::Create),
+            ]
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "4").reason,
+            Some(note_with(
+                NoteCode::MonitorPlanLimit,
+                [("limit", NoteValue::from(5_i64))]
+            ))
+        );
+        // A plan of its own says its own limit.
+        let mut own = with_plan_room(Kind::Monitor, 0, 3);
+        if let Some(room) = own.plan_room_by_kind.get_mut(&Kind::Monitor) {
+            room.note_code = Some(NoteCode::MonitorLimitReached);
+        }
+        let plan = build_plan(&snapshot, &ProjectState::default(), &own);
+        assert_eq!(
+            found(&plan, Kind::Monitor, "1").reason,
+            Some(note_with(
+                NoteCode::MonitorLimitReached,
+                [("limit", NoteValue::from(3_i64))]
+            ))
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "2").action,
+            ToolImportAction::Create
+        );
+
+        let paused = |id: &str| ImportedMonitor {
+            is_paused: true,
+            ..monitor(id)
+        };
+        snapshot.monitors = vec![paused("1"), monitor("2"), paused("3"), monitor("4")];
+        let plan = build_plan(
+            &snapshot,
+            &ProjectState::default(),
+            &with_plan_room(Kind::Monitor, 2, 10),
+        );
+        // The tool's order is kept.
+        assert_eq!(
+            actions(&plan),
+            vec![
+                ("1".to_string(), ToolImportAction::Skip),
+                ("2".to_string(), ToolImportAction::Create),
+                ("3".to_string(), ToolImportAction::Skip),
+                ("4".to_string(), ToolImportAction::Create),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_status_page_names_the_monitors_it_shows_and_says_what_the_plan_does_not_allow() {
+        let mut snapshot = uptime_snapshot();
+        snapshot.monitors = vec![monitor("1"), monitor("2")];
+        let mut grouped = status_page("p1", &["1", "2", "1"]);
+        grouped.groups = vec![
+            ImportedStatusPageGroup {
+                key: "g1".into(),
+                name: "Website".into(),
+                description: None,
+            },
+            ImportedStatusPageGroup {
+                key: "g2".into(),
+                name: "API".into(),
+                description: None,
+            },
+        ];
+        let mut private = status_page("private", &[]);
+        private.is_public = false;
+        let mut choosing = status_page("choosing", &[]);
+        choosing.allows_subscribers_to_choose_resources = Some(true);
+        let mut matched = status_page("matched", &[]);
+        matched.name = "acme STATUS".into();
+        matched.is_public = false;
+        snapshot.status_pages = vec![
+            grouped,
+            status_page("flat", &[]),
+            private,
+            choosing,
+            matched,
+        ];
+        let mut state = ProjectState::default();
+        state.existing_by_kind.insert(
+            Kind::StatusPage,
+            vec![ExistingRecord {
+                id: "sp-1".into(),
+                name: "Acme status".into(),
+            }],
+        );
+
+        let plan = build_plan(&snapshot, &state, &Access::default());
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert_eq!(page.action, ToolImportAction::Create);
+        assert!(page.is_selectable && page.is_selected_by_default);
+        assert_eq!(page.summary.resource_count, Some(3));
+        assert_eq!(page.summary.group_count, Some(2));
+        // Each monitor once: ticking the page ticks them too.
+        assert_eq!(
+            page.references,
+            vec![item_key(Kind::Monitor, "1"), item_key(Kind::Monitor, "2")]
+        );
+        let flat = found(&plan, Kind::StatusPage, "flat");
+        assert_eq!(
+            flat.summary,
+            ToolImportItemSummary {
+                resource_count: Some(0),
+                ..ToolImportItemSummary::default()
+            }
+        );
+        let matched = found(&plan, Kind::StatusPage, "matched");
+        assert_eq!(matched.action, ToolImportAction::Match);
+        assert_eq!(matched.existing_record_id.as_deref(), Some("sp-1"));
+        assert_eq!(
+            matched.reason,
+            Some(note_with(
+                NoteCode::NameExists,
+                [("name", NoteValue::from("Acme status"))]
+            ))
+        );
+        assert!(found(&plan, Kind::StatusPage, "choosing").notes.is_empty());
+
+        let growth = note_with(NoteCode::NeedsPlan, [("plan", NoteValue::from("Growth"))]);
+        let refused = Access {
+            private_status_page_refusal: Some(growth.clone()),
+            subscriber_choice_refusal: Some(note_with(
+                NoteCode::NeedsPlan,
+                [("plan", NoteValue::from("Scale"))],
+            )),
+            status_page_group_refusal: Some(growth.clone()),
+            ..Access::default()
+        };
+        let plan = build_plan(&snapshot, &state, &refused);
+        // A private page comes over private or not at all.
+        let private = found(&plan, Kind::StatusPage, "private");
+        assert_eq!(private.action, ToolImportAction::Skip);
+        assert_eq!(private.reason, Some(growth));
+        // The project's own page of that name is that page, whatever its plan.
+        assert_eq!(
+            found(&plan, Kind::StatusPage, "matched").action,
+            ToolImportAction::Match
+        );
+        let choosing = found(&plan, Kind::StatusPage, "choosing");
+        assert_eq!(choosing.action, ToolImportAction::Create);
+        assert_eq!(
+            choosing.notes,
+            vec![note_with(
+                NoteCode::StatusPageSubscriberChoiceNeedsPlan,
+                [("plan", NoteValue::from("Scale"))]
+            )]
+        );
+        // No groups will be made: the summary does not count them.
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert_eq!(page.summary.group_count, None);
+        assert_eq!(
+            page.notes,
+            vec![note_with(
+                NoteCode::StatusPageGroupsNeedPlan,
+                [("plan", NoteValue::from("Growth"))]
+            )]
+        );
+        assert!(found(&plan, Kind::StatusPage, "flat").notes.is_empty());
+        let not_allowed = Access {
+            status_page_group_refusal: Some(note(NoteCode::NoPermission)),
+            ..Access::default()
+        };
+        let plan = build_plan(&snapshot, &state, &not_allowed);
+        assert_eq!(
+            found(&plan, Kind::StatusPage, "p1").notes,
+            vec![note(NoteCode::StatusPageGroupsNotAllowed)]
+        );
+
+        // The plan's room counts status pages.
+        let plan = build_plan(&snapshot, &state, &with_plan_room(Kind::StatusPage, 1, 1));
+        assert_eq!(
+            found(&plan, Kind::StatusPage, "p1").action,
+            ToolImportAction::Create
+        );
+        assert_eq!(
+            found(&plan, Kind::StatusPage, "flat").reason,
+            Some(note_with(
+                NoteCode::StatusPagePlanLimit,
+                [("limit", NoteValue::from(1_i64))]
+            ))
+        );
+    }
+
+    #[test]
+    fn a_subscriber_is_offered_unticked_on_the_page_that_comes_over_once_per_page() {
+        let mut snapshot = uptime_snapshot();
+        snapshot.status_pages = vec![status_page("p1", &[]), status_page("p2", &[])];
+        let mut unconfirmed = subscriber("bob", "p1");
+        unconfirmed.skip_reason = Some(note(NoteCode::SubscriberNotConfirmed));
+        let mut twice = subscriber("ann-2", "p1");
+        twice.email = "ANN@example.com".into();
+        let mut first = subscriber("ann-1", "p1");
+        first.email = "ann@example.com".into();
+        let mut other_page = subscriber("ann-3", "p2");
+        other_page.email = "ann@example.com".into();
+        snapshot.status_page_subscribers = vec![
+            subscriber("cy", "p1"),
+            unconfirmed,
+            subscriber("carol", "missing"),
+            first,
+            twice,
+            other_page,
+        ];
+        let plan = build_plan(&snapshot, &ProjectState::default(), &Access::default());
+        let cy = found(&plan, Kind::StatusPageSubscriber, "cy");
+        assert_eq!(cy.name, "cy@example.com");
+        assert_eq!(cy.action, ToolImportAction::Create);
+        // Only with the person's tick and their word.
+        assert!(cy.is_selectable && !cy.is_selected_by_default);
+        assert_eq!(cy.summary.status_page_name.as_deref(), Some("Page p1"));
+        assert_eq!(cy.references, vec![item_key(Kind::StatusPage, "p1")]);
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "bob").reason,
+            Some(note(NoteCode::SubscriberNotConfirmed))
+        );
+        let carol = found(&plan, Kind::StatusPageSubscriber, "carol");
+        assert_eq!(carol.reason, Some(note(NoteCode::SubscriberPageLeftOut)));
+        assert_eq!(carol.summary, ToolImportItemSummary::default());
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "ann-1").action,
+            ToolImportAction::Create
+        );
+        let twice = found(&plan, Kind::StatusPageSubscriber, "ann-2");
+        assert_eq!(twice.action, ToolImportAction::Skip);
+        assert_eq!(
+            twice.reason,
+            Some(note(NoteCode::SubscriberAlreadySubscribed))
+        );
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "ann-3").action,
+            ToolImportAction::Create
+        );
+
+        // The page itself is refused: so are its subscribers.
+        let mut refusals = Access::default();
+        refusals
+            .create_refusals
+            .insert(Kind::StatusPage, note(NoteCode::NoPermission));
+        let plan = build_plan(&snapshot, &ProjectState::default(), &refusals);
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "cy").reason,
+            Some(note(NoteCode::SubscriberPageLeftOut))
+        );
+
+        // The plan's room and the person's permissions count subscribers.
+        let plan = build_plan(
+            &snapshot,
+            &ProjectState::default(),
+            &with_plan_room(Kind::StatusPageSubscriber, 1, 100),
+        );
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "ann-1").reason,
+            Some(note_with(
+                NoteCode::SubscriberPlanLimit,
+                [("limit", NoteValue::from(100_i64))]
+            ))
+        );
+        let mut refusals = Access::default();
+        refusals
+            .create_refusals
+            .insert(Kind::StatusPageSubscriber, note(NoteCode::NoPermission));
+        let plan = build_plan(&snapshot, &ProjectState::default(), &refusals);
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "cy").reason,
+            Some(note(NoteCode::NoPermission))
+        );
+    }
+
+    #[test]
+    fn someone_already_following_the_projects_page_is_that_subscriber() {
+        let mut snapshot = uptime_snapshot();
+        snapshot.status_pages = vec![status_page("p1", &[])];
+        snapshot.status_page_subscribers = vec![subscriber("ann", "p1"), subscriber("bob", "p1")];
+        let mut state = ProjectState::default();
+        state.existing_by_kind.insert(
+            Kind::StatusPage,
+            vec![ExistingRecord {
+                id: "SP-1".into(),
+                name: "Page p1".into(),
+            }],
+        );
+        state.subscriber_emails_by_status_page_id.insert(
+            "sp-1".into(),
+            HashSet::from(["ann@example.com".to_string()]),
+        );
+        let plan = build_plan(&snapshot, &state, &Access::default());
+        let ann = found(&plan, Kind::StatusPageSubscriber, "ann");
+        assert_eq!(ann.action, ToolImportAction::Match);
+        assert_eq!(ann.existing_record_id.as_deref(), Some("SP-1"));
+        assert_eq!(
+            ann.reason,
+            Some(note(NoteCode::SubscriberAlreadySubscribed))
+        );
+        // Someone new to that page joins it.
+        assert_eq!(
+            found(&plan, Kind::StatusPageSubscriber, "bob").action,
+            ToolImportAction::Create
+        );
+    }
+
+    #[test]
+    fn incident_settings_are_matched_by_what_they_mean_and_made_when_new() {
+        let mut snapshot = uptime_snapshot();
+        snapshot.incident_severities = vec![ImportedIncidentSeverity {
+            source_id: "sev1".into(),
+            name: "Critical Incident".into(),
+            description: None,
+            order: 1,
+            notes: Vec::new(),
+        }];
+        let state_of = |id: &str, kind: ImportedIncidentStateKind| ImportedIncidentState {
+            source_id: id.into(),
+            name: format!("State {id}"),
+            description: None,
+            kind,
+            source_category: "live".into(),
+            order: 1,
+            notes: Vec::new(),
+        };
+        snapshot.incident_states = vec![
+            state_of("triage", ImportedIncidentStateKind::Created),
+            state_of("fixing", ImportedIncidentStateKind::InProgress),
+            state_of("closed", ImportedIncidentStateKind::Resolved),
+            state_of("declined", ImportedIncidentStateKind::NotNeeded),
+        ];
+        let role_of = |id: &str, kind: ImportedIncidentRoleKind| ImportedIncidentRole {
+            source_id: id.into(),
+            name: format!("Role {id}"),
+            description: None,
+            kind,
+            notes: Vec::new(),
+        };
+        snapshot.incident_roles = vec![
+            role_of("lead", ImportedIncidentRoleKind::Lead),
+            role_of("reporter", ImportedIncidentRoleKind::Reporter),
+            role_of("scribe", ImportedIncidentRoleKind::Custom),
+        ];
+        let field_of = |id: &str, field_type: Option<&str>, is_from_catalog: bool| {
+            ImportedIncidentCustomField {
+                source_id: id.into(),
+                name: format!("Field {id}"),
+                description: None,
+                field_type: field_type.map(ToString::to_string),
+                options: vec!["a".into(), "b".into()],
+                is_from_catalog,
+                notes: Vec::new(),
+            }
+        };
+        snapshot.incident_custom_fields = vec![
+            field_of("team", Some("Dropdown"), false),
+            field_of("catalog", Some("Dropdown"), true),
+            field_of("odd", None, false),
+        ];
+        let mut state = ProjectState::default();
+        state.existing_by_kind.insert(
+            Kind::IncidentSeverity,
+            vec![ExistingRecord {
+                id: "sev-critical".into(),
+                name: "Critical".into(),
+            }],
+        );
+        let existing = |id: &str, name: &str| {
+            Some(ExistingRecord {
+                id: id.into(),
+                name: name.into(),
+            })
+        };
+        state.created_incident_state = existing("st-created", "Identified");
+        state.resolved_incident_state = existing("st-resolved", "Resolved");
+        state.primary_incident_role = existing("role-commander", "Incident Commander");
+        let plan = build_plan(&snapshot, &state, &Access::default());
+
+        // "Critical Incident" is the project's "Critical".
+        let severity = found(&plan, Kind::IncidentSeverity, "sev1");
+        assert_eq!(severity.action, ToolImportAction::Match);
+        assert_eq!(severity.existing_record_id.as_deref(), Some("sev-critical"));
+        let triage = found(&plan, Kind::IncidentState, "triage");
+        assert_eq!(triage.existing_record_id.as_deref(), Some("st-created"));
+        assert_eq!(
+            triage.reason,
+            Some(note_with(
+                NoteCode::StateMatchedToCreated,
+                [("state", NoteValue::from("Identified"))]
+            ))
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentState, "closed")
+                .existing_record_id
+                .as_deref(),
+            Some("st-resolved")
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentState, "fixing").action,
+            ToolImportAction::Create
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentState, "declined").reason,
+            Some(note_with(
+                NoteCode::StateNotNeeded,
+                [("category", NoteValue::from("live"))]
+            ))
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentRole, "lead")
+                .existing_record_id
+                .as_deref(),
+            Some("role-commander")
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentRole, "reporter").reason,
+            Some(note(NoteCode::RoleReporter))
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentRole, "scribe").action,
+            ToolImportAction::Create
+        );
+        let team = found(&plan, Kind::IncidentCustomField, "team");
+        assert_eq!(team.action, ToolImportAction::Create);
+        assert_eq!(team.summary.field_type.as_deref(), Some("Dropdown"));
+        assert_eq!(team.summary.option_count, Some(2));
+        assert_eq!(
+            found(&plan, Kind::IncidentCustomField, "catalog").reason,
+            Some(note(NoteCode::CustomFieldFromCatalog))
+        );
+        assert_eq!(
+            found(&plan, Kind::IncidentCustomField, "odd").reason,
+            Some(note(NoteCode::CustomFieldTypeNotSupported))
         );
     }
 }
