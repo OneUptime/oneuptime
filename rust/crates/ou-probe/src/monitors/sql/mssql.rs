@@ -425,6 +425,10 @@ async fn connect_with_options(
                 if let Some(eencrypt) = prelogin_error.lock().take() {
                     return Err(eencrypt);
                 }
+                #[cfg(ou_mssql_integrated_auth)]
+                if let tiberius::error::Error::Gssapi(said) = &error {
+                    return Err(DbError::new(kerberos_error(said, host, port)));
+                }
                 let mapped = mssql_connect_error(error, config.use_ssl);
                 Err(request_error(mapped, said.lock().split_off(0)))
             }
@@ -535,10 +539,6 @@ fn request_error(error: DbError, mut said: Vec<DbError>) -> DbError {
 
 /// Maps a connection-phase driver error into tedious 20 wording (preserving `EENCRYPT`).
 fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool) -> DbError {
-    #[cfg(ou_mssql_integrated_auth)]
-    if let tiberius::error::Error::Gssapi(said) = &error {
-        return DbError::new(kerberos_error(said));
-    }
     if let tiberius::error::Error::Protocol(ref msg) = error {
         if msg.contains("Server does not allow the requested encryption level") {
             return DbError::coded(
@@ -554,18 +554,19 @@ fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool) -> DbError 
     mssql_error(error)
 }
 
-/// Why Kerberos would not sign the probe in, in its own words, and what to look at.
+/// Why Kerberos would not sign the probe in to `host`, in its own words, with the service
+/// principal it was asked for, which those words leave out, and what to look at.
 #[cfg(any(test, ou_mssql_integrated_auth))]
-fn kerberos_error(said: &str) -> String {
+fn kerberos_error(said: &str, host: &str, port: u16) -> String {
     let said = said
         .strip_prefix(GSSAPI_PREFIX)
         .and_then(|said| said.strip_suffix(')'))
         .unwrap_or(said);
     format!(
-        "Windows Integrated Authentication failed on the probe: {said}. The probe needs a \
-         Kerberos ticket (KRB5CCNAME) or a keytab (KRB5_CLIENT_KTNAME) of a domain account, and \
-         this monitor the host name in the SQL Server's MSSQLSvc service principal name. Or use \
-         a SQL Server login (username and password)."
+        "Windows Integrated Authentication failed on the probe: {said}. The probe asked Kerberos \
+         for MSSQLSvc/{host}:{port}. Check that the SQL Server has this service principal name, \
+         and that the probe holds a ticket (KRB5CCNAME) or a keytab (KRB5_CLIENT_KTNAME) of a \
+         domain account. Or use a SQL Server login (username and password)."
     )
 }
 
@@ -1165,22 +1166,26 @@ mod tests {
     }
 
     #[test]
-    fn kerberos_says_itself_why_it_would_not_sign_in() {
+    fn a_refused_kerberos_sign_in_says_why_and_for_which_service() {
         let no_ticket = "No Kerberos credentials available (default cache: FILE:/tmp/krb5cc_65532)";
-        let said = kerberos_error(&format!("{GSSAPI_PREFIX}{no_ticket})"));
+        let said = kerberos_error(
+            &format!("{GSSAPI_PREFIX}{no_ticket})"),
+            "sql.corp.example",
+            1433,
+        );
         assert!(
             said.starts_with(&format!(
-                "Windows Integrated Authentication failed on the probe: {no_ticket}. "
+                "Windows Integrated Authentication failed on the probe: {no_ticket}. The probe \
+                 asked Kerberos for MSSQLSvc/sql.corp.example:1433. "
             )),
             "{said}"
         );
-        assert!(
-            said.contains("KRB5_CLIENT_KTNAME") && said.contains("MSSQLSvc"),
-            "{said}"
-        );
+        assert!(said.contains("KRB5_CLIENT_KTNAME"), "{said}");
         // Words without the prefix are kept as they are.
-        assert!(kerberos_error("The context has expired")
-            .contains("on the probe: The context has expired. "));
+        assert!(
+            kerberos_error("The context has expired", "sql.corp.example", 1433)
+                .contains("on the probe: The context has expired. ")
+        );
     }
 
     /// A real SQL Server, one that trusts a domain, and the keytab of an account of it:
@@ -1221,14 +1226,17 @@ mod tests {
             assert_eq!(rows[0].get("login"), Some(&json!(login)), "SSL: {use_ssl}");
             assert_eq!(rows[0].get("scheme"), Some(&json!("KERBEROS")));
         }
-        // The same server by a name no service principal has: Kerberos says which it looked for.
+        // The same server by a name no service principal has: the error names the one asked for.
         let refused = run_query(&config("127.0.0.1", true), who, 10)
             .await
             .err()
             .ok_or("signed in without a service principal")?
             .message;
         assert!(
-            refused.contains(&format!("MSSQLSvc/127.0.0.1:{port}")),
+            refused.contains(&format!(
+                "Server not found in Kerberos database. The probe asked Kerberos for \
+                 MSSQLSvc/127.0.0.1:{port}. "
+            )),
             "{refused}"
         );
         Ok(())
