@@ -20,6 +20,7 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod cloud_account;
 pub mod cloud_cost_report;
 pub mod custom_role_sync;
 pub mod dashboard;
@@ -44,6 +45,7 @@ pub mod owner_picks;
 pub mod recommendation;
 pub mod report_schedule;
 pub mod required_tags;
+pub mod resource_ai_access;
 pub mod resource_defaults;
 pub mod runbook;
 pub mod runbook_execution;
@@ -74,6 +76,12 @@ use std::sync::Arc;
 /// and base-class hooks).
 fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
     vec![
+        (
+            "CloudAccount",
+            Arc::new(cloud_account::CloudAccountHooks::new(
+                deps.dashboard_url.clone(),
+            )),
+        ),
         (
             "CloudCostLineItem",
             Arc::new(line_items::CloudCostLineItemHooks),
@@ -319,6 +327,7 @@ pub fn register_model_hooks(
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
     Ok(())
 }
 
@@ -408,12 +417,13 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(resource_ai_access::hooks::resource_tables());
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
         assert_eq!(
             register_model_hooks(&mut registry, &ModelHookDeps::default()),
-            Err(HookRegistryError::AlreadyRegistered("CloudCostLineItem"))
+            Err(HookRegistryError::AlreadyRegistered("CloudAccount"))
         );
         Ok(())
     }

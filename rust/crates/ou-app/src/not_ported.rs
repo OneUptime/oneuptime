@@ -580,13 +580,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
-        table: "CloudAccount",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
-    },
-    NotPortedHook {
         table: "DashboardOIDC",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
