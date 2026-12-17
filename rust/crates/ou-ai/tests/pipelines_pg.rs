@@ -1710,7 +1710,6 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
 async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
-    let user_id = seed_user(&pool, "http-user").await?;
     let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
     let case_id = seed_security_case(&pool, project_id).await?;
     let agent_id = seed_ai_agent(&pool, project_id).await?;

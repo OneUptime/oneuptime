@@ -382,7 +382,7 @@ async fn refuse_while_product_off(
     body: &Map<String, Value>,
     with_ai_chat: bool,
 ) -> Result<(), CardError> {
-    let Some(server_products) = state.server_products.as_ref() else {
+    let Some(server_products) = state.server_products() else {
         return Ok(());
     };
     let text = |key: &str| {

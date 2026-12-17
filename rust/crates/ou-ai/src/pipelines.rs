@@ -734,7 +734,8 @@ pub struct AiState {
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
     /// The products the server has switched off (Node's `ServerProducts`): Ask AI's routes are
-    /// refused while Ask AI is; without it, every product is on.
+    /// refused while Ask AI is, and the investigation card's buttons while the incident's or
+    /// alert's product is; without it, every product is on.
     server_products: Option<ServerProducts>,
     /// What GitLab, Forgejo and Gitea are reached with, to open a fix's merge or pull
     /// request there through the repository's connection; none on a server that reaches
@@ -747,9 +748,6 @@ pub struct AiState {
     /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
     /// agentic runner and every investigation (#14466).
     run_limits: Option<Arc<dyn AiRunLimitsSource>>,
-    /// The products this server switches off (Node's `ServerProducts`): the investigation
-    /// card's buttons refuse while the incident's or alert's product is off. Unset, none is.
-    pub(crate) server_products: Option<ServerProducts>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -881,15 +879,7 @@ impl AiState {
             code_hosts: None,
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
-            server_products: None,
         }
-    }
-
-    /// The products this server switches off (Node's `ServerProducts`), which the
-    /// investigation card's buttons refuse while off.
-    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
-        self.server_products = Some(server_products);
-        self
     }
 
     /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.
@@ -1032,7 +1022,8 @@ impl AiState {
     }
 
     /// Refuses Ask AI's routes while the server has switched Ask AI off, in Node's words
-    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`).
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`), and the investigation card's
+    /// buttons while the incident's or alert's product is off.
     pub fn with_server_products(mut self, products: ServerProducts) -> Self {
         self.server_products = Some(products);
         self
