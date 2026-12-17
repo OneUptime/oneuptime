@@ -40,7 +40,7 @@ struct Shared {
     app: Router,
 }
 
-/// A scene: two projects, a key of each, two labels of the first, over the shared database.
+/// A scene: a project, over the shared database.
 struct World {
     pool: PgPool,
     app: Router,
