@@ -69,7 +69,10 @@ async fn database_server(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
     .bind(id)
     .bind(project)
     .bind(format!("orders-db-{}", id.simple()))
-    .bind(format!("postgresql|orders-{}.example.com:5432", id.simple()))
+    .bind(format!(
+        "postgresql|orders-{}.example.com:5432",
+        id.simple()
+    ))
     .execute(pool)
     .await?;
     Ok(id)
@@ -195,15 +198,16 @@ async fn a_database_agent_reads_the_databases_of_its_server_and_the_server_recor
     // An agent that was given a database of another project is refused, saying so.
     let (elsewhere, _) = project(&pool).await?;
     let foreign = database_server(&pool, elsewhere).await?;
-    let astray =
-        ResourceAiConfig::from_env(&agent_env(&base, &key, foreign, &customer_url, "true"), None);
+    let astray = ResourceAiConfig::from_env(
+        &agent_env(&base, &key, foreign, &customer_url, "true"),
+        None,
+    );
     assert!(client_of(&astray)?.register(&astray, &[]).await.is_err());
-    let registered: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "ResourceAiAgent" WHERE "projectId" = ANY($1)"#,
-    )
-    .bind(vec![project_id, elsewhere])
-    .fetch_one(&pool)
-    .await?;
+    let registered: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ResourceAiAgent" WHERE "projectId" = ANY($1)"#)
+            .bind(vec![project_id, elsewhere])
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(registered, 0);
 
     // One whose owner has not turned reading on is tied to its server, and handed nothing.
@@ -269,7 +273,9 @@ async fn a_database_agent_reads_the_databases_of_its_server_and_the_server_recor
     let target: Option<Value> = store.try_get("tableHealthTarget")?;
     assert_eq!(
         target,
-        Some(json!({ "databaseName": customer.name(), "host": "orders.example.com", "port": 5432 }))
+        Some(
+            json!({ "databaseName": customer.name(), "host": "orders.example.com", "port": 5432 })
+        )
     );
     let orders = sqlx::query(
         r#"SELECT "_id", "rowCount", "columnCount" FROM "DataAsset"

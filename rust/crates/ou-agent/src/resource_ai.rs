@@ -6032,7 +6032,10 @@ mod tests {
                                 Json(json!({ "message": "Data store not found." })),
                             );
                         }
-                        (axum::http::StatusCode::OK, Json(json!({ "accepted": true })))
+                        (
+                            axum::http::StatusCode::OK,
+                            Json(json!({ "accepted": true })),
+                        )
                     }
                 }),
             );

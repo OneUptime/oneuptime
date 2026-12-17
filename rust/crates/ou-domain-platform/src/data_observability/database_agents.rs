@@ -652,7 +652,7 @@ fn read_target(value: Option<&Value>) -> Option<TableHealthTarget> {
     let target = TableHealthTarget {
         database_name: name("databaseName"),
         host: name("host"),
-        port: (port.fract() == 0.0 && port > 0.0 && port < 65536.0).then(|| port as u16),
+        port: (port.fract() == 0.0 && port > 0.0 && port < 65536.0).then_some(port as u16),
     };
     (target.database_name.is_some() || target.host.is_some()).then_some(target)
 }
