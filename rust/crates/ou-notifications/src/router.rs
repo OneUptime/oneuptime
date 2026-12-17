@@ -62,6 +62,7 @@ pub mod auth;
 pub mod call_keypad;
 pub mod incoming_call;
 mod push_relay;
+pub mod project_test_sends;
 pub mod stores;
 pub mod user_routes;
 mod workspace_handlers;
@@ -630,6 +631,9 @@ fn core_notification_routes(
             post(incoming_call::handle_incoming_call_dial_status_query),
         )
         .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
+        // Send Test SMS and Send Test Call on a project's own configuration.
+        .route("/sms/test", post(project_test_sends::handle_sms_test))
+        .route("/call/test", post(project_test_sends::handle_call_test))
         .route("/telegram/webhook", post(handle_telegram_webhook))
         .route("/telegram/connect", post(handle_telegram_connect))
         .route("/telegram/verify-bot", post(handle_telegram_verify_bot))

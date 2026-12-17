@@ -2910,6 +2910,7 @@ dependencies = [
  "ou-i18n",
  "ou-markdown",
  "ou-security",
+ "ou-setup",
  "ou-tz",
  "ou-wire",
  "parking_lot",

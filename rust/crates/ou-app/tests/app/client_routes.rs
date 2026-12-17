@@ -96,9 +96,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/workspace-user-group/disconnect", "#14411"),
     ("GET", "/api/workspace-user-group/schedule/{}", "#14411"),
     ("POST", "/api/workspace-user-group/sync/{}", "#14411"),
-    ("POST", "/notification/call/test", "#14411"),
     ("GET", "/notification/server-aws-identity", "#14411"),
-    ("POST", "/notification/sms/test", "#14411"),
     // #14411, section 4: the AI pages' routes (track B).
     ("POST", "/api/closed-loop-overview/autonomy", "#14411"),
     ("POST", "/api/closed-loop-overview/summary", "#14411"),
