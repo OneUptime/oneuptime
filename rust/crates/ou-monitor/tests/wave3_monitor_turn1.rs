@@ -45,6 +45,7 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, SqlxPgExecutor,
 };
+use ou_domain_core::probe_valkey::read_hash_all;
 use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };
@@ -60,7 +61,7 @@ use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
 use ou_monitor::probe_extras::{
     pending_work_feature, ProbeAliveResponse, ProbeAuthCache, ProbePendingWorkHints,
-    ProbeSchedulingMetrics, ProbeUpdateEffects, PROBE_SCHEDULING_METRICS_KEY_PREFIX,
+    ProbeSchedulingMetrics, ProbeUpdateEffects, PROBE_SCHEDULING_METRICS_KEY,
 };
 use ou_monitor::probe_store::{PgProbeStore, StoredProbe};
 use ou_monitor::records::{MonitorRecords, RecordKind};
@@ -950,13 +951,25 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
             now,
             &[(Some(now - ChronoDuration::seconds(90)), Some(60_000))],
         );
-        metrics.publish_to_cache(shared.as_ref(), now).await;
-        let metrics_key = format!("{PROBE_SCHEDULING_METRICS_KEY_PREFIX}{replica_id}");
-        let snap = shared.get(&metrics_key).await?;
-        assert!(snap.is_some());
+        let metrics = metrics.with_publisher(Arc::clone(&shared));
+        metrics.publish(now).await;
+        let views = read_hash_all(Some(&shared), PROBE_SCHEDULING_METRICS_KEY)
+            .await
+            .ok_or("the hash is read")?;
+        let view: Value =
+            serde_json::from_str(views.get(&replica_id).ok_or("this replica's view")?)?;
+        assert_eq!(view["replica"], replica_id.as_str());
+        assert_eq!(view["monitorsLateByAnInterval"], 1);
 
-        // Clean up Valkey keys created by this test.
-        let _ = shared.delete(&metrics_key).await;
+        // Clean up what this test wrote: its replica's field of the hash, and its keys.
+        if let Some(valkey) = shared.as_valkey() {
+            let _ = valkey
+                .hash_delete(
+                    PROBE_SCHEDULING_METRICS_KEY,
+                    std::slice::from_ref(&replica_id),
+                )
+                .await;
+        }
         let _ = shared
             .delete(&format!("probe-auth-key-hash:{probe_id}"))
             .await;

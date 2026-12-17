@@ -3642,7 +3642,7 @@ async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
             "success": true,
             "message": "Webhook received",
             "handled": false,
-            "outcome": "not-tracked",
+            "outcome": "code-not-served",
         })
     );
     let reply = fx

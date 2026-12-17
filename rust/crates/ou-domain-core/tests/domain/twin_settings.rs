@@ -17,8 +17,7 @@ use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AcmeChallengeRecord, CustomFieldDefinitionEntry, CustomFieldRecordEntry, DomainError,
     DomainRecord, GitHubCodeRepositoryRecord, GitHubConnectStateRecord,
-    GitHubInstallationRepository, GitHubPullRequestTrackUpdate, InMemoryCoreStore, SettingsStore,
-    StoredFileRecord,
+    GitHubInstallationRepository, InMemoryCoreStore, SettingsStore, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -658,57 +657,6 @@ impl SettingsStore for TwinStore {
                 .await;
         };
         pg.find_connected_github_repository(installation_id, org, repo)
-            .await
-    }
-
-    async fn enqueue_github_ai_run(
-        &self,
-        project_id: &str,
-        code_repository_id: &str,
-        command_type: &str,
-        surface: &str,
-        conversation_number: u64,
-        instruction: &str,
-    ) -> Result<String, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .enqueue_github_ai_run(
-                    project_id,
-                    code_repository_id,
-                    command_type,
-                    surface,
-                    conversation_number,
-                    instruction,
-                )
-                .await;
-        };
-        pg.enqueue_github_ai_run(
-            project_id,
-            code_repository_id,
-            command_type,
-            surface,
-            conversation_number,
-            instruction,
-        )
-        .await
-    }
-
-    async fn update_open_fix_pull_requests(
-        &self,
-        installation_id: &str,
-        org: &str,
-        repo: &str,
-        pr_number: i32,
-        update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .update_open_fix_pull_requests(installation_id, org, repo, pr_number, update)
-                .await;
-        };
-        pg.update_open_fix_pull_requests(installation_id, org, repo, pr_number, update)
             .await
     }
 }

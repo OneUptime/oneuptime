@@ -23,7 +23,7 @@ use crate::shown_image_access;
 use crate::state::{
     AcmeChallengeRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
     CustomFieldRecordEntry, DomainRecord, GitHubCodeRepositoryRecord, GitHubConnectStateRecord,
-    GitHubInstallationRepository, GitHubPullRequestTrackUpdate, SettingsStore, StoredFileRecord,
+    GitHubInstallationRepository, SettingsStore, StoredFileRecord,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -853,8 +853,7 @@ impl SettingsStore for PgCoreStore {
     ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
         let row = sqlx::query(
             r#"SELECT cr."_id", cr."projectId", cr."name", cr."organizationName",
-                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId",
-                      cr."gitHubTriggerLabel", cr."isGitHubCommandsEnabled"
+                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId"
                FROM "CodeRepository" cr
                INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
                WHERE cr."gitHubAppInstallationId" = $1
@@ -888,148 +887,7 @@ impl SettingsStore for PgCoreStore {
                 .map_err(failed)?
                 .unwrap_or_else(|| "main".to_string()),
             git_hub_app_installation_id: row.try_get("gitHubAppInstallationId").map_err(failed)?,
-            git_hub_trigger_label: row.try_get("gitHubTriggerLabel").map_err(failed)?,
-            is_github_commands_enabled: row
-                .try_get::<Option<bool>, _>("isGitHubCommandsEnabled")
-                .map_err(failed)?
-                .unwrap_or(true),
         }))
-    }
-
-    async fn enqueue_github_ai_run(
-        &self,
-        project_id: &str,
-        code_repository_id: &str,
-        command_type: &str,
-        surface: &str,
-        conversation_number: u64,
-        instruction: &str,
-    ) -> Result<String, DomainError> {
-        let (Some(pid), Some(repo_id)) = (id_of(project_id), id_of(code_repository_id)) else {
-            return Err(DomainError::BadData(
-                "Invalid project or repository ID.".into(),
-            ));
-        };
-        let task_type = crate::github::github_task_type_for(command_type, surface)?;
-        let number = i64::try_from(conversation_number).map_err(|_| {
-            DomainError::BadData("The issue or pull request number is out of range.".into())
-        })?;
-        let number_key = if surface == "PullRequest" {
-            "pullRequestNumber"
-        } else {
-            "issueNumber"
-        };
-        // The run carries what the person asked, where, and how to answer them
-        // (`taskContext.github`, Node's `GitHubTaskContext`): a Runner takes it by its recipe.
-        let run_id = Uuid::new_v4();
-        let inserted = sqlx::query(
-            r#"INSERT INTO "AIRun"
-               ("_id", "projectId", "codeRepositoryId", "runType", "status", "codeFixTaskType",
-                "taskContext", "attemptCount", "autoRetryCount", "handedBackCount",
-                "needsUserInput", "codeFixRecommendation", "createdByActorType", "version",
-                "createdAt", "updatedAt")
-               SELECT $1, $2, cr."_id", 'CodeFix', 'Queued', $5,
-                      jsonb_build_object('github', jsonb_build_object(
-                          'codeRepositoryId', cr."_id"::text,
-                          'installationId', cr."gitHubAppInstallationId",
-                          'organizationName', cr."organizationName",
-                          'repositoryName', cr."repositoryName",
-                          'commandType', $6::text,
-                          'instruction', $7::text,
-                          $8::text, $9::bigint
-                      )),
-                      0, 0, 0, false, 'NotRecommended', $4, 1, now(), now()
-               FROM "CodeRepository" cr
-               WHERE cr."_id" = $3 AND cr."projectId" = $2 AND cr."deletedAt" IS NULL"#,
-        )
-        .bind(run_id)
-        .bind(pid)
-        .bind(repo_id)
-        .bind(SYSTEM_ACTOR)
-        .bind(task_type)
-        .bind(command_type)
-        .bind(instruction)
-        .bind(number_key)
-        .bind(number)
-        .execute(self.pool())
-        .await
-        .map_err(failed)?;
-        if inserted.rows_affected() == 0 {
-            return Err(DomainError::BadData(
-                "The repository for this task is no longer connected.".into(),
-            ));
-        }
-        Ok(run_id.to_string())
-    }
-
-    async fn update_open_fix_pull_requests(
-        &self,
-        installation_id: &str,
-        org: &str,
-        repo: &str,
-        pr_number: i32,
-        update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        let res = if update.state.eq_ignore_ascii_case("Synchronize") {
-            sqlx::query(
-                r#"UPDATE "AIAgentTaskPullRequest" pr
-                   SET "nextSyncAt" = now(), "version" = pr."version" + 1, "updatedAt" = now()
-                   FROM "CodeRepository" cr
-                   INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
-                   WHERE pr."codeRepositoryId" = cr."_id"
-                     AND pr."pullRequestNumber" = $4
-                     AND pr."pullRequestState" = 'open'
-                     AND pr."deletedAt" IS NULL
-                     AND cr."deletedAt" IS NULL
-                     AND cr."gitHubAppInstallationId" = $1
-                     AND p."gitHubAppInstallationId" = $1
-                     AND LOWER(cr."organizationName") = LOWER($2)
-                     AND LOWER(cr."repositoryName") = LOWER($3)"#,
-            )
-            .bind(installation_id)
-            .bind(org)
-            .bind(repo)
-            .bind(pr_number)
-            .execute(self.pool())
-            .await
-            .map_err(failed)?
-        } else {
-            let new_state = if update.state.eq_ignore_ascii_case("Merged") {
-                "merged"
-            } else {
-                "closed"
-            };
-            sqlx::query(
-                r#"UPDATE "AIAgentTaskPullRequest" pr
-                   SET "pullRequestState" = $5,
-                       "mergeCommitSha" = COALESCE($6, pr."mergeCommitSha"),
-                       "mergedAt" = COALESCE($7, pr."mergedAt"),
-                       "version" = pr."version" + 1,
-                       "updatedAt" = now()
-                   FROM "CodeRepository" cr
-                   INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
-                   WHERE pr."codeRepositoryId" = cr."_id"
-                     AND pr."pullRequestNumber" = $4
-                     AND pr."pullRequestState" = 'open'
-                     AND pr."deletedAt" IS NULL
-                     AND cr."deletedAt" IS NULL
-                     AND cr."gitHubAppInstallationId" = $1
-                     AND p."gitHubAppInstallationId" = $1
-                     AND LOWER(cr."organizationName") = LOWER($2)
-                     AND LOWER(cr."repositoryName") = LOWER($3)"#,
-            )
-            .bind(installation_id)
-            .bind(org)
-            .bind(repo)
-            .bind(pr_number)
-            .bind(new_state)
-            .bind(update.merge_commit_sha)
-            .bind(update.merged_at)
-            .execute(self.pool())
-            .await
-            .map_err(failed)?
-        };
-        Ok(res.rows_affected())
     }
 }
 

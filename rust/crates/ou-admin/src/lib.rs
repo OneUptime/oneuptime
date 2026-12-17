@@ -35,7 +35,9 @@ pub mod admin_self_monitoring;
 pub mod answers;
 pub mod certificate_order_failures;
 pub mod certificates;
+pub mod clickhouse_health;
 pub mod clock;
+pub mod clock_skew;
 pub mod custom_domain_allowed;
 pub mod fleet_processes;
 pub mod health_actions;
@@ -47,12 +49,17 @@ pub mod instance_changes;
 pub mod instance_health_log;
 pub mod master_admin_auth;
 pub mod migration_status;
+pub mod own_work;
+pub mod postgres_health;
 pub mod probe_scheduling;
 pub mod raised_log_level_audit;
+pub mod receiving_history;
 pub mod runtime_config;
+pub mod scheduled_jobs;
 pub mod status_health;
 pub mod text;
 pub mod tls_certificates;
+pub mod valkey_health;
 pub mod version_util;
 
 use std::collections::HashMap;
@@ -128,6 +135,7 @@ pub struct AdminState {
     test_email: Option<Arc<dyn ServerTestEmail>>,
     migrations_runner: Option<MigrationsRunner>,
     migration_run: MigrationRun,
+    scheduled_jobs: Option<Arc<dyn scheduled_jobs::ScheduledJobsSource>>,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -156,7 +164,21 @@ pub struct HealthSettings {
     /// authorities of your own this server trusts: the TLS certificate check
     /// reads them.
     pub tls_certificates: tls_certificates::TlsCertificateSettings,
+    /// How large PostgreSQL's volume is, where the install says it, and
+    /// whether OneUptime reaches PostgreSQL through PgBouncer: the PostgreSQL
+    /// health check reads them.
+    pub postgres_health: postgres_health::PostgresHealthSettings,
+    /// `CLICKHOUSE_CLUSTER_NAME`: the ClickHouse health check reads its
+    /// system tables on every replica of it.
+    pub clickhouse_cluster: String,
+    /// `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: the share of Valkey's
+    /// memory from which this server refuses telemetry; 0 turns it off.
+    pub telemetry_refused_from_percent: u64,
 }
+
+/// The cluster OneUptime's tables are on, unless `CLICKHOUSE_CLUSTER_NAME`
+/// names another.
+const DEFAULT_CLICKHOUSE_CLUSTER: &str = "oneuptime";
 
 impl Default for HealthSettings {
     fn default() -> Self {
@@ -171,6 +193,9 @@ impl Default for HealthSettings {
             git_sha: None,
             runtime_config: runtime_config::RuntimeConfigFacts::default(),
             tls_certificates: tls_certificates::TlsCertificateSettings::default(),
+            postgres_health: postgres_health::PostgresHealthSettings::default(),
+            clickhouse_cluster: DEFAULT_CLICKHOUSE_CLUSTER.to_string(),
+            telemetry_refused_from_percent: valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
         }
     }
 }
@@ -200,6 +225,14 @@ impl HealthSettings {
             git_sha: env.get_non_empty("GIT_SHA"),
             runtime_config: runtime_config::RuntimeConfigFacts::from_env(env),
             tls_certificates: tls_certificates::TlsCertificateSettings::from_env(env),
+            postgres_health: postgres_health::PostgresHealthSettings::from_env(env),
+            clickhouse_cluster: env
+                .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+                .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER.to_string()),
+            telemetry_refused_from_percent: env
+                .get("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT")
+                .and_then(|percent| percent.trim().parse().ok())
+                .unwrap_or(valkey_health::DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT),
         }
     }
 }
@@ -237,7 +270,11 @@ pub fn server_health_evaluator(
             settings.runtime_config.clone(),
             runtime_config::encryption_settings(env),
         )
-        .with_tls_certificates(settings.tls_certificates.clone());
+        .with_tls_certificates(settings.tls_certificates.clone())
+        .with_postgres_health(settings.postgres_health)
+        .with_clickhouse_cluster(&settings.clickhouse_cluster)
+        .with_telemetry_refused_from(settings.telemetry_refused_from_percent)
+        .with_server_products(&settings.server_products);
     if let Some(clickhouse) = clickhouse {
         evaluator = evaluator.with_clickhouse(clickhouse);
     }
@@ -357,6 +394,7 @@ impl AdminState {
             test_email: None,
             migrations_runner: None,
             migration_run: MigrationRun::default(),
+            scheduled_jobs: None,
         }
     }
 
@@ -414,6 +452,21 @@ impl AdminState {
     /// The test email [`Self::with_test_email`] set.
     pub(crate) fn test_email(&self) -> Option<&Arc<dyn ServerTestEmail>> {
         self.test_email.as_ref()
+    }
+
+    /// The scheduled jobs of this process's worker, with the records of their
+    /// runs: the Scheduled Jobs page and OneUptime Health read them. Without
+    /// one, this process does not run the background jobs' code, and they say so.
+    pub fn with_scheduled_jobs(
+        mut self,
+        jobs: Arc<dyn scheduled_jobs::ScheduledJobsSource>,
+    ) -> Self {
+        self.scheduled_jobs = Some(jobs);
+        self
+    }
+
+    pub(crate) fn scheduled_jobs(&self) -> Option<&Arc<dyn scheduled_jobs::ScheduledJobsSource>> {
+        self.scheduled_jobs.as_ref()
     }
 
     /// The pending migrations, run as a start of this server runs them:
@@ -630,7 +683,12 @@ impl AdminState {
                         .is_encryption_secret_shipped,
                 },
             )
-            .with_tls_certificates(self.health_settings.tls_certificates.clone());
+            .with_tls_certificates(self.health_settings.tls_certificates.clone())
+            .with_postgres_health(self.health_settings.postgres_health)
+            .with_clickhouse_cluster(&self.health_settings.clickhouse_cluster)
+            .with_telemetry_refused_from(self.health_settings.telemetry_refused_from_percent)
+            .with_server_products(&self.health_settings.server_products)
+            .with_scheduled_jobs(self.scheduled_jobs.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
