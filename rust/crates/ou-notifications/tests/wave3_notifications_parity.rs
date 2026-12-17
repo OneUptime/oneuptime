@@ -652,7 +652,8 @@ async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipt
     )
     .await?;
 
-    let sweep = process_pending_expo_push_receipts(&pool, &cache, None, None, now, 60_000).await?;
+    let sweep =
+        process_pending_expo_push_receipts(&pool, None, &cache, None, None, now, 60_000).await?;
     assert_eq!(sweep.checked, 2);
     assert_eq!(sweep.delivered, 1);
     assert_eq!(sweep.errors, 1);
