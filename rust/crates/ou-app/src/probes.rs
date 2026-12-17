@@ -90,9 +90,14 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
             .as_ref()
             .map(|valkey| valkey.client().clone()),
     );
-    let replica_name = env
-        .get_non_empty("HOSTNAME")
-        .unwrap_or_else(|| "oneuptime-app".to_string());
+    // Each App replica writes its probe scheduling view under its own name, its host and
+    // process as Node's (`${os.hostname()}:${process.pid}`), so no two replicas share one.
+    let replica_name = format!(
+        "{}:{}",
+        env.get_non_empty("HOSTNAME")
+            .unwrap_or_else(|| "oneuptime-app".to_string()),
+        std::process::id()
+    );
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
@@ -103,7 +108,9 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_clickhouse(datastores.clickhouse.clone())
     .with_budget_gate(Arc::new(budget_gate))
     .with_billing_enabled(crate::billing_enabled(env))
-    .with_scheduling_metrics(ProbeSchedulingMetrics::new(replica_name));
+    .with_scheduling_metrics(
+        ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
+    );
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
     let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");

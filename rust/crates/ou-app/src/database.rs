@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
@@ -42,7 +43,8 @@ use ou_db_pg::{
 };
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
-use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -248,6 +250,16 @@ impl BillingProvider for BillingProviderRelay {
 
     async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
         self.provider()?.has_payment_methods(customer_id).await
+    }
+
+    async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        self.provider()?
+            .metered_billing_start(customer_id, now)
+            .await
     }
 
     async fn set_default_payment_method(
@@ -1207,6 +1219,7 @@ pub fn register_model_hooks(
         workflow,
         ProjectBillingConfig::default(),
         (keys::DEFAULT_ENCRYPTION_SECRET, None),
+        MonitorPlanCheck::off(),
         &ProjectLlmRelay::new(),
     )
 }
@@ -1217,6 +1230,7 @@ fn register_model_hooks_inner(
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
     (encryption_secret, previous_encryption_secret): (&str, Option<String>),
+    monitor_plans: MonitorPlanCheck,
     project_llm: &ProjectLlmRelay,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
@@ -1237,7 +1251,8 @@ fn register_model_hooks_inner(
         deps.access_changes.clone(),
         project_billing,
     )?;
-    register_network_hooks(registry)?;
+    // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
+    register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
     // Network rules, hidden map nodes and site status history; infrastructure tables.
     ou_domain_core::network_rules::register_network_rule_hooks(registry)?;
     ou_domain_core::infra_hooks::register_infra_hooks(registry)?;
@@ -1395,6 +1410,7 @@ impl AppDatabase {
             &workflow,
             project_billing,
             (&encryption_secret, previous_encryption_secret.clone()),
+            MonitorPlanCheck::from_env(env, billing_enabled),
             &project_llm,
         )?;
         if billing_enabled {
