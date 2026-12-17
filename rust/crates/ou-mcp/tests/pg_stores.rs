@@ -1540,15 +1540,14 @@ async fn seed_api_key(
         let grant = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "ApiKeyPermission"
-                 (_id, version, "projectId", "apiKeyId", permission, "isBlockPermission", scope)
-               VALUES ($1, 1, $2, $3, $4, $5, CASE WHEN $6::uuid IS NULL THEN 'All' ELSE 'Labels' END)"#,
+                 (_id, version, "projectId", "apiKeyId", permission, "isBlockPermission")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
         )
         .bind(grant)
         .bind(project)
         .bind(key)
         .bind(permission)
         .bind(is_block)
-        .bind(label.and_then(|label| Uuid::parse_str(label).ok()))
         .execute(pool)
         .await?;
         if let Some(label) = label {
