@@ -33,6 +33,7 @@ pub mod admin_health_routes;
 pub mod admin_log_level;
 pub mod admin_self_monitoring;
 pub mod answers;
+pub mod certificate_order_failures;
 pub mod certificates;
 pub mod clickhouse_health;
 pub mod clock;
