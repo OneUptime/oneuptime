@@ -22,6 +22,7 @@ pub mod openstack;
 pub mod proxmox;
 pub mod proxmox_native;
 pub mod received_names;
+pub mod settings;
 pub mod snapshot;
 pub mod snapshot_throttle;
 pub mod storage_array;

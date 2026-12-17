@@ -104,10 +104,19 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // Not ported: what they would write is not true yet, so they write nothing.
-            "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
+            // Not ported: what it would write is not true yet, so it writes nothing.
+            "Cloud:MakeCloudCostGroups" => {
                 return Err(HandlerError::Failed(format!(
                     "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    spec.name
+                )));
+            }
+            // New resources without a required tag are found in the inventory and their
+            // creators in the change log: it is `ou_domain_core::cloud_tags`'s, which the
+            // server registers over this one.
+            "Cloud:WatchCloudTags" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud tags executor (ou_domain_core::cloud_tags), which this process did not register.",
                     spec.name
                 )));
             }
@@ -307,24 +316,21 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "NetworkDeviceMonitor:CheckStalePolls" => {
                 check_stale_network_device_polls(&self.deps, &ctx.deadline).await?
             }
-            "NetworkSite:RecomputeStaleRollups" | "NetworkSite:RecomputeDueRollups" => {
-                recompute_network_site_rollups(&self.deps, &ctx.deadline).await?
-            }
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.deps, &ctx.deadline).await?
-            }
-            "NetworkAlertPolicy:ReconcilePolicies"
+            // Network sites' rollups and discovery's jobs roll up, import and write what Node's
+            // did: they are `ou_domain_core::infra_jobs`'s, which the server registers over this.
+            "NetworkSite:RecomputeStaleRollups"
+            | "NetworkSite:RecomputeDueRollups"
             | "NetworkDeviceDiscovery:AgeOutDiscoveredDevices"
             | "NetworkDeviceDiscovery:ProcessAutoImportRules"
+            | "NetworkDeviceDiscovery:RequeueRecurringScans"
             | "NetworkDeviceDiscovery:RunDiscoveryImports"
             | "NetworkDeviceDiscovery:SweepDiscoveryImports"
-            | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory" => {
-                domain_jobs::run_network_discovery_or_policy_job(
-                    &self.deps,
-                    spec.name,
-                    &ctx.deadline,
-                )
-                .await?
+            | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory"
+            | "NetworkAlertPolicy:ReconcilePolicies" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the network jobs' executors (ou_domain_core::infra_jobs), which this process did not register.",
+                    spec.name
+                )));
             }
 
             // PacketCapture (2)
@@ -1699,67 +1705,6 @@ async fn check_stale_network_device_polls(
            )"#,
     )
     .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn recompute_network_site_rollups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "NetworkSite"
-           SET "lastRollupAt" = $1,
-               "nextRollupDueAt" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "NetworkSite"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextRollupDueAt" IS NULL OR "nextRollupDueAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn requeue_recurring_discovery_scans(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "NetworkDeviceDiscoveryScan"
-           SET "nextScanAt" = $1 + make_interval(mins => GREATEST(COALESCE("rescanIntervalInMinutes", 60), 5)::int),
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "NetworkDeviceDiscoveryScan"
-               WHERE "deletedAt" IS NULL
-                 AND "isRecurring" = TRUE
-                 AND "nextScanAt" IS NOT NULL
-                 AND "nextScanAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
