@@ -18,12 +18,14 @@
 //! The Dashboard's savings routes ([`api`]) offer a saving's change, ask for it, approve,
 //! dismiss and undo it ([`actions`], decided by the resource's [`owners`] on the change
 //! [`plan`] reads off the saving), and read the Savings page's strip and a schedule's
-//! preview ([`summary`]).
+//! preview ([`summary`]). Whether a change saved what it promised is read off the bill, after
+//! each read of the project's costs ([`bill`]).
 
 pub mod actions;
 pub mod api;
 pub mod aws;
 pub mod azure;
+pub mod bill;
 pub mod cloud;
 pub mod clouds;
 pub mod environment;

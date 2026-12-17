@@ -884,6 +884,108 @@ async fn what_each_aws_resource_costs_is_laid_over_the_accounts_own_figures() ->
     Ok(())
 }
 
+/// A change made for a saving is proved by the bill. After a read of the costs, one whose
+/// resource costs less is realised, with what it cost a day before and after; one whose
+/// resource costs as much is not seen. The Savings page adds up only the first.
+#[tokio::test]
+async fn a_savings_change_is_proved_by_the_costs_read_after_it() -> TestResult {
+    const EBS: &str = "EC2 - Other";
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let today = now.date_naive();
+    // vol-1 cost 3 a day until it was deleted six days ago; vol-2 costs 1 a day all along.
+    let deleted = 6;
+    let (mut account, mut resources) = (Vec::new(), Vec::new());
+    for back in 0..14 {
+        let day = day_of(today - Duration::days(back));
+        let first = if back >= deleted { 3.0 } else { 0.0 };
+        for (resource, amount) in [("vol-1", first), ("vol-2", 1.0)] {
+            if amount > 0.0 {
+                resources.push(AwsResourceCost {
+                    day: day.clone(),
+                    service: EBS,
+                    resource,
+                    amount,
+                });
+            }
+        }
+        account.push(AwsCost {
+            day,
+            service: EBS,
+            region: "us-east-1",
+            billed: first + 1.0,
+            amortized: first + 1.0,
+            net: first + 1.0,
+        });
+    }
+    *w.fake.aws_costs.lock() = account;
+    *w.fake.aws_resource_costs.lock() = Some(resources);
+    let connection = w
+        .connection(
+            "aws",
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "resourceCosts": "on"}),
+            json!({"secretAccessKey": "reader-secret"}),
+        )
+        .await?;
+    w.read(connection, now).await?;
+    let (account_id, _) = w.account("aws", AWS_ACCOUNT).await?;
+    for (resource, kind, promised) in [
+        ("vol-1", "DeleteVolume", 90.0),
+        ("vol-2", "ChangeVolumeType", 10.0),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudSavingsAction" ("_id", "version", "projectId", "cloudAccountId",
+                   "provider", "kind", "status", "origin", "resourceId", "undo",
+                   "monthlySavings", "currency", "measurement", "appliedAt")
+               VALUES ($1, 1, $2, $3, 'aws', $4, 'Applied', 'Person', $5, 'Undoable',
+                   $6::float8::numeric, 'USD', 'Measuring', $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(w.project_id)
+        .bind(account_id)
+        .bind(kind)
+        .bind(resource)
+        .bind(promised)
+        .bind(now - Duration::days(deleted))
+        .execute(&w.pool)
+        .await?;
+    }
+
+    // The next read of costs reads both against the bill.
+    let later = now + Duration::hours(13);
+    w.read(connection, later).await?;
+    let measured: Vec<(String, String, Option<f64>, Option<f64>, Option<f64>)> = sqlx::query_as(
+        r#"SELECT "resourceId", "measurement", "costBeforeDaily"::float8,
+                  "costAfterDaily"::float8, "realisedMonthlySavings"::float8
+           FROM "CloudSavingsAction" WHERE "projectId" = $1 ORDER BY "resourceId""#,
+    )
+    .bind(w.project_id)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        measured,
+        [
+            (
+                "vol-1".to_string(),
+                "Realised".to_string(),
+                Some(3.0),
+                Some(0.0),
+                Some(91.31)
+            ),
+            (
+                "vol-2".to_string(),
+                "NotSeen".to_string(),
+                Some(1.0),
+                Some(1.0),
+                Some(0.0)
+            ),
+        ]
+    );
+    Ok(())
+}
+
 /// A service account key Google would accept: a real RSA key, in the JSON Google Cloud gives.
 fn service_account_json() -> Result<String, AnyError> {
     let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;

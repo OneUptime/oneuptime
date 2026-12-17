@@ -19,6 +19,7 @@ use super::summary::{iso, summarize};
 use super::writer::{self, WriteTarget};
 use super::{aws, azure, gcp};
 use crate::cloud_budgets::costs::{is_usd, CostBasis};
+use crate::cloud_savings::bill;
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -829,6 +830,8 @@ pub async fn run_costs(
             );
         }
     }
+    // The changes made for savings, read against the bill now read.
+    bill::measure_project(&lane.deps.pool, clickhouse, project_id, now).await;
     Ok(outcome)
 }
 
