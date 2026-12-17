@@ -599,11 +599,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
     ),
     partial(
-        "OnCallDutyPolicy:WeeklyReadinessDigest",
-        14513,
-        "Tells owners only about responders with no verified contact method; Node also reported partly ready responders, non-members and undelivered methods.",
-    ),
-    partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
         "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",

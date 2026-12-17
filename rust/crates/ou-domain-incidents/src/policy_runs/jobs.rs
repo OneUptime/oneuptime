@@ -18,9 +18,9 @@ use crate::policy_runs::page_again::{
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
-    run_refresh_handoff_time, run_tell_layer_changes, run_weekly_readiness_digest,
+    run_refresh_handoff_time, run_tell_layer_changes,
     BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
-    TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
+    TELL_LAYER_CHANGES,
 };
 use crate::policy_runs::severity_rule_backfill::run_backfill_notification_rules_for_new_severities;
 use crate::policy_runs::shift_reminders::{run_shift_reminder_sweep, ShiftReminderDeps};
@@ -30,6 +30,7 @@ use crate::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
+use crate::readiness::digest::{run_weekly_readiness_digest, DigestDeps, WEEKLY_READINESS_DIGEST};
 use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
@@ -869,17 +870,17 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let mail = self.deps.effective_mail_service();
-        let deadline = ctx.deadline.clone();
-        let has_passed = move || deadline.has_passed();
-        let count = run_weekly_readiness_digest(
-            &self.deps.pool,
-            Some(&mail),
-            &self.deps.public_base_url(),
-            &has_passed,
-        )
-        .await
-        .map_err(failed)?;
+        let (secret, previous) = encryption_secrets(&self.deps);
+        let deps = DigestDeps {
+            pool: self.deps.pool.clone(),
+            store: Arc::new(PgOnCallStore::new(self.deps.pool.clone(), secret, previous)),
+            cache: Arc::clone(&self.deps.cache),
+            mail: self.deps.effective_mail_service(),
+            dashboard_url: DashboardUrl::from_env(&self.deps.env),
+        };
+        let count = run_weekly_readiness_digest(&deps, &ctx.deadline, Utc::now())
+            .await
+            .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!("{WEEKLY_READINESS_DIGEST}: sent {count} digest email(s)"),

@@ -12,12 +12,13 @@ use ou_domain_incidents::policy_runs::page_again::PAGE_AGAIN_AFTER_ACK_TIMEOUT;
 use ou_domain_incidents::policy_runs::register_executors;
 use ou_domain_incidents::policy_runs::schedule_roster::{
     BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
-    TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
+    TELL_LAYER_CHANGES,
 };
 use ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
+use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};

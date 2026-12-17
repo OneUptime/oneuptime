@@ -22,6 +22,7 @@ mod pg_queue;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
+pub mod rotation;
 pub mod run_history;
 pub mod self_heartbeat;
 pub mod update_check;

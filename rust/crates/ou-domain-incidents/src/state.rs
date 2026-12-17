@@ -5,6 +5,7 @@
 
 use crate::draft_prompts::template_of;
 pub use crate::draft_prompts::NoteAudience;
+use crate::readiness::ReadinessFacts;
 use crate::schedule_math::{
     HolidayDates, LayerConfig, RestrictionTimes, ScheduleLayersState, UserOverrideRecord,
 };
@@ -1694,7 +1695,7 @@ pub struct UserReadinessProfile {
     pub last_setup_reminder_sent_at: Option<DateTime<Utc>>,
 }
 
-/// Project-level flags that shape On-Call Readiness answers (`Project`).
+/// What of a project, and of the server, On-Call Readiness answers turn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectReadinessSettings {
@@ -1704,6 +1705,15 @@ pub struct ProjectReadinessSettings {
     /// Whether the project asks on-call responders for a verified phone method
     /// (`Project.requirePhoneMethodForOnCall`).
     pub require_phone_method_for_on_call: bool,
+    /// Whether the project sends SMS (`Project.enableSmsNotifications`), calls, WhatsApp and
+    /// Telegram messages: a method on a channel that is off reaches nobody.
+    pub enable_sms_notifications: bool,
+    pub enable_call_notifications: bool,
+    pub enable_whatsapp_notifications: bool,
+    pub enable_telegram_notifications: bool,
+    /// Whether push notifications are off for the whole server
+    /// (`GlobalConfig.disablePushNotifications`).
+    pub is_push_turned_off_on_server: bool,
 }
 
 impl Default for ProjectReadinessSettings {
@@ -1711,6 +1721,11 @@ impl Default for ProjectReadinessSettings {
         Self {
             is_fallback_enabled: true,
             require_phone_method_for_on_call: false,
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_telegram_notifications: true,
+            is_push_turned_off_on_server: false,
         }
     }
 }
@@ -3522,7 +3537,32 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// Upserts a user readiness profile.
     async fn upsert_user_readiness(&self, profile: UserReadinessProfile)
         -> Result<(), DomainError>;
-    /// Reads project-level readiness flags (`isFallbackEnabled`, `requirePhoneMethodForOnCall`).
+    /// What the readiness of `user_ids` is worked out from, in the project or not: one that is
+    /// no account is left out.
+    async fn readiness_facts(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<Vec<ReadinessFacts>, DomainError> {
+        let mut facts = Vec::with_capacity(user_ids.len());
+        for user_id in user_ids {
+            if let Some(profile) = self.get_user_readiness(project_id, user_id).await? {
+                let undelivered = profile
+                    .methods
+                    .iter()
+                    .filter(|method| method.is_undelivered)
+                    .map(|method| (method.method_id.clone(), Vec::new()))
+                    .collect();
+                facts.push(ReadinessFacts {
+                    profile,
+                    undelivered,
+                    ..ReadinessFacts::default()
+                });
+            }
+        }
+        Ok(facts)
+    }
+    /// What of the project and the server readiness turns on.
     async fn get_project_readiness_settings(
         &self,
         _project_id: &str,

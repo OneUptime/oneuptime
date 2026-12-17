@@ -64,7 +64,7 @@ impl Notification {
 }
 
 /// Whether a notification's line is the stuck check's (`readStuckNotificationMinutes`).
-fn is_stuck_verdict(message: Option<&str>) -> bool {
+pub(crate) fn is_stuck_verdict(message: Option<&str>) -> bool {
     message
         .unwrap_or_default()
         .trim()

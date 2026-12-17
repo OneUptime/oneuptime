@@ -1,6 +1,6 @@
-//! Production executors for schedule roster refresh, shift reminders, layer-change
-//! announcements and weekly on-call readiness digests (the notification-rule severity
-//! backfill is in `severity_rule_backfill`)
+//! Production executors for schedule roster refresh and layer-change announcements (the
+//! notification-rule severity backfill is in `severity_rule_backfill`, the weekly readiness
+//! digest in `crate::readiness::digest`)
 //! (`#14414` Finding 7, `#14417` Finding 1, `#14397` Finding 4).
 
 use crate::escalation::schedule_layer_inputs;
@@ -15,11 +15,7 @@ use crate::schedule_math::{
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::user_notifications::UserNotificationService;
-use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -34,8 +30,6 @@ pub const TELL_LAYER_CHANGES: &str = "OnCallDutySchedule:TellLayerChanges";
 /// Job name for giving responders their notification rules on newly created severities.
 pub const BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES: &str =
     "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities";
-/// Job name for sending project owners a weekly summary of unreachable responders.
-pub const WEEKLY_READINESS_DIGEST: &str = "OnCallDutyPolicy:WeeklyReadinessDigest";
 
 /// What one roster refresh did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,229 +557,10 @@ pub async fn run_tell_layer_changes(
     Ok(told)
 }
 
-/// Runs `OnCallDutyPolicy:WeeklyReadinessDigest`: finds responders on active on-call policies
-/// who have zero verified contact methods and emails project owners a readiness summary
-/// (`#14414` Finding 7). Sends nothing for projects where every responder is reachable.
-pub async fn run_weekly_readiness_digest(
-    pool: &PgPool,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
-    has_passed: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<u64, DomainError> {
-    if has_passed() {
-        return Ok(0);
-    }
-    let Some(mail) = mail_service else {
-        return Ok(0);
-    };
-
-    let projects: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT DISTINCT p."_id", p."name"
-           FROM "Project" p
-           INNER JOIN "OnCallDutyPolicy" pol
-             ON pol."projectId" = p."_id"
-            AND pol."deletedAt" IS NULL
-            AND COALESCE(pol."isArchived", FALSE) = FALSE
-           WHERE p."deletedAt" IS NULL
-           ORDER BY p."_id" ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let mut emails_sent = 0u64;
-    for (project_id, project_name) in projects {
-        if has_passed() {
-            break;
-        }
-        // Gather distinct responders across direct escalation rule users, teams, and schedules.
-        let responder_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT uid FROM (
-                   SELECT u."userId" AS uid
-                   FROM "OnCallDutyPolicyEscalationRuleUser" u
-                   INNER JOIN "OnCallDutyPolicy" p ON p."_id" = u."onCallDutyPolicyId"
-                   WHERE u."projectId" = $1 AND u."deletedAt" IS NULL
-                     AND p."deletedAt" IS NULL AND COALESCE(p."isArchived", FALSE) = FALSE
-                   UNION
-                   SELECT tm."userId" AS uid
-                   FROM "OnCallDutyPolicyEscalationRuleTeam" rt
-                   INNER JOIN "OnCallDutyPolicy" p ON p."_id" = rt."onCallDutyPolicyId"
-                   INNER JOIN "TeamMember" tm ON tm."teamId" = rt."teamId"
-                   WHERE rt."projectId" = $1 AND rt."deletedAt" IS NULL
-                     AND p."deletedAt" IS NULL AND COALESCE(p."isArchived", FALSE) = FALSE
-                     AND tm."deletedAt" IS NULL AND tm."hasAcceptedInvitation" = TRUE
-                   UNION
-                   SELECT lu."userId" AS uid
-                   FROM "OnCallDutyPolicyEscalationRuleSchedule" rs
-                   INNER JOIN "OnCallDutyPolicy" p ON p."_id" = rs."onCallDutyPolicyId"
-                   INNER JOIN "OnCallDutyPolicyScheduleLayerUser" lu
-                     ON lu."onCallDutyPolicyScheduleId" = rs."onCallDutyPolicyScheduleId"
-                   WHERE rs."projectId" = $1 AND rs."deletedAt" IS NULL
-                     AND p."deletedAt" IS NULL AND COALESCE(p."isArchived", FALSE) = FALSE
-                     AND lu."deletedAt" IS NULL
-               ) sub"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db_err)?;
-
-        if responder_ids.is_empty() {
-            continue;
-        }
-
-        let mut unreachable_names: Vec<String> = Vec::new();
-        for uid in responder_ids {
-            let has_verified: bool = sqlx::query_scalar(
-                r#"SELECT
-                       EXISTS(SELECT 1 FROM "UserEmail" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserSMS" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserCall" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserWhatsApp" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserTelegram" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserSlack" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserMicrosoftTeams" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserMattermost" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = TRUE AND "deletedAt" IS NULL)
-                    OR EXISTS(SELECT 1 FROM "UserWebhook" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL)"#,
-            )
-            .bind(project_id)
-            .bind(uid)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(true);
-            if !has_verified {
-                let label: String = sqlx::query_scalar::<_, Option<String>>(
-                    r#"SELECT COALESCE(NULLIF(BTRIM("name"), ''), "email")
-                       FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(uid)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-                .unwrap_or_else(|| uid.to_string());
-                unreachable_names.push(label);
-            }
-        }
-
-        if unreachable_names.is_empty() {
-            continue;
-        }
-        unreachable_names.sort();
-
-        // Notify project owners (members of teams with ProjectOwner permission).
-        let owner_emails: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT DISTINCT u."_id", u."email"
-               FROM "TeamMember" tm
-               INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
-               INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-               WHERE tm."projectId" = $1
-                 AND tm."deletedAt" IS NULL
-                 AND tm."hasAcceptedInvitation" = TRUE
-                 AND tp."permission" = 'ProjectOwner'
-                 AND u."email" IS NOT NULL
-                 AND BTRIM(u."email") <> ''"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let readiness_url = format!(
-            "{}/dashboard/{}/on-call-duty/policies",
-            public_base_url.trim_end_matches('/'),
-            project_id
-        );
-        let list_html: String = unreachable_names
-            .iter()
-            .map(|n| format!("<li>{}</li>", escape_html(n)))
-            .collect();
-        let subject = format!(
-            "Weekly on-call readiness digest for {}: {} responder(s) unreachable",
-            project_name,
-            unreachable_names.len()
-        );
-        let body = format!(
-            "<p>The following on-call responder(s) in <strong>{}</strong> have no verified notification method configured and cannot be paged:</p><ul>{}</ul><p><a href=\"{}\">Review on-call policies</a></p>",
-            escape_html(&project_name),
-            list_html,
-            escape_html(&readiness_url),
-        );
-
-        for (owner_id, email) in owner_emails {
-            if send_simple_email(
-                mail,
-                &email,
-                &subject,
-                &body,
-                Some(&project_id.to_string()),
-                Some(&owner_id.to_string()),
-            )
-            .await
-            {
-                emails_sent = emails_sent.saturating_add(1);
-            }
-        }
-    }
-
-    Ok(emails_sent)
-}
-
-async fn send_simple_email(
-    mail: &Arc<MailService>,
-    to_email: &str,
-    subject: &str,
-    html_body: &str,
-    project_id: Option<&str>,
-    user_id: Option<&str>,
-) -> bool {
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subject));
-    vars.insert("message".to_string(), json!(html_body));
-    let email = OutgoingEmail {
-        to_email: to_email.to_string(),
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            ..EmailEnvelope::default()
-        },
-        ..OutgoingEmail::default()
-    };
-    let options = EmailSendOptions {
-        project_id: project_id.map(str::to_string),
-        about: EmailAbout {
-            user_id: user_id.map(str::to_string),
-            ..EmailAbout::default()
-        },
-        ..EmailSendOptions::default()
-    };
-    mail.send(&email, &options).await.is_ok()
-}
-
 fn db_err(err: sqlx::Error) -> DomainError {
     tracing::error!(error = %err, "schedule_roster job database error");
     DomainError::ServiceUnavailable(
         "Your request could not be completed right now. Please try again in a few minutes."
             .to_string(),
     )
-}
-
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
 }
