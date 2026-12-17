@@ -181,8 +181,13 @@ fn build_parts(
         Semaphore::from_backend(datastores.cache.as_deref()),
     );
 
+    let mut warnings = Vec::new();
+    let config = WorkflowEngineConfig::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let engine = WorkflowEngine::new(WorkflowEngineParts {
-        config: WorkflowEngineConfig::from_lookup(|key| env.get(key).map(ToString::to_string)),
+        config,
         store: Arc::clone(&store),
         queue: Arc::clone(&queue),
         model_store: Arc::clone(&model_store),
