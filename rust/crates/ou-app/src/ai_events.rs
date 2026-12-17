@@ -8,11 +8,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
+use ou_config::{AppConfig, FeatureSet};
 use ou_mcp::event_broadcaster::{
     CiFailureInput, CodeFaultInsightInput, DeployRegressionInput, FixProductionVerdict,
     FixVerdictInput, McpEventBroadcaster,
 };
 use serde_json::{Map, Value};
+
+use crate::datastores::Datastores;
 
 /// Publishes OneUptime AI's closed-loop events on the MCP event broadcaster: to the SSE
 /// subscribers of this server, to the other servers through Valkey, and to the project's agent
@@ -27,6 +30,30 @@ impl McpClosedLoopEventPublisher {
     pub fn new(broadcaster: Arc<McpEventBroadcaster>) -> Self {
         Self { broadcaster }
     }
+}
+
+/// What OneUptime AI publishes its closed-loop events with, on `broadcaster`.
+pub fn publisher(broadcaster: Arc<McpEventBroadcaster>) -> Arc<dyn ClosedLoopEventPublisher> {
+    Arc::new(McpClosedLoopEventPublisher::new(broadcaster))
+}
+
+/// The same for the background jobs, which serve no subscriber of their own: the servers that
+/// do hear of the events through the cache every one shares. None where MCP is switched off.
+pub fn publisher_for_jobs(
+    config: &AppConfig,
+    datastores: &Datastores,
+) -> Option<Arc<dyn ClosedLoopEventPublisher>> {
+    config.enabled_features.contains(&FeatureSet::Mcp).then(|| {
+        publisher(Arc::new(
+            McpEventBroadcaster::new()
+                .with_cache_and_pubsub(
+                    datastores.cache_backend(),
+                    Some(datastores.atomic_cache()),
+                    Some(datastores.pubsub_backend()),
+                )
+                .with_dashboard_client_url(format!("{}/dashboard", config.base_url())),
+        ))
+    })
 }
 
 fn detail_text(details: &Map<String, Value>, key: &str) -> Option<String> {

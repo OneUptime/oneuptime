@@ -91,6 +91,30 @@ async fn may_have_written(pool: &PgPool, run_id: Uuid) -> Result<bool, sqlx::Err
     .await
 }
 
+/// [`may_have_written`], with every pull request of the run's task counted: what is asked
+/// before a turn of `task_id` is started afresh, on a branch of its own - any pull request the
+/// task has would then be a second.
+pub async fn task_may_have_written(
+    pool: &PgPool,
+    run_id: Uuid,
+    task_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    if may_have_written(pool, run_id).await? {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "AIAgentTaskPullRequest" AS "pullRequest"
+               JOIN "AIRun" AS "turn" ON "turn"."_id" = "pullRequest"."aiRunId"
+               WHERE "pullRequest"."deletedAt" IS NULL
+                 AND COALESCE("turn"."codeTaskId", "turn"."_id") = $1
+           )"#,
+    )
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+}
+
 /// Queues the run again for its next attempt, when it may be (`tryAgainLater`): the note its
 /// conversation gets, or none when it should fail now - its failure is no passing one, it has
 /// no attempts left, it may have written something, or something else ended it meanwhile.

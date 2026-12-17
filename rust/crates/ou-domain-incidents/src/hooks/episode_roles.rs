@@ -13,13 +13,12 @@
 //! logged, and the others are changed. The invitation and the topic go on in the background, as
 //! Node did not wait for them.
 
-use super::{columns, find_rows, id_of, is_project_member, object, read, refuse, table};
+use super::role_feed_text::RoleCause;
+use super::roles::{check_role_change, invite_holder, refresh_topic, RoleChange, RoleTable};
+use super::{columns, find_rows, id_of, is_project_member, object, read, table};
 use async_trait::async_trait;
-use ou_db_pg::relation_id::{is_present, read as read_id, read_into_id_column};
-use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessaging, WorkspaceMessagingRelay,
-    WorkspaceRecord,
-};
+use ou_db_pg::relation_id::read as read_id;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -47,17 +46,18 @@ pub const MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE: &str =
 pub const ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE: &str =
     "This person already holds that role on this episode. To take them off the role they hold now, remove them from it instead.";
 
-/// The names a role row's person and role are written under: the id column first.
-const USER_KEYS: [&str; 2] = ["userId", "user"];
-const ROLE_KEYS: [&str; 2] = ["incidentRoleId", "incidentRole"];
-
-/// Where a Reassign's or a move's change rides from `on_update_permitted` to
-/// `on_update_success` (Node's `roleChanges`, keyed by the update). Only `on_update_permitted`
-/// writes it: it drops the request's own first.
-const ROLE_CHANGE_KEY: &str = "__incidentEpisodeRoleChange";
-
-/// Where the reason OneUptime gave a role by itself rides (`INCIDENT_ROLE_CAUSE_KEY`).
-const INCIDENT_ROLE_CAUSE_KEY: &str = "incidentRoleAssignmentCause";
+/// An episode's role rows.
+const EPISODE_ROLES: RoleTable = RoleTable {
+    table: "IncidentEpisodeRoleMember",
+    record_column: "incidentEpisodeId",
+    holder_required: EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE,
+    reassign_one_at_a_time: REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+    not_a_member: None,
+    already_holds: ALREADY_HOLDS_EPISODE_ROLE_MESSAGE,
+    role_required: EPISODE_ROLE_REQUIRED_MESSAGE,
+    move_one_at_a_time: MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+    already_holds_target: ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
+};
 
 /// Registers the hooks of `IncidentEpisodeRoleMember`.
 pub(super) fn register(
@@ -65,7 +65,7 @@ pub(super) fn register(
     workspace_messaging: &WorkspaceMessagingRelay,
 ) -> Result<(), HookRegistryError> {
     registry.register(
-        "IncidentEpisodeRoleMember",
+        EPISODE_ROLES.table,
         Arc::new(EpisodeRoleHooks {
             workspace_messaging: workspace_messaging.clone(),
         }),
@@ -84,48 +84,9 @@ struct RolesToRemove {
     rows: Vec<PgRow>,
 }
 
-/// A role row changed in one write (`EpisodeRoleChange`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EpisodeRoleChange {
-    member_id: String,
-    episode_id: String,
-    project_id: String,
-    from_user_id: String,
-    to_user_id: String,
-    from_role_id: String,
-    to_role_id: String,
-}
-
-impl EpisodeRoleChange {
-    fn to_value(&self) -> Value {
-        json!({
-            "memberId": self.member_id,
-            "episodeId": self.episode_id,
-            "projectId": self.project_id,
-            "fromUserId": self.from_user_id,
-            "toUserId": self.to_user_id,
-            "fromRoleId": self.from_role_id,
-            "toRoleId": self.to_role_id,
-        })
-    }
-
-    fn from_value(value: &Value) -> Option<Self> {
-        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
-        Some(Self {
-            member_id: text("memberId")?,
-            episode_id: text("episodeId")?,
-            project_id: text("projectId")?,
-            from_user_id: text("fromUserId")?,
-            to_user_id: text("toUserId")?,
-            from_role_id: text("fromRoleId")?,
-            to_role_id: text("toRoleId")?,
-        })
-    }
-}
-
-/// Two ids are one id in any case.
-fn is_same_id(first: &str, second: &str) -> bool {
-    !first.is_empty() && first.eq_ignore_ascii_case(second)
+/// The episode, as its channels know it.
+fn record_of(project_id: &str, episode_id: &str) -> WorkspaceRecord {
+    WorkspaceRecord::new(project_id, WorkspaceEventType::IncidentEpisode, episode_id)
 }
 
 /// `FeedFollowOnWriteProps.get`: OneUptime's own write, following a change made by `props` -
@@ -156,38 +117,6 @@ fn follow_on_props(props: &InteractionProps, user_id: Option<&str>) -> Interacti
         follow_on.workflow_name = Some(workflow_name.to_string());
     }
     follow_on
-}
-
-/// `IncidentRoleFeedText.readCause`: why OneUptime gave the role by itself, from a create's
-/// `miscDataProps` - for OneUptime's own write only.
-fn read_cause(misc: &Map<String, Value>, props: &InteractionProps) -> Option<Map<String, Value>> {
-    if !props.is_root {
-        return None;
-    }
-    let cause = misc.get(INCIDENT_ROLE_CAUSE_KEY)?.as_object()?;
-    let named = |key: &str| {
-        cause
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|name| !name.trim().is_empty())
-    };
-    let valid = match cause.get("kind").and_then(Value::as_str) {
-        Some("stateChange") => named("stateName"),
-        Some("monitor") => named("monitorName"),
-        Some("onCallPolicy") => named("policyName"),
-        _ => false,
-    };
-    valid.then(|| cause.clone())
-}
-
-/// Runs `work` in the background where a Tokio runtime runs the write, else before it answers.
-async fn in_the_background(work: impl std::future::Future<Output = ()> + Send + 'static) {
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => {
-            runtime.spawn(work);
-        }
-        Err(_) => work.await,
-    }
 }
 
 /// The incidents of the episode (`IncidentEpisodeMember`), read as OneUptime.
@@ -242,37 +171,6 @@ async fn held_by(
         .filter(|id| !id.is_empty()))
 }
 
-impl EpisodeRoleHooks {
-    /// The episode, as its channels know it.
-    fn episode(project_id: &str, episode_id: &str) -> WorkspaceRecord {
-        WorkspaceRecord::new(project_id, WorkspaceEventType::IncidentEpisode, episode_id)
-    }
-
-    /// `inviteToEpisodeChannels`: `user_id` into the episode's channels whose rules add the
-    /// people given a role, in the background.
-    async fn invite(&self, project_id: &str, episode_id: &str, user_id: &str) {
-        let messaging = self.workspace_messaging.clone();
-        let record = Self::episode(project_id, episode_id);
-        let users = vec![user_id.to_string()];
-        in_the_background(async move {
-            messaging
-                .invite_users(&record, &users, WorkspaceInviteReason::Roles)
-                .await;
-        })
-        .await;
-    }
-
-    /// `refreshChannelTopic`: the topic of the episode's channels set again, in the background.
-    async fn refresh_topic(&self, project_id: &str, episode_id: &str) {
-        let messaging = self.workspace_messaging.clone();
-        let record = Self::episode(project_id, episode_id);
-        in_the_background(async move {
-            messaging.refresh_channel_topic(&record).await;
-        })
-        .await;
-    }
-}
-
 /// `propagateRoleToIncidentsInEpisode`: the role given on the episode, given on each of its
 /// incidents where the person does not hold it yet, as `props`. A role an on-call policy gave
 /// was told by its page, so its incidents tell nothing more. What fails is logged.
@@ -283,7 +181,7 @@ async fn propagate_role(
     role_id: &str,
     project_id: &str,
     props: &InteractionProps,
-    cause: Option<&Map<String, Value>>,
+    cause: Option<&RoleCause>,
 ) {
     let outcome: Result<(), DbError> = async {
         for incident_id in incidents_of_episode(ctx, episode_id, project_id).await? {
@@ -299,19 +197,12 @@ async fn propagate_role(
                 ("incidentRoleId", json!(role_id)),
                 ("projectId", json!(project_id)),
             ]);
-            if cause
-                .and_then(|cause| cause.get("kind"))
-                .and_then(Value::as_str)
-                == Some("onCallPolicy")
-            {
+            if let Some(RoleCause::OnCallPolicy { .. }) = cause {
                 member.insert("isMemberNotified".to_string(), json!(true));
             }
             let mut create_by = CreateBy::new(member, props.clone());
             if let Some(cause) = cause {
-                create_by.misc_data_props.insert(
-                    INCIDENT_ROLE_CAUSE_KEY.to_string(),
-                    Value::Object(cause.clone()),
-                );
+                create_by.misc_data_props = cause.to_misc();
             }
             ctx.service
                 .create_with(table("IncidentMember")?, create_by)
@@ -478,7 +369,7 @@ async fn remove_role(
 async fn change_role_in_incident(
     ctx: HookContext<'_>,
     incident_id: &str,
-    change: &EpisodeRoleChange,
+    change: &RoleChange,
     props: &InteractionProps,
 ) -> Result<(), DbError> {
     let from = held_by(
@@ -501,10 +392,10 @@ async fn change_role_in_incident(
     match (from, to) {
         (Some(from), None) => {
             let mut data = Map::new();
-            if !is_same_id(&change.from_user_id, &change.to_user_id) {
+            if change.is_handed_on() {
                 data.insert("userId".to_string(), json!(change.to_user_id));
             }
-            if !is_same_id(&change.from_role_id, &change.to_role_id) {
+            if change.is_moved() {
                 data.insert("incidentRoleId".to_string(), json!(change.to_role_id));
             }
             let row = object([("_id", json!(from))]);
@@ -554,7 +445,7 @@ impl ModelHooks for EpisodeRoleHooks {
         }
         let creator = id_of(&created, "createdByUserId");
         let props = follow_on_props(&on_create.create_by.props, Some(&creator));
-        let cause = read_cause(
+        let cause = RoleCause::read(
             &on_create.create_by.misc_data_props,
             &on_create.create_by.props,
         );
@@ -568,8 +459,9 @@ impl ModelHooks for EpisodeRoleHooks {
             cause.as_ref(),
         )
         .await;
-        self.invite(&project_id, &episode_id, &user_id).await;
-        self.refresh_topic(&project_id, &episode_id).await;
+        let record = record_of(&project_id, &episode_id);
+        invite_holder(&self.workspace_messaging, record.clone(), &user_id).await;
+        refresh_topic(&self.workspace_messaging, record).await;
         Ok(created)
     }
 
@@ -578,102 +470,7 @@ impl ModelHooks for EpisodeRoleHooks {
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        // What the write changes is read here, from the row, never taken from the request's misc
-        // data, which the API hands over as it came.
-        update_by.misc_data_props.remove(ROLE_CHANGE_KEY);
-        let names_person = is_present(&update_by.data, &USER_KEYS);
-        let names_role = is_present(&update_by.data, &ROLE_KEYS);
-        if !names_person && !names_role {
-            return Ok(());
-        }
-        let to_user = if names_person {
-            match read_into_id_column(&mut update_by.data, &USER_KEYS, "User")? {
-                Some(user) => Some(user),
-                None => return refuse(EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE),
-            }
-        } else {
-            None
-        };
-        let to_role = if names_role {
-            match read_into_id_column(&mut update_by.data, &ROLE_KEYS, "Incident Role")? {
-                Some(role) => Some(role),
-                None => return refuse(EPISODE_ROLE_REQUIRED_MESSAGE),
-            }
-        } else {
-            None
-        };
-        let select = columns(&[
-            "_id",
-            "projectId",
-            "incidentEpisodeId",
-            "userId",
-            "incidentRoleId",
-        ]);
-        let written = ctx
-            .service
-            .find_one_row_and_hold_update_to_it(ctx.table, update_by, &select)
-            .await?;
-        if written.writes_more {
-            return refuse(if names_person {
-                REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE
-            } else {
-                MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE
-            });
-        }
-        let Some(row) = written.row else {
-            return Ok(());
-        };
-        let from_user_id = id_of(&row, "userId");
-        let from_role_id = id_of(&row, "incidentRoleId");
-        let change = EpisodeRoleChange {
-            member_id: id_of(&row, "_id"),
-            episode_id: id_of(&row, "incidentEpisodeId"),
-            project_id: id_of(&row, "projectId"),
-            to_user_id: to_user.unwrap_or_else(|| from_user_id.clone()),
-            to_role_id: to_role.unwrap_or_else(|| from_role_id.clone()),
-            from_user_id,
-            from_role_id,
-        };
-        if [
-            &change.member_id,
-            &change.episode_id,
-            &change.project_id,
-            &change.from_user_id,
-            &change.from_role_id,
-        ]
-        .iter()
-        .any(|id| id.is_empty())
-        {
-            return Ok(());
-        }
-        let is_handed_on = !is_same_id(&change.from_user_id, &change.to_user_id);
-        let is_moved = !is_same_id(&change.from_role_id, &change.to_role_id);
-        if !is_handed_on && !is_moved {
-            return Ok(());
-        }
-        let holds_it_already = find_rows(
-            ctx,
-            "IncidentEpisodeRoleMember",
-            object([
-                ("incidentEpisodeId", json!(change.episode_id)),
-                ("userId", json!(change.to_user_id)),
-                ("incidentRoleId", json!(change.to_role_id)),
-            ]),
-            columns(&["_id"]),
-            None,
-            1,
-        )
-        .await?;
-        if !holds_it_already.is_empty() {
-            return refuse(if is_handed_on {
-                ALREADY_HOLDS_EPISODE_ROLE_MESSAGE
-            } else {
-                ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE
-            });
-        }
-        update_by
-            .misc_data_props
-            .insert(ROLE_CHANGE_KEY.to_string(), change.to_value());
+        check_role_change(ctx, &EPISODE_ROLES, update_by).await?;
         Ok(())
     }
 
@@ -683,23 +480,11 @@ impl ModelHooks for EpisodeRoleHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(change) = on_update
-            .update_by
-            .misc_data_props
-            .remove(ROLE_CHANGE_KEY)
-            .as_ref()
-            .and_then(EpisodeRoleChange::from_value)
-        else {
+        let Some(change) = RoleChange::take_written(&mut on_update.update_by, updated_ids) else {
             return Ok(());
         };
-        let was_written = updated_ids
-            .iter()
-            .any(|id| is_same_id(&id.to_string(), &change.member_id));
-        if !was_written {
-            return Ok(());
-        }
         let props = follow_on_props(&on_update.update_by.props, None);
-        match incidents_of_episode(ctx, &change.episode_id, &change.project_id).await {
+        match incidents_of_episode(ctx, &change.record_id, &change.project_id).await {
             Ok(incidents) => {
                 for incident_id in incidents {
                     if let Err(error) =
@@ -708,20 +493,24 @@ impl ModelHooks for EpisodeRoleHooks {
                         tracing::error!(
                             "Failed to change role {} in incident {incident_id} of episode {}: {error}",
                             change.from_role_id,
-                            change.episode_id
+                            change.record_id
                         );
                     }
                 }
             }
             Err(error) => tracing::error!(
                 "Failed to read the incidents of episode {} to change a role in them: {error}",
-                change.episode_id
+                change.record_id
             ),
         }
-        self.invite(&change.project_id, &change.episode_id, &change.to_user_id)
-            .await;
-        self.refresh_topic(&change.project_id, &change.episode_id)
-            .await;
+        let record = record_of(&change.project_id, &change.record_id);
+        invite_holder(
+            &self.workspace_messaging,
+            record.clone(),
+            &change.to_user_id,
+        )
+        .await;
+        refresh_topic(&self.workspace_messaging, record).await;
         Ok(())
     }
 
@@ -770,7 +559,11 @@ impl ModelHooks for EpisodeRoleHooks {
             )
             .await;
             if !episode_id.is_empty() {
-                self.refresh_topic(&project_id, &episode_id).await;
+                refresh_topic(
+                    &self.workspace_messaging,
+                    record_of(&project_id, &episode_id),
+                )
+                .await;
             }
         }
         Ok(())
