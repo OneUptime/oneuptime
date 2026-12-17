@@ -37,6 +37,10 @@ use ou_telemetry::otlp_grpc::{
     GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
     GRPC_STATUS_UNIMPLEMENTED,
 };
+use ou_telemetry::otlp_grpc::{
+    grpc_max_concurrent_streams, spawn_otlp_grpc_server_with_streams,
+    DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+};
 use ou_telemetry::otlp_http::{
     build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
     ProjectPipelineConfig,
@@ -1609,6 +1613,78 @@ async fn otlp_http_reads_trailers_refuses_a_failed_upload_and_answers_a_broken_w
     let json: serde_json::Value =
         serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
     assert_eq!(json["error"], "telemetry-storage-unavailable");
+    Ok(())
+}
+
+/// The `SETTINGS_MAX_CONCURRENT_STREAMS` the OTLP/gRPC server at `addr` sends
+/// a client that opens an HTTP/2 connection, read off the wire.
+async fn advertised_max_concurrent_streams(
+    addr: SocketAddr,
+) -> Result<Option<u32>, Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = TcpStream::connect(addr).await?;
+    // The client preface, and an empty SETTINGS frame.
+    stream
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await?;
+    stream.write_all(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0]).await?;
+    loop {
+        let mut header = [0_u8; 9];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read_exact(&mut header),
+        )
+        .await??;
+        let length =
+            usize::from(header[0]) << 16 | usize::from(header[1]) << 8 | usize::from(header[2]);
+        let mut payload = vec![0_u8; length];
+        stream.read_exact(&mut payload).await?;
+        // The server's own SETTINGS: type 0x4 without the ACK flag.
+        if header[3] != 0x4 || header[4] & 0x1 != 0 {
+            continue;
+        }
+        let (entries, _) = payload.as_chunks::<6>();
+        return Ok(entries.iter().find_map(|entry| {
+            let id = u16::from_be_bytes([entry[0], entry[1]]);
+            (id == 0x3).then(|| u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]))
+        }));
+    }
+}
+
+#[tokio::test]
+async fn otlp_grpc_takes_as_many_streams_at_once_as_grpc_max_concurrent_streams_says() -> TestResult
+{
+    let h = TestHarness::new()?;
+    // Unset: Node's 256.
+    let mut warnings = Vec::new();
+    let unset = grpc_max_concurrent_streams(&ou_config::EnvSource::new(), &mut warnings);
+    assert_eq!(unset, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS);
+    let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    assert_eq!(
+        advertised_max_concurrent_streams(grpc.local_addr).await?,
+        Some(256)
+    );
+    grpc.shutdown().await;
+
+    let env = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "100")]);
+    let streams = grpc_max_concurrent_streams(&env, &mut warnings);
+    assert_eq!(streams, 100);
+    let grpc = spawn_otlp_grpc_server_with_streams(
+        "127.0.0.1:0".parse()?,
+        Arc::clone(&h.service),
+        streams,
+    )
+    .await?;
+    assert_eq!(
+        advertised_max_concurrent_streams(grpc.local_addr).await?,
+        Some(100)
+    );
+    grpc.shutdown().await;
+
+    // Not a whole number of 1 or more: a warning, and the default.
+    let zero = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "0")]);
+    assert_eq!(grpc_max_concurrent_streams(&zero, &mut warnings), 256);
+    assert_eq!(warnings.len(), 1);
     Ok(())
 }
 

@@ -278,8 +278,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "TelemetrySourceMap",
-            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
+            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::with_limits(
                 deps.postgres.clone(),
+                deps.source_map_limits.max_file_size_bytes,
+                u64::try_from(deps.source_map_limits.max_maps_per_release).unwrap_or(u64::MAX),
             )),
         ),
         (
@@ -323,9 +325,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPage",
-            Arc::new(resource_defaults::StatusPageHooks::new(
-                deps.billing_enabled,
-            )),
+            Arc::new(
+                resource_defaults::StatusPageHooks::new(deps.billing_enabled)
+                    .with_free_plan_limit(deps.free_plan.status_pages),
+            ),
         ),
         (
             "StatusPageGroup",
