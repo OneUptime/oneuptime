@@ -25,8 +25,8 @@ use crate::replay_policy::{
 };
 use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
-    is_usable_user_ref, monthly_application_byte_key, parse_counter_value, read_byte_counter,
-    ReplayValkey,
+    is_usable_user_ref, monthly_application_byte_key, read_byte_counter, ChargeError,
+    InMemoryReplayValkey, ReplayCounter, ReplayValkey,
 };
 use crate::rum_metrics::{
     Application, Counted, IngestRumMetricStore, RumMetrics, SIGNAL_ID_ATTRIBUTE,
@@ -1418,18 +1418,9 @@ struct SessionHeaderCarry {
 }
 
 #[derive(Debug, Default)]
-struct FixedWindowCounter {
-    bucket: i64,
-    count: i64,
-}
-
-#[derive(Debug, Default)]
 struct SessionReplayRuntimeMemo {
     carries: HashMap<String, SessionHeaderCarry>,
     form_fields: HashMap<String, HashSet<i64>>,
-    minute_chunk_counts: HashMap<String, FixedWindowCounter>,
-    daily_project_bytes: HashMap<String, FixedWindowCounter>,
-    monthly_app_bytes: HashMap<String, FixedWindowCounter>,
 }
 
 // ============================================================================
@@ -2109,10 +2100,11 @@ impl SessionReplayChunkStorage {
         Value::Object(hm)
     }
 
-    /// Charges chunk count (20k/min per project) and daily/monthly byte budgets,
-    /// mirroring `SessionReplayRateLimiter.consumeChunk` and keeping Valkey keys
-    /// (`daily_project_byte_key`, `monthly_application_byte_key`) in sync with
-    /// `/config`'s budget pause check.
+    /// Charges a request to its project's chunks this minute and bytes today,
+    /// and to its application's bytes this month where it has a budget of its
+    /// own (`SessionReplayRateLimiter.consumeChunk`), before anything is
+    /// stored: the answer to one a limit refuses. Without the counters no
+    /// limit can be kept, so the recorder is told to try again.
     #[allow(clippy::too_many_arguments)]
     async fn consume_chunk_limits(
         &self,
@@ -2124,166 +2116,85 @@ impl SessionReplayChunkStorage {
         max_daily_bytes: i64,
         now: DateTime<Utc>,
     ) -> Result<(), GateDecision> {
-        let minute_bucket = now.timestamp() / 60;
-        let seconds_until_next_min = (60 - (now.timestamp().rem_euclid(60))).clamp(1, 60) as u64;
-        let rate_key = format!(
-            "{CHUNK_RATE_KEY_PREFIX}{project_id}:{}",
-            now.format("%Y-%m-%dT%H:%M")
-        );
-
-        // 1. Per-project per-minute chunk rate limit (20,000 chunks/min -> 429).
-        let minute_total = self
-            .increment_window_counter(
-                valkey,
-                &rate_key,
-                CHUNK_RATE_TTL_SECONDS,
-                minute_bucket,
-                chunk_count,
-                CounterKind::MinuteChunks,
-            )
-            .await;
-        if minute_total > self.max_chunks_per_minute {
-            return Err(GateDecision {
-                outcome: GateOutcome::RateLimited,
-                directive: "throttle",
-                config_epoch: policy.config_epoch,
-                retry_after_seconds: Some(seconds_until_next_min),
-                reason: "rate-limited",
-                policy: Some(Arc::new(policy.clone())),
+        let mut counters = vec![
+            ReplayCounter {
+                key: format!(
+                    "{CHUNK_RATE_KEY_PREFIX}{project_id}:{}",
+                    now.timestamp().div_euclid(60)
+                ),
+                amount: chunk_count,
+                seconds: CHUNK_RATE_TTL_SECONDS,
+                most: self.max_chunks_per_minute,
+                is_budget: false,
+            },
+            ReplayCounter {
+                key: daily_project_byte_key(project_id, now),
+                amount: bytes,
+                seconds: DAILY_BYTE_BUDGET_TTL_SECONDS,
+                most: max_daily_bytes,
+                is_budget: true,
+            },
+        ];
+        if let Some(monthly_gb) = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0) {
+            counters.push(ReplayCounter {
+                key: monthly_application_byte_key(project_id, &policy.rum_application_id, now),
+                amount: bytes,
+                seconds: MONTHLY_BYTE_BUDGET_TTL_SECONDS,
+                most: (monthly_gb * 1024.0 * 1024.0 * 1024.0).floor() as i64,
+                is_budget: true,
             });
         }
-
-        // 2. Per-project daily byte budget (SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY -> 204 stop).
-        let day_bucket = now.num_days_from_ce() as i64;
-        let daily_key = daily_project_byte_key(project_id, now);
-        let daily_total = self
-            .increment_window_counter(
-                valkey,
-                &daily_key,
-                DAILY_BYTE_BUDGET_TTL_SECONDS,
-                day_bucket,
-                bytes,
-                CounterKind::DailyBytes,
-            )
-            .await;
-        if daily_total > max_daily_bytes {
-            // Pin at crossing value: refund any subsequent request once already >= limit.
-            if daily_total - bytes >= max_daily_bytes && bytes > 0 {
-                let _ = self
-                    .increment_window_counter(
-                        valkey,
-                        &daily_key,
-                        DAILY_BYTE_BUDGET_TTL_SECONDS,
-                        day_bucket,
-                        -bytes,
-                        CounterKind::DailyBytes,
-                    )
-                    .await;
+        let throttled = |outcome, reason, seconds| GateDecision {
+            outcome,
+            directive: "throttle",
+            config_epoch: policy.config_epoch,
+            retry_after_seconds: Some(seconds),
+            reason,
+            policy: Some(Arc::new(policy.clone())),
+        };
+        let charged = match valkey {
+            Some(valkey) => valkey.charge(&counters).await,
+            None => Err(ChargeError {
+                place: 0,
+                error: "there is no Valkey".to_string(),
+            }),
+        };
+        match charged {
+            Ok(None) => Ok(()),
+            Ok(Some(0)) => {
+                // The rest of the minute, and a few seconds more, not the same
+                // for all: every recorder would come back on the minute.
+                let rest = u64::try_from(60 - now.timestamp().rem_euclid(60)).unwrap_or(60);
+                let spread = rand::random::<u64>() % 15;
+                Err(throttled(
+                    GateOutcome::RateLimited,
+                    "rate-limited",
+                    rest + spread,
+                ))
             }
-            return Err(GateDecision::stop(
-                BUDGET_EXHAUSTED_DISABLED_REASON,
+            Ok(Some(place)) => Err(GateDecision::stop(
+                if place == 1 {
+                    BUDGET_EXHAUSTED_DISABLED_REASON
+                } else {
+                    "app-monthly-budget-exhausted"
+                },
                 Some(Arc::new(policy.clone())),
-            ));
-        }
-
-        // 3. Per-application monthly byte budget (when configured -> 204 stop + refund daily).
-        if let Some(monthly_gb) = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0) {
-            let monthly_limit = (monthly_gb * 1024.0 * 1024.0 * 1024.0).floor() as i64;
-            let month_bucket = i64::from(now.year()) * 12 + i64::from(now.month0());
-            let monthly_key =
-                monthly_application_byte_key(project_id, &policy.rum_application_id, now);
-            let monthly_total = self
-                .increment_window_counter(
-                    valkey,
-                    &monthly_key,
-                    MONTHLY_BYTE_BUDGET_TTL_SECONDS,
-                    month_bucket,
-                    bytes,
-                    CounterKind::MonthlyBytes,
-                )
-                .await;
-            if monthly_total > monthly_limit {
-                if monthly_total - bytes >= monthly_limit && bytes > 0 {
-                    let _ = self
-                        .increment_window_counter(
-                            valkey,
-                            &monthly_key,
-                            MONTHLY_BYTE_BUDGET_TTL_SECONDS,
-                            month_bucket,
-                            -bytes,
-                            CounterKind::MonthlyBytes,
-                        )
-                        .await;
-                }
-                if bytes > 0 {
-                    let _ = self
-                        .increment_window_counter(
-                            valkey,
-                            &daily_key,
-                            DAILY_BYTE_BUDGET_TTL_SECONDS,
-                            day_bucket,
-                            -bytes,
-                            CounterKind::DailyBytes,
-                        )
-                        .await;
-                }
-                return Err(GateDecision::stop(
-                    "app-monthly-budget-exhausted",
-                    Some(Arc::new(policy.clone())),
-                ));
+            )),
+            Err(err) => {
+                tracing::warn!(
+                    "SessionReplayRateLimiter: could not charge the replay counters of project {project_id}: {err}"
+                );
+                Err(throttled(
+                    GateOutcome::StorageUnavailable,
+                    if err.place == 0 {
+                        "rate-counter-unavailable"
+                    } else {
+                        "budget-counter-unavailable"
+                    },
+                    30,
+                ))
             }
         }
-
-        Ok(())
-    }
-
-    async fn increment_window_counter(
-        &self,
-        valkey: Option<&dyn ReplayValkey>,
-        key: &str,
-        ttl_seconds: u64,
-        bucket: i64,
-        delta: i64,
-        kind: CounterKind,
-    ) -> i64 {
-        let remote_base = match valkey {
-            Some(v) => v
-                .get(key)
-                .await
-                .ok()
-                .flatten()
-                .map(|raw| parse_counter_value(Some(raw.as_str()))),
-            None => None,
-        };
-        let next = {
-            let mut guard = self.memo.lock();
-            let map = match kind {
-                CounterKind::MinuteChunks => &mut guard.minute_chunk_counts,
-                CounterKind::DailyBytes => &mut guard.daily_project_bytes,
-                CounterKind::MonthlyBytes => &mut guard.monthly_app_bytes,
-            };
-            if map.len() >= MAX_IN_PROCESS_SESSIONS && !map.contains_key(key) {
-                map.retain(|_, v| v.bucket == bucket);
-            }
-            let entry = map.entry(key.to_string()).or_default();
-            if entry.bucket != bucket {
-                entry.bucket = bucket;
-                entry.count = 0;
-            }
-            let base = match remote_base {
-                Some(r) if delta >= 0 => entry.count.max(r),
-                Some(r) => r,
-                None => entry.count,
-            };
-            entry.count = base.saturating_add(delta).max(0);
-            entry.count
-        };
-        if let Some(v) = valkey {
-            let value_str = next.to_string();
-            let _ = v.delete(key).await;
-            let _ = v.set_if_absent(key, &value_str, ttl_seconds).await;
-        }
-        next
     }
 
     /// Reads chunk payload bytes transparently from `ou-blob`, falling back to
@@ -2316,13 +2227,6 @@ impl SessionReplayChunkStorage {
             record.chunk_index,
         )))
     }
-}
-
-#[derive(Clone, Copy)]
-enum CounterKind {
-    MinuteChunks,
-    DailyBytes,
-    MonthlyBytes,
 }
 
 // ============================================================================
@@ -2561,8 +2465,8 @@ impl SessionReplayState {
         }
     }
 
-    /// The routes over in-memory policies and liveness, with Node's default
-    /// settings, no Valkey, and the recorder where the image puts it; the
+    /// The routes over in-memory policies, liveness and Valkey, with Node's
+    /// default settings, and the recorder where the image puts it; the
     /// policies and liveness are returned to be filled and read.
     pub fn in_memory(
         key_store: Arc<dyn TelemetryKeyStore>,
@@ -2579,7 +2483,7 @@ impl SessionReplayState {
             chunk_storage,
             SessionReplayGate::new(policies.clone(), None, Arc::new(SystemClock)),
             liveness.clone(),
-            None,
+            Some(Arc::new(InMemoryReplayValkey::default())),
             RecorderArtifacts::new(DEFAULT_RECORDER_PUBLIC_DIR),
             SessionReplaySettings::default(),
         );
