@@ -18,15 +18,14 @@
 //!
 //! It reads; it changes nothing, and it never refuses a filter for what it would take.
 //!
-//! - the monitors and request SLOs whose queries can keep the same records
-//!   (`findTelemetryQueryReaders`, through [`crate::telemetry_field_readers`]): named where the
-//!   person may read them, counted where they may not.
+//! - the monitors, saved views, recording rules and request SLOs whose queries can keep the same
+//!   records (`findTelemetryQueryReaders`, through [`crate::telemetry_field_readers`]): named
+//!   where the person may read them, counted where they may not.
 //!
 //! Not worked out here yet, and answered as not checked, which the form says, so the answer
 //! never claims that nothing reads them:
 //!
-//! - the dashboards, saved views and recording rules whose queries keep the same records
-//!   (#14411);
+//! - the dashboards whose widgets keep the same records (#14411);
 //! - how many of a trace filter's spans Security Events' Traces source reads, and its rules that
 //!   fire at a count, whose scan is not ported (#14511).
 
@@ -35,8 +34,8 @@ use crate::security_log_scan::prefilter_condition;
 use crate::service_map_details::{ok, read_body, server_failure, thrown};
 use crate::state::PlatformDomainState;
 use crate::telemetry_field_readers::{
-    does_drop_filter_reach_query, monitor_readers, slo_readers, DropFilterReading, ReadQuery,
-    ReaderQuestion,
+    does_drop_filter_reach_query, monitor_readers, recording_rule_readers, saved_view_readers,
+    slo_readers, DropFilterReading, ReadQuery, ReaderQuestion,
 };
 use crate::unserved::{holds_any_of, Check, Unserved};
 use crate::{PlatformError, RequestHeaders};
@@ -1055,13 +1054,20 @@ async fn find_impact(
     let service = dashboard_pg_service(pool, state);
     let reaches = |query: &ReadQuery| does_drop_filter_reach_query(&reading, query);
     let question = ReaderQuestion::Query(&reaches);
-    let (count, monitors, slos) = tokio::join!(
+    let (count, monitors, saved_views, recording_rules, slos) = tokio::join!(
         count_records(state, pool, props, &asked),
         monitor_readers(&service, props, project_id, question),
+        saved_view_readers(&service, props, project_id, question),
+        recording_rule_readers(&service, props, project_id, question),
         slo_readers(pool, &service, props, project_id, question),
     );
     impact["count"] = count.to_json();
-    for (kind, readers) in [("Monitor", monitors), ("ServiceLevelObjective", slos)] {
+    for (kind, readers) in [
+        ("Monitor", monitors),
+        ("SavedView", saved_views),
+        ("RecordingRule", recording_rules),
+        ("ServiceLevelObjective", slos),
+    ] {
         impact["readers"][kind] = json!({
             "readers": readers.readers,
             "hiddenCount": readers.hidden_count,

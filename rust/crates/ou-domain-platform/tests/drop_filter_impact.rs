@@ -126,14 +126,13 @@ fn count_of(answer: &Value) -> (Value, Value, Value, Value, Value) {
     )
 }
 
-/// The readers of a project with no monitor and no SLO: those kinds checked, the kinds not walked
-/// yet not.
+/// The readers of a project with none: the kinds walked checked, dashboards, not walked yet, not.
 fn readers_without_monitors() -> Value {
     let unchecked = json!({ "readers": [], "hiddenCount": 0, "isChecked": false });
     let none = json!({ "readers": [], "hiddenCount": 0, "isChecked": true });
     json!({
-        "Monitor": none, "Dashboard": unchecked, "SavedView": unchecked,
-        "RecordingRule": unchecked, "ServiceLevelObjective": none,
+        "Monitor": none, "Dashboard": unchecked, "SavedView": none,
+        "RecordingRule": none, "ServiceLevelObjective": none,
     })
 }
 
@@ -748,6 +747,106 @@ async fn the_request_slos_whose_entry_spans_a_trace_filter_takes_are_named() -> 
     let (_, answer) = post(&router, TRACES, &writer, ask("name = 'POST /checkout'")).await?;
     assert_eq!(
         answer["readers"]["ServiceLevelObjective"],
+        json!({ "readers": [], "hiddenCount": 1, "isChecked": true })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_saved_views_and_recording_rules_whose_queries_a_filter_reaches_are_named() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, _ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (router, store) = platform_over(&pool, &ch_db);
+    let project = Uuid::new_v4().to_string();
+    let (debug_view, error_rule, checkout_rule) = (
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+    );
+    store
+        .seed_row(
+            "LogSavedView",
+            json!({
+                "_id": debug_view, "projectId": project, "name": "Debug lines",
+                "query": { "severityText": ["Debug"] },
+            }),
+        )
+        .await?;
+    store
+        .seed_row(
+            "LogRecordingRule",
+            json!({
+                "_id": error_rule, "projectId": project, "name": "Errors per region",
+                "definition": {
+                    "filter": { "severityTexts": ["Error"] },
+                    "aggregationType": "Count",
+                    "groupByAttributes": ["region"],
+                },
+            }),
+        )
+        .await?;
+    store
+        .seed_row(
+            "TraceRecordingRule",
+            json!({
+                "_id": checkout_rule, "projectId": project, "name": "Checkout errors",
+                "definition": {
+                    "sources": [{ "onlyErrors": true, "spanNameRegex": "checkout" }],
+                    "groupByAttribute": "name",
+                },
+            }),
+        )
+        .await?;
+    let owner = user_headers("view-readers-owner", &project);
+    let ask = |query: &str| json!({ "filterQuery": query });
+
+    // Debug lines: the view of them, not the rule of errors.
+    let (status, answer) = post(&router, LOGS, &owner, ask("severityText = 'Debug'")).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["readers"]["SavedView"],
+        json!({
+            "readers": [{ "id": debug_view, "name": "Debug lines", "list": "logs", "reads": [] }],
+            "hiddenCount": 0,
+            "isChecked": true,
+        })
+    );
+    assert_eq!(answer["readers"]["RecordingRule"]["readers"], json!([]));
+    // Error lines: the rule of them, with what it groups by.
+    let (_, answer) = post(&router, LOGS, &owner, ask("severityText = 'Error'")).await?;
+    assert_eq!(answer["readers"]["SavedView"]["readers"], json!([]));
+    assert_eq!(
+        answer["readers"]["RecordingRule"]["readers"],
+        json!([{
+            "id": error_rule, "name": "Errors per region", "list": "logs",
+            "reads": [{ "part": "attributes", "key": "region", "use": "groupBy" }],
+        }])
+    );
+    // Spans in error: the trace rule; spans that are not: none.
+    let (_, answer) = post(&router, TRACES, &owner, ask("statusCode = 2")).await?;
+    assert_eq!(
+        answer["readers"]["RecordingRule"]["readers"],
+        json!([{
+            "id": checkout_rule, "name": "Checkout errors", "list": "traces",
+            "reads": [
+                { "part": "spanName", "use": "search" },
+                { "part": "spanName", "use": "groupBy" },
+            ],
+        }])
+    );
+    let (_, answer) = post(&router, TRACES, &owner, ask("statusCode = 1")).await?;
+    assert_eq!(answer["readers"]["RecordingRule"]["readers"], json!([]));
+
+    // Someone who may write log filters but read neither views nor rules sees how many.
+    let writer = member_headers(
+        "view-readers-writer",
+        &project,
+        "CreateProjectLogDropFilter",
+    );
+    let (_, answer) = post(&router, LOGS, &writer, ask("severityText = 'Debug'")).await?;
+    assert_eq!(
+        answer["readers"]["SavedView"],
         json!({ "readers": [], "hiddenCount": 1, "isChecked": true })
     );
     Ok(())
