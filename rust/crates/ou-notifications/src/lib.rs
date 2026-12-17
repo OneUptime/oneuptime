@@ -48,6 +48,7 @@ pub mod workspace_ask_to_connect;
 pub mod workspace_message_time;
 pub mod workspace_messaging;
 pub mod workspace_people;
+pub mod workspace_user_groups;
 
 pub use account_mailer::NotificationAccountMailer;
 pub use email::{
