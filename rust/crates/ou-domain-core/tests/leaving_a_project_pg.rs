@@ -351,8 +351,8 @@ async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -
     let viewers = scene.team("Viewer").await?;
     let (someone, theirs) = scene.person(false, &[viewers]).await?;
     sqlx::query(
-        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "bearerToken", "enablePushGroups")
-           VALUES ($1, 1, $2, 'scim-bearer-token', true)"#,
+        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "name", "bearerToken", "enablePushGroups")
+           VALUES ($1, 1, $2, 'Identity provider', 'scim-bearer-token', true)"#,
     )
     .bind(Uuid::new_v4())
     .bind(scene.project)
