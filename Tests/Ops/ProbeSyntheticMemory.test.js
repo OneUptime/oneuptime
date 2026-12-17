@@ -42,6 +42,7 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { readSettingRegistry } = require("../../Scripts/Install/SettingValues");
 
 const MIB = 1024 * 1024;
 const EIGHT_GB_SERVER = 8.1 * 1000 * 1000 * 1000;
@@ -196,16 +197,15 @@ describe("the probe's rule, as these tests apply it", () => {
 });
 
 describe("Docker Compose", () => {
-  test("config.example.env ships both settings of both global probes empty, for the probe to fit", () => {
+  test("config.example.env ships both settings of probe-1 empty, for the probe to fit, and probe-2's number of checks empty", () => {
     const settings = new Map(configExampleSettings());
 
-    for (const probe of ["GLOBAL_PROBE_1", "GLOBAL_PROBE_2"]) {
-      expect(settings.get(`${probe}_SYNTHETIC_MONITOR_MAX_CONCURRENCY`)).toBe(
-        "",
-      );
-      expect(
-        settings.get(`${probe}_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`),
-      ).toBe("");
+    for (const name of [
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+    ]) {
+      expect({ name, value: settings.get(name) }).toEqual({ name, value: "" });
     }
   });
 
@@ -213,14 +213,9 @@ describe("Docker Compose", () => {
     const base = readCompose("docker-compose.base.yml");
     const quickstart = readCompose("compose.quickstart.yml");
 
-    for (const [service, probe, environment] of [
-      ["probe-1", "GLOBAL_PROBE_1", base.services["probe-1"].environment],
-      ["probe-2", "GLOBAL_PROBE_2", base.services["probe-2"].environment],
-      [
-        "quickstart probe-1",
-        "GLOBAL_PROBE_1",
-        quickstart.services["probe-1"].environment,
-      ],
+    for (const [service, environment] of [
+      ["probe-1", base.services["probe-1"].environment],
+      ["quickstart probe-1", quickstart.services["probe-1"].environment],
     ]) {
       expect({
         service,
@@ -229,8 +224,54 @@ describe("Docker Compose", () => {
           environment.PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
       }).toEqual({
         service,
-        concurrency: `\${${probe}_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}`,
-        perCheck: `\${${probe}_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}`,
+        concurrency: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}",
+        perCheck:
+          "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}",
+      });
+    }
+
+    expect(
+      base.services["probe-2"].environment
+        .PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+    ).toBe("${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}");
+  });
+
+  /*
+   * The browser runner holds a check's browser to its memory and disk, and
+   * only probe-1 has one beside it (browser-runner, by probe-1's
+   * PROBE_BROWSER_RUNNER_URL). Give probe-2 a runner, and its caps come back.
+   */
+  test("probe-2 has no browser runner, so nothing offers caps on a browser it would not run", () => {
+    const { services } = readCompose("docker-compose.base.yml");
+    const shipped = new Map(configExampleSettings());
+    const notRead = new Map(
+      readSettingRegistry().notRead.map((setting) => {
+        return [setting.name, setting];
+      }),
+    );
+
+    expect(services["probe-1"].environment.PROBE_BROWSER_RUNNER_URL).toBe(
+      "http://127.0.0.1:4100",
+    );
+    expect(services["probe-2"].environment).not.toHaveProperty(
+      "PROBE_BROWSER_RUNNER_URL",
+    );
+
+    for (const cap of ["MAX_PROCESS_TREE_RSS_BYTES", "MAX_DISK_BYTES"]) {
+      const name = `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_${cap}`;
+
+      expect(services["probe-2"].environment).not.toHaveProperty(
+        `PROBE_SYNTHETIC_MONITOR_${cap}`,
+      );
+      expect({ name, shipped: shipped.has(name) }).toEqual({
+        name,
+        shipped: false,
+      });
+      // npm run update names one a config.env still holds, with this why.
+      expect(notRead.get(name)).toMatchObject({
+        name,
+        why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+        lastShippedIn: "18.7.0",
       });
     }
   });
