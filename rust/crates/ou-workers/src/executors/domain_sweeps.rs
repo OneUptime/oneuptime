@@ -9,8 +9,9 @@
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
 //! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
-//! `Cloud:EvaluateCloudCommitments`, `Cloud:SendCloudCostReports`) cleanly
-//! override their specific jobs when composed in `ou-app`.
+//! `Cloud:EvaluateCloudCommitments`, `Cloud:MakeCloudCostGroups`,
+//! `Cloud:SendCloudCostReports`) cleanly override their specific jobs when
+//! composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -104,10 +105,11 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // Not ported: what it would write is not true yet, so it writes nothing.
+            // The groups of a cost view come from the values of a tag in ClickHouse's costs: it is
+            // `ou_domain_core::cloud_cost_groups`'s, which the server registers over this one.
             "Cloud:MakeCloudCostGroups" => {
                 return Err(HandlerError::Failed(format!(
-                    "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    "{} is run by the cloud cost group executor (ou_domain_core::cloud_cost_groups), which this process did not register.",
                     spec.name
                 )));
             }
@@ -415,9 +417,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityEntityRisk:Refresh" | "SecurityEntityRisk:RecomputeProject" => {
                 domain_jobs::refresh_security_entity_risk(&self.deps, ctx).await?
             }
-            "SecurityEvents:PollSecurityEventConnections"
-            | "SecurityEvents:RunSecurityEventConnection"
-            | "SecurityEvents:EraseUsers"
+            "SecurityEvents:EraseUsers"
             | "SecurityEvents:ForwardSecurityEvents"
             | "SecurityEvents:ScanLogsForSecurityEvents"
             | "SecurityEvents:ScanTelemetryForSecurityEvents" => {
