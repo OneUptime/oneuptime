@@ -179,6 +179,18 @@ async fn a_profile_s_keys_or_credential_process_are_read_from_the_files() -> Tes
         problem(&process(true).chain).await,
         format!("OneUptime runs a credential_process only from a file it cannot change, and it can change {config}. Mount the file read-only: end its Docker Compose volume with :ro (a Kubernetes ConfigMap or Secret volume is read-only already).")
     );
+    // A program that prints another version of the answer: a file, as the shell would take the
+    // quotes off a JSON printed by a command line.
+    let version_2 = write(
+        dir.path(),
+        "version-2",
+        "#!/bin/sh\nprintf '{\"Version\": 2}'\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&version_2, std::fs::Permissions::from_mode(0o755))?;
+    }
     for (line, said) in [
         (
             "signing-helper".to_string(),
@@ -189,8 +201,8 @@ async fn a_profile_s_keys_or_credential_process_are_read_from_the_files() -> Tes
             "The credential_process program /bin/sh of the AWS profile anywhere exited with code 4. Run it in the server's container to see why: OneUptime never reads what it writes to stderr.".to_string(),
         ),
         (
-            "/bin/sh -c 'echo {\"Version\":2}'".to_string(),
-            "The credential_process program /bin/sh of the AWS profile anywhere printed Version 2, and OneUptime reads Version 1.".to_string(),
+            version_2.clone(),
+            format!("The credential_process program {version_2} of the AWS profile anywhere printed Version 2, and OneUptime reads Version 1."),
         ),
     ] {
         let file = write(
@@ -597,7 +609,8 @@ async fn a_master_admin_sees_which_identity_the_server_signs_in_as() -> TestResu
         ServerAwsIdentityCheck::new(Arc::clone(&keys.chain), Some(sts.base.clone())),
     );
     let reply = get_with_headers(&app, "/server-aws-identity", &[]).await?;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    // Node's NotAuthorizedException is a 422.
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.json()?["message"], MASTER_ADMIN_ONLY_MESSAGE);
     assert_eq!(sts.requests().len(), 2);
     Ok(())
