@@ -16,6 +16,7 @@ use crate::auth::{
     IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter, TelemetryIngestSurface,
     TelemetryIngestionSwitch,
 };
+use crate::batch_meter::BatchMeter;
 use crate::correlation::{
     extract_resource_entity_keys, CloudMonitoredResources, DatabaseCallEntityKeys,
     MessagingEntityKeys, OpenStackTraceEntityKeys,
@@ -256,6 +257,18 @@ pub struct IngestResultStats {
     pub exception_rows: usize,
 }
 
+/// How many points a metric holds.
+fn metric_point_count(data: &OtlpMetricData) -> usize {
+    match data {
+        OtlpMetricData::Gauge(points) => points.len(),
+        OtlpMetricData::Sum { data_points, .. } => data_points.len(),
+        OtlpMetricData::Histogram { data_points, .. } => data_points.len(),
+        OtlpMetricData::ExponentialHistogram { data_points, .. } => data_points.len(),
+        OtlpMetricData::Summary(points) => points.len(),
+        OtlpMetricData::Empty => 0,
+    }
+}
+
 fn push_ndjson_batch<T: Serialize>(
     batches: &mut Vec<(String, Vec<u8>, usize)>,
     table: &str,
@@ -381,6 +394,23 @@ impl OtlpIngestService {
         req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter =
+            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Logs)
+                .await;
+        let stored = self
+            .store_logs(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        stored
+    }
+
+    async fn store_logs(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpLogsRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self
@@ -419,6 +449,11 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
+            let records = rl.scope_logs.iter().map(|sl| sl.log_records.len()).sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
 
             for sl in &rl.scope_logs {
                 for rec in &sl.log_records {
@@ -487,10 +522,12 @@ impl OtlpIngestService {
                                 row_retention,
                             )
                         {
+                            meter.record_row(metered, None, &exc);
                             exc_pairs.push((exc, fps));
                             exc_stored_only.push(stored_only);
                         }
                     }
+                    meter.record_row(metered, None, &row);
                     log_rows.push(row);
                 }
             }
@@ -541,6 +578,23 @@ impl OtlpIngestService {
         req: &OtlpTracesRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter =
+            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Traces)
+                .await;
+        let stored = self
+            .store_traces(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        stored
+    }
+
+    async fn store_traces(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpTracesRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self
@@ -575,6 +629,11 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
+            let records = rs.scope_spans.iter().map(|ss| ss.spans.len()).sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
 
             for ss in &rs.scope_spans {
                 for sp in &ss.spans {
@@ -629,7 +688,11 @@ impl OtlpIngestService {
                         now,
                         row_retention,
                     );
+                    for (exc, _) in &extracted {
+                        meter.record_row(metered, None, exc);
+                    }
                     exc_pairs.extend(extracted);
+                    meter.record_row(metered, None, &row);
                     span_rows.push(row);
                 }
             }
@@ -674,6 +737,23 @@ impl OtlpIngestService {
         req: &OtlpMetricsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter =
+            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Metrics)
+                .await;
+        let stored = self
+            .store_metrics(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        stored
+    }
+
+    async fn store_metrics(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpMetricsRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self
@@ -703,6 +783,16 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
+            let records = rm
+                .scope_metrics
+                .iter()
+                .flat_map(|sm| &sm.metrics)
+                .map(|metric| metric_point_count(&metric.data).max(1))
+                .sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
             metric_inventory.observe_resource_metrics(&resolved.infra_ids, rm, now);
 
             let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
@@ -714,17 +804,7 @@ impl OtlpIngestService {
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
                     if is_reserved_metric_name(&m.name) {
-                        let dropped = match &m.data {
-                            OtlpMetricData::Gauge(pts) => pts.len(),
-                            OtlpMetricData::Sum { data_points, .. } => data_points.len(),
-                            OtlpMetricData::Histogram { data_points, .. } => data_points.len(),
-                            OtlpMetricData::ExponentialHistogram { data_points, .. } => {
-                                data_points.len()
-                            }
-                            OtlpMetricData::Summary(pts) => pts.len(),
-                            OtlpMetricData::Empty => 0,
-                        };
-                        stats.dropped_rows = stats.dropped_rows.saturating_add(dropped.max(1));
+                        stats.dropped_rows += metric_point_count(&m.data).max(1);
                         continue;
                     }
 
@@ -799,6 +879,7 @@ impl OtlpIngestService {
                             }
                         }
 
+                        meter.record_row(metered, Some(&row.name), &row);
                         metric_rows.push(row);
                     }
                 }
@@ -841,6 +922,23 @@ impl OtlpIngestService {
         req: &OtlpProfilesRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
+        let mut meter =
+            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Profiles)
+                .await;
+        let stored = self
+            .store_profiles(authorized, req, service_name_header, &mut meter)
+            .await;
+        meter.settle(stored.is_ok()).await;
+        stored
+    }
+
+    async fn store_profiles(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpProfilesRequest,
+        service_name_header: Option<&str>,
+        meter: &mut BatchMeter<'_>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
         let cfg = self
@@ -857,7 +955,7 @@ impl OtlpIngestService {
         let mut stack_rows = Vec::new();
 
         for rp in &req.resource_profiles {
-            let (ctx, _) = self
+            let (ctx, resolved) = self
                 .row_context(
                     project_id,
                     rp.resource.as_ref(),
@@ -867,6 +965,11 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
+            let records = rp.scope_profiles.iter().map(|sp| sp.profiles.len()).sum();
+            let Some(metered) = meter.admit_resource(&resolved, records) else {
+                stats.dropped_rows += records;
+                continue;
+            };
 
             for sp in &rp.scope_profiles {
                 for prof in &sp.profiles {
@@ -877,6 +980,10 @@ impl OtlpIngestService {
                         sp.scope.as_ref(),
                         &ctx,
                     );
+                    meter.record_row(metered, None, &p_row);
+                    for sample in &s_rows {
+                        meter.record_row(metered, None, sample);
+                    }
                     profile_rows.push(p_row);
                     sample_rows.extend(s_rows);
                     stack_rows.extend(st_rows);
@@ -1149,7 +1256,7 @@ async fn handle_otlp_post(
     };
 
     // Step 12: Ingestion budget hierarchy (project total -> project per-signal -> key per-signal)
-    if let Err(refusal) = authorize_budget_after_body(
+    let authorized = match authorize_budget_after_body(
         &authorized,
         signal,
         decompressed.len() as u64,
@@ -1157,14 +1264,17 @@ async fn handle_otlp_post(
     )
     .await
     {
-        let formatted = format_refusal_response(&refusal, surface, &headers);
-        return build_response(
-            formatted.status,
-            formatted.content_type,
-            formatted.headers,
-            formatted.body,
-        );
-    }
+        Ok(counted) => authorized.counted(counted),
+        Err(refusal) => {
+            let formatted = format_refusal_response(&refusal, surface, &headers);
+            return build_response(
+                formatted.status,
+                formatted.content_type,
+                formatted.headers,
+                formatted.body,
+            );
+        }
+    };
 
     let is_pb = is_protobuf_request(&headers);
     let service_name_header = service_name_header(&headers);

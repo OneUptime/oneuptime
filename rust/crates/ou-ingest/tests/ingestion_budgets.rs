@@ -1,0 +1,211 @@
+//! What a sender over an ingestion budget is told, surface by surface, as
+//! Node told it: one that sends a single signal is refused, for good when the
+//! day is used up and until a retry for a rate; of one that may send several,
+//! only the signal over its budget is dropped. And what each batch counts.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::{compatible, secondary};
+use ou_telemetry::auth::{
+    BudgetCharge, BudgetLimits, BudgetRefusal, BudgetSignal, ChargedScope, InMemoryBudgetGate,
+    IngestionBudgetGate,
+};
+use ou_telemetry::billable::estimate_row_bytes;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn post(
+    app: &axum::Router,
+    uri: &str,
+    body: impl Into<Body>,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("x-oneuptime-token", "a-key")
+                .header("content-type", "application/json")
+                .body(body.into())?,
+        )
+        .await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, headers, body))
+}
+
+fn loki_push() -> String {
+    json!({ "streams": [{
+        "stream": { "app": "shop" },
+        "values": [["1700000000000000000", "order placed"]],
+    }] })
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_surface_of_one_signal_is_refused_for_good_once_the_day_is_used_up() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "p1", "a-key"));
+    let gate = Arc::new(InMemoryBudgetGate::new());
+    let app = compatible::router(state.with_budget_gate(Arc::clone(&gate) as _));
+
+    let limit = |daily_bytes, rate_bytes_per_sec| BudgetLimits {
+        daily_bytes,
+        rate_bytes_per_sec,
+    };
+    // The day is used up: 403, which no client sends again, and no time to.
+    gate.set_project_signal_limits("p1", BudgetSignal::Logs, limit(Some(1), None));
+    let (status, headers, body) = post(&app, "/loki/api/v1/push", loki_push()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(headers.get(header::RETRY_AFTER).is_none());
+    assert_eq!(body["error"], "daily-budget-exhausted");
+    assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
+    let resets_at = body["resetsAt"].as_str().ok_or("when it resets")?;
+    assert!(resets_at.ends_with(":00.000Z"), "{resets_at}");
+    assert!(body.get("retryAfterSeconds").is_none());
+
+    // Faster than its rate: 429, and when to send it again.
+    gate.set_project_signal_limits("p1", BudgetSignal::Logs, limit(None, Some(1)));
+    let (status, headers, body) = post(&app, "/loki/api/v1/push", loki_push()).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"], "rate-limited");
+    assert_eq!(
+        headers.get(header::RETRY_AFTER).map(|v| v.as_bytes()),
+        Some(body["retryAfterSeconds"].to_string().as_bytes())
+    );
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
+
+    // Prometheus, whose own answers are in plain text, says it the same way.
+    gate.set_project_signal_limits("p1", BudgetSignal::Metrics, limit(Some(1), None));
+    let mut series = ou_ingest::wire::ProtoWriter::new();
+    let mut label = ou_ingest::wire::ProtoWriter::new();
+    label.write_string_field(1, "__name__");
+    label.write_string_field(2, "up");
+    series.write_bytes_field(1, &label.into_bytes());
+    let mut sample = ou_ingest::wire::ProtoWriter::new();
+    sample.write_f64_field(1, 1.0);
+    sample.write_varint_field(2, 1_700_000_000_000);
+    series.write_bytes_field(2, &sample.into_bytes());
+    let mut write = ou_ingest::wire::ProtoWriter::new();
+    write.write_bytes_field(1, &series.into_bytes());
+    let (status, _, body) = post(&app, "/prometheus/api/v1/write", write.into_bytes()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "daily-budget-exhausted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn of_several_signals_only_the_one_over_its_budget_is_dropped() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "p1", "a-key"));
+    let gate = Arc::new(InMemoryBudgetGate::new());
+    gate.set_project_signal_limits(
+        "p1",
+        BudgetSignal::Logs,
+        BudgetLimits {
+            daily_bytes: Some(1),
+            rate_bytes_per_sec: None,
+        },
+    );
+    let app = compatible::router(state.with_budget_gate(gate));
+    // A HEC batch of a log and a metric event, and the logs are used up.
+    let (status, _, body) = post(
+        &app,
+        "/services/collector/event",
+        concat!(
+            r#"{"event":"order placed"}"#,
+            r#"{"event":"metric","fields":{"metric_name":"cpu.load","_value":0.75}}"#
+        ),
+    )
+    .await?;
+    assert_eq!((status, &body["code"]), (StatusCode::OK, &json!(0)));
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
+
+    // Datadog's agent is not made to send the same logs again all day.
+    let (status, _, _) = post(&app, "/api/v2/logs", r#"[{"message":"order placed"}]"#).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
+    Ok(())
+}
+
+/// A gate that counts everything, and notes what it was asked.
+#[derive(Debug, Default)]
+struct NotingGate {
+    admitted: Mutex<Vec<(BudgetSignal, u64)>>,
+    settled: Mutex<Vec<(u64, u64)>>,
+}
+
+#[async_trait]
+impl IngestionBudgetGate for NotingGate {
+    async fn admit(
+        &self,
+        project_id: &str,
+        _ingestion_key_id: &str,
+        signal: BudgetSignal,
+        bytes: u64,
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
+        if let Ok(mut admitted) = self.admitted.lock() {
+            admitted.push((signal, bytes));
+        }
+        Ok(Some(BudgetCharge {
+            day_id: "20261214T0000Z".to_string(),
+            counted_bytes: bytes,
+            scopes: vec![ChargedScope {
+                scope: "project",
+                scope_id: project_id.to_string(),
+                signal_slug: signal.slug().to_string(),
+                warning_bytes: None,
+            }],
+        }))
+    }
+
+    async fn settle_charge(&self, charge: &BudgetCharge, stored_bytes: u64) {
+        if let Ok(mut settled) = self.settled.lock() {
+            settled.push((charge.counted_bytes, stored_bytes));
+        }
+    }
+}
+
+#[tokio::test]
+async fn security_events_count_against_their_own_budget_at_the_rows_they_store() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "p1", "a-key"));
+    let gate = Arc::new(NotingGate::default());
+    let app = secondary::router(state.with_budget_gate(Arc::clone(&gate) as _));
+    let events = json!([
+        { "message": "login failed", "severity": "High", "user": { "name": "ada" } },
+        { "message": "login succeeded", "severity": "Low", "user": { "name": "ada" } },
+    ])
+    .to_string();
+    let arrived = u64::try_from(events.len())?;
+    let (status, _, body) = post(&app, "/security-events/v1/ingest", events).await?;
+    assert_eq!((status, &body["ingested"]), (StatusCode::OK, &json!(2)));
+
+    let rows = buffer.rows_for_table("SecurityEventItemV1");
+    let stored: u64 = rows.iter().map(estimate_row_bytes).sum();
+    assert!(stored > 0);
+    let noted = |of: &Mutex<Vec<(BudgetSignal, u64)>>| of.lock().map(|n| n.clone()).ok();
+    assert_eq!(
+        noted(&gate.admitted),
+        Some(vec![(BudgetSignal::SecurityEvents, arrived)])
+    );
+    assert_eq!(
+        gate.settled.lock().map(|settled| settled.clone()).ok(),
+        Some(vec![(arrived, stored)])
+    );
+    Ok(())
+}
