@@ -4275,8 +4275,11 @@ async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
     let (status, body) = w
         .get(&format!("/on-call-readiness/user/{VIEWER}"), Who::Admin)
         .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "User readiness profile not found.");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "User is not a member of this project"
+    );
     Ok(())
 }
 
