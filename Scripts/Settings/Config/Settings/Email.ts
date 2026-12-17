@@ -347,7 +347,11 @@ const EmailSettings: SettingGroupDefinition = {
     },
     {
       name: "MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The requests to a mail service's API (Amazon SES, SendGrid, Postmark, Mailgun, Resend, Microsoft Graph) one mail configuration has in flight at once in a server process.",
+      defaultValue: "10",
+      min: 1,
     },
     {
       name: "SENDGRID_API_KEY",
