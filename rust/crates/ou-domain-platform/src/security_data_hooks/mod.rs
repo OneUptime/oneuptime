@@ -10,6 +10,8 @@
 //!   [`security_automatic_response_policy`].
 //! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
 //! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
+//! - `DetectionRuleException` (`DetectionRuleExceptionService`): [`detection_rule_exception`].
+//! - `SecurityLogSource` (`SecurityLogSourceService`): [`security_log_source`].
 //! - `DataSource`, `DataObservabilitySetting`, `DataSecuritySetting`, `DataBiConnection`,
 //!   `DataSecurityCheckSetting`, `DataSecurityResidencyRule`: [`data_source`],
 //!   [`data_observability_setting`], [`data_security_setting`], [`data_bi_connection`],
@@ -46,6 +48,7 @@ pub mod data_security_residency_rule;
 pub mod data_security_setting;
 pub mod data_source;
 pub mod data_store_finding;
+pub mod detection_rule_exception;
 pub mod linear_pattern;
 pub mod network_address_block;
 pub mod rule_criteria;
@@ -59,6 +62,7 @@ pub mod security_blocklist_jobs;
 pub mod security_case;
 pub mod security_case_feed;
 pub mod security_case_step_checks;
+pub mod security_log_source;
 pub mod security_record_hooks;
 pub mod slo_hooks;
 
@@ -77,11 +81,13 @@ use data_security_residency_rule::DataSecurityResidencyRuleHooks;
 use data_security_setting::DataSecuritySettingHooks;
 use data_source::DataSourceHooks;
 use data_store_finding::DataStoreFindingHooks;
+use detection_rule_exception::DetectionRuleExceptionHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
 use security_block_targets::PgBlockTargets;
 use security_case::SecurityCaseHooks;
+use security_log_source::SecurityLogSourceHooks;
 use security_record_hooks::{
     DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
     SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
@@ -100,6 +106,11 @@ pub fn register_model_hooks(
     let targets = Arc::new(PgBlockTargets::new(deps.clone()));
     let block = SecurityBlockHooks::new(deps.clone(), targets);
     registry.register("SecurityBlock", Arc::new(block))?;
+    registry.register(
+        "DetectionRuleException",
+        Arc::new(DetectionRuleExceptionHooks),
+    )?;
+    registry.register("SecurityLogSource", Arc::new(SecurityLogSourceHooks))?;
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
