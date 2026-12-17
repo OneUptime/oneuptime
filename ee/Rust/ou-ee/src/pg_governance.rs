@@ -30,8 +30,9 @@ use crate::backup_engine::{
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
     license_required_response, refused_value, stealth_not_found, validate_branding_image_data_url,
-    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_OBJECT_FLUSH_AGE_SECS,
-    BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
+    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_FAILING_ALERT_MINS,
+    AUDIT_LOG_OBJECT_FLUSH_AGE_SECS, AUDIT_LOG_RETENTION_ALERT_HOURS, BRANDING_IMAGE_CSP,
+    HELP_LINKS_NEED_A_PERSON,
 };
 use crate::help_and_support::{
     apply_help_item_change, apply_white_label_update, build_help_and_support_answer,
@@ -53,13 +54,16 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use futures::StreamExt;
 use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLengths};
+use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::{DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{
-    find_table, AuditEmitter, AuditEvent, DbError, HookContext, HookRegistryError, ModelHooks,
-    OnDelete, OnUpdate, PgHookRegistry, SignInSettingsClearedAudit,
+    find_table, project_people, AuditEmitter, AuditEvent, DbError, HookContext, HookRegistryError,
+    ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
+    SignInSettingsClearedAudit, SqlxPgExecutor,
 };
 use ou_http_kit::{
     encode_cluster_key_header_value, send_pinned_request_direct, RetryConfig, SsrfPolicy,
@@ -68,12 +72,13 @@ use ou_http_kit::{
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
+use ou_workers::executors::instance_capacity::load_master_admins;
 use ou_workers::queues::QueueName;
 use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::net::IpAddr;
@@ -1598,6 +1603,423 @@ impl Default for PgBackupSettingRecord {
     }
 }
 
+// ============================================================================
+// Audit log export runs (Node's `ee/Server/AuditLogExport/AuditLogExporter.ts` and
+// `AuditLogExportNotifications.ts`, #14512)
+// ============================================================================
+
+/// The most batches one export is sent in one run.
+pub const AUDIT_LOG_EXPORT_MAX_BATCHES_PER_RUN: usize = 20;
+
+/// How long one run goes on starting new batches; the job times out a minute later.
+pub const AUDIT_LOG_EXPORT_RUN_BUDGET: Duration = Duration::from_secs(4 * 60);
+
+/// Exports sent at the same time in one run.
+pub const AUDIT_LOG_EXPORT_CONCURRENCY: usize = 4;
+
+/// The lock that keeps one export to one worker: `mutex:AuditLogExport-<id>`.
+pub const AUDIT_LOG_EXPORT_LOCK_NAMESPACE: &str = "AuditLogExport";
+
+/// How long an export's lock lasts each time it is kept: longer than one batch can take.
+pub const AUDIT_LOG_EXPORT_LOCK_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+
+/// How many times a delivery is tried when trying again can help.
+pub const AUDIT_LOG_EXPORT_DELIVERY_ATTEMPTS: usize = 3;
+
+/// Why a project's export does not run on OneUptime Cloud.
+pub const AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE: &str = "Audit log export needs the Enterprise plan. It resumes, from where it stopped, when the project is back on the Enterprise plan.";
+
+/// What a run needs beside the store.
+#[derive(Clone, Copy)]
+pub struct AuditLogExportRunOptions<'a> {
+    /// Whether exports run at all here: with billing on always, self-hosted while the license
+    /// covers audit logs.
+    pub is_exporting_active: bool,
+    /// OneUptime Cloud: a project's export runs only while it is on the Enterprise plan.
+    pub is_billing_enabled: bool,
+    /// Where each export's lock is taken.
+    pub semaphore: &'a Semaphore,
+    /// How long the run starts new batches.
+    pub run_budget: Duration,
+    /// The wait before a delivery is tried again.
+    pub retry_delay: Duration,
+    /// How long an export's lock lasts each time it is kept.
+    pub lock_timeout: Duration,
+    /// The dashboard's address, for the failure emails' buttons.
+    pub dashboard_url: &'a str,
+    /// The server's host, as the failure emails name it.
+    pub host: &'a str,
+}
+
+impl fmt::Debug for AuditLogExportRunOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuditLogExportRunOptions")
+            .field("is_exporting_active", &self.is_exporting_active)
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditLogExportRun {
+    /// Why the run did nothing at all (`license`), when it did nothing.
+    pub skipped: Option<&'static str>,
+    /// Exports worked on.
+    pub exports: u64,
+    /// Batches delivered.
+    pub batches: u64,
+    /// Entries delivered.
+    pub delivered: u64,
+    /// Exports whose destination failed: each says so on its own row.
+    pub destination_failures: u64,
+    /// Exports an error stopped: the run fails, saying how many.
+    pub failed: u64,
+    /// The first of their errors.
+    pub first_error: Option<String>,
+}
+
+/// What one export did in a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuditLogExportResult {
+    delivered: u64,
+    batches: u64,
+    failure: Option<String>,
+    skipped: Option<&'static str>,
+}
+
+impl AuditLogExportResult {
+    fn skipped(why: Option<&'static str>) -> Self {
+        Self {
+            delivered: 0,
+            batches: 0,
+            failure: None,
+            skipped: why,
+        }
+    }
+}
+
+/// An export's row, as a run reads it.
+#[derive(Debug, Clone)]
+struct AuditExportItem {
+    id: Uuid,
+    project_id: Option<Uuid>,
+    name: String,
+    destination_type: String,
+    config: Map<String, Value>,
+    secrets_raw: Option<String>,
+    schema_version: i32,
+    is_enabled: bool,
+    starts_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    cursor_created_at: Option<DateTime<Utc>>,
+    cursor_entry_id: Option<Uuid>,
+    last_attempt_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    failing_since: Option<DateTime<Utc>>,
+    consecutive_failure_count: i32,
+}
+
+/// Each destination as Node's `AuditLogExportDestinationCatalog` gives it: its type, its title,
+/// the most entries and the most bytes one batch holds, and whether it is a stream.
+const AUDIT_EXPORT_DESTINATIONS: [(&str, &str, usize, usize, bool); 6] = [
+    ("s3", "Amazon S3", 5000, 16 * 1024 * 1024, false),
+    (
+        "s3-compatible",
+        "S3-compatible storage",
+        5000,
+        16 * 1024 * 1024,
+        false,
+    ),
+    (
+        "google-cloud-storage",
+        "Google Cloud Storage",
+        5000,
+        16 * 1024 * 1024,
+        false,
+    ),
+    (
+        "azure-blob-storage",
+        "Azure Blob Storage",
+        5000,
+        16 * 1024 * 1024,
+        false,
+    ),
+    ("webhook", "Webhook", 500, 512 * 1024, true),
+    ("syslog", "Syslog", 500, 4 * 1024 * 1024, true),
+];
+
+/// A destination's title, the most entries and the most bytes one batch holds, and whether it
+/// is a stream (sent each batch as soon as it is read) rather than files. A destination the
+/// catalog does not know is read as files, named by its type: its delivery fails, saying so.
+pub fn audit_export_destination(destination_type: &str) -> (String, usize, usize, bool) {
+    AUDIT_EXPORT_DESTINATIONS
+        .iter()
+        .find(|(kind, ..)| *kind == destination_type)
+        .map_or(
+            (destination_type.to_string(), 5000, 16 * 1024 * 1024, false),
+            |(_, title, entries, bytes, is_stream)| {
+                (title.to_string(), *entries, *bytes, *is_stream)
+            },
+        )
+}
+
+/// The batch from what was read (Node's `toBatch`): every valid entry, in order, in the
+/// export's schema version, up to the destination's byte limit - always at least one, so an
+/// entry larger than the limit on its own still goes, alone. Each is its id, when it was
+/// recorded, and the record sent.
+pub fn audit_export_batch(
+    rows: &[Value],
+    schema_version: u8,
+    max_bytes: usize,
+) -> Vec<(String, DateTime<Utc>, Value)> {
+    let mut records = Vec::new();
+    let mut bytes = 0usize;
+    let valid = rows.iter().filter_map(|row| {
+        let id = row["_id"].as_str().filter(|id| !id.is_empty())?;
+        Some((
+            id,
+            row["createdAt"].as_str().and_then(parse_ch_datetime)?,
+            row,
+        ))
+    });
+    for (id, created_at, row) in valid {
+        let record = format_export_record(row, schema_version);
+        let size = record.to_string().len() + 1;
+        if !records.is_empty() && bytes + size > max_bytes {
+            break;
+        }
+        bytes += size;
+        records.push((id.to_string(), created_at, record));
+    }
+    records
+}
+
+/// How long a project keeps its audit log entries: 7 to 180 days, 7 unless set (Node's
+/// `readAuditLogRetentionInDays`).
+pub fn read_audit_log_retention_in_days(days: Option<i32>) -> i64 {
+    days.map_or(7, |days| i64::from(days).clamp(7, 180))
+}
+
+/// Which email a run of failures is due (Node's `AuditLogExportFailureNotice`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditExportFailureNotice {
+    /// It has failed for thirty minutes.
+    Failing,
+    /// The first entry it has not sent is deleted within a day.
+    LosingEntries,
+}
+
+/// When the losing-entries email is due: a day before the first unsent entry is deleted, and
+/// never before the failing email (Node's `getAuditLogExportLosingNoticeAt`).
+pub fn audit_export_losing_notice_at(
+    failing_since: DateTime<Utc>,
+    entries_lost_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let lost_at = entries_lost_at?;
+    Some(std::cmp::max(
+        failing_since + ChronoDuration::minutes(AUDIT_LOG_FAILING_ALERT_MINS),
+        lost_at - ChronoDuration::hours(AUDIT_LOG_RETENTION_ALERT_HOURS),
+    ))
+}
+
+/// The email this try of a run of failures is due, if any (Node's
+/// `getAuditLogExportFailureNotice`): each once, on the first try past its time.
+pub fn audit_export_failure_notice(
+    failing_since: DateTime<Utc>,
+    previous_failure_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    entries_lost_at: Option<DateTime<Utc>>,
+) -> Option<AuditExportFailureNotice> {
+    let before = previous_failure_at.filter(|at| *at >= failing_since);
+    let is_before = |at: DateTime<Utc>| before.is_none_or(|before| before < at);
+    if let Some(losing_at) = audit_export_losing_notice_at(failing_since, entries_lost_at) {
+        if is_before(losing_at) && now >= losing_at {
+            return Some(AuditExportFailureNotice::LosingEntries);
+        }
+    }
+    let failing_at = failing_since + ChronoDuration::minutes(AUDIT_LOG_FAILING_ALERT_MINS);
+    (is_before(failing_at) && now >= failing_at).then_some(AuditExportFailureNotice::Failing)
+}
+
+/// What a failure email says (Node's `buildAuditLogExportFailureEmail`).
+#[derive(Debug)]
+pub struct AuditExportFailureFacts<'a> {
+    /// The email due.
+    pub notice: AuditExportFailureNotice,
+    /// The export's name.
+    pub export_name: &'a str,
+    /// Its destination's title.
+    pub destination_title: String,
+    /// Whether it is the instance's export (no project).
+    pub is_instance_export: bool,
+    /// Since when it fails.
+    pub failing_since: DateTime<Utc>,
+    /// When the oldest entry it has not sent was recorded.
+    pub oldest_unsent_at: Option<DateTime<Utc>>,
+    /// When the first of the entries it has not sent is deleted.
+    pub entries_lost_at: Option<DateTime<Utc>>,
+    /// The try's time.
+    pub now: DateTime<Utc>,
+    /// Why it failed.
+    pub error: &'a str,
+    /// How long its entries are kept now.
+    pub retention_in_days: i64,
+}
+
+/// A failure email, ready for `AuditLogExportFailed.hbs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditExportFailureEmail {
+    /// Its subject.
+    pub subject: String,
+    /// `warning` or `critical`.
+    pub badge_type: &'static str,
+    /// The badge's words.
+    pub badge_text: &'static str,
+    /// Its detail rows: title, text.
+    pub details: Vec<(String, String)>,
+    /// What to do.
+    pub remediation: String,
+}
+
+impl AuditExportFailureEmail {
+    /// The template's variables (Node's `emailVars`).
+    pub fn vars(&self, host: &str) -> Map<String, Value> {
+        let mut vars = Map::new();
+        vars.insert("subject".to_string(), Value::String(self.subject.clone()));
+        vars.insert(
+            "badgeType".to_string(),
+            Value::String(self.badge_type.to_string()),
+        );
+        vars.insert(
+            "badgeText".to_string(),
+            Value::String(self.badge_text.to_string()),
+        );
+        vars.insert("oneuptimeHost".to_string(), Value::String(host.to_string()));
+        vars.insert(
+            "remediation".to_string(),
+            Value::String(self.remediation.clone()),
+        );
+        vars.insert(
+            "healthPageButtonText".to_string(),
+            Value::String("Open Audit Log Export".to_string()),
+        );
+        for (index, (title, text)) in self.details.iter().take(6).enumerate() {
+            vars.insert(
+                format!("detail{}Title", index + 1),
+                Value::String(title.clone()),
+            );
+            vars.insert(
+                format!("detail{}Text", index + 1),
+                Value::String(text.clone()),
+            );
+        }
+        vars
+    }
+}
+
+fn format_audit_export_date(at: DateTime<Utc>) -> String {
+    at.format("%b %-d, %Y, %H:%M UTC").to_string()
+}
+
+/// Node's `buildAuditLogExportFailureEmail`.
+pub fn build_audit_export_failure_email(
+    facts: &AuditExportFailureFacts<'_>,
+) -> AuditExportFailureEmail {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stage {
+        Failing,
+        Losing,
+        Lost,
+    }
+    let retention_in_days = facts.retention_in_days.clamp(7, 180);
+    let stage = match facts.entries_lost_at {
+        None => Stage::Failing,
+        Some(lost_at) if lost_at <= facts.now => Stage::Lost,
+        Some(_) if facts.notice == AuditExportFailureNotice::LosingEntries => Stage::Losing,
+        Some(_) => Stage::Failing,
+    };
+    let given_name = facts.export_name.trim();
+    let name = if given_name.is_empty() {
+        "audit log export"
+    } else {
+        given_name
+    };
+    let which = if given_name.is_empty() {
+        "An audit log export".to_string()
+    } else {
+        format!("The audit log export \"{given_name}\"")
+    };
+    let whose = if facts.is_instance_export {
+        " of your OneUptime instance"
+    } else {
+        ""
+    };
+    let ending = match stage {
+        Stage::Failing => "is failing",
+        Stage::Losing => "will start losing entries",
+        Stage::Lost => "is losing entries",
+    };
+    let mut details = vec![
+        ("Export: ".to_string(), name.to_string()),
+        ("Destination: ".to_string(), facts.destination_title.clone()),
+        (
+            "Failing since: ".to_string(),
+            format_audit_export_date(facts.failing_since),
+        ),
+    ];
+    if let Some(oldest) = facts.oldest_unsent_at {
+        details.push((
+            "Oldest entry not sent: ".to_string(),
+            format_audit_export_date(oldest),
+        ));
+    }
+    if let (true, Some(lost_at)) = (stage != Stage::Failing, facts.entries_lost_at) {
+        details.push((
+            if stage == Stage::Lost {
+                "Entries lost since: ".to_string()
+            } else {
+                "Entries lost from: ".to_string()
+            },
+            format!("about {}", format_audit_export_date(lost_at)),
+        ));
+    }
+    details.push(("Why: ".to_string(), facts.error.to_string()));
+    let longer_retention = if facts.is_instance_export {
+        "A longer retention in a project's Settings > Security > Audit Logs > Settings only keeps that project's entries recorded after the change."
+    } else {
+        "A longer retention (Project Settings > Security > Audit Logs > Settings) only keeps the entries recorded after the change."
+    };
+    let kept_for = match facts.entries_lost_at {
+        Some(lost_at) => format!(
+            "the audit log starts deleting them from about {}.",
+            format_audit_export_date(lost_at)
+        ),
+        None if facts.is_instance_export => {
+            "entries stay in each project's audit log for as long as that project's retention."
+                .to_string()
+        }
+        None => format!("the audit log keeps each entry for {retention_in_days} days."),
+    };
+    let remediation = match (stage, facts.entries_lost_at) {
+        (Stage::Lost, Some(lost_at)) => format!("Fix the destination now, and the export sends the entries the audit log still keeps, oldest first. Since about {}, the entries this export has not sent are being deleted as they pass the audit log retention they were recorded with, and are never sent. {longer_retention}", format_audit_export_date(lost_at)),
+        (Stage::Losing, Some(lost_at)) => format!("From about {}, the entries this export has not sent are deleted as they pass the audit log retention they were recorded with, and are never sent. Fix the destination before then, and the export sends them, oldest first. {longer_retention}", format_audit_export_date(lost_at)),
+        _ => format!("Fix the destination, and the export sends every entry waiting for it, oldest first. Nothing is lost yet: {kept_for}"),
+    };
+    let (badge_type, badge_text) = match stage {
+        Stage::Failing => ("warning", "Export failing"),
+        Stage::Losing => ("critical", "Entries about to be lost"),
+        Stage::Lost => ("critical", "Entries being lost"),
+    };
+    AuditExportFailureEmail {
+        subject: format!("{which}{whose} {ending}"),
+        badge_type,
+        badge_text,
+        details,
+        remediation,
+    }
+}
+
 /// The schedule of the backup settings: id, `isEnabled`, `frequency`, `timeOfDay`, `dayOfWeek`,
 /// `nextBackupAt`, `retryBackupAt`, `includesClickhouse`, `isDrillEnabled`, `nextDrillAt` and
 /// `destinationType`.
@@ -2001,237 +2423,631 @@ impl PgGovernanceStore {
         (first.cnt > 0).then(|| first.oldest.clone())?
     }
 
-    async fn record_audit_export_failure(
+    /// One run of `AuditLogExport:ExportAuditLogs` (Node's `AuditLogExporter.exportAll`): every
+    /// enabled export that is due is sent what was recorded since its cursor, up to twenty
+    /// batches each, four exports at a time, starting no batch once the run's four minutes have
+    /// passed. Nothing runs while exporting is not active (self-hosted: a license that includes
+    /// audit logs). An export an error stopped - its lock not taken, the database, the audit
+    /// log - is counted in the run's `failed`, with the first error; one whose destination
+    /// failed records that on its own row, and its people are told when it keeps failing.
+    pub async fn run_pending_audit_exports(
         &self,
-        export_id: Uuid,
-        consecutive_failures: i32,
-        err_msg: &str,
+        options: AuditLogExportRunOptions<'_>,
         now: DateTime<Utc>,
-    ) -> Result<(), sqlx::Error> {
-        let next_failures = consecutive_failures.saturating_add(1);
-        let backoff = export_backoff_minutes(next_failures);
-        let next_attempt = now + ChronoDuration::minutes(backoff);
-        sqlx::query(
-            r#"UPDATE "AuditLogExport"
-               SET "lastAttemptAt" = $2,
-                   "lastError" = $3,
-                   "failingSince" = COALESCE("failingSince", $2),
-                   "consecutiveFailureCount" = $4,
-                   "nextAttemptAt" = $5,
-                   "updatedAt" = NOW()
-               WHERE _id = $1"#,
-        )
-        .bind(export_id)
-        .bind(now)
-        .bind(err_msg)
-        .bind(next_failures)
-        .bind(next_attempt)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Runs one sweep of enabled `"AuditLogExport"` rows in PG against settled ClickHouse entries,
-    /// delivering every batch to its real destination and advancing `(cursorCreatedAt, cursorEntryId)`
-    /// via compare-and-set ONLY after the destination accepts the batch (`#14481` Finding 1).
-    pub async fn run_pending_audit_exports(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
-        type AuditExportRow = (
-            Uuid,
-            Option<Uuid>,
-            String,
-            Option<Value>,
-            Option<String>,
-            i32,
-            Option<DateTime<Utc>>,
-            Option<Uuid>,
-            Option<DateTime<Utc>>,
-            i32,
-        );
-        let exports: Vec<AuditExportRow> = sqlx::query_as(
-            r#"SELECT _id, "projectId", "destinationType", config, secrets,
-                      "schemaVersion", "cursorCreatedAt", "cursorEntryId",
-                      "startsAt", "consecutiveFailureCount"
-               FROM "AuditLogExport"
-               WHERE "isEnabled" = true
-                 AND "deletedAt" IS NULL
-                 AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)"#,
+    ) -> Result<AuditLogExportRun, sqlx::Error> {
+        if !options.is_exporting_active {
+            return Ok(AuditLogExportRun {
+                skipped: Some("license"),
+                ..AuditLogExportRun::default()
+            });
+        }
+        let deadline = tokio::time::Instant::now() + options.run_budget;
+        let due: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "AuditLogExport"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                 AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)
+               ORDER BY _id ASC"#,
         )
         .bind(now)
         .fetch_all(&self.pool)
         .await?;
 
-        let settle_cutoff =
-            format_ch_datetime(now - ChronoDuration::seconds(AUDIT_LOG_EXPORT_SETTLE_SECS));
-        let (enc_secret, prev_secret) = self.encryption_secrets();
-        let ssrf_policy = self.ssrf_policy.read().clone();
-        let mut delivered_configs = 0u64;
+        let outcomes: Vec<Result<AuditLogExportResult, String>> =
+            futures::stream::iter(due.into_iter().map(|export_id| async move {
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(AuditLogExportResult::skipped(Some("deadline")));
+                }
+                self.export_with_lock(export_id, deadline, &options, now)
+                    .await
+            }))
+            .buffer_unordered(AUDIT_LOG_EXPORT_CONCURRENCY)
+            .collect()
+            .await;
 
-        for (
-            export_id,
-            project_id,
-            dest_type,
-            config_val,
-            secrets_raw,
-            schema_version,
-            cursor_at,
-            cursor_entry_id,
-            starts_at,
-            consecutive_failures,
-        ) in exports
-        {
-            let config = config_val
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            let secrets = match decrypt_json_secrets(
-                secrets_raw.as_deref(),
-                &enc_secret,
-                prev_secret.as_deref(),
-            ) {
-                Ok(s) => s,
+        let mut run = AuditLogExportRun::default();
+        for outcome in outcomes {
+            match outcome {
+                Ok(result) => {
+                    if result.skipped.is_none() {
+                        run.exports += 1;
+                    }
+                    run.batches += result.batches;
+                    run.delivered += result.delivered;
+                    if result.failure.is_some() {
+                        run.destination_failures += 1;
+                    }
+                }
                 Err(err) => {
-                    self.record_audit_export_failure(export_id, consecutive_failures, &err, now)
-                        .await?;
-                    continue;
+                    tracing::error!("AuditLogExport: an export failed unexpectedly: {err}");
+                    run.failed += 1;
+                    run.first_error.get_or_insert(err);
                 }
-            };
-
-            let is_stream = matches!(dest_type.as_str(), "webhook" | "syslog");
-            let batch_limit: usize = if is_stream { 500 } else { 5000 };
-            let mut where_parts = vec![format!("createdAt <= '{settle_cutoff}'")];
-            if let Some(pid) = project_id {
-                where_parts.push(format!("projectId = '{pid}'"));
             }
-            if let Some(after) = cursor_at {
-                let ts = format_ch_datetime(after);
-                if let Some(after_id) = cursor_entry_id {
-                    where_parts.push(format!(
-                        "(createdAt > '{ts}' OR (createdAt = '{ts}' AND _id > '{after_id}'))"
-                    ));
-                } else {
-                    where_parts.push(format!("createdAt > '{ts}'"));
-                }
-            } else if let Some(start) = starts_at {
-                where_parts.push(format!("createdAt >= '{}'", format_ch_datetime(start)));
+        }
+        Ok(run)
+    }
+
+    /// One export, by one worker at a time (Node's `exportWithLock`): its lock is
+    /// `mutex:AuditLogExport-<id>`. Fails when the lock could not be asked for at all (Valkey not
+    /// reached): it was not sent this run, and no other worker sends it either.
+    async fn export_with_lock(
+        &self,
+        export_id: Uuid,
+        deadline: tokio::time::Instant,
+        options: &AuditLogExportRunOptions<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<AuditLogExportResult, String> {
+        let lock = match options
+            .semaphore
+            .lock(LockRequest {
+                namespace: AUDIT_LOG_EXPORT_LOCK_NAMESPACE.to_string(),
+                key: export_id.to_string(),
+                lock_timeout: Some(options.lock_timeout),
+                acquire_attempts_limit: Some(1),
+                // Kept between batches, never on a timer.
+                refresh_interval: Some(Duration::ZERO),
+                ..LockRequest::default()
+            })
+            .await
+        {
+            Ok(lock) => lock,
+            Err(err) if err.is_timeout() => {
+                return Ok(AuditLogExportResult::skipped(Some("locked")));
             }
+            Err(err) => {
+                return Err(format!(
+                    "the lock of audit log export {export_id} could not be taken ({err}): it was not sent this run"
+                ));
+            }
+        };
+        let result = self
+            .export_one(export_id, deadline, options, &lock, now)
+            .await;
+        let _ = options.semaphore.release(&lock).await;
+        result
+    }
 
-            let sql = format!(
-                "SELECT _id, createdAt, projectId, action, resourceType, resourceId, resourceName, \
-                 rootResourceType, rootResourceId, userId, userName, userEmail, userType, \
-                 apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName, workflowId, workflowName, \
-                 changes \
-                 FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT {batch_limit}",
-                where_parts.join(" AND ")
-            );
-            let rows = match self.clickhouse.query_json_rows::<Value>(&sql).await {
-                Ok(r) => r,
-                Err(ch_err) => {
-                    // Never swallow ClickHouse errors or move the cursor on read failure!
-                    let msg = format!("Failed reading audit log entries from ClickHouse: {ch_err}");
-                    self.record_audit_export_failure(export_id, consecutive_failures, &msg, now)
-                        .await?;
-                    continue;
+    async fn export_one(
+        &self,
+        export_id: Uuid,
+        deadline: tokio::time::Instant,
+        options: &AuditLogExportRunOptions<'_>,
+        lock: &HeldLock,
+        now: DateTime<Utc>,
+    ) -> Result<AuditLogExportResult, String> {
+        // Read again under the lock: the cursor another worker left is the one to go on from.
+        let Some(mut item) = self
+            .load_audit_export(export_id)
+            .await
+            .map_err(gov_err_str)?
+            .filter(|item| item.is_enabled)
+        else {
+            return Ok(AuditLogExportResult::skipped(Some("disabled")));
+        };
+        let mut result = AuditLogExportResult::skipped(None);
+
+        if options.is_billing_enabled {
+            if let Some(project_id) = item.project_id {
+                if !self
+                    .is_on_enterprise_plan(project_id)
+                    .await
+                    .map_err(gov_err_str)?
+                {
+                    result.skipped = Some("plan");
+                    if item.last_error.as_deref() != Some(AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE) {
+                        sqlx::query(
+                            r#"UPDATE "AuditLogExport" SET "lastError" = $2, "updatedAt" = NOW() WHERE _id = $1"#,
+                        )
+                        .bind(export_id)
+                        .bind(AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE)
+                        .execute(&self.pool)
+                        .await
+                        .map_err(gov_err_str)?;
+                    }
+                    return Ok(result);
                 }
-            };
+            }
+        }
 
-            if rows.is_empty() {
-                sqlx::query(
-                    r#"UPDATE "AuditLogExport"
-                       SET "lastAttemptAt" = $2, "updatedAt" = NOW()
-                       WHERE _id = $1"#,
+        let (enc_secret, prev_secret) = self.encryption_secrets();
+        let secrets = match decrypt_json_secrets(
+            item.secrets_raw.as_deref(),
+            &enc_secret,
+            prev_secret.as_deref(),
+        ) {
+            Ok(secrets) => secrets,
+            Err(err) => {
+                self.record_audit_export_failure(&item, &err, None, options, now)
+                    .await
+                    .map_err(gov_err_str)?;
+                result.failure = Some(err);
+                return Ok(result);
+            }
+        };
+        let (_, max_entries, max_bytes, is_stream) =
+            audit_export_destination(&item.destination_type);
+        let starts_at = item.starts_at.unwrap_or(item.created_at);
+        let ssrf_policy = self.ssrf_policy.read().clone();
+        let version = u8::try_from(item.schema_version.clamp(1, 3)).unwrap_or(1);
+
+        while result.batches < AUDIT_LOG_EXPORT_MAX_BATCHES_PER_RUN as u64
+            && tokio::time::Instant::now() < deadline
+        {
+            let until = now - ChronoDuration::seconds(AUDIT_LOG_EXPORT_SETTLE_SECS);
+            if until < starts_at {
+                break;
+            }
+            let rows = self
+                .read_audit_entries_for_export(
+                    item.project_id,
+                    starts_at,
+                    until,
+                    item.cursor_created_at.zip(item.cursor_entry_id),
+                    max_entries,
                 )
-                .bind(export_id)
-                .bind(now)
-                .execute(&self.pool)
                 .await?;
-                continue;
+            // Nothing more to send (no entry, or none the export can read).
+            let records = audit_export_batch(&rows, version, max_bytes);
+            let (Some(first), Some(last)) = (records.first(), records.last()) else {
+                break;
+            };
+            let first_created_at = first.1;
+            let is_everything_available = rows.len() < max_entries && records.len() == rows.len();
+            if !is_stream
+                && is_everything_available
+                && (now - first_created_at).num_seconds() < AUDIT_LOG_OBJECT_FLUSH_AGE_SECS
+            {
+                // A file destination waits for a full batch or a five-minute-old entry.
+                break;
             }
-
-            // Object-storage destinations wait until a batch is full or its oldest entry is >= 5m old.
-            if !is_stream && rows.len() < batch_limit {
-                let oldest_ready = rows
-                    .first()
-                    .and_then(|r| r["createdAt"].as_str())
-                    .and_then(parse_ch_datetime)
-                    .is_some_and(|dt| (now - dt).num_seconds() >= AUDIT_LOG_OBJECT_FLUSH_AGE_SECS);
-                if !oldest_ready {
-                    continue;
-                }
-            }
-
-            let version = u8::try_from(schema_version.clamp(1, 3)).unwrap_or(1);
-            let formatted: Vec<Value> = rows
-                .iter()
-                .map(|r| format_export_record(r, version))
-                .collect();
-            let first_id = rows[0]["_id"].as_str().unwrap_or("batch");
+            let first_id = first.0.clone();
             let batch_digest = Sha256::digest(format!("{export_id}:{first_id}").as_bytes());
             let batch_id = format!("audit-{first_id}-{}", hex::encode(&batch_digest[..8]));
-
-            match deliver_audit_export_batch_with_retries(
-                &dest_type,
-                &config,
+            let formatted: Vec<Value> = records.iter().map(|r| r.2.clone()).collect();
+            if let Err(err) = deliver_audit_export_batch_with_retries(
+                &item.destination_type,
+                &item.config,
                 &secrets,
                 &batch_id,
                 &formatted,
                 &ssrf_policy,
                 false,
                 now,
-                3,
-                Duration::from_millis(50),
+                AUDIT_LOG_EXPORT_DELIVERY_ATTEMPTS,
+                options.retry_delay,
             )
             .await
             {
-                Ok(_) => {
-                    let count = i32::try_from(rows.len()).unwrap_or(i32::MAX);
-                    let last_row = &rows[rows.len() - 1];
-                    let next_cursor_at = last_row["createdAt"]
-                        .as_str()
-                        .and_then(parse_ch_datetime)
-                        .unwrap_or(now);
-                    let next_cursor_id = last_row["_id"]
-                        .as_str()
-                        .and_then(|s| Uuid::parse_str(s).ok());
-                    // Compare-and-set cursor advancement ONLY to the last delivered row!
-                    sqlx::query(
-                        r#"UPDATE "AuditLogExport"
-                           SET "lastAttemptAt" = $2,
-                               "lastExportedAt" = $2,
-                               "exportedEntryCount" = "exportedEntryCount" + $3,
-                               "cursorCreatedAt" = $4,
-                               "cursorEntryId" = COALESCE($5, "cursorEntryId"),
-                               "consecutiveFailureCount" = 0,
-                               "failingSince" = NULL,
-                               "lastError" = NULL,
-                               "nextAttemptAt" = NULL,
-                               "updatedAt" = NOW()
-                           WHERE _id = $1
-                             AND "cursorCreatedAt" IS NOT DISTINCT FROM $6
-                             AND "cursorEntryId" IS NOT DISTINCT FROM $7"#,
-                    )
-                    .bind(export_id)
-                    .bind(now)
-                    .bind(count)
-                    .bind(next_cursor_at)
-                    .bind(next_cursor_id)
-                    .bind(cursor_at)
-                    .bind(cursor_entry_id)
-                    .execute(&self.pool)
-                    .await?;
-                    delivered_configs += 1;
-                }
-                Err(err) => {
-                    // Cursor is NEVER moved when delivery fails!
-                    self.record_audit_export_failure(
-                        export_id,
-                        consecutive_failures,
-                        &err.message,
-                        now,
-                    )
-                    .await?;
-                }
+                // The batch's first entry is the oldest one the export has not sent.
+                self.record_audit_export_failure(
+                    &item,
+                    &err.message,
+                    Some(first_created_at),
+                    options,
+                    now,
+                )
+                .await
+                .map_err(gov_err_str)?;
+                result.failure = Some(err.message);
+                return Ok(result);
+            }
+
+            let next_cursor_at = last.1;
+            let next_cursor_id = Uuid::parse_str(&last.0).ok();
+            let delivered_at = now;
+            let count = i32::try_from(records.len()).unwrap_or(i32::MAX);
+            let moved = sqlx::query(
+                r#"UPDATE "AuditLogExport"
+                   SET "lastAttemptAt" = $2,
+                       "lastExportedAt" = $2,
+                       "exportedEntryCount" = "exportedEntryCount" + $3,
+                       "cursorCreatedAt" = $4,
+                       "cursorEntryId" = $5,
+                       "consecutiveFailureCount" = 0,
+                       "failingSince" = NULL,
+                       "lastError" = NULL,
+                       "nextAttemptAt" = NULL,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1
+                     AND "cursorCreatedAt" IS NOT DISTINCT FROM $6
+                     AND "cursorEntryId" IS NOT DISTINCT FROM $7"#,
+            )
+            .bind(export_id)
+            .bind(delivered_at)
+            .bind(count)
+            .bind(next_cursor_at)
+            .bind(next_cursor_id)
+            .bind(item.cursor_created_at)
+            .bind(item.cursor_entry_id)
+            .execute(&self.pool)
+            .await
+            .map_err(gov_err_str)?;
+            result.batches += 1;
+            result.delivered += records.len() as u64;
+            if moved.rows_affected() == 0 {
+                // Someone moved the cursor since this run read it: the export was started again
+                // from another date, or another worker sent it. This run stops.
+                return Ok(result);
+            }
+            item.cursor_created_at = Some(next_cursor_at);
+            item.cursor_entry_id = next_cursor_id;
+            // Healthy again: a failure later in this run starts a new run of failures.
+            item.consecutive_failure_count = 0;
+            item.failing_since = None;
+            item.last_attempt_at = Some(delivered_at);
+            item.last_error = None;
+            if !options.semaphore.keep_lock(lock).await.unwrap_or(false) {
+                // The lock ran out: another worker may have the export now.
+                return Ok(result);
             }
         }
-        Ok(delivered_configs)
+        Ok(result)
+    }
+
+    /// An export's row, as a run reads it.
+    async fn load_audit_export(
+        &self,
+        export_id: Uuid,
+    ) -> Result<Option<AuditExportItem>, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT _id, "projectId", COALESCE(name, '') AS name, "destinationType", config,
+                      secrets, "schemaVersion", "isEnabled", "startsAt", "createdAt",
+                      "cursorCreatedAt", "cursorEntryId", "lastAttemptAt", "lastError",
+                      "failingSince", "consecutiveFailureCount"
+               FROM "AuditLogExport"
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(export_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(AuditExportItem {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            name: row.try_get("name")?,
+            destination_type: row.try_get("destinationType")?,
+            config: row
+                .try_get::<Option<Value>, _>("config")?
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            secrets_raw: row.try_get("secrets")?,
+            schema_version: row.try_get("schemaVersion")?,
+            is_enabled: row.try_get("isEnabled")?,
+            starts_at: row.try_get("startsAt")?,
+            created_at: row.try_get("createdAt")?,
+            cursor_created_at: row.try_get("cursorCreatedAt")?,
+            cursor_entry_id: row.try_get("cursorEntryId")?,
+            last_attempt_at: row.try_get("lastAttemptAt")?,
+            last_error: row.try_get("lastError")?,
+            failing_since: row.try_get("failingSince")?,
+            consecutive_failure_count: row.try_get("consecutiveFailureCount")?,
+        }))
+    }
+
+    /// Whether a project is on the Enterprise plan, which an audit log export needs on
+    /// OneUptime Cloud.
+    async fn is_on_enterprise_plan(&self, project_id: Uuid) -> Result<bool, sqlx::Error> {
+        let plan: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "planName" FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(plan.flatten().as_deref() == Some("Enterprise"))
+    }
+
+    /// The entries an export has not sent, oldest first (Node's
+    /// `AuditLogService.findEntriesForExport`): its project's (every project's for the
+    /// instance's export), from its Export From to `until`, after its cursor.
+    async fn read_audit_entries_for_export(
+        &self,
+        project_id: Option<Uuid>,
+        starts_at: DateTime<Utc>,
+        until: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut where_parts = vec![
+            format!("createdAt >= '{}'", format_ch_datetime(starts_at)),
+            format!("createdAt <= '{}'", format_ch_datetime(until)),
+        ];
+        if let Some(pid) = project_id {
+            where_parts.push(format!("projectId = '{pid}'"));
+        }
+        if let Some((at, id)) = after {
+            let ts = format_ch_datetime(at);
+            where_parts.push(format!(
+                "(createdAt > '{ts}' OR (createdAt = '{ts}' AND _id > '{id}'))"
+            ));
+        }
+        let sql = format!(
+            "SELECT _id, createdAt, projectId, action, resourceType, resourceId, resourceName, \
+             rootResourceType, rootResourceId, userId, userName, userEmail, userType, \
+             apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName, workflowId, workflowName, \
+             changes \
+             FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT {limit}",
+            where_parts.join(" AND ")
+        );
+        self.clickhouse
+            .query_json_rows::<Value>(&sql)
+            .await
+            .map_err(|err| format!("the audit log could not be read: {err}"))
+    }
+
+    /// The soonest `retentionDate` stamped on the entries an export has not sent: each is
+    /// deleted on its own stamp. `None` when the audit log cannot answer or none waits.
+    async fn soonest_unsent_retention_date(
+        &self,
+        item: &AuditExportItem,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let mut where_parts = vec![
+            format!(
+                "createdAt >= '{}'",
+                format_ch_datetime(item.starts_at.unwrap_or(item.created_at))
+            ),
+            format!("createdAt <= '{}'", format_ch_datetime(now)),
+        ];
+        if let Some(pid) = item.project_id {
+            where_parts.push(format!("projectId = '{pid}'"));
+        }
+        if let (Some(at), Some(id)) = (item.cursor_created_at, item.cursor_entry_id) {
+            let ts = format_ch_datetime(at);
+            where_parts.push(format!(
+                "(createdAt > '{ts}' OR (createdAt = '{ts}' AND _id > '{id}'))"
+            ));
+        }
+        let sql = format!(
+            "SELECT toString(min(retentionDate)) AS soonest, toUInt32(count()) AS waiting FROM {AUDIT_LOG_CH_TABLE} WHERE {}",
+            where_parts.join(" AND ")
+        );
+        let rows = self.clickhouse.query_json_rows::<Value>(&sql).await.ok()?;
+        let row = rows.first()?;
+        // Nothing waits (the entries went since the run read them): no entry to lose, and the
+        // `min` of no row is ClickHouse's zero date, not a stamp.
+        let waiting = row["waiting"].as_u64()?;
+        (waiting > 0)
+            .then(|| row["soonest"].as_str().and_then(parse_ch_datetime))
+            .flatten()
+    }
+
+    /// The audit log retention an export's entries are kept for, as it is now: its project's,
+    /// or for the instance's export the shortest of the projects that record audit logs (Node's
+    /// `getAuditLogExportRetentionInDays`).
+    async fn audit_export_retention_in_days(&self, item: &AuditExportItem) -> i64 {
+        let days: Option<Option<Option<i32>>> = match item.project_id {
+            Some(pid) => sqlx::query_scalar(
+                r#"SELECT "auditLogsRetentionInDays" FROM "Project" WHERE _id = $1"#,
+            )
+            .bind(pid)
+            .fetch_optional(&self.pool)
+            .await
+            .ok(),
+            None => sqlx::query_scalar(
+                r#"SELECT "auditLogsRetentionInDays" FROM "Project"
+                   WHERE "enableAuditLogs" = true AND "deletedAt" IS NULL
+                   ORDER BY "auditLogsRetentionInDays" ASC NULLS LAST
+                   LIMIT 1"#,
+            )
+            .fetch_optional(&self.pool)
+            .await
+            .ok(),
+        };
+        read_audit_log_retention_in_days(days.flatten().flatten())
+    }
+
+    /// A failure, the time it is tried again, and since when it fails (Node's
+    /// `recordFailure`); then the email a run of failures is due, if any. `oldest_unsent_at` is
+    /// when the oldest entry the export has not sent was recorded, when the failed batch says
+    /// it.
+    async fn record_audit_export_failure(
+        &self,
+        item: &AuditExportItem,
+        message: &str,
+        oldest_unsent_at: Option<DateTime<Utc>>,
+        options: &AuditLogExportRunOptions<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let failures = item.consecutive_failure_count.saturating_add(1);
+        let failing_since = item.failing_since.unwrap_or(now);
+        sqlx::query(
+            r#"UPDATE "AuditLogExport"
+               SET "lastAttemptAt" = $2,
+                   "lastError" = $3,
+                   "failingSince" = $4,
+                   "consecutiveFailureCount" = $5,
+                   "nextAttemptAt" = $6,
+                   "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(item.id)
+        .bind(now)
+        .bind(message)
+        .bind(failing_since)
+        .bind(failures)
+        .bind(now + ChronoDuration::minutes(export_backoff_minutes(failures)))
+        .execute(&self.pool)
+        .await?;
+        self.notify_audit_export_failure(
+            item,
+            message,
+            failing_since,
+            now,
+            oldest_unsent_at,
+            options,
+        )
+        .await;
+        Ok(())
+    }
+
+    /// The email a run of failures is due now, if any (Node's `notifyFailure`): after thirty
+    /// minutes of failures, and again a day before the first entry the export has not sent is
+    /// deleted. To the project's owners, or for the instance's export to its master admins.
+    /// Never fails: telling people must not stop the export.
+    async fn notify_audit_export_failure(
+        &self,
+        item: &AuditExportItem,
+        message: &str,
+        failing_since: DateTime<Utc>,
+        now: DateTime<Utc>,
+        oldest_unsent_at: Option<DateTime<Utc>>,
+        options: &AuditLogExportRunOptions<'_>,
+    ) {
+        if now - failing_since < ChronoDuration::minutes(AUDIT_LOG_FAILING_ALERT_MINS) {
+            return;
+        }
+        let Some(mailer) = self.mailer.read().clone() else {
+            return;
+        };
+        let retention_in_days = self.audit_export_retention_in_days(item).await;
+        let oldest_unsent_at = match oldest_unsent_at {
+            Some(at) => Some(at),
+            None => match self
+                .read_audit_entries_for_export(
+                    item.project_id,
+                    item.starts_at.unwrap_or(item.created_at),
+                    now,
+                    item.cursor_created_at.zip(item.cursor_entry_id),
+                    1,
+                )
+                .await
+            {
+                Ok(rows) => rows
+                    .first()
+                    .and_then(|row| row["createdAt"].as_str())
+                    .and_then(parse_ch_datetime),
+                Err(_) => Some(failing_since),
+            },
+        };
+        let entries_lost_at = match oldest_unsent_at {
+            Some(oldest) => Some(
+                self.soonest_unsent_retention_date(item, now)
+                    .await
+                    .unwrap_or(oldest + ChronoDuration::days(retention_in_days)),
+            ),
+            None => None,
+        };
+        // The try before this one belongs to this run of failures only if it failed.
+        let previous_failure_at = item.failing_since.and(item.last_attempt_at);
+        let Some(notice) =
+            audit_export_failure_notice(failing_since, previous_failure_at, now, entries_lost_at)
+        else {
+            return;
+        };
+        let email = build_audit_export_failure_email(&AuditExportFailureFacts {
+            notice,
+            export_name: &item.name,
+            destination_title: audit_export_destination(&item.destination_type).0,
+            is_instance_export: item.project_id.is_none(),
+            failing_since,
+            oldest_unsent_at,
+            entries_lost_at,
+            now,
+            error: message,
+            retention_in_days,
+        });
+        let base = options.dashboard_url.trim_end_matches('/');
+        let mut vars = email.vars(options.host);
+        let recipients: Vec<String> = match item.project_id {
+            None => {
+                // Node's `sendInstanceHealthNotificationToMasterAdmins`: no links without a host.
+                let has_host = !options.host.is_empty();
+                let home = if has_host {
+                    base.to_string()
+                } else {
+                    String::new()
+                };
+                let link = if has_host {
+                    format!("{base}/admin/settings/audit-log-export")
+                } else {
+                    String::new()
+                };
+                vars.insert("homeURL".to_string(), Value::String(home));
+                vars.insert("healthPageLink".to_string(), Value::String(link));
+                load_master_admins(&self.pool)
+                    .await
+                    .into_iter()
+                    .map(|(_, email, _)| email)
+                    .collect()
+            }
+            Some(project_id) => {
+                let project_name: Option<String> =
+                    sqlx::query_scalar(r#"SELECT name FROM "Project" WHERE _id = $1"#)
+                        .bind(project_id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .ok()
+                        .flatten();
+                vars.insert(
+                    "healthPageLink".to_string(),
+                    Value::String(format!(
+                        "{base}/dashboard/{project_id}/settings/audit-logs/export"
+                    )),
+                );
+                vars.insert(
+                    "reasonText".to_string(),
+                    Value::String(format!(
+                        "You are receiving this email because you are an owner of the project {}, which exports its audit log.",
+                        // Its row goes with it (`ON DELETE CASCADE`): its id only if the
+                        // database did not answer.
+                        project_name.unwrap_or(project_id.to_string())
+                    )),
+                );
+                // The people who hold Project Owner (Node's `ProjectService.getOwners`).
+                let service = PgService::new(
+                    Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+                    PgServiceConfig::default(),
+                );
+                match project_people::owners(&service, project_id).await {
+                    Ok(owners) => owners.into_iter().filter_map(|owner| owner.email).collect(),
+                    Err(err) => {
+                        let message = format!("AuditLogExport: could not tell anyone that export {} is failing: its project's owners could not be read ({err}).", item.id);
+                        tracing::error!("{message}");
+                        Vec::new()
+                    }
+                }
+            }
+        };
+        for recipient in recipients {
+            if let Err(err) = mailer
+                .send_template(
+                    &recipient,
+                    &email.subject,
+                    "AuditLogExportFailed.hbs",
+                    vars.clone(),
+                    item.project_id,
+                )
+                .await
+            {
+                let message = format!(
+                    "AuditLogExport: could not email {recipient} that export {} is failing: {err}",
+                    item.id
+                );
+                tracing::error!("{message}");
+            }
+        }
     }
 
     /// Lists `"BackupRun"` rows from PostgreSQL.
@@ -3238,20 +4054,10 @@ impl PgGovernanceStore {
             env,
             run.started_at,
         ));
-        let cancelled = async {
-            loop {
-                let requested = *cancel.borrow_and_update();
-                if requested {
-                    return;
-                }
-                if cancel.changed().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
         let outcome = tokio::select! {
             outcome = work => Some(outcome),
-            () = cancelled => None,
+            // When nobody can ask any more, the run goes on to its end.
+            Ok(_) = cancel.wait_for(|requested| *requested) => None,
         };
         match outcome {
             Some(Ok((location, pg_size, ch_size, manifest))) => {
@@ -3358,6 +4164,12 @@ impl PgGovernanceStore {
             return Ok((false, None, format!("Channel '{name}' is disabled")));
         }
         let policy = self.ssrf_policy.read().clone();
+        // The address is kept encrypted at rest; one that cannot be read is refused as an address.
+        let (secret, previous_secret) = self.encryption_secrets();
+        let webhook_url = webhook_url.map(|stored| {
+            ou_crypto::read_stored_value(&stored, &secret, previous_secret.as_deref())
+                .unwrap_or(stored)
+        });
         let (ok, status_code, message) = match webhook_url
             .as_deref()
             .map(str::trim)
