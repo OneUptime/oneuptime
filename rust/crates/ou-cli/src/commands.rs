@@ -22,6 +22,7 @@ use crate::dsym::{
 };
 use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::help::{self, HelpCommand};
+use crate::js_value::{js, JsObject, JsValue, ToJs};
 use crate::log_follow::{
     next_follow_cursor, next_follow_interval_seconds, parse_retry_after_seconds, parse_row_time,
     parse_server_date, LogFollowDeduper, FOLLOW_MAX_IDLE_INTERVAL_SECONDS, FOLLOW_SEEN_LIMIT,
@@ -1741,7 +1742,7 @@ async fn dispatch(
         RootSubcommand::Version => {
             if display.is_structured_requested() {
                 Ok((
-                    format_value(&json!({ "version": runtime.cli_version }), display),
+                    format_value(&js!({ "version": runtime.cli_version }), display),
                     CliExitCode::Success,
                 ))
             } else {
@@ -1900,16 +1901,19 @@ async fn cmd_login(
         .map_err(CliError::new)?;
 
     if display.is_structured_requested() {
-        let mut payload = json!({
-            "name": args.context_name,
-            "apiUrl": api_url,
-            "isCurrent": true,
-            "verified": verified,
-        });
+        // `{ name, apiUrl, isCurrent, verified, ...(project ? { project } : {}) }`.
+        let mut payload = JsObject::new();
+        payload.insert("name", args.context_name.to_js());
+        payload.insert("apiUrl", api_url.to_js());
+        payload.insert("isCurrent", true.to_js());
+        payload.insert("verified", verified.to_js());
         if let Some((id, name)) = &project {
-            payload["project"] = json!({ "_id": id, "name": name });
+            payload.insert("project", js!({ "_id": id, "name": name }));
         }
-        return Ok((format_value(&payload, display), CliExitCode::Success));
+        return Ok((
+            format_value(&JsValue::Object(payload), display),
+            CliExitCode::Success,
+        ));
     }
     let mut lines = vec![crate::color::success(
         &format!(
@@ -1975,11 +1979,11 @@ fn cmd_context(
                 let names: Vec<String> = cfg.contexts.keys().cloned().collect();
                 return Ok((names.join("\n"), CliExitCode::Success));
             }
-            let items: Vec<Value> = cfg
+            let items: Vec<JsValue> = cfg
                 .contexts
                 .values()
                 .map(|c| {
-                    json!({
+                    js!({
                         "name": c.name,
                         "apiUrl": c.api_url,
                         "isCurrent": c.name == cfg.current_context,
@@ -1988,7 +1992,7 @@ fn cmd_context(
                 .collect();
             if matches!(display.format, OutputFormat::Json | OutputFormat::Yaml) {
                 return Ok((
-                    format_value(&Value::Array(items), display),
+                    format_value(&JsValue::Array(items), display),
                     CliExitCode::Success,
                 ));
             }
@@ -2029,7 +2033,7 @@ fn cmd_context(
                 .map_err(CliError::new)?;
             if display.is_structured_requested() {
                 Ok((
-                    format_value(&json!({ "name": name, "isCurrent": true }), display),
+                    format_value(&js!({ "name": name, "isCurrent": true }), display),
                     CliExitCode::Success,
                 ))
             } else {
@@ -2045,7 +2049,7 @@ fn cmd_context(
             match current {
                 None => {
                     if display.is_structured_requested() {
-                        Ok((format_value(&Value::Null, display), CliExitCode::Success))
+                        Ok((format_value(&JsValue::Null, display), CliExitCode::Success))
                     } else {
                         Ok((
                             crate::color::info(
@@ -2062,7 +2066,7 @@ fn cmd_context(
                     if display.is_structured_requested() {
                         Ok((
                             format_value(
-                                &json!({
+                                &js!({
                                     "name": ctx.name,
                                     "apiUrl": ctx.api_url,
                                     "apiKey": masked,
@@ -2090,7 +2094,7 @@ fn cmd_context(
                 .map_err(CliError::new)?;
             if display.is_structured_requested() {
                 Ok((
-                    format_value(&json!({ "name": name, "deleted": true }), display),
+                    format_value(&js!({ "name": name, "deleted": true }), display),
                     CliExitCode::Success,
                 ))
             } else {
@@ -2141,7 +2145,7 @@ async fn cmd_whoami(
         Err(msg) if check => return Err(CliError::new(msg)),
         Err(_) if display.is_structured_requested() => {
             return Ok((
-                format_value(&json!({ "authenticated": false }), display),
+                format_value(&js!({ "authenticated": false }), display),
                 CliExitCode::Success,
             ));
         }
@@ -2158,13 +2162,13 @@ async fn cmd_whoami(
 
     let masked = mask_api_key(&creds.api_key);
     let cli_version = runtime.cli_version.as_str();
-    let mut payload = json!({
-        "authenticated": true,
-        "url": creds.api_url,
-        "apiKey": masked,
-        "context": creds.context_name,
-        "cliVersion": cli_version,
-    });
+    // `{ authenticated, url, apiKey, context, cliVersion }`, then what --check learns.
+    let mut payload = JsObject::new();
+    payload.insert("authenticated", true.to_js());
+    payload.insert("url", creds.api_url.to_js());
+    payload.insert("apiKey", masked.to_js());
+    payload.insert("context", creds.context_name.to_js());
+    payload.insert("cliVersion", cli_version.to_js());
     let mut warning = None;
     let mut project = None;
     let mut server_version = None;
@@ -2177,18 +2181,21 @@ async fn cmd_whoami(
             .map(|row| key_project(&row));
         server_version = client.get_server_version().await.ok().flatten();
         let matched = versions_match(cli_version, server_version.as_deref());
-        payload["project"] = project
-            .as_ref()
-            .map_or(Value::Null, |(id, name)| json!({ "_id": id, "name": name }));
-        payload["serverVersion"] = server_version.clone().map_or(Value::Null, Value::String);
-        payload["versionsMatch"] = matched.map_or(Value::Null, Value::Bool);
+        payload.insert(
+            "project",
+            project
+                .as_ref()
+                .map_or(JsValue::Null, |(id, name)| js!({ "_id": id, "name": name })),
+        );
+        payload.insert("serverVersion", server_version.to_js());
+        payload.insert("versionsMatch", matched.to_js());
         if let (Some(false), Some(sv)) = (matched, server_version.as_deref()) {
             warning = Some(version_mismatch_warning(cli_version, sv));
         }
     }
 
     let out = if display.is_structured_requested() {
-        format_value(&payload, display)
+        format_value(&JsValue::Object(payload), display)
     } else {
         // A key OneUptime refused never gets here: it exits with 2.
         let mut lines = Vec::new();
@@ -2255,8 +2262,23 @@ fn cmd_resources(
         return Ok((names.join("\n"), CliExitCode::Success));
     }
     if matches!(display.format, OutputFormat::Json | OutputFormat::Yaml) {
+        // Each resource's keys in the order Node's `resources` wrote them.
+        let rows: Vec<JsValue> = filtered
+            .iter()
+            .map(|r| {
+                js!({
+                    "name": r.name,
+                    "singularName": r.singular_name,
+                    "pluralName": r.plural_name,
+                    "modelType": model_type_name(r.model_type),
+                    "apiPath": r.api_path,
+                    "operations": r.operations,
+                    "actions": r.actions,
+                })
+            })
+            .collect();
         return Ok((
-            format_value(&json!(filtered), display),
+            format_value(&JsValue::Array(rows), display),
             CliExitCode::Success,
         ));
     }
@@ -2270,10 +2292,7 @@ fn cmd_resources(
                 r.name.clone(),
                 r.singular_name.clone(),
                 r.plural_name.clone(),
-                match r.model_type {
-                    ResourceModelType::Database => "database".to_string(),
-                    ResourceModelType::Analytics => "analytics".to_string(),
-                },
+                model_type_name(r.model_type).to_string(),
                 r.api_path.clone(),
             ]
         })
@@ -2287,6 +2306,14 @@ fn cmd_resources(
         format!("{table}\n\nTotal: {} resources", filtered.len()),
         CliExitCode::Success,
     ))
+}
+
+/// A resource's `modelType`: `database` or `analytics`.
+fn model_type_name(model_type: ResourceModelType) -> &'static str {
+    match model_type {
+        ResourceModelType::Database => "database",
+        ResourceModelType::Analytics => "analytics",
+    }
 }
 
 async fn cmd_doctor(
@@ -2325,15 +2352,16 @@ async fn cmd_doctor(
         )));
     }
 
-    // The server the key reaches: its credentials, reachability, the key, and its own health.
-    let mut checks: Vec<Value> = Vec::new();
+    // The server the key reaches: its credentials, reachability, the key, and its own health,
+    // each check's keys in the order Node's doctor wrote them.
+    let mut checks: Vec<JsValue> = Vec::new();
     let mut exit_code = CliExitCode::Success;
     let cli_version = runtime.cli_version.as_str();
 
     let creds = match runtime.config.resolve_credentials(cred_flags, &runtime.env) {
         Ok(c) => {
             let masked = mask_api_key(&c.api_key);
-            checks.push(json!({
+            checks.push(js!({
                 "name": "credentials",
                 "status": "pass",
                 "detail": match &c.context_name {
@@ -2344,7 +2372,7 @@ async fn cmd_doctor(
             Some(c)
         }
         Err(msg) => {
-            checks.push(json!({ "name": "credentials", "status": "fail", "detail": msg }));
+            checks.push(js!({ "name": "credentials", "status": "fail", "detail": msg }));
             exit_code = CliExitCode::AuthError;
             None
         }
@@ -2365,12 +2393,12 @@ async fn cmd_doctor(
                     versions_match(cli_version, server_version.as_deref()),
                     server_version.as_deref(),
                 ) {
-                    (Some(false), Some(sv)) => checks.push(json!({
+                    (Some(false), Some(sv)) => checks.push(js!({
                         "name": "version",
                         "status": "warn",
                         "detail": version_mismatch_warning(cli_version, sv),
                     })),
-                    (_, Some(sv)) => checks.push(json!({
+                    (_, Some(sv)) => checks.push(js!({
                         "name": "reachability",
                         "status": "pass",
                         "detail": format!(
@@ -2378,7 +2406,7 @@ async fn cmd_doctor(
                             creds.api_url
                         ),
                     })),
-                    (_, None) => checks.push(json!({
+                    (_, None) => checks.push(js!({
                         "name": "reachability",
                         "status": "pass",
                         "detail": format!("Reachable at {} (CLI {cli_version})", creds.api_url),
@@ -2386,7 +2414,7 @@ async fn cmd_doctor(
                 }
             }
             Err(e) => {
-                checks.push(json!({
+                checks.push(js!({
                     "name": "reachability",
                     "status": "fail",
                     "detail": format!("Could not reach {}: {}", creds.api_url, e.message),
@@ -2403,11 +2431,10 @@ async fn cmd_doctor(
                     Some((id, name)) => format!("Authenticated for project \"{name}\" ({id})"),
                     None => "API key accepted by server (limited project read scope)".to_string(),
                 };
-                checks
-                    .push(json!({ "name": "authentication", "status": "pass", "detail": detail }));
+                checks.push(js!({ "name": "authentication", "status": "pass", "detail": detail }));
             }
             Err(e) => {
-                checks.push(json!({
+                checks.push(js!({
                     "name": "authentication",
                     "status": "fail",
                     "detail": e.message,
@@ -2427,21 +2454,21 @@ async fn cmd_doctor(
                     .push(crate::doctor::server_health_verdict_of(&report, &creds.api_url).check());
             }
             Ok(AdminDoctorHealthResponse::Skipped(_)) => {
-                checks.push(json!({
+                checks.push(js!({
                     "name": "server-health",
                     "status": "skip",
                     "detail": "Skipped /api/admin/health/doctor (master admin access required)",
                 }));
             }
             Ok(AdminDoctorHealthResponse::Error { status, message }) => {
-                checks.push(json!({
+                checks.push(js!({
                     "name": "server-health",
                     "status": "warn",
                     "detail": format!("Admin doctor returned HTTP {status}: {message}"),
                 }));
             }
             Err(e) => {
-                checks.push(json!({
+                checks.push(js!({
                     "name": "server-health",
                     "status": "skip",
                     "detail": format!("Skipped /api/admin/health/doctor: {}", e.message),
@@ -2455,7 +2482,7 @@ async fn cmd_doctor(
     // It passes when no check failed; one that failed exits with its code, else 1.
     let ok = !checks
         .iter()
-        .any(|check| check.get("status").and_then(Value::as_str) == Some("fail"));
+        .any(|check| check.get("status").and_then(JsValue::as_str) == Some("fail"));
     let code = match (ok, exit_code) {
         (true, _) => CliExitCode::Success,
         (false, CliExitCode::Success) => CliExitCode::GeneralError,
@@ -2472,21 +2499,21 @@ async fn cmd_doctor(
 fn format_doctor_output(
     ok: bool,
     cli_version: &str,
-    checks: &[Value],
+    checks: &[JsValue],
     display: DisplayOptions,
 ) -> String {
     if display.is_structured_requested() {
         return format_value(
-            &json!({ "ok": ok, "cliVersion": cli_version, "checks": checks }),
+            &js!({ "ok": ok, "cliVersion": cli_version, "checks": checks }),
             display,
         );
     }
     checks
         .iter()
         .map(|c| {
-            let status = c.get("status").and_then(Value::as_str).unwrap_or("skip");
-            let name = c.get("name").and_then(Value::as_str).unwrap_or("check");
-            let detail = c.get("detail").and_then(Value::as_str).unwrap_or("");
+            let status = c.get("status").and_then(JsValue::as_str).unwrap_or("skip");
+            let name = c.get("name").and_then(JsValue::as_str).unwrap_or("check");
+            let detail = c.get("detail").and_then(JsValue::as_str).unwrap_or("");
             let label = doctor_status_label(status, display.use_color);
             // Under server-health, each of the server's findings and its fix.
             std::iter::once(format!("{label} {name}: {detail}"))
@@ -2621,17 +2648,18 @@ async fn cmd_logs(
             )
             .await?;
 
+        // Oldest first, each row's keys in the order the server sent them.
         let mut rows = resp
-            .body
+            .answer
             .get("data")
-            .and_then(Value::as_array)
+            .and_then(JsValue::as_array)
             .cloned()
             .unwrap_or_default();
         rows.reverse();
 
         if display.format == OutputFormat::Json || display.format == OutputFormat::Yaml {
             return Ok((
-                format_value(&Value::Array(rows), display),
+                format_value(&JsValue::Array(rows), display),
                 CliExitCode::Success,
             ));
         }
@@ -2645,7 +2673,7 @@ async fn cmd_logs(
 
         let lines: Vec<String> = rows
             .iter()
-            .map(|row| format_log_line(row, &service_names, display.use_color))
+            .map(|row| format_log_line(&row.to_value(), &service_names, display.use_color))
             .collect();
         return Ok((lines.join("\n"), CliExitCode::Success));
     }
@@ -2683,9 +2711,9 @@ async fn cmd_logs(
         {
             Ok(resp) => {
                 let mut rows = resp
-                    .body
+                    .answer
                     .get("data")
-                    .and_then(Value::as_array)
+                    .and_then(JsValue::as_array)
                     .cloned()
                     .unwrap_or_default();
                 rows.reverse();
@@ -2693,10 +2721,11 @@ async fn cmd_logs(
                 let mut printed = 0usize;
                 let mut newest_line_time = None;
                 for row in &rows {
-                    if !deduper.insert_row(row) {
+                    let read = row.to_value();
+                    if !deduper.insert_row(&read) {
                         continue;
                     }
-                    if let Some(ts) = parse_row_time(row) {
+                    if let Some(ts) = parse_row_time(&read) {
                         if newest_line_time.is_none_or(|prev| ts > prev) {
                             newest_line_time = Some(ts);
                         }
@@ -2798,15 +2827,17 @@ fn format_log_line(
     )
 }
 
+/// A row `logs --follow` prints: its JSON on one line (`JSON.stringify(row)`), its keys in the
+/// order the server sent them; or its YAML; or its line.
 fn format_follow_log_row(
-    row: &Value,
+    row: &JsValue,
     service_names: &BTreeMap<String, String>,
     display: DisplayOptions,
 ) -> String {
     match display.format {
-        OutputFormat::Json => serde_json::to_string(row).unwrap_or_default(),
+        OutputFormat::Json => row.to_string(),
         OutputFormat::Yaml => format_value(row, display),
-        _ => format_log_line(row, service_names, display.use_color),
+        _ => format_log_line(&row.to_value(), service_names, display.use_color),
     }
 }
 
@@ -2977,7 +3008,7 @@ fn cmd_completion(shell: &str, display: DisplayOptions) -> Result<(String, CliEx
     let script = completion_script(&normalized, &completion_metadata(&build_resource_catalog()));
     if display.is_structured_requested() {
         Ok((
-            format_value(&json!({ "shell": normalized, "script": script }), display),
+            format_value(&js!({ "shell": normalized, "script": script }), display),
             CliExitCode::Success,
         ))
     } else {
@@ -3020,7 +3051,7 @@ async fn cmd_deploy(
         .post_ingest(
             &key,
             "/telemetry/change-events/v1/ingest",
-            json!({ "events": [event] }),
+            json!({ "events": [event.to_value()] }),
         )
         .await?;
     // `Number(result["ingested"] || 0)`.
@@ -3034,7 +3065,7 @@ async fn cmd_deploy(
     }
     if display.is_json_requested() {
         return Ok((
-            format_json(&json!({ "ingested": resp.body.get("ingested"), "event": event })),
+            format_json(&js!({ "ingested": resp.answer.get("ingested"), "event": event })),
             CliExitCode::Success,
         ));
     }
@@ -3102,7 +3133,7 @@ async fn cmd_dbt(
         .await?;
 
     if display.is_json_requested() {
-        return Ok((format_json(&resp.body), CliExitCode::Success));
+        return Ok((format_json(&resp.answer), CliExitCode::Success));
     }
     Ok((
         crate::color::success(&describe_dbt_upload(&resp.body), display.use_color),
@@ -3325,7 +3356,9 @@ async fn cmd_dsym(
     }
 
     let client = runtime.api_client(&base_url, "")?;
+    // What OneUptime stored, to read, and as it answered it, to print.
     let mut stored = Vec::new();
+    let mut stored_answers: Vec<JsValue> = Vec::new();
     for symbol_files in build_dsym_uploads(&read.files, DSYM_UPLOAD_LIMITS) {
         let mut body = json!({ "symbolFiles": symbol_files });
         if let Some(app_name) = app.as_deref().filter(|name| !name.is_empty()) {
@@ -3340,6 +3373,9 @@ async fn cmd_dsym(
                 Ok(resp) => {
                     if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
                         stored.extend(answered.iter().cloned());
+                    }
+                    if let Some(answered) = resp.answer.get("dsyms").and_then(JsValue::as_array) {
+                        stored_answers.extend(answered.iter().cloned());
                     }
                     break;
                 }
@@ -3380,7 +3416,7 @@ async fn cmd_dsym(
 
     if display.is_json_requested() {
         return Ok((
-            format_json(&json!({ "dsyms": stored })),
+            format_json(&js!({ "dsyms": stored_answers })),
             CliExitCode::Success,
         ));
     }
@@ -3428,7 +3464,7 @@ async fn cmd_data_checks(
     let errors = js_list_len(resp.body.get("errors"));
     if display.is_json_requested() {
         // The result is printed whether it applied or not; then an error exits non-zero.
-        let printed = format_json(&resp.body);
+        let printed = format_json(&resp.answer);
         if errors == 0 {
             return Ok((printed, CliExitCode::Success));
         }
@@ -3542,14 +3578,14 @@ async fn cmd_cloud_cost(
                 ));
             }
             if display.is_json_requested() {
-                return Ok((format_json(&resp.body), CliExitCode::Success));
+                return Ok((format_json(&resp.answer), CliExitCode::Success));
             }
             let rows = cloud_cost_breakdown_rows(&resp.body);
             let total_line = cloud_cost_total_line(&resp.body);
             Ok((
                 format!(
                     "{}\n{}",
-                    format_value(&Value::Array(rows), display),
+                    format_value(&JsValue::Array(rows), display),
                     crate::color::success(&total_line, display.use_color)
                 ),
                 CliExitCode::Success,
@@ -3578,8 +3614,8 @@ async fn cmd_cloud_cost(
                 })?;
                 if display.is_json_requested() {
                     return Ok((
-                        format_json(&json!({
-                            "file": path.to_string_lossy(),
+                        format_json(&js!({
+                            "file": path.to_string_lossy().into_owned(),
                             "focusVersion": "1.2",
                             "bytes": csv_text.len(),
                         })),
@@ -3666,12 +3702,12 @@ fn insert_cloud_cost_window(
 }
 
 /// `Math.round(value * 100) / 100`, as a JSON number JavaScript would write.
-fn cents(value: f64) -> Value {
+fn cents(value: f64) -> JsValue {
     let rounded = (value * 100.0 + 0.5).floor() / 100.0;
     if rounded.fract() == 0.0 && rounded.abs() < 9.0e15 {
-        json!(rounded as i64)
+        (rounded as i64).to_js()
     } else {
-        json!(rounded)
+        rounded.to_js()
     }
 }
 
@@ -3684,9 +3720,9 @@ fn change_percent(amount: f64, previous: f64) -> String {
 }
 
 /// `toBreakdownRows`: each share and the rest, with the period before and the change between
-/// them when the answer has it. An answer that lists `items` (each a `key` with its billed
-/// cost) gives a row for each.
-fn cloud_cost_breakdown_rows(answer: &Value) -> Vec<Value> {
+/// them when the answer has it, each row's keys in Node's order. An answer that lists `items`
+/// (each a `key` with its billed cost) gives a row for each.
+fn cloud_cost_breakdown_rows(answer: &Value) -> Vec<JsValue> {
     let has_previous = answer.get("previousTotal").is_some_and(Value::is_number);
     let mut rows = Vec::new();
     let has_shares = ["shares", "rest"]
@@ -3700,7 +3736,7 @@ fn cloud_cost_breakdown_rows(answer: &Value) -> Vec<Value> {
             .flatten()
         {
             let key = item.get("key").map(js_string).unwrap_or_default();
-            rows.push(json!({
+            rows.push(js!({
                 "name": key,
                 "key": key,
                 "amount": cents(js_number_or_zero(item.get("billedCost"))),
@@ -3729,26 +3765,25 @@ fn cloud_cost_breakdown_rows(answer: &Value) -> Vec<Value> {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(js_string(value)),
             };
-            let mut row = Map::new();
+            let mut row = JsObject::new();
             row.insert(
-                "name".to_string(),
-                json!(text_of(item.get("name")).unwrap_or_default()),
+                "name",
+                JsValue::String(text_of(item.get("name")).unwrap_or_default()),
             );
             row.insert(
-                "key".to_string(),
-                json!(text_of(item.get("key"))
-                    .or_else(|| text_of(item.get("kind")))
-                    .unwrap_or_default()),
+                "key",
+                JsValue::String(
+                    text_of(item.get("key"))
+                        .or_else(|| text_of(item.get("kind")))
+                        .unwrap_or_default(),
+                ),
             );
-            row.insert("amount".to_string(), cents(amount));
+            row.insert("amount", cents(amount));
             if has_previous {
-                row.insert("previousAmount".to_string(), cents(previous));
-                row.insert(
-                    "change".to_string(),
-                    json!(change_percent(amount, previous)),
-                );
+                row.insert("previousAmount", cents(previous));
+                row.insert("change", JsValue::String(change_percent(amount, previous)));
             }
-            rows.push(Value::Object(row));
+            rows.push(JsValue::Object(row));
         }
     }
     rows
@@ -3974,7 +4009,7 @@ async fn cmd_resource_list(
             display.spinner && !display.is_structured_requested() && !display.quiet,
             &runtime.live_stderr,
         );
-        let mut all_rows: Vec<Value> = Vec::new();
+        let mut all_rows: Vec<JsValue> = Vec::new();
         let mut page_skip = 0u64;
         loop {
             let page_client = client.clone();
@@ -3989,7 +4024,7 @@ async fn cmd_resource_list(
                 async move {
                     c.list(&p, q2, sel, page_skip, LIST_ALL_PAGE_SIZE as u64, s2)
                         .await
-                        .map(|r| r.body)
+                        .map(|r| r.answer)
                 }
             })
             .await?;
@@ -3998,7 +4033,7 @@ async fn cmd_resource_list(
             }
             let batch = resp_val
                 .get("data")
-                .and_then(Value::as_array)
+                .and_then(JsValue::as_array)
                 .cloned()
                 .unwrap_or_default();
             let batch_len = batch.len();
@@ -4025,7 +4060,7 @@ async fn cmd_resource_list(
         }
         spinner.stop();
         return Ok((
-            format_value(&Value::Array(all_rows), display),
+            format_value(&JsValue::Array(all_rows), display),
             CliExitCode::Success,
         ));
     }
@@ -4037,7 +4072,7 @@ async fn cmd_resource_list(
         let q = query.clone();
         let s = sort.clone();
         let (skip, limit) = (skip.clone(), limit.clone());
-        async move { c.list(&p, q, sel, skip, limit, s).await.map(|r| r.body) }
+        async move { c.list(&p, q, sel, skip, limit, s).await.map(|r| r.answer) }
     })
     .await?;
     if let Some(warning) = left_out_fields_warning(&stripped) {
@@ -4069,7 +4104,7 @@ async fn cmd_resource_get(
         let p = api_path.clone();
         let r = rid.clone();
         async move {
-            c.read(&p, &r, sel).await.map(|x| x.body).map_err(|e| {
+            c.read(&p, &r, sel).await.map(|x| x.answer).map_err(|e| {
                 e.with_context(ErrorContext {
                     resource: Some(resource.name.clone()),
                     operation: Some("get".to_string()),
@@ -4139,7 +4174,7 @@ async fn cmd_resource_create(
     {
         stderr_lines.push(crate::color::warning(&note, display.use_color));
     }
-    Ok((format_value(&resp.body, display), CliExitCode::Success))
+    Ok((format_value(&resp.answer, display), CliExitCode::Success))
 }
 
 async fn cmd_resource_update(
@@ -4176,7 +4211,7 @@ async fn cmd_resource_update(
             })
         })?;
     // Node's update says nothing of what OneUptime left out: the note is about a new record.
-    let out = format_value(&resp.body, display);
+    let out = format_value(&resp.answer, display);
     if display.quiet && out.is_empty() {
         Ok((id, CliExitCode::Success))
     } else {
@@ -4222,7 +4257,7 @@ async fn cmd_resource_delete(
             if display.is_structured_requested() {
                 return Ok((
                     format_value(
-                        &json!({ "_id": record_id, "deleted": false, "cancelled": true }),
+                        &js!({ "_id": record_id, "deleted": false, "cancelled": true }),
                         display,
                     ),
                     CliExitCode::Success,
@@ -4263,7 +4298,7 @@ async fn cmd_resource_delete(
     }
     if display.is_structured_requested() {
         return Ok((
-            format_value(&json!({ "_id": record_id, "deleted": true }), display),
+            format_value(&js!({ "_id": record_id, "deleted": true }), display),
             CliExitCode::Success,
         ));
     }
@@ -4293,7 +4328,7 @@ async fn cmd_resource_count(
     let query = json_option(parsed, "--query")?;
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
-    let val = resp.body.get("count").cloned().unwrap_or(resp.body);
+    let val = resp.answer.get("count").cloned().unwrap_or(resp.answer);
     Ok((format_value(&val, display), CliExitCode::Success))
 }
 
@@ -4325,30 +4360,32 @@ async fn cmd_resource_count_by_group(
         .await?;
 
     if matches!(display.format, OutputFormat::Json | OutputFormat::Yaml) {
-        return Ok((format_value(&resp.body, display), CliExitCode::Success));
+        return Ok((format_value(&resp.answer, display), CliExitCode::Success));
     }
-    let Some(raw_groups) = resp.body.get("groups").and_then(Value::as_array) else {
+    let Some(raw_groups) = resp.answer.get("groups").and_then(JsValue::as_array) else {
         return Err(CliError::new(
             "OneUptime's answer to the grouped count held no groups.",
         ));
     };
+    // `toCountByGroupRows`: a group's values under their fields' names, in --group-by's
+    // order, then its count.
     let mut rows = Vec::with_capacity(raw_groups.len());
     for group in raw_groups {
-        let mut row = Map::new();
-        let values = group.get("values").and_then(Value::as_object);
+        let mut row = JsObject::new();
+        let values = group.get("values").and_then(JsValue::as_object);
         for field in &fields {
             let val = values
                 .and_then(|v| v.get(field))
                 .or_else(|| group.get(field))
                 .cloned()
-                .unwrap_or(Value::Null);
-            row.insert(field.clone(), val);
+                .unwrap_or(JsValue::Null);
+            row.insert(field.as_str(), val);
         }
         row.insert(
-            "count".to_string(),
-            group.get("count").cloned().unwrap_or(Value::Null),
+            "count",
+            group.get("count").cloned().unwrap_or(JsValue::Null),
         );
-        rows.push(Value::Object(row));
+        rows.push(JsValue::Object(row));
     }
     if resp.body.get("hasMore").and_then(Value::as_bool) == Some(true) {
         stderr_lines.push(format!(
@@ -4356,7 +4393,7 @@ async fn cmd_resource_count_by_group(
         ));
     }
     Ok((
-        format_value(&Value::Array(rows), display),
+        format_value(&JsValue::Array(rows), display),
         CliExitCode::Success,
     ))
 }
@@ -4422,7 +4459,7 @@ async fn cmd_resource_action(
         if display.is_structured_requested() {
             return Ok((
                 format_value(
-                    &json!({ "_id": note_id, "recordId": record_id, "visibility": visibility }),
+                    &js!({ "_id": note_id, "recordId": record_id, "visibility": visibility }),
                     display,
                 ),
                 CliExitCode::Success,
@@ -4492,14 +4529,14 @@ async fn cmd_resource_action(
         current.get(flag).and_then(Value::as_bool) == Some(true)
             || (action == "acknowledge" && is_state_acknowledged(current, &target))
     }) {
-        let result = json!({
+        let result = js!({
             "_id": record_id,
             "action": action,
             "changed": false,
-            "state": {
+            "state": js!({
                 "_id": id_of(current.get("_id")),
                 "name": js_string_or_empty(current.get("name")),
-            },
+            }),
         });
         return Ok(state_change_output(
             &result, resource, &raw_id, action, display,
@@ -4517,11 +4554,11 @@ async fn cmd_resource_action(
             None,
         )
         .await?;
-    let result = json!({
+    let result = js!({
         "_id": record_id,
         "action": action,
         "changed": true,
-        "state": { "_id": target_id, "name": target_name },
+        "state": js!({ "_id": target_id, "name": target_name }),
     });
     Ok(state_change_output(
         &result, resource, &raw_id, action, display,
@@ -4566,17 +4603,21 @@ fn is_state_acknowledged(current: &Value, acknowledged: &Value) -> bool {
 }
 
 /// What a state change prints, as `registerStateChangeCommand` prints it: `-q` the record's
-/// ID; JSON or YAML the result; else a sentence naming the record as it was given and the
-/// state it is in (green when it moved, blue when it was there already).
+/// ID; JSON or YAML the result (`StateChangeResult`); else a sentence naming the record as it
+/// was given and the state it is in (green when it moved, blue when it was there already).
 fn state_change_output(
-    result: &Value,
+    result: &JsValue,
     resource: &ResourceDescriptor,
     given_id: &str,
     action: &str,
     display: DisplayOptions,
 ) -> (String, CliExitCode) {
     if display.quiet {
-        return (id_of(result.get("_id")), CliExitCode::Success);
+        let id = result
+            .get("_id")
+            .and_then(JsValue::as_str)
+            .unwrap_or_default();
+        return (id.to_string(), CliExitCode::Success);
     }
     if display.is_structured_requested() {
         return (format_value(result, display), CliExitCode::Success);
@@ -4585,10 +4626,10 @@ fn state_change_output(
     let state_name = result
         .get("state")
         .and_then(|state| state.get("name"))
-        .and_then(Value::as_str)
+        .and_then(JsValue::as_str)
         .unwrap_or_default();
     let singular = &resource.singular_name;
-    let line = if result.get("changed").and_then(Value::as_bool) == Some(true) {
+    let line = if result.get("changed").and_then(JsValue::as_bool) == Some(true) {
         crate::color::success(
             &format!("{singular} {given_id} {done}: it is in {state_name} now."),
             display.use_color,
@@ -5077,6 +5118,15 @@ mod tests {
     impl Reply {
         fn ok(body: Value) -> Self {
             Self::status(StatusCode::OK, body)
+        }
+
+        /// An answer of `body` as it is written, its keys in an order `json!` would sort.
+        fn text(body: &str) -> Self {
+            Self {
+                status: StatusCode::OK,
+                body: body.to_string(),
+                header: None,
+            }
         }
 
         fn status(status: StatusCode, body: Value) -> Self {
@@ -5791,6 +5841,318 @@ mod tests {
         let out = run_cli(&args(&["oneuptime", "context", "current", "-q"]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::Success);
         assert_eq!(out.stdout, "staging");
+        Ok(())
+    }
+
+    /// Runs `oneuptime <tokens>`, which must succeed and say nothing on standard error, and
+    /// gives what it printed.
+    async fn printed(rt: &CliRuntime, tokens: &[&str]) -> String {
+        let mut argv = vec!["oneuptime"];
+        argv.extend_from_slice(tokens);
+        let out = run_cli(&args(&argv), rt).await;
+        assert_eq!(
+            (out.exit_code, out.stderr.as_str()),
+            (CliExitCode::Success, ""),
+            "oneuptime {}",
+            tokens.join(" ")
+        );
+        out.stdout
+    }
+
+    /// What `incident list` and `incident get` print of an answer, as JSON, YAML, a table and a
+    /// wide table: each object's keys, and a table's columns, in the order the server sent
+    /// them, as `JSON.parse` kept them for Node's CLI (#14645). The JSON and the YAML are what
+    /// Node's `formatOutput` printed for this answer.
+    #[tokio::test]
+    async fn a_list_and_a_record_are_printed_in_the_order_the_server_sent_their_keys(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Stand-in: OneUptime's Rust server sorts the keys it sends; only another sends them so.
+        let (base_url, _fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![Reply::text(
+                    r#"{"data":[{"title":"Checkout down","_id":"i1","state":{"name":"Identified","_id":"s1"},"createdAt":{"value":"2026-10-14T09:12:44.000Z","_type":"DateTime"},"number":7,"labels":[{"title":"prod","_id":"l1"}],"zone":{"b":1,"a":2}},{"_id":"i2","title":"Search slow","number":8}],"count":2,"limit":10,"skip":0}"#,
+                )],
+            ),
+            (
+                Method::POST,
+                "/api/incident/i1/get-item",
+                vec![Reply::text(
+                    r#"{"title":"Checkout down","_id":"i1","state":{"name":"Identified","_id":"s1"},"zone":{"b":1,"a":2}}"#,
+                )],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        assert_eq!(
+            printed(&rt, &["incident", "list", "-o", "json"]).await,
+            [
+                "[",
+                "  {",
+                "    \"title\": \"Checkout down\",",
+                "    \"_id\": \"i1\",",
+                "    \"state\": {",
+                "      \"name\": \"Identified\",",
+                "      \"_id\": \"s1\"",
+                "    },",
+                "    \"createdAt\": {",
+                "      \"value\": \"2026-10-14T09:12:44.000Z\",",
+                "      \"_type\": \"DateTime\"",
+                "    },",
+                "    \"number\": 7,",
+                "    \"labels\": [",
+                "      {",
+                "        \"title\": \"prod\",",
+                "        \"_id\": \"l1\"",
+                "      }",
+                "    ],",
+                "    \"zone\": {",
+                "      \"b\": 1,",
+                "      \"a\": 2",
+                "    }",
+                "  },",
+                "  {",
+                "    \"_id\": \"i2\",",
+                "    \"title\": \"Search slow\",",
+                "    \"number\": 8",
+                "  }",
+                "]",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["incident", "list", "-o", "yaml"]).await,
+            [
+                "- title: Checkout down",
+                "  _id: i1",
+                "  state:",
+                "    name: Identified",
+                "    _id: s1",
+                "  createdAt:",
+                "    value: 2026-10-14T09:12:44.000Z",
+                "    _type: DateTime",
+                "  number: 7",
+                "  labels:",
+                "    - title: prod",
+                "      _id: l1",
+                "  zone:",
+                "    b: 1",
+                "    a: 2",
+                "- _id: i2",
+                "  title: Search slow",
+                "  number: 8",
+            ]
+            .join("\n")
+        );
+        // Every column of the first record, in its order; a value a table shows as JSON keeps
+        // the order of its keys too.
+        assert_eq!(
+            printed(&rt, &["incident", "list", "-o", "wide"]).await,
+            [
+                "┌───────────────┬─────┬────────────┬─────────────────────────┬────────┬────────┬───────────────┐",
+                "│ title         │ _id │ state      │ createdAt               │ number │ labels │ zone          │",
+                "├───────────────┼─────┼────────────┼─────────────────────────┼────────┼────────┼───────────────┤",
+                "│ Checkout down │ i1  │ Identified │ 2026-10-14 09:12:44 UTC │ 7      │ prod   │ {\"b\":1,\"a\":2} │",
+                "├───────────────┼─────┼────────────┼─────────────────────────┼────────┼────────┼───────────────┤",
+                "│ Search slow   │ i2  │            │                         │ 8      │        │               │",
+                "└───────────────┴─────┴────────────┴─────────────────────────┴────────┴────────┴───────────────┘",
+            ]
+            .join("\n")
+        );
+        // Six columns: `_id`, `title` and `createdAt` first, then the others in their order.
+        assert_eq!(
+            printed(&rt, &["incident", "list", "-o", "table"]).await,
+            [
+                "┌─────┬───────────────┬─────────────────────────┬────────────┬────────┬────────┐",
+                "│ _id │ title         │ createdAt               │ state      │ number │ labels │",
+                "├─────┼───────────────┼─────────────────────────┼────────────┼────────┼────────┤",
+                "│ i1  │ Checkout down │ 2026-10-14 09:12:44 UTC │ Identified │ 7      │ prod   │",
+                "├─────┼───────────────┼─────────────────────────┼────────────┼────────┼────────┤",
+                "│ i2  │ Search slow   │                         │            │ 8      │        │",
+                "└─────┴───────────────┴─────────────────────────┴────────────┴────────┴────────┘",
+            ]
+            .join("\n")
+        );
+        // A record as a table: its fields in their order.
+        assert_eq!(
+            printed(&rt, &["incident", "get", "i1", "-o", "table"]).await,
+            [
+                "┌───────┬───────────────┐",
+                "│ title │ Checkout down │",
+                "├───────┼───────────────┤",
+                "│ _id   │ i1            │",
+                "├───────┼───────────────┤",
+                "│ state │ Identified    │",
+                "├───────┼───────────────┤",
+                "│ zone  │ {\"b\":1,\"a\":2} │",
+                "└───────┴───────────────┘",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["incident", "get", "i1", "-o", "json"]).await,
+            [
+                "{",
+                "  \"title\": \"Checkout down\",",
+                "  \"_id\": \"i1\",",
+                "  \"state\": {",
+                "    \"name\": \"Identified\",",
+                "    \"_id\": \"s1\"",
+                "  },",
+                "  \"zone\": {",
+                "    \"b\": 1,",
+                "    \"a\": 2",
+                "  }",
+                "}",
+            ]
+            .join("\n")
+        );
+        Ok(())
+    }
+
+    /// What the CLI answers of itself, as `--json` and `-o yaml` print it: each object's keys
+    /// in the order Node's CLI wrote them (#14645), not sorted.
+    #[tokio::test]
+    async fn the_clis_own_answers_have_their_keys_in_the_order_node_wrote_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = two_context_runtime(dir.path())?;
+        assert_eq!(
+            printed(&rt, &["version", "--json"]).await,
+            "{\n  \"version\": \"18.7.0\"\n}"
+        );
+        assert_eq!(
+            printed(&rt, &["context", "list", "--json"]).await,
+            [
+                "[",
+                "  {",
+                "    \"name\": \"prod\",",
+                "    \"apiUrl\": \"https://prod.example\",",
+                "    \"isCurrent\": false",
+                "  },",
+                "  {",
+                "    \"name\": \"staging\",",
+                "    \"apiUrl\": \"https://staging.example\",",
+                "    \"isCurrent\": true",
+                "  }",
+                "]",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["context", "list", "-o", "yaml"]).await,
+            [
+                "- name: prod",
+                "  apiUrl: https://prod.example",
+                "  isCurrent: false",
+                "- name: staging",
+                "  apiUrl: https://staging.example",
+                "  isCurrent: true",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["context", "current", "--json"]).await,
+            [
+                "{",
+                "  \"name\": \"staging\",",
+                "  \"apiUrl\": \"https://staging.example\",",
+                "  \"apiKey\": \"stag****3456\"",
+                "}",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["context", "current", "-o", "yaml"]).await,
+            "name: staging\napiUrl: https://staging.example\napiKey: stag****3456"
+        );
+        assert_eq!(
+            printed(&rt, &["context", "use", "prod", "--json"]).await,
+            "{\n  \"name\": \"prod\",\n  \"isCurrent\": true\n}"
+        );
+        assert_eq!(
+            printed(&rt, &["context", "delete", "staging", "--json"]).await,
+            "{\n  \"name\": \"staging\",\n  \"deleted\": true\n}"
+        );
+        // The key and the URL of the environment, which no saved context has.
+        assert_eq!(
+            printed(&rt, &["whoami", "--json"]).await,
+            [
+                "{",
+                "  \"authenticated\": true,",
+                "  \"url\": \"http://127.0.0.1:9\",",
+                "  \"apiKey\": \"test****3456\",",
+                "  \"context\": null,",
+                "  \"cliVersion\": \"18.7.0\"",
+                "}",
+            ]
+            .join("\n")
+        );
+        assert_eq!(
+            printed(&rt, &["whoami", "-o", "yaml"]).await,
+            "authenticated: true\nurl: http://127.0.0.1:9\napiKey: test****3456\ncontext: null\ncliVersion: 18.7.0"
+        );
+        assert_eq!(
+            printed(&rt, &["login", "--skip-verify", "--json"]).await,
+            [
+                "{",
+                "  \"name\": \"default\",",
+                "  \"apiUrl\": \"http://127.0.0.1:9\",",
+                "  \"isCurrent\": true,",
+                "  \"verified\": false",
+                "}",
+            ]
+            .join("\n")
+        );
+        let script = printed(&rt, &["completion", "bash"]).await;
+        assert_eq!(
+            printed(&rt, &["completion", "bash", "--json"]).await,
+            format!(
+                "{{\n  \"shell\": \"bash\",\n  \"script\": {}\n}}",
+                serde_json::to_string(&script)?
+            )
+        );
+        assert_eq!(
+            printed(
+                &rt,
+                &["resources", "--search", "incident-severity", "--json"]
+            )
+            .await,
+            [
+                "[",
+                "  {",
+                "    \"name\": \"incident-severity\",",
+                "    \"singularName\": \"Incident Severity\",",
+                "    \"pluralName\": \"Incident Severities\",",
+                "    \"modelType\": \"database\",",
+                "    \"apiPath\": \"/incident-severity\",",
+                "    \"operations\": [",
+                "      \"list\",",
+                "      \"get\",",
+                "      \"create\",",
+                "      \"update\",",
+                "      \"delete\",",
+                "      \"count\",",
+                "      \"count-by-group\"",
+                "    ],",
+                "    \"actions\": []",
+                "  }",
+                "]",
+            ]
+            .join("\n")
+        );
+
+        // Nobody signed in: nothing in the environment, and no context saved.
+        let alone = tempdir()?;
+        let mut rt = env_runtime(alone.path(), UNREACHABLE_URL)?;
+        rt.env = EnvSource::from_pairs([("HOME", alone.path().to_str().ok_or("utf8")?)]);
+        assert_eq!(
+            printed(&rt, &["whoami", "--json"]).await,
+            "{\n  \"authenticated\": false\n}"
+        );
         Ok(())
     }
 
@@ -6655,8 +7017,8 @@ mod tests {
         .await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(
-            serde_json::from_str::<Value>(&out.stdout)?,
-            json!({ "_id": "i1", "deleted": false, "cancelled": true })
+            out.stdout,
+            "{\n  \"_id\": \"i1\",\n  \"deleted\": false,\n  \"cancelled\": true\n}"
         );
         Ok(())
     }

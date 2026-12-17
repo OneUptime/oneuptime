@@ -481,22 +481,6 @@ const ProbesSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
-      type: SettingType.String,
-      readBy: [SettingReader.Probe],
-      template: {
-        value: "",
-      },
-    },
-    {
-      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
-      type: SettingType.String,
-      readBy: [SettingReader.Probe],
-      template: {
-        value: "268435456",
-      },
-    },
-    {
       name: "GLOBAL_PROBE_2_SHM_SIZE",
       type: SettingType.String,
       readBy: [SettingReader.Compose],

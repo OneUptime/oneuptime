@@ -3921,7 +3921,6 @@ externalValkey:
   # Read from a file, the password is stored without the line ending the file
   # ends with, and otherwise exactly as written, as externalPostgres.password.
   password:
-  ipFamily:
   # If you're using an existing secret for the password, please use this instead of password:
   # setting both is refused.
   existingSecret:

@@ -1590,18 +1590,8 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     let user_id = create_user(&pool).await?;
     let now = Utc::now();
 
-    let project_id_for_ch = project_id;
     let (ch, _recorded) = spawn_mock_clickhouse(Arc::new(move |sql: &str| {
-        if sql.contains("FROM LogItemV3") {
-            let line = json!({
-                "projectId": project_id_for_ch.to_string(),
-                "primaryEntityId": "",
-                "primaryEntityType": "Unknown",
-                "bytes": 1_073_741_824.0
-            })
-            .to_string();
-            (StatusCode::OK, format!("{line}\n"))
-        } else if sql.contains("FROM SecurityEventItemV1") {
+        if sql.contains("FROM SecurityEventItemV1") {
             (
                 StatusCode::OK,
                 "{\"cnt\":3,\"sample_msg\":\"brute force detected\"}\n".to_string(),
@@ -1752,21 +1742,8 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
         })
         .await?;
 
-    // 3. TelemetryUsageBilling includes NOT NULL primaryEntityId
-    let metered = run_job(
-        &deps,
-        "TelemetryUsage:MeterTelemetryUsage",
-        JobDeadline::none(),
-    )
-    .await?;
-    assert_eq!(metered.records_processed, 1);
-    let usage_entity: Uuid = sqlx::query_scalar(
-        r#"SELECT "primaryEntityId" FROM "TelemetryUsageBilling" WHERE "projectId" = $1 LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(usage_entity, project_id);
+    // 3. TelemetryUsage:MeterTelemetryUsage is ou-telemetry-jobs' now, tested
+    //    there against a real ClickHouse (tests/jobs/telemetry_usage_meter.rs).
 
     // 5. SecurityDetection insert creates SecurityCase & satisfies NOT NULL securityCaseId
     sqlx::query(

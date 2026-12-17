@@ -27,7 +27,7 @@ flowchart TB
 ## Перед началом
 
 - **Node.js и npm** актуальной LTS-версии, чтобы установить CLI.
-- **Компьютер, для которого собрана CLI**: Linux на x64 или arm64 с glibc 2.38 или новее (например, Ubuntu 24.04, Debian 13, Fedora 39 или RHEL 10 и новее), macOS на Intel или Apple silicon либо Windows на x64. Alpine Linux и другие системы Linux без glibc пока не поддерживаются.
+- **Компьютер, для которого собрана CLI**: Linux на x64 или arm64 с любым дистрибутивом (включая Alpine, Debian 12 и Ubuntu 22.04), macOS на Intel или Apple silicon либо Windows на x64 или arm64.
 - **API-ключ вашего проекта.** Создайте его в **Настройки проекта → Расширенный → Ключи API** кнопкой **Создать: API-ключ**: см. [Создайте API-ключ](/docs/api-reference/api-reference#создайте-api-ключ).
 - **В OneUptime Cloud — план Growth или выше.** API-ключи проекта работают только на нём: см. [API-ключи и SCIM ниже их плана](/docs/api-reference/api-reference#api-ключи-и-scim-ниже-их-плана).
 

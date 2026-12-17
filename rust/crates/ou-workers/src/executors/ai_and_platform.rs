@@ -16,17 +16,18 @@ use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
-use crate::execution::{CronRunReport, JobDeadline};
+use crate::execution::JobDeadline;
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
+use crate::executors::retention;
 use crate::executors::status_page_subscribers;
-use crate::executors::support::{failed, ExecutorDeps};
-use crate::executors::{finding_alerts, health_record, instance_capacity};
+use crate::executors::support::{failed, ExecutorDeps, InvestigationAdmission};
+use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use chrono_tz::Tz;
 use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -34,39 +35,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const HARD_DELETE_BATCH_LIMIT: i64 = 1000;
-const SOFT_DELETED_ROWS_RETENTION_IN_DAYS: i64 = 30;
-const CLOUD_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 3;
-const CLOUD_RUN_LOG_RETENTION_DAYS: i64 = 30;
-const CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS: i64 = 90;
-const CLOUD_LLM_LOG_RETENTION_DAYS: i64 = 30;
-/// Retention window for `TelemetryDsym` rows on every installation (`DSYM_RETENTION_DAYS`, #13881).
-pub const DSYM_RETENTION_DAYS: i64 = 400;
-const CLOUD_AI_HISTORY_RETENTION_DAYS: i64 = 90;
-const MIN_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 7;
-const MIN_RUN_LOG_RETENTION_DAYS: i64 = 90;
-const MIN_AI_HISTORY_RETENTION_DAYS: i64 = 30;
-const MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS: i64 = 400;
-const SESSION_RETENTION_DAYS: i64 = 30;
-const MCP_OAUTH_TOKEN_RETENTION_DAYS: i64 = 1;
-const MCP_OAUTH_CLIENT_RETENTION_DAYS: i64 = 90;
-const CODE_REPO_MINTED_TOKEN_RETENTION_DAYS: i64 = 30;
-const CLOUD_SERVER_EMAIL_LOG_RETENTION_DAYS: i64 = 3;
-const SELF_HOSTED_SERVER_EMAIL_LOG_RETENTION_DAYS: i64 = 30;
-const SCIM_LOG_RETENTION_DAYS: i64 = 3;
-const CONNECTION_TEST_RETENTION_DAYS: i64 = 1;
-const NETWORK_DEVICE_DIAGNOSTIC_RETENTION_DAYS: i64 = 2;
-const OWNER_NOTIFICATION_DELIVERY_RETENTION_DAYS: i64 = 7;
-const EMAIL_ROLLUP_ITEM_RETENTION_DAYS: i64 = 7;
-const EMAIL_ROLLUP_BATCH_RETENTION_DAYS: i64 = 30;
-const AI_RUN_RECORDING_RETENTION_DAYS: i64 = 30;
-const GUIDED_SETUP_RUN_RETENTION_DAYS: i64 = 30;
-const SECURITY_EVENT_CONNECTION_RUN_RETENTION_DAYS: i64 = 30;
-const DATA_SECURITY_SCAN_RETENTION_DAYS: i64 = 90;
-const SECURITY_HUNT_RUN_RETENTION_DAYS: i64 = 90;
-const PRODUCT_FEEDBACK_RETENTION_DAYS: i64 = 365;
-const DEFAULT_SOURCE_MAP_RETENTION_DAYS: i64 = 90;
-const INSTANCE_HEALTH_HISTORY_RETENTION_DAYS: i64 = 90;
 const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 30;
 const AGENT_OFFLINE_MINUTES: i64 = 3;
@@ -83,12 +51,6 @@ const DEFAULT_VERIFICATION_WINDOW_MINUTES: i64 = 15;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
 const TOOL_IMPORT_REVIEW_EXPIRES_HOURS: i64 = 24;
-const MONITOR_TEST_RETENTION_DAYS: i64 = 2;
-const MONITOR_STATUS_KEPT_HISTORY_DAYS: i64 = 90;
-const CLOUD_MONITOR_FEED_RETENTION_DAYS: i64 = 3 * 365;
-const CLOUD_SHORT_LINK_RETENTION_DAYS: i64 = 3;
-const CLOUD_WORKSPACE_LIVE_MESSAGE_RETENTION_DAYS: i64 = 90;
-const CLOUD_DATA_SECURITY_AI_DECISION_RETENTION_DAYS: i64 = 365;
 const AI_INVESTIGATION_QUEUE_NAME: &str = "AIInvestigation";
 const AI_INVESTIGATION_JOB_NAME: &str = "RunAIInvestigation";
 const RULE_WAIT_BATCH_SIZE: i64 = 50;
@@ -173,14 +135,25 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:RevokeMintedRepositoryTokens" => {
                 revoke_minted_repository_tokens(&self.deps, &ctx.deadline).await?
             }
+            // It reads each pull request from its code host: it is
+            // `ou_ai::code_fix::pull_request_sync`'s, which the server registers over this one.
             "AIAgent:SyncPullRequestStates" => {
-                sync_pull_request_states(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the AI pull request sync (ou_ai::code_fix::pull_request_sync), which this process did not register.",
+                    spec.name
+                )));
             }
             "AIAgent:FindPullRequestsToReviewInProduction" => {
                 find_pull_requests_to_review_in_production(&self.deps, &ctx.deadline).await?
             }
+            // Answering a run's GitHub thread writes as the OneUptime GitHub App: it is
+            // `ou_ai::code_fix::github_run_outcome_sweep`'s, which the server registers over
+            // this one.
             "AIAgent:ReportGitHubRunOutcomes" => {
-                report_github_run_outcomes(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the GitHub run outcome executor (ou_ai::code_fix::github_run_outcome_sweep), which this process did not register.",
+                    spec.name
+                )));
             }
             "AIAgent:ReviewPullRequestsInProduction" => {
                 review_pull_requests_in_production(&self.deps, &ctx.deadline).await?
@@ -216,7 +189,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:EvaluateServedCertificate" => {
-                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
+                served_certificate::evaluate_served_certificate(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:RecordFindings" => {
                 health_record::record_health_findings(&self.deps, &ctx.deadline).await?
@@ -230,10 +203,11 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Maintenance / HardDelete
             "HardDelete:HardDeleteItemsInDatabase" => {
-                hard_delete_soft_deleted_items(&self.deps, &ctx.deadline, &ctx.report).await?
+                retention::hard_delete_soft_deleted_items(&self.deps, &ctx.deadline, &ctx.report)
+                    .await?
             }
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
-                hard_delete_older_items_by_age(&self.deps, &ctx.deadline, &ctx.report).await?
+                retention::hard_delete_older_items(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
@@ -787,8 +761,13 @@ async fn process_queued_investigations(
 }
 
 /// Inserts a new `'Queued'` investigation `AIRun` and dispatches it on `AIInvestigation`.
+/// First, `admission` (the project's AI service, where the server set one) answers the cost
+/// gates of Node's `InvestigationQueue.enqueue`. If the lane's daily budget is used up, or the
+/// project has reached its own daily AI limit, nothing is queued, and a record without a
+/// decision says why (`InvestigationEligibility.recordSkipped`).
 async fn queue_subject_investigation(
     pool: &sqlx::PgPool,
+    admission: Option<&dyn InvestigationAdmission>,
     project_id: Uuid,
     incident_id: Option<Uuid>,
     alert_id: Option<Uuid>,
@@ -831,6 +810,16 @@ async fn queue_subject_investigation(
         return Ok(false);
     }
 
+    if let Some(admission) = admission {
+        if let Some((code, reason)) = admission
+            .queueing_must_skip(project_id, incident_id, alert_id)
+            .await
+        {
+            record_investigation_skipped(pool, incident_id, alert_id, &code, &reason, now).await?;
+            return Ok(false);
+        }
+    }
+
     let run_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun" (
@@ -862,6 +851,53 @@ async fn queue_subject_investigation(
         );
     }
     Ok(true)
+}
+
+/// Records why the incident's or alert's investigation was not queued, as its
+/// `aiInvestigationDecision`, unless it already has one (`InvestigationEligibility.recordSkipped`).
+async fn record_investigation_skipped(
+    pool: &sqlx::PgPool,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    code: &str,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<(), HandlerError> {
+    let decision = json!({
+        "code": code,
+        "reason": reason,
+        "at": now.to_rfc3339(),
+    });
+    let (statement, subject_id) = match (incident_id, alert_id) {
+        (Some(incident_id), _) => (
+            sqlx::query(
+                r#"UPDATE "Incident"
+                      SET "aiInvestigationDecision" = $2
+                    WHERE "_id" = $1
+                      AND "aiInvestigationDecision" IS NULL
+                      AND "deletedAt" IS NULL"#,
+            ),
+            incident_id,
+        ),
+        (None, Some(alert_id)) => (
+            sqlx::query(
+                r#"UPDATE "Alert"
+                      SET "aiInvestigationDecision" = $2
+                    WHERE "_id" = $1
+                      AND "aiInvestigationDecision" IS NULL
+                      AND "deletedAt" IS NULL"#,
+            ),
+            alert_id,
+        ),
+        (None, None) => return Ok(()),
+    };
+    statement
+        .bind(subject_id)
+        .bind(&decision)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 /// Releases incidents and alerts whose `aiInvestigationWaitUntil` elapsed (`InvestigationRuleWait.ts`):
@@ -954,6 +990,7 @@ async fn investigate_after_rule_wait(
             .flatten();
             let _ = queue_subject_investigation(
                 &deps.pool,
+                deps.investigation_admission.as_deref(),
                 project_id,
                 Some(inc_id),
                 None,
@@ -1032,6 +1069,7 @@ async fn investigate_after_rule_wait(
         if !is_resolved && enable_ai && auto_investigate {
             let _ = queue_subject_investigation(
                 &deps.pool,
+                deps.investigation_admission.as_deref(),
                 project_id,
                 None,
                 Some(alert_id),
@@ -1166,6 +1204,7 @@ async fn investigate_after_daily_limit_reset(
                         .flatten();
                         if queue_subject_investigation(
                             &deps.pool,
+                            deps.investigation_admission.as_deref(),
                             project_id,
                             Some(inc_id),
                             None,
@@ -1246,6 +1285,7 @@ async fn investigate_after_daily_limit_reset(
                     if cleared.rows_affected() > 0
                         && queue_subject_investigation(
                             &deps.pool,
+                            deps.investigation_admission.as_deref(),
                             project_id,
                             None,
                             Some(alert_id),
@@ -1423,40 +1463,6 @@ async fn revoke_minted_repository_tokens(
     Ok(res.rows_affected())
 }
 
-/// `AIAgent:SyncPullRequestStates`: advances due open (`pullRequestState = 'open'`)
-/// `AIAgentTaskPullRequest` sync schedules.
-async fn sync_pull_request_states(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(30);
-    let res = sqlx::query(
-        r#"UPDATE "AIAgentTaskPullRequest"
-           SET "nextSyncAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgentTaskPullRequest"
-               WHERE "deletedAt" IS NULL
-                 AND "pullRequestState" = 'open'
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// `AIAgent:FindPullRequestsToReviewInProduction`: inspects open PRs awaiting review scheduling.
 async fn find_pull_requests_to_review_in_production(
     deps: &ExecutorDeps,
@@ -1474,28 +1480,6 @@ async fn find_pull_requests_to_review_in_production(
              AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)"#,
     )
     .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// `AIAgent:ReportGitHubRunOutcomes`: checks terminal runs linked to open PRs needing outcome sync.
-async fn report_github_run_outcomes(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "AIAgentTaskPullRequest" pr
-           INNER JOIN "AIRun" r ON r."_id" = pr."aiRunId" AND r."deletedAt" IS NULL
-           WHERE pr."deletedAt" IS NULL
-             AND pr."pullRequestState" = 'open'
-             AND r."status" IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')"#,
-    )
     .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
@@ -2377,652 +2361,6 @@ async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u
     }
     let outcome = crate::self_heartbeat::send_self_heartbeat(deps, Utc::now()).await;
     Ok(u64::from(outcome.is_some()))
-}
-
-/// Server-configured retention lengths read from `GlobalConfig` (`#12202`, `#12205`, `#12211`, `#14198`).
-/// `0` means "keep every log" (`KEEP_EVERY_LOG`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ServerLogRetentionLengths {
-    /// `GlobalConfig.notificationLogRetentionInDays` (clamped `>= 7`, or `0`).
-    pub notification_logs_days: i64,
-    /// `GlobalConfig.runLogRetentionInDays` (clamped `>= 90`, or `0`; covers `LlmLog`).
-    pub run_logs_days: i64,
-    /// `GlobalConfig.aiHistoryRetentionInDays` (clamped `>= 30`, or `0`).
-    pub ai_history_days: i64,
-    /// `GlobalConfig.monitorStatusHistoryRetentionInDays` (clamped `>= 400`, or `0`).
-    pub monitor_status_history_days: i64,
-}
-
-/// Clamps a raw `GlobalConfig` retention column value to `0` (keep forever) or
-/// `>= min_days`, matching Node's `readLogRetentionInDays`.
-pub fn clamp_log_retention_days(raw: Option<i32>, min_days: i64) -> i64 {
-    match raw {
-        Some(v) if v > 0 => i64::from(v).max(min_days),
-        _ => 0,
-    }
-}
-
-/// Reads log retention settings from the singleton `GlobalConfig` row.
-/// Fails safe to `0` (keep everything) if the row is absent or cannot be read.
-async fn read_server_log_retention(pool: &sqlx::PgPool) -> ServerLogRetentionLengths {
-    type RetentionTuple = (Option<i32>, Option<i32>, Option<i32>, Option<i32>);
-    let row: Option<RetentionTuple> = sqlx::query_as(
-        r#"SELECT "notificationLogRetentionInDays",
-                  "runLogRetentionInDays",
-                  "aiHistoryRetentionInDays",
-                  "monitorStatusHistoryRetentionInDays"
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(Uuid::nil())
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let Some((notif, run, ai, mon_status)) = row else {
-        return ServerLogRetentionLengths::default();
-    };
-    ServerLogRetentionLengths {
-        notification_logs_days: clamp_log_retention_days(
-            notif,
-            MIN_NOTIFICATION_LOG_RETENTION_DAYS,
-        ),
-        run_logs_days: clamp_log_retention_days(run, MIN_RUN_LOG_RETENTION_DAYS),
-        ai_history_days: clamp_log_retention_days(ai, MIN_AI_HISTORY_RETENTION_DAYS),
-        monitor_status_history_days: clamp_log_retention_days(
-            mon_status,
-            MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS,
-        ),
-    }
-}
-
-/// Drains rows from `table_name` matching `where_sql` (`$1` = cutoff timestamp,
-/// `$2` = batch limit) in chunks of `HARD_DELETE_BATCH_LIMIT` until drained or
-/// `deadline` passes.
-async fn purge_table_batches(
-    pool: &sqlx::PgPool,
-    deadline: &JobDeadline,
-    table_name: &str,
-    where_sql: &str,
-    cutoff: chrono::DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    let sql = format!(
-        r#"DELETE FROM "{table_name}"
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "{table_name}"
-               WHERE {where_sql}
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#
-    );
-    let mut deleted = 0u64;
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(cutoff)
-            .bind(HARD_DELETE_BATCH_LIMIT)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-        let n = res.rows_affected();
-        deleted = deleted.saturating_add(n);
-        if i64::try_from(n).unwrap_or(0) < HARD_DELETE_BATCH_LIMIT {
-            break;
-        }
-    }
-    Ok(deleted)
-}
-
-/// Runs `purge_table_batches` for one table, logging and recording any error in
-/// `report` instead of aborting the remaining tables (`#14406`).
-async fn purge_table_logged(
-    pool: &sqlx::PgPool,
-    deadline: &JobDeadline,
-    report: &CronRunReport,
-    table_name: &str,
-    where_sql: &str,
-    cutoff: DateTime<Utc>,
-) -> u64 {
-    if deadline.has_passed() {
-        return 0;
-    }
-    match purge_table_batches(pool, deadline, table_name, where_sql, cutoff).await {
-        Ok(n) => n,
-        Err(err) => {
-            tracing::error!(
-                table = table_name,
-                error = %err,
-                "HardDelete purge failed for table; continuing remaining tables"
-            );
-            report.failed(format!("HardDelete {table_name}: {err}"));
-            0
-        }
-    }
-}
-
-/// `HardDelete:HardDeleteItemsInDatabase`: hard-deletes soft-deleted rows past
-/// `SOFT_DELETED_ROWS_RETENTION_IN_DAYS` (30 days) on high-churn log/timeline
-/// tables and `NetworkEndpoint` (matching Node's `purgesSoftDeletedRowsOnEveryInstall`).
-async fn hard_delete_soft_deleted_items(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    report: &CronRunReport,
-) -> Result<u64, HandlerError> {
-    const TABLES: [&str; 8] = [
-        "MonitorStatusTimeline",
-        "WorkflowLog",
-        "UserOnCallLogTimeline",
-        "UserOnCallLog",
-        "IncidentFeed",
-        "AlertFeed",
-        "LlmLog",
-        "NetworkEndpoint",
-    ];
-    let cutoff = Utc::now() - ChronoDuration::days(SOFT_DELETED_ROWS_RETENTION_IN_DAYS);
-    let mut deleted = 0u64;
-    for table_name in TABLES {
-        if deadline.has_passed() {
-            break;
-        }
-        let n = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            table_name,
-            r#""deletedAt" IS NOT NULL AND "deletedAt" < $1"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n);
-    }
-    Ok(deleted)
-}
-
-fn source_map_retention_days(deps: &ExecutorDeps) -> i64 {
-    deps.env
-        .get_non_empty("SOURCE_MAP_RETENTION_DAYS")
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|&days| days >= 1)
-        .unwrap_or(DEFAULT_SOURCE_MAP_RETENTION_DAYS)
-}
-
-/// `HardDelete:HardDeleteOlderItemsInDatabase` (`#14198`, `#12202`, `#12205`, `#12211`,
-/// `#14397`, `#14406`): purges aged and expired rows across notification logs,
-/// run logs (including `LlmLog`), AI history (sparing live runs and runs with open
-/// or watched PRs), monitor status history (only ended `MonitorStatusTimeline` rows),
-/// and every-install session / token / diagnostic / health / feedback tables.
-///
-/// Errors on any single table are logged and recorded in `report` without aborting
-/// the remaining tables.
-async fn hard_delete_older_items_by_age(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    report: &CronRunReport,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-
-    const NOTIFICATION_LOG_TABLES: [&str; 8] = [
-        "EmailLog",
-        "SmsLog",
-        "CallLog",
-        "PushNotificationLog",
-        "WhatsAppLog",
-        "TelegramLog",
-        "WebhookLog",
-        "WorkspaceNotificationLog",
-    ];
-
-    let now = Utc::now();
-    let configured = read_server_log_retention(&deps.pool).await;
-    let mut deleted = 0u64;
-
-    let notif_days = if deps.billing_enabled {
-        CLOUD_NOTIFICATION_LOG_RETENTION_DAYS
-    } else {
-        configured.notification_logs_days
-    };
-    if notif_days > 0 {
-        let cutoff = now - ChronoDuration::days(notif_days);
-        for table_name in NOTIFICATION_LOG_TABLES {
-            if deadline.has_passed() {
-                break;
-            }
-            let n = purge_table_logged(
-                &deps.pool,
-                deadline,
-                report,
-                table_name,
-                r#""createdAt" < $1"#,
-                cutoff,
-            )
-            .await;
-            deleted = deleted.saturating_add(n);
-        }
-    }
-
-    let (workflow_days, oncall_days, pipeline_days, llm_days) = if deps.billing_enabled {
-        (
-            CLOUD_RUN_LOG_RETENTION_DAYS,
-            CLOUD_RUN_LOG_RETENTION_DAYS,
-            CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS,
-            CLOUD_LLM_LOG_RETENTION_DAYS,
-        )
-    } else {
-        (
-            configured.run_logs_days,
-            configured.run_logs_days,
-            configured.run_logs_days,
-            configured.run_logs_days,
-        )
-    };
-
-    if workflow_days > 0 && !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(workflow_days);
-        let n = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "WorkflowLog",
-            r#""createdAt" < $1 AND ("workflowStatus" IS NULL OR "workflowStatus" NOT IN ('Scheduled', 'Running', 'Waiting'))"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n);
-    }
-    if oncall_days > 0 && !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(oncall_days);
-        let n1 = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "OnCallDutyPolicyExecutionLog",
-            r#""createdAt" < $1 AND ("status" IS NULL OR "status" NOT IN ('Started', 'Scheduled', 'Executing', 'Waiting'))"#,
-            cutoff,
-        )
-        .await;
-        let n2 = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "UserOnCallLog",
-            r#""createdAt" < $1"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n1).saturating_add(n2);
-    }
-    if pipeline_days > 0 && !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(pipeline_days);
-        let n = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "DataPipelineRun",
-            r#""createdAt" < $1"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n);
-    }
-    if llm_days > 0 && !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(llm_days);
-        let n = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "LlmLog",
-            r#""createdAt" < $1"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n);
-    }
-
-    let ai_days = if deps.billing_enabled {
-        CLOUD_AI_HISTORY_RETENTION_DAYS
-    } else {
-        configured.ai_history_days
-    };
-    if ai_days > 0 && !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(ai_days);
-        // Matches Node's `AIHistoryRetention.ts`: spare non-terminal runs (`Queued`,
-        // `Running`, `WaitingForApproval`), active chats, active multi-turn code tasks,
-        // and runs with open PRs or unfinished production fix verification.
-        const AI_RUN_PURGE_WHERE: &str = r#""AIRun"."createdAt" < $1
-            AND "AIRun"."status" IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
-            AND (
-                "AIRun"."conversationId" IS NULL
-                OR EXISTS (
-                    SELECT 1 FROM "AIConversation" "chat"
-                    WHERE "chat"."_id" = "AIRun"."conversationId"
-                      AND "chat"."updatedAt" < $1
-                )
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM "AIRun" "turn"
-                WHERE (
-                    "turn"."_id" = COALESCE("AIRun"."codeTaskId", "AIRun"."_id")
-                    OR "turn"."codeTaskId" = COALESCE("AIRun"."codeTaskId", "AIRun"."_id")
-                )
-                AND (
-                    "turn"."updatedAt" >= $1
-                    OR "turn"."status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
-                    OR EXISTS (
-                        SELECT 1 FROM "AIAgentTaskPullRequest" "pr"
-                        WHERE "pr"."aiRunId" = "turn"."_id"
-                          AND (
-                              "pr"."pullRequestState" = 'open'
-                              OR "pr"."productionStatus" IN ('AwaitingDeploy', 'Watching')
-                          )
-                          AND "pr"."deletedAt" IS NULL
-                    )
-                )
-            )"#;
-        let n1 = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "AIRun",
-            AI_RUN_PURGE_WHERE,
-            cutoff,
-        )
-        .await;
-        let n2 = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "AIConversation",
-            r#""AIConversation"."createdAt" < $1 AND "AIConversation"."updatedAt" < $1 AND NOT EXISTS (SELECT 1 FROM "AIRun" "turn" WHERE "turn"."conversationId" = "AIConversation"."_id")"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n1).saturating_add(n2);
-    }
-
-    // Monitor status history retention applies on EVERY installation (Cloud + self-hosted).
-    // CRITICAL (#14397): `MonitorStatusTimeline` MUST filter on ended rows (`endsAt IS NOT NULL
-    // AND endsAt < $1`), never `createdAt`, AND keep the monitor's latest live row plus at least
-    // `MONITOR_STATUS_KEPT_HISTORY_DAYS` (90 days) of history (`StateTimelineRowsKept.ts`).
-    if configured.monitor_status_history_days > 0 && !deadline.has_passed() {
-        let retention_days = configured
-            .monitor_status_history_days
-            .max(MONITOR_STATUS_KEPT_HISTORY_DAYS);
-        let cutoff = now - ChronoDuration::days(retention_days);
-        const MONITOR_STATUS_TIMELINE_PURGE_WHERE: &str = r#""MonitorStatusTimeline"."endsAt" IS NOT NULL
-            AND "MonitorStatusTimeline"."endsAt" < $1
-            AND (
-                "MonitorStatusTimeline"."deletedAt" IS NOT NULL
-                OR (
-                    "MonitorStatusTimeline"."startsAt" IS NOT NULL
-                    AND EXISTS (
-                        SELECT 1
-                        FROM "MonitorStatusTimeline" "later"
-                        WHERE "later"."monitorId" = "MonitorStatusTimeline"."monitorId"
-                          AND "later"."deletedAt" IS NULL
-                          AND "later"."_id" <> "MonitorStatusTimeline"."_id"
-                          AND (
-                              "later"."startsAt",
-                              COALESCE("later"."endsAt", 'infinity'::timestamptz),
-                              "later"."_id"
-                          ) > (
-                              "MonitorStatusTimeline"."startsAt",
-                              "MonitorStatusTimeline"."endsAt",
-                              "MonitorStatusTimeline"."_id"
-                          )
-                    )
-                )
-            )"#;
-        let n1 = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "MonitorStatusTimeline",
-            MONITOR_STATUS_TIMELINE_PURGE_WHERE,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n1);
-    }
-
-    // MonitorFeed: on Cloud cap at min(3 years, configured), on self-hosted honor configured (> 0).
-    let monitor_feed_days = if deps.billing_enabled {
-        if configured.monitor_status_history_days > 0 {
-            configured
-                .monitor_status_history_days
-                .min(CLOUD_MONITOR_FEED_RETENTION_DAYS)
-        } else {
-            CLOUD_MONITOR_FEED_RETENTION_DAYS
-        }
-    } else {
-        configured.monitor_status_history_days
-    };
-    if monitor_feed_days > 0 && !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(monitor_feed_days);
-        let n2 = purge_table_logged(
-            &deps.pool,
-            deadline,
-            report,
-            "MonitorFeed",
-            r#""createdAt" < $1"#,
-            cutoff,
-        )
-        .await;
-        deleted = deleted.saturating_add(n2);
-    }
-
-    // Every-install fixed-window retention & expiration purges (#13881, #14406).
-    let server_email_log_days = if deps.billing_enabled {
-        CLOUD_SERVER_EMAIL_LOG_RETENTION_DAYS
-    } else {
-        SELF_HOSTED_SERVER_EMAIL_LOG_RETENTION_DAYS
-    };
-    let source_map_days = source_map_retention_days(deps);
-    let fixed_purges: [(&str, &str, i64); 33] = [
-        (
-            "MonitorTest",
-            r#""createdAt" < $1"#,
-            MONITOR_TEST_RETENTION_DAYS,
-        ),
-        ("TelemetryDsym", r#""createdAt" < $1"#, DSYM_RETENTION_DAYS),
-        (
-            "UserSession",
-            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
-            SESSION_RETENTION_DAYS,
-        ),
-        (
-            "StatusPagePrivateUserSession",
-            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
-            SESSION_RETENTION_DAYS,
-        ),
-        (
-            "DashboardPrivateUserSession",
-            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
-            SESSION_RETENTION_DAYS,
-        ),
-        (
-            "FormPrivateUserSession",
-            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
-            SESSION_RETENTION_DAYS,
-        ),
-        (
-            "McpOAuthToken",
-            r#""expiresAt" IS NOT NULL AND "expiresAt" < $1"#,
-            MCP_OAUTH_TOKEN_RETENTION_DAYS,
-        ),
-        (
-            "McpOAuthGrant",
-            r#""expiresAt" IS NOT NULL AND "expiresAt" < $1"#,
-            MCP_OAUTH_TOKEN_RETENTION_DAYS,
-        ),
-        (
-            "McpOAuthClient",
-            r#""lastUsedAt" IS NOT NULL AND "lastUsedAt" < $1"#,
-            MCP_OAUTH_CLIENT_RETENTION_DAYS,
-        ),
-        (
-            "CodeRepositoryMintedToken",
-            r#""createdAt" < $1"#,
-            CODE_REPO_MINTED_TOKEN_RETENTION_DAYS,
-        ),
-        (
-            "ServerEmailLog",
-            r#""createdAt" < $1"#,
-            server_email_log_days,
-        ),
-        (
-            "ProjectSCIMLog",
-            r#""createdAt" < $1"#,
-            SCIM_LOG_RETENTION_DAYS,
-        ),
-        (
-            "StatusPageSCIMLog",
-            r#""createdAt" < $1"#,
-            SCIM_LOG_RETENTION_DAYS,
-        ),
-        (
-            "HostConnectionTest",
-            r#""createdAt" < $1"#,
-            CONNECTION_TEST_RETENTION_DAYS,
-        ),
-        (
-            "StorageArrayConnectionTest",
-            r#""createdAt" < $1"#,
-            CONNECTION_TEST_RETENTION_DAYS,
-        ),
-        (
-            "OpenStackCloudConnectionTest",
-            r#""createdAt" < $1"#,
-            CONNECTION_TEST_RETENTION_DAYS,
-        ),
-        (
-            "VMwareVCenterConnectionTest",
-            r#""createdAt" < $1"#,
-            CONNECTION_TEST_RETENTION_DAYS,
-        ),
-        (
-            "XcpNgConnectionTest",
-            r#""createdAt" < $1"#,
-            CONNECTION_TEST_RETENTION_DAYS,
-        ),
-        (
-            "NetworkDeviceDiagnostic",
-            r#""createdAt" < $1"#,
-            NETWORK_DEVICE_DIAGNOSTIC_RETENTION_DAYS,
-        ),
-        (
-            "OwnerNotificationDelivery",
-            r#""createdAt" < $1"#,
-            OWNER_NOTIFICATION_DELIVERY_RETENTION_DAYS,
-        ),
-        (
-            "UserNotificationEmailRollupItem",
-            r#""createdAt" < $1"#,
-            EMAIL_ROLLUP_ITEM_RETENTION_DAYS,
-        ),
-        (
-            "UserNotificationEmailRollupBatch",
-            r#""createdAt" < $1"#,
-            EMAIL_ROLLUP_BATCH_RETENTION_DAYS,
-        ),
-        (
-            "AIRunRecording",
-            r#""createdAt" < $1"#,
-            AI_RUN_RECORDING_RETENTION_DAYS,
-        ),
-        (
-            "GuidedSetupRun",
-            r#""updatedAt" < $1"#,
-            GUIDED_SETUP_RUN_RETENTION_DAYS,
-        ),
-        (
-            "SecurityEventConnectionRun",
-            r#""createdAt" < $1 AND ("status" IS NULL OR "status" NOT IN ('queued', 'running'))"#,
-            SECURITY_EVENT_CONNECTION_RUN_RETENTION_DAYS,
-        ),
-        (
-            "DataSecurityScan",
-            r#""createdAt" < $1"#,
-            DATA_SECURITY_SCAN_RETENTION_DAYS,
-        ),
-        (
-            "SecurityHuntRun",
-            r#""createdAt" < $1"#,
-            SECURITY_HUNT_RUN_RETENTION_DAYS,
-        ),
-        (
-            "ProductFeedback",
-            r#""createdAt" < $1"#,
-            PRODUCT_FEEDBACK_RETENTION_DAYS,
-        ),
-        ("TelemetrySourceMap", r#""createdAt" < $1"#, source_map_days),
-        (
-            "TelemetrySourceMapContent",
-            r#""updatedAt" < $1"#,
-            source_map_days.saturating_add(1),
-        ),
-        (
-            "InstanceHealthCheckRun",
-            r#""checkedAt" < $1"#,
-            INSTANCE_HEALTH_HISTORY_RETENTION_DAYS,
-        ),
-        (
-            "InstanceHealthFindingPeriod",
-            r#""closedAt" IS NOT NULL AND "closedAt" < $1"#,
-            INSTANCE_HEALTH_HISTORY_RETENTION_DAYS,
-        ),
-        (
-            "InstanceChangeEvent",
-            r#""occurredAt" < $1"#,
-            INSTANCE_HEALTH_HISTORY_RETENTION_DAYS,
-        ),
-    ];
-
-    for (table_name, where_sql, days) in fixed_purges {
-        if deadline.has_passed() {
-            break;
-        }
-        let cutoff = now - ChronoDuration::days(days);
-        let n =
-            purge_table_logged(&deps.pool, deadline, report, table_name, where_sql, cutoff).await;
-        deleted = deleted.saturating_add(n);
-    }
-
-    if deps.billing_enabled && !deadline.has_passed() {
-        let cloud_purges: [(&str, &str, i64); 3] = [
-            (
-                "ShortLink",
-                r#""createdAt" < $1"#,
-                CLOUD_SHORT_LINK_RETENTION_DAYS,
-            ),
-            (
-                "WorkspaceLiveMessage",
-                r#""createdAt" < $1"#,
-                CLOUD_WORKSPACE_LIVE_MESSAGE_RETENTION_DAYS,
-            ),
-            (
-                "DataSecurityAiDecision",
-                r#""createdAt" < $1"#,
-                CLOUD_DATA_SECURITY_AI_DECISION_RETENTION_DAYS,
-            ),
-        ];
-        for (table_name, where_sql, days) in cloud_purges {
-            if deadline.has_passed() {
-                break;
-            }
-            let cutoff = now - ChronoDuration::days(days);
-            let n = purge_table_logged(&deps.pool, deadline, report, table_name, where_sql, cutoff)
-                .await;
-            deleted = deleted.saturating_add(n);
-        }
-    }
-
-    Ok(deleted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4876,6 +4214,92 @@ mod tests {
         .await?;
         assert_eq!(status_d, "Failed");
 
+        Ok(())
+    }
+
+    /// An admission that says the project's daily AI limit is reached, and counts its asks.
+    #[derive(Debug, Default)]
+    struct LimitReached {
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl InvestigationAdmission for LimitReached {
+        async fn queueing_must_skip(
+            &self,
+            _project_id: Uuid,
+            incident_id: Option<Uuid>,
+            alert_id: Option<Uuid>,
+        ) -> Option<(String, String)> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (incident_id.is_some() != alert_id.is_some()).then(|| {
+                (
+                    "project_daily_limit_reached".to_string(),
+                    "The project reached its daily AI limit.".to_string(),
+                )
+            })
+        }
+    }
+
+    /// When a rule's wait ends while the project's daily AI limit is reached, nothing is
+    /// queued: the incident says why, so the limit catch-up finds it after midnight UTC.
+    #[tokio::test]
+    async fn pg_a_wait_that_ends_past_the_daily_limit_queues_nothing_and_says_why() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let admission = Arc::new(LimitReached::default());
+        let deps =
+            test_deps(&pool).with_investigation_admission(
+                Arc::clone(&admission) as Arc<dyn InvestigationAdmission>
+            );
+        let now = Utc::now();
+        let project_id = insert_project(&pool, "InvLimit", true, true).await?;
+        let open_state: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState", "isResolvedState")
+               VALUES (1, $1, 'Open', 'open-limit', '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let sev_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+               VALUES (1, $1, 'Sev1', 'sev1-limit', '#ef4444', 1) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let waited: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Incident" (
+                   version, "projectId", title, slug, "currentIncidentStateId",
+                   "incidentSeverityId", "aiInvestigationWaitUntil"
+               )
+               VALUES (1, $1, 'Waited Inc', 'waited-inc', $2, $3, $4) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .bind(open_state)
+        .bind(sev_id)
+        .bind(now - ChronoDuration::minutes(2))
+        .fetch_one(&pool)
+        .await?;
+
+        run_spec(&deps, "AIChat:InvestigateAfterRuleWait").await?;
+
+        assert_eq!(admission.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let runs: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIRun" WHERE "triggeredByIncidentId" = $1"#,
+        )
+        .bind(waited)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(runs, 0, "nothing is queued past the daily limit");
+        let (code, wait_until): (Option<String>, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "aiInvestigationDecision"->>'code', "aiInvestigationWaitUntil"
+                 FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(waited)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(code.as_deref(), Some("project_daily_limit_reached"));
+        assert_eq!(wait_until, None, "the wait is over");
         Ok(())
     }
 

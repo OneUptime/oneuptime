@@ -27,7 +27,7 @@ flowchart TB
 ## پیش از شروع
 
 - **Node.js و npm**، یک نسخهٔ LTS فعلی، برای نصب CLI.
-- **رایانه‌ای که CLI برای آن ساخته شده است**: لینوکس روی x64 یا arm64 با glibc 2.38 یا جدیدتر (مانند Ubuntu 24.04، Debian 13، Fedora 39 یا RHEL 10 و نسخه‌های بعدی)، macOS روی Intel یا Apple silicon، یا Windows روی x64. Alpine Linux و دیگر سیستم‌های لینوکس بدون glibc هنوز پشتیبانی نمی‌شوند.
+- **رایانه‌ای که CLI برای آن ساخته شده است**: لینوکس روی x64 یا arm64 با هر توزیعی (از جمله Alpine، Debian 12 و Ubuntu 22.04)، macOS روی Intel یا Apple silicon، یا Windows روی x64 یا arm64.
 - **یک کلید API از پروژهٔ شما.** آن را در **تنظیمات پروژه** > **پیشرفته** > **کلیدهای API** با **ساخت کلید API** بسازید: [یک کلید API بسازید](/docs/api-reference/api-reference#یک-کلید-api-بسازید) را ببینید.
 - **در OneUptime Cloud، طرح Growth یا بالاتر.** کلیدهای API یک پروژه فقط روی آن کار می‌کنند: [کلیدهای API و SCIM پایین‌تر از طرحشان](/docs/api-reference/api-reference#کلیدهای-api-و-scim-پایینتر-از-طرحشان) را ببینید.
 
