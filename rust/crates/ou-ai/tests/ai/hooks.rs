@@ -12,6 +12,7 @@ use ou_ai::hooks::{
     AI_CONVERSATIONS_ARE_PERSONAL_MESSAGE, BASE_URL_REFUSAL,
 };
 use ou_ai::store::memory::{InMemoryProject, InMemoryRun};
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, PgHookRegistry, PgService, UpdateBy, UserPermission, UserTenantAccessPermission,
@@ -32,7 +33,7 @@ pub(crate) fn object(value: Value) -> Map<String, Value> {
 /// A registry holding this crate's hooks.
 pub(crate) fn registry() -> Result<PgHookRegistry, HookRegistryError> {
     let mut registry = PgHookRegistry::new();
-    register_model_hooks(&mut registry)?;
+    register_model_hooks(&mut registry, &ServerProductsSource::default())?;
     Ok(registry)
 }
 
@@ -121,7 +122,7 @@ async fn defaults(
 fn every_hook_has_one_owner() -> TestResult {
     let mut registry = registry()?;
     assert_eq!(
-        register_model_hooks(&mut registry),
+        register_model_hooks(&mut registry, &ServerProductsSource::default()),
         Err(HookRegistryError::AlreadyRegistered("LlmProvider"))
     );
     // Who may change a Base URL is who its column says.
