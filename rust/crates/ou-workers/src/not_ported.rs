@@ -236,7 +236,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects table sizes from PostgreSQL, MySQL and ClickHouse only, with no checks, metrics or schema changes, and fails every other kind of store.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, keeps no sample of failing rows, and adds new tables past a project's free ones where watched tables are charged.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
@@ -584,11 +584,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "Rum:PublishSessionReplayBudgetMetrics",
-        14517,
-        "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
         14514,
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
@@ -767,11 +762,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
-        14517,
-        "Posts the total budget from ClickHouse size guesses under its own metric names; Node posted every budget scope from the ingest gate's counters and told owners.",
     ),
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
