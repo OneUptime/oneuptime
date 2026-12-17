@@ -40,6 +40,8 @@ use crate::clickhouse_health::{
     CLICKHOUSE_HEALTH_CHECK, CLICKHOUSE_HEALTH_FINDINGS,
 };
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
+use crate::datastore_failure::{Datastore, DatastoreFailure};
+use crate::datastore_ping::{ping, ping_postgres};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
     HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
@@ -527,6 +529,14 @@ impl Checks {
     fn not_made(&mut self, check: &'static str, why: &str) {
         self.not_run(check, UncheckedReason::NotMade(why.to_string()));
     }
+
+    /// What `other` found, after what these found.
+    fn merge(&mut self, other: Self) {
+        self.findings.extend(other.findings);
+        for (check, reason) in other.not_run {
+            self.not_run(check, reason);
+        }
+    }
 }
 
 /// What reading Valkey's `INFO` gave: it, and what its counters grew by lately.
@@ -766,14 +776,26 @@ impl PgInstallationHealthFindings {
     pub async fn evaluate_detailed(&self) -> InstallationHealthReport {
         let mut checks = Checks::default();
 
-        // PostgreSQL: every check but the other datastores' reads it.
+        // The datastores, each asked within its deadline and all at once, as
+        // Node's doctor pinged them: one that does not answer holds up none
+        // of the others. PostgreSQL: every check but the other datastores'
+        // reads it.
         let pg_start = Instant::now();
-        let pg_ping = sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(&self.pool)
-            .await;
-        let pg_latency_ms = u64::try_from(pg_start.elapsed().as_millis()).unwrap_or(0);
+        let mut clickhouse_checks = Checks::default();
+        let mut valkey_checks = Checks::default();
+        let ((pg_ping, pg_latency_ms), clickhouse, valkey) = tokio::join!(
+            async {
+                let ping = ping_postgres(&self.pool).await;
+                (
+                    ping,
+                    u64::try_from(pg_start.elapsed().as_millis()).unwrap_or(0),
+                )
+            },
+            self.check_clickhouse(&mut clickhouse_checks),
+            self.check_valkey(&mut valkey_checks),
+        );
         let postgres = match pg_ping {
-            Ok(_) => {
+            Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()",
                 )
@@ -793,11 +815,8 @@ impl PgInstallationHealthFindings {
                 }
             }
             Err(err) => {
-                checks.push(
-                    finding("postgres", InstallationHealthLevel::Fix, self.install_kind)
-                        .admin_path(catalogue().admin_path("postgres"))
-                        .build(),
-                );
+                let admin_path = catalogue().admin_path("postgres");
+                checks.push(err.finding(Datastore::Postgres, admin_path, self.install_kind));
                 PostgresHealthStatus {
                     reachable: false,
                     latency_ms: pg_latency_ms,
@@ -808,8 +827,8 @@ impl PgInstallationHealthFindings {
             }
         };
 
-        let clickhouse = self.check_clickhouse(&mut checks).await;
-        let valkey = self.check_valkey(&mut checks).await;
+        checks.merge(clickhouse_checks);
+        checks.merge(valkey_checks);
 
         // Each within a deadline of its own, at once: none holds up the answer.
         let (
@@ -1229,8 +1248,9 @@ impl PgInstallationHealthFindings {
         };
 
         let start = Instant::now();
-        match ch.ping().await {
-            Ok(()) => {
+        // A query, as OneUptime's own are: `/ping` answers whatever the password.
+        match ping(ch.execute("SELECT 1"), DatastoreFailure::of_clickhouse).await {
+            Ok(_) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
                 let mut disks = Vec::new();
                 #[derive(Deserialize)]
@@ -1291,15 +1311,8 @@ impl PgInstallationHealthFindings {
             }
             Err(err) => {
                 let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-                checks.push(
-                    finding(
-                        "clickhouse",
-                        InstallationHealthLevel::Fix,
-                        self.install_kind,
-                    )
-                    .admin_path(catalogue().admin_path("clickhouse"))
-                    .build(),
-                );
+                let admin_path = catalogue().admin_path("clickhouse");
+                checks.push(err.finding(Datastore::ClickHouse, admin_path, self.install_kind));
                 checks.not_run(
                     "clickhouse-disk",
                     UncheckedReason::DatastoreDown("clickhouse"),
@@ -1369,7 +1382,12 @@ impl PgInstallationHealthFindings {
         };
 
         let start = Instant::now();
-        match cache.get("ou-admin:health-ping").await {
+        match ping(
+            cache.get("ou-admin:health-ping"),
+            DatastoreFailure::of_valkey,
+        )
+        .await
+        {
             Ok(_) => ValkeyHealthStatus {
                 configured: true,
                 reachable: true,
@@ -1377,11 +1395,8 @@ impl PgInstallationHealthFindings {
                 error: None,
             },
             Err(err) => {
-                checks.push(
-                    finding("valkey", InstallationHealthLevel::Fix, self.install_kind)
-                        .admin_path(catalogue().admin_path("redis"))
-                        .build(),
-                );
+                let admin_path = catalogue().admin_path("redis");
+                checks.push(err.finding(Datastore::Valkey, admin_path, self.install_kind));
                 ValkeyHealthStatus {
                     configured: true,
                     reachable: false,
