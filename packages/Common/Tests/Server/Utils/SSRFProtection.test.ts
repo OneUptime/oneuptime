@@ -307,3 +307,129 @@ describe("SSRFProtection with a ':' or '~' in the path", () => {
     expect(message).not.toContain(BOT_TOKEN);
   });
 });
+
+describe("SSRFProtection — GKE Services CIDR, Kubernetes hostnames, and TCP targets", () => {
+  let lookupSpy: LookupSpy;
+  let prevKubeHost: string | undefined;
+  let prevAllow: string | undefined;
+  let prevAllowlist: string | undefined;
+
+  beforeEach(() => {
+    prevKubeHost = process.env["KUBERNETES_SERVICE_HOST"];
+    prevAllow = process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    prevAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    delete process.env["KUBERNETES_SERVICE_HOST"];
+    delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+
+    lookupSpy = jest.spyOn(dns.promises, "lookup") as unknown as LookupSpy;
+    lookupSpy.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (prevKubeHost === undefined) {
+      delete process.env["KUBERNETES_SERVICE_HOST"];
+    } else {
+      process.env["KUBERNETES_SERVICE_HOST"] = prevKubeHost;
+    }
+    if (prevAllow === undefined) {
+      delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    } else {
+      process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"] = prevAllow;
+    }
+    if (prevAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = prevAllowlist;
+    }
+  });
+
+  test.each([
+    "http://34.118.224.1:443/",
+    "http://34.118.236.65:4721/",
+    "http://34.118.237.221/",
+    "http://34.118.239.254/",
+  ])(
+    "blocks GKE internal Services CIDR address %s by default",
+    async (url: string) => {
+      await expect(
+        SSRFProtection.validateWebhookTargetIsSafe(url, {
+          allowPrivateNetworkTargets: true,
+        }),
+      ).rejects.toThrow(/private network address/);
+    },
+  );
+
+  test.each(["https://34.118.223.255/", "https://34.118.240.0/"])(
+    "keeps public addresses outside 34.118.224.0/20 allowed (%s)",
+    async (url: string) => {
+      await expect(
+        SSRFProtection.validateWebhookTargetIsSafe(url),
+      ).resolves.toBeUndefined();
+    },
+  );
+
+  test("always blocks KUBERNETES_SERVICE_HOST even when ALLOW_PRIVATE_NETWORK_WEBHOOKS=true", async () => {
+    process.env["KUBERNETES_SERVICE_HOST"] = "34.118.224.1";
+    process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"] = "true";
+
+    await expect(
+      SSRFProtection.validateWebhookTargetIsSafe("https://34.118.224.1:443/", {
+        allowPrivateNetworkTargets: true,
+      }),
+    ).rejects.toThrow(/private, loopback, or link-local/);
+  });
+
+  test.each([
+    "https://kubernetes.default.svc:443/",
+    "http://oneuptime-postgresql.default.svc.cluster.local:5432/",
+    "http://metadata/",
+    "http://metadata.goog/computeMetadata/v1/",
+    "http://instance-data.ec2.internal/latest/meta-data/",
+    "http://host.docker.internal:8080/",
+  ])(
+    "blocks cluster and metadata hostname %s by default",
+    async (url: string) => {
+      await expect(
+        SSRFProtection.validateWebhookTargetIsSafe(url, {
+          allowPrivateNetworkTargets: true,
+        }),
+      ).rejects.toThrow();
+    },
+  );
+
+  test("blocks single-label internal hostname (oneuptime-nginx) even if DNS returns a non-RFC1918 cluster IP", async () => {
+    lookupSpy.mockResolvedValue([{ address: "34.118.237.221", family: 4 }]);
+
+    await expect(
+      SSRFProtection.validateWebhookTargetIsSafe("http://oneuptime-nginx/", {
+        allowPrivateNetworkTargets: true,
+      }),
+    ).rejects.toThrow();
+
+    // Even with a custom cluster IP outside 34.118.224.0/20, single-label hosts stay blocked by default.
+    lookupSpy.mockResolvedValue([{ address: "198.51.101.5", family: 4 }]);
+
+    await expect(
+      SSRFProtection.validateWebhookTargetIsSafe("http://oneuptime-nginx/", {
+        allowPrivateNetworkTargets: true,
+      }),
+    ).rejects.toThrow(/private network address/);
+  });
+
+  test("formatTcpTargetUrl formats IPv4, IPv6, and hostnames and rejects invalid hosts", () => {
+    expect(SSRFProtection.formatTcpTargetUrl("smpp.example.com", 2775)).toBe(
+      "tcp://smpp.example.com:2775",
+    );
+    expect(SSRFProtection.formatTcpTargetUrl("::1", 2775)).toBe(
+      "tcp://[::1]:2775",
+    );
+    expect(() => {
+      SSRFProtection.formatTcpTargetUrl("user@169.254.169.254", 80);
+    }).toThrow();
+    expect(() => {
+      SSRFProtection.formatTcpTargetUrl("host/path", 80);
+    }).toThrow();
+  });
+});

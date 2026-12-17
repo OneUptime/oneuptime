@@ -2,6 +2,8 @@ import DatabaseService from "./DatabaseService";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import {
   extractProviderOutboundUrls,
+  extractProviderTcpTargets,
+  ProviderTcpTarget,
   ResolvedCallAndSmsProviderConfig,
   validateProviderConfiguration,
 } from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
@@ -222,6 +224,22 @@ export class Service extends DatabaseService<Model> {
       await SSRFProtection.validateWebhookTargetIsSafe(url, {
         allowPrivateNetworkTargets: true,
       });
+    }
+
+    const tcpTargets: Array<ProviderTcpTarget> = extractProviderTcpTargets(
+      providerType,
+      config,
+    );
+
+    for (const target of tcpTargets) {
+      await SSRFProtection.validateWebhookTargetIsSafe(
+        SSRFProtection.formatTcpTargetUrl(target.host, target.port),
+        {
+          allowPrivateNetworkTargets: true,
+          allowedProtocols: ["tcp"],
+          targetLabel: target.label,
+        },
+      );
     }
   }
 

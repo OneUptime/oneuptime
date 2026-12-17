@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   extractProviderOutboundUrls,
+  extractProviderTcpTargets,
   validateProviderConfiguration,
 } from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
@@ -217,6 +218,23 @@ describe("CallAndSmsProviderConfig validation", () => {
         gatewayUrl: "http://sip-gateway.internal:3200",
       }),
     ).toEqual(["http://sip-gateway.internal:3200"]);
+
+    expect(
+      extractProviderTcpTargets(CallAndSmsProviderType.Smpp, {
+        host: "smpp.carrier.example",
+        port: 2776,
+      }),
+    ).toEqual([
+      { host: "smpp.carrier.example", port: 2776, label: "SMPP server" },
+    ]);
+
+    expect(
+      extractProviderTcpTargets(CallAndSmsProviderType.Snpp, {
+        host: "pager.hospital.example",
+      }),
+    ).toEqual([
+      { host: "pager.hospital.example", port: 444, label: "SNPP server" },
+    ]);
   });
 
   test("validates HttpTemplate OAuth2 client_credentials and custom-login token-exchange settings", () => {

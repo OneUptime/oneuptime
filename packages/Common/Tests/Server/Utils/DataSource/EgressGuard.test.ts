@@ -2293,3 +2293,56 @@ describe("DataSourceEgressGuard - bounded TTL async DNS cache (#11745)", () => {
     ).rejects.toThrow(/private network address|could not be reached/i);
   });
 });
+
+describe("DataSourceEgressGuard - GKE Services CIDR and KUBERNETES_SERVICE_HOST", () => {
+  let prevKubeHost: string | undefined;
+
+  beforeEach(() => {
+    prevKubeHost = process.env["KUBERNETES_SERVICE_HOST"];
+    delete process.env["KUBERNETES_SERVICE_HOST"];
+  });
+
+  afterEach(() => {
+    if (prevKubeHost === undefined) {
+      delete process.env["KUBERNETES_SERVICE_HOST"];
+    } else {
+      process.env["KUBERNETES_SERVICE_HOST"] = prevKubeHost;
+    }
+  });
+
+  test("blocks 34.118.224.0/20 when private addresses are blocked and allows outside boundary", () => {
+    expect(
+      DataSourceEgressGuard.checkAddress("34.118.224.1", {
+        blockPrivateAddresses: true,
+      }).blocked,
+    ).toBe(true);
+    expect(
+      DataSourceEgressGuard.checkAddress("34.118.236.65", {
+        blockPrivateAddresses: true,
+      }).blocked,
+    ).toBe(true);
+    expect(
+      DataSourceEgressGuard.checkAddress("34.118.223.255", {
+        blockPrivateAddresses: true,
+      }).blocked,
+    ).toBe(false);
+    expect(
+      DataSourceEgressGuard.checkAddress("34.118.240.0", {
+        blockPrivateAddresses: true,
+      }).blocked,
+    ).toBe(false);
+  });
+
+  test("always blocks KUBERNETES_SERVICE_HOST even when private addresses are allowed", () => {
+    process.env["KUBERNETES_SERVICE_HOST"] = "34.118.224.1";
+
+    const verdict: AddressVerdict = DataSourceEgressGuard.checkAddress(
+      "34.118.224.1",
+      {
+        blockPrivateAddresses: false,
+      },
+    );
+    expect(verdict.blocked).toBe(true);
+    expect(verdict.isPrivateNetwork).toBeFalsy();
+  });
+});

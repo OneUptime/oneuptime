@@ -1,6 +1,10 @@
 import net from "net";
 import tls from "tls";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
+import SSRFProtection, {
+  ValidatedWebhookTarget,
+} from "Common/Server/Utils/SSRFProtection";
 import ProviderHttpClient from "../../Utils/ProviderHttpClient";
 
 /*
@@ -420,13 +424,37 @@ export default class SnppClient {
     }
   }
 
-  private static openSocket(
+  private static async openSocket(
     options: SnppSendOptions,
     port: number,
     timeoutMs: number,
     secrets: Array<string>,
   ): Promise<net.Socket | tls.TLSSocket> {
-    return new Promise(
+    let validatedTarget: ValidatedWebhookTarget;
+
+    try {
+      validatedTarget = await SSRFProtection.validateAndResolveWebhookTarget(
+        SSRFProtection.formatTcpTargetUrl(options.host, port),
+        {
+          allowPrivateNetworkTargets: true,
+          allowedProtocols: ["tcp"],
+          targetLabel: "SNPP server",
+        },
+      );
+    } catch (err: unknown) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      throw new SnppProtocolError(msg, { isRetryable: false });
+    }
+
+    const pinnedLookup: ReturnType<
+      typeof DataSourceEgressGuard.createPinnedLookup
+    > = DataSourceEgressGuard.createPinnedLookup(validatedTarget.addresses);
+    const canonicalHost: string = validatedTarget.url.hostname.replace(
+      /^\[|\]$/g,
+      "",
+    );
+
+    return await new Promise(
       (
         resolve: (sock: net.Socket | tls.TLSSocket) => void,
         reject: (err: Error) => void,
@@ -458,13 +486,14 @@ export default class SnppClient {
 
         if (options.useTls) {
           const tlsOptions: tls.ConnectionOptions = {
-            host: options.host,
+            host: canonicalHost,
             port,
+            lookup: pinnedLookup as never,
             rejectUnauthorized: options.rejectUnauthorized !== false,
           };
 
-          if (net.isIP(options.host) === 0) {
-            tlsOptions.servername = options.host;
+          if (net.isIP(canonicalHost) === 0) {
+            tlsOptions.servername = canonicalHost;
           }
 
           if (options.customCaPem) {
@@ -480,14 +509,22 @@ export default class SnppClient {
             resolve(sock);
           });
         } else {
-          sock = net.connect({ host: options.host, port }, () => {
-            if (settled) {
-              return;
-            }
-            settled = true;
-            clearTimeout(connectTimer);
-            resolve(sock);
-          });
+          sock = net.connect(
+            {
+              host: canonicalHost,
+              port,
+              lookup: pinnedLookup as never,
+              autoSelectFamily: true,
+            },
+            () => {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              clearTimeout(connectTimer);
+              resolve(sock);
+            },
+          );
         }
 
         const connectTimer: ReturnType<typeof setTimeout> = setTimeout(() => {

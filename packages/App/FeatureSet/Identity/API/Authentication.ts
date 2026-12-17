@@ -999,12 +999,12 @@ router.post(
       partialUser.password = new HashedString(password as string);
 
       /*
-       * A missing email would drop the predicate below and resolve the account
-       * to the newest user in the instance. If that user has no password yet
-       * (invited but not signed up), a claim would hand the caller a real
-       * session for that account.
+       * A missing or non-scalar email would drop the predicate below (or turn
+       * it into a range/operator query) and resolve the account to somebody
+       * else's row. If that user has no password yet (invited but not signed
+       * up), a claim would hand the caller a real session for that account.
        */
-      CredentialGuard.assertPresent(partialUser.email, "Email");
+      CredentialGuard.assertEmailPresent(partialUser.email, "Email");
 
       const email: Email = partialUser.email as Email;
 
@@ -1353,7 +1353,7 @@ const refuseWhileSignUpIsOff: RefuseWhileSignUpIsOffFunction = async (data: {
       data.data,
     ).email;
 
-    if (!email || !CredentialGuard.isPresent(email)) {
+    if (!email || !CredentialGuard.isEmailValue(email)) {
       return;
     }
 
@@ -1755,11 +1755,11 @@ router.post(
       const user: User = BaseModel.fromJSON(data as JSONObject, User) as User;
 
       /*
-       * A missing email would drop the predicate and select the newest user in the instance,
-       * writing a fresh reset token onto an unrelated account (and invalidating the one that
-       * account may legitimately be using).
+       * A missing or non-scalar email would drop the predicate (or turn it
+       * into a range/operator query) and select an unrelated user in the
+       * instance, writing a fresh reset token onto somebody else's account.
        */
-      CredentialGuard.assertPresent(user.email, "Email");
+      CredentialGuard.assertEmailPresent(user.email, "Email");
 
       /*
        * A server with no email set up cannot send the link, so nobody is
@@ -1858,7 +1858,11 @@ router.post(
         });
       }
 
-      if (alreadySavedUser && alreadySavedUser.password) {
+      if (
+        alreadySavedUser &&
+        alreadySavedUser.password &&
+        alreadySavedUser.email
+      ) {
         // A bearer secret: from the CSPRNG, never ObjectID's non-crypto fallback.
         const token: string = crypto.randomUUID();
         const hashedToken: string = await HashedString.hashValue(
@@ -1892,15 +1896,16 @@ router.post(
         /*
          * The reset URL embeds the single-use reset token, which is a
          * password-equivalent credential until it is spent -- so it is not
-         * logged, only mailed.
+         * logged, only mailed. Always deliver to the stored account's email
+         * address (`alreadySavedUser.email`), never the caller-supplied input.
          */
         logger.debug(
-          "User forgot password: " + user.email?.toString(),
+          "User forgot password: " + alreadySavedUser.email.toString(),
           getLogAttributesFromRequest(req as RequestLike),
         );
 
         MailService.sendMail({
-          toEmail: user.email!,
+          toEmail: alreadySavedUser.email,
           subject: `Password Reset Request for ${ProductBrandingText.getProductName()}`,
           isSubjectLiteral: true,
           templateType: EmailTemplateType.ForgotPassword,
@@ -1982,10 +1987,10 @@ router.post(
       const user: User = BaseModel.fromJSON(data, User) as User;
 
       /*
-       * A missing email would drop the predicate below and select the newest
-       * user in the instance - mailing a link to somebody nobody named.
+       * A missing or non-scalar email would drop the predicate below (or turn
+       * it into a range/operator query) and select an unrelated user.
        */
-      CredentialGuard.assertPresent(user.email, "Email");
+      CredentialGuard.assertEmailPresent(user.email, "Email");
 
       if (await GlobalConfigService.getMagicLinkLoginTurnedOff()) {
         throw new BadDataException(MAGIC_LINK_TURNED_OFF_MESSAGE);
@@ -2252,11 +2257,11 @@ router.post(
       ) as EmailVerificationToken;
 
       /*
-       * Without this an empty body yields `token.token === undefined`, TypeORM drops the
-       * predicate, and the query returns the newest verification token in the instance --
+       * Without this an empty body or operator/object payload yields an invalid
+       * predicate and could match the newest verification token in the instance --
        * verifying an address the caller never proved they control.
        */
-      CredentialGuard.assertPresent(
+      CredentialGuard.assertObjectIdPresent(
         token.token,
         "Verification token",
         INCOMPLETE_VERIFICATION_LINK_MESSAGE,
@@ -3207,16 +3212,15 @@ router.post(
 
       /*
        * The `|| ""` below already stops the token predicate from being dropped, but an absent
-       * password would silently reset the matched account's password to `undefined`.
+       * or non-scalar password would silently reset the matched account's password to `undefined`
+       * or an unexpected object.
        */
-      CredentialGuard.assertAllPresent([
-        {
-          value: user.resetPasswordToken,
-          label: "Reset password token",
-          message: INCOMPLETE_RESET_LINK_MESSAGE,
-        },
-        { value: user.password, label: "Password" },
-      ]);
+      CredentialGuard.assertTextPresent(
+        user.resetPasswordToken,
+        "Reset password token",
+        INCOMPLETE_RESET_LINK_MESSAGE,
+      );
+      CredentialGuard.assertPasswordPresent(user.password, "Password");
 
       /*
        * The new password is handed to the update below unhashed on purpose:
@@ -4583,7 +4587,11 @@ const login: LoginFunction = async (options: {
 
     const user: User = BaseModel.fromJSON(data as JSONObject, User) as User;
 
-    if (!isMagicLinkSignIn && (!user.email || !user.password)) {
+    if (
+      !isMagicLinkSignIn &&
+      (!CredentialGuard.isEmailValue(user.email) ||
+        !CredentialGuard.isPasswordValue(user.password))
+    ) {
       return Response.sendErrorResponse(
         req,
         res,

@@ -311,6 +311,7 @@ const PRIVATE_IPV4_RANGE_SPECS: Array<RangeSpec> = [
   ["192.0.2.0", 24, "documentation address"],
   ["198.51.100.0", 24, "documentation address"],
   ["203.0.113.0", 24, "documentation address"],
+  ["34.118.224.0", 20, "GKE internal service network address"],
 ];
 
 export default class DataSourceEgressGuard {
@@ -831,12 +832,47 @@ export default class DataSourceEgressGuard {
    * policy. Exposed for tests and for connectors that receive addresses
    * from somewhere other than the standard resolve path.
    */
+  private static isKubernetesServiceHost(address: string): boolean {
+    const rawKubeHost: string = (
+      process.env["KUBERNETES_SERVICE_HOST"] || ""
+    ).trim();
+
+    if (!rawKubeHost) {
+      return false;
+    }
+
+    const kubeHost: string = rawKubeHost
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0]!
+      .toLowerCase();
+    const candidate: string = address
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0]!
+      .toLowerCase();
+
+    if (kubeHost === candidate) {
+      return true;
+    }
+
+    if (net.isIPv6(kubeHost) && net.isIPv6(candidate)) {
+      const expandedKube: string | null = this.expandIpv6(kubeHost);
+      const expandedCandidate: string | null = this.expandIpv6(candidate);
+      return Boolean(expandedKube && expandedKube === expandedCandidate);
+    }
+
+    return false;
+  }
+
   public static checkAddress(
     address: string,
     options?: EgressGuardOptions,
   ): AddressVerdict {
     const blockPrivateAddresses: boolean =
       options?.blockPrivateAddresses ?? this.shouldBlockPrivateAddresses();
+
+    if (this.isKubernetesServiceHost(address)) {
+      return { blocked: true, reason: "Kubernetes API server address" };
+    }
 
     const family: number = net.isIP(address);
     if (family === 4) {

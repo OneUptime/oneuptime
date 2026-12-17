@@ -1,9 +1,18 @@
 import CredentialGuard from "../../../FeatureSet/Identity/Utils/CredentialGuard";
+import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import InBetween from "Common/Types/BaseDatabase/InBetween";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import LessThan from "Common/Types/BaseDatabase/LessThan";
+import NotEqual from "Common/Types/BaseDatabase/NotEqual";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
+import Search from "Common/Types/BaseDatabase/Search";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import Email from "Common/Types/Email";
 import HashedString from "Common/Types/HashedString";
 import ObjectID from "Common/Types/ObjectID";
 import { describe, expect, it } from "@jest/globals";
+import { Equal } from "typeorm";
 
 /*
  * CredentialGuard is the gate that keeps `undefined` out of WHERE clauses on unauthenticated
@@ -46,6 +55,33 @@ describe("CredentialGuard", () => {
 
     it("rejects an ObjectID carrying an empty id", () => {
       expect(CredentialGuard.isPresent(new ObjectID(""))).toBe(false);
+    });
+
+    it("rejects QueryOperator instances, TypeORM FindOperators, arrays, and empty objects", () => {
+      expect(
+        CredentialGuard.isPresent(new LessThan("n9z000@euploading.com")),
+      ).toBe(false);
+      expect(CredentialGuard.isPresent(new GreaterThan("a@example.com"))).toBe(
+        false,
+      );
+      expect(CredentialGuard.isPresent(new NotEqual("a@example.com"))).toBe(
+        false,
+      );
+      expect(CredentialGuard.isPresent(new NotNull())).toBe(false);
+      expect(CredentialGuard.isPresent(new IsNull())).toBe(false);
+      expect(CredentialGuard.isPresent(new Search("example.com"))).toBe(false);
+      expect(CredentialGuard.isPresent(new Includes(["a@example.com"]))).toBe(
+        false,
+      );
+      expect(
+        CredentialGuard.isPresent(
+          new InBetween("a@example.com", "z@example.com"),
+        ),
+      ).toBe(false);
+      expect(CredentialGuard.isPresent(Equal("user@example.com"))).toBe(false);
+      expect(CredentialGuard.isPresent({})).toBe(false);
+      expect(CredentialGuard.isPresent([])).toBe(false);
+      expect(CredentialGuard.isPresent(["user@example.com"])).toBe(false);
     });
   });
 
@@ -176,6 +212,99 @@ describe("CredentialGuard", () => {
           { value: new HashedString("pw"), label: "Password" },
         ]);
       }).not.toThrow();
+    });
+  });
+
+  describe("typed scalar/domain assertions", () => {
+    it("assertEmailPresent accepts Email and non-empty string and rejects objects and operators", () => {
+      expect(() => {
+        CredentialGuard.assertEmailPresent(new Email("user@example.com"));
+        CredentialGuard.assertEmailPresent("user@example.com");
+      }).not.toThrow();
+
+      for (const bad of [
+        undefined,
+        null,
+        "",
+        "   ",
+        {},
+        { some: "value" },
+        ["user@example.com"],
+        new ObjectID("00000000-0000-0000-0000-000000000001"),
+        new LessThan("n9z000@euploading.com"),
+        new NotNull(),
+      ]) {
+        expect(() => {
+          CredentialGuard.assertEmailPresent(bad, "Email");
+        }).toThrow(BadDataException);
+      }
+    });
+
+    it("assertObjectIdPresent accepts ObjectID and non-empty string and rejects objects and operators", () => {
+      expect(() => {
+        CredentialGuard.assertObjectIdPresent(ObjectID.generate(), "Token");
+        CredentialGuard.assertObjectIdPresent("some-id", "Token");
+      }).not.toThrow();
+
+      for (const bad of [
+        undefined,
+        null,
+        "",
+        new ObjectID(""),
+        {},
+        { some: "value" },
+        new Email("user@example.com"),
+        new NotNull(),
+        new LessThan("ffff"),
+      ]) {
+        expect(() => {
+          CredentialGuard.assertObjectIdPresent(bad, "Token");
+        }).toThrow(BadDataException);
+      }
+    });
+
+    it("assertPasswordPresent accepts HashedString and non-empty string and rejects objects and operators", () => {
+      expect(() => {
+        CredentialGuard.assertPasswordPresent(new HashedString("secret-pass"));
+        CredentialGuard.assertPasswordPresent("secret-pass");
+      }).not.toThrow();
+
+      for (const bad of [
+        undefined,
+        null,
+        "",
+        new HashedString(""),
+        {},
+        { some: "value" },
+        new NotNull(),
+        new NotEqual("wrong"),
+      ]) {
+        expect(() => {
+          CredentialGuard.assertPasswordPresent(bad, "Password");
+        }).toThrow(BadDataException);
+      }
+    });
+
+    it("assertTextPresent accepts only non-empty plain strings", () => {
+      expect(() => {
+        CredentialGuard.assertTextPresent("reset-token-123", "Token");
+      }).not.toThrow();
+
+      for (const bad of [
+        undefined,
+        null,
+        "",
+        "  ",
+        {},
+        { some: "value" },
+        new NotNull(),
+        new LessThan("zzz"),
+        ObjectID.generate(),
+      ]) {
+        expect(() => {
+          CredentialGuard.assertTextPresent(bad, "Token");
+        }).toThrow(BadDataException);
+      }
     });
   });
 });

@@ -10,6 +10,7 @@ import {
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import { execFileSync } from "child_process";
+import dns from "dns";
 import fs from "fs";
 import net from "net";
 import os from "os";
@@ -756,8 +757,12 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
   let tcpSmsc: MockSmscServer;
   let tlsSmsc: MockSmscServer;
   let selfSignedCertPem: string;
+  let previousAllowlist: string | undefined;
 
   beforeAll(async () => {
+    previousAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = "127.0.0.1";
+
     tcpSmsc = new MockSmscServer();
     await tcpSmsc.start();
 
@@ -772,6 +777,12 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
     await SmppConnectionPool.closeAll();
     await tcpSmsc.stop();
     await tlsSmsc.stop();
+
+    if (previousAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = previousAllowlist;
+    }
   });
 
   beforeEach(() => {
@@ -1063,5 +1074,133 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
     });
     await session.sendEnquireLink();
     expect(tlsSmsc.enquireLinkCount).toBe(1);
+  });
+});
+
+describe("SmppSmsProvider SSRF protection", () => {
+  let prevAllow: string | undefined;
+  let prevAllowlist: string | undefined;
+
+  beforeEach(() => {
+    prevAllow = process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    prevAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await SmppConnectionPool.closeAll();
+
+    if (prevAllow === undefined) {
+      delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    } else {
+      process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"] = prevAllow;
+    }
+
+    if (prevAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = prevAllowlist;
+    }
+  });
+
+  test.each([
+    ["loopback IPv4", "127.0.0.1", 2775],
+    ["loopback IPv6", "::1", 2775],
+    ["cloud metadata IP", "169.254.169.254", 80],
+    ["RFC1918 cluster pod IP", "10.123.4.19", 5432],
+    ["GKE internal ClusterIP", "34.118.224.1", 443],
+    ["GKE postgres ClusterIP", "34.118.236.65", 4721],
+    ["GCP metadata hostname", "metadata.google.internal", 80],
+    ["Kubernetes service FQDN", "kubernetes.default.svc", 443],
+    [
+      "Kubernetes cluster.local",
+      "oneuptime-postgresql.default.svc.cluster.local",
+      5432,
+    ],
+  ])(
+    "refuses %s (%s:%d) without opening a TCP or TLS socket",
+    async (_label: string, host: string, port: number) => {
+      const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+        net,
+        "connect",
+      );
+      const tlsConnectSpy: SpyInstance<typeof tls.connect> = jest.spyOn(
+        tls,
+        "connect",
+      );
+
+      await expect(
+        SmppConnectionPool.acquire({
+          host,
+          port,
+          useTls: false,
+          systemId: "probe",
+          password: "secret",
+          bindMode: "transceiver",
+          responseTimeoutMs: 1000,
+        }),
+      ).rejects.toThrow(BadDataException);
+
+      expect(netConnectSpy).not.toHaveBeenCalled();
+      expect(tlsConnectSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test("refuses a hostname that resolves to a private or GKE ClusterIP address without opening a socket", async () => {
+    const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+      net,
+      "connect",
+    );
+    const lookupSpy: SpyInstance<typeof dns.promises.lookup> = jest.spyOn(
+      dns.promises,
+      "lookup",
+    );
+    lookupSpy.mockResolvedValue([
+      { address: "10.123.4.19", family: 4 },
+    ] as never);
+
+    await expect(
+      SmppConnectionPool.acquire({
+        host: "rebind.attacker.example",
+        port: 5432,
+        useTls: false,
+        systemId: "probe",
+        password: "secret",
+        bindMode: "transceiver",
+        responseTimeoutMs: 1000,
+      }),
+    ).rejects.toThrow(BadDataException);
+
+    expect(netConnectSpy).not.toHaveBeenCalled();
+  });
+
+  test("refuses a single-label internal hostname (oneuptime-postgresql) without opening a socket", async () => {
+    const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+      net,
+      "connect",
+    );
+    const lookupSpy: SpyInstance<typeof dns.promises.lookup> = jest.spyOn(
+      dns.promises,
+      "lookup",
+    );
+    lookupSpy.mockResolvedValue([
+      { address: "34.118.236.65", family: 4 },
+    ] as never);
+
+    await expect(
+      SmppConnectionPool.acquire({
+        host: "oneuptime-postgresql",
+        port: 5432,
+        useTls: false,
+        systemId: "probe",
+        password: "secret",
+        bindMode: "transceiver",
+        responseTimeoutMs: 1000,
+      }),
+    ).rejects.toThrow(BadDataException);
+
+    expect(netConnectSpy).not.toHaveBeenCalled();
   });
 });
