@@ -40,6 +40,7 @@ use ou_monitor::incoming_request::INCOMING_REQUEST;
 use ou_monitor::lock_renewal::{
     EvaluationLockGuard, ValkeyLockRenewer, MONITOR_EVALUATION_LOCK_LOST_MESSAGE,
 };
+use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
 use ou_monitor::probe_agreement::probe_verdict_cache_key;
 use ou_monitor::probe_behind::{update_probes_behind, LateWork, ProbeBehind};
@@ -795,6 +796,122 @@ async fn clickhouse_monitor_log_writes_and_content_redaction() -> TestResult {
         .get("screenshots")
         .is_none());
 
+    Ok(())
+}
+
+// ============================================================================
+// 2b. The values of the secrets a check ran with, hidden before anything keeps it
+// ============================================================================
+
+/// What `table` keeps of `rows` - each row as JSON text - for the rows `column` names `id` in.
+async fn rows_naming(
+    pool: &PgPool,
+    table: &str,
+    column: &str,
+    id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT row_to_json(t)::text FROM "{table}" t WHERE t."{column}" = $1"#
+    )))
+    .bind(id)
+    .fetch_all(pool)
+    .await
+}
+
+/// A secret the target echoes - in its body, its headers, the error it answers and the URL it
+/// was asked at - is kept nowhere: not in the probe's latest check, the incident's root cause
+/// or the monitor's status change. A monitor test is kept without the secrets it ran with:
+/// its monitor's while the monitor is in the test's project, and every monitor's of the
+/// project for a monitor not saved yet (`MonitorCheckSecretValues`, #10825).
+#[tokio::test]
+async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -> TestResult {
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let evaluator = evaluator.with_secret_values_hidden(KeySecrets::new("hide-test-secret", None));
+    let now = Utc::now();
+    let api_key = "sk-live-4242-hidden-value";
+    sqlx::query(
+        r#"INSERT INTO "MonitorSecret" ("_id", "version", "projectId", "name", "monitorAccess", "secretType", "secretValue")
+           VALUES ($1, 1, $2, 'ApiKey', 'All Monitors', 'Text', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(api_key)
+    .execute(&pool)
+    .await?;
+    let step_id = "step-secret";
+    let destination = json!({ "_type": "URL", "value": "https://api.example.com/v1?key={{monitorSecrets.ApiKey}}" });
+    let steps = single_criteria_steps(
+        step_id,
+        "crit-down",
+        &seeded,
+        json!([{ "checkOn": "Is Online", "filterType": "False" }]),
+        Some(("monitorDestination", destination.clone())),
+    );
+    let monitor = seed_monitor(&pool, &store, &seeded, "API", steps.clone(), None, true).await?;
+    let probe = seed_probe_row(&pool, seeded.project_id, "P-Secret", "connected", false).await?;
+    attach_probe(&pool, seeded.project_id, monitor, probe, true).await?;
+
+    let check = json!({
+        "monitorId": monitor,
+        "probeId": probe,
+        "monitorStepId": step_id,
+        "isOnline": false,
+        "monitorDestination": format!("https://api.example.com/v1?key={api_key}"),
+        "responseBody": format!("{{\"echo\":\"{api_key}\"}}"),
+        "responseHeaders": { "x-echo": format!("Bearer {api_key}") },
+        "failureCause": format!("401: the key {api_key} is not valid"),
+    });
+    let evaluation = evaluator.evaluate_probe_response(&check, now).await?;
+    assert_eq!(evaluation.incidents_opened.len(), 1);
+
+    let mut kept = rows_naming(&pool, "MonitorProbe", "monitorId", monitor).await?;
+    kept.extend(rows_naming(&pool, "Incident", "projectId", seeded.project_id).await?);
+    kept.extend(rows_naming(&pool, "MonitorStatusTimeline", "monitorId", monitor).await?);
+    kept.extend(rows_naming(&pool, "Monitor", "_id", monitor).await?);
+    assert!(kept.len() >= 4, "{kept:?}");
+    for row in &kept {
+        assert!(!row.contains(api_key), "{row}");
+    }
+    let last_log: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1 AND "probeId" = $2"#,
+    )
+    .bind(monitor)
+    .bind(probe)
+    .fetch_one(&pool)
+    .await?;
+    let last_log = last_log.ok_or("missing lastMonitoringLog")?;
+    assert_eq!(
+        last_log[step_id]["responseBody"],
+        json!("{\"echo\":\"[REDACTED]\"}")
+    );
+    assert_eq!(last_log[step_id]["isOnline"], json!(false));
+
+    // A monitor test: the monitor's own secrets, and for one not saved yet, the project's.
+    let tested = evaluator
+        .hide_monitor_test_secret_values(seeded.project_id, Some(monitor), &steps, &check)
+        .await?;
+    assert!(!tested.to_string().contains(api_key), "{tested}");
+    assert_eq!(tested["monitorDestination"], destination);
+    let unsaved = evaluator
+        .hide_monitor_test_secret_values(seeded.project_id, None, &steps, &check)
+        .await?;
+    assert!(!unsaved.to_string().contains(api_key), "{unsaved}");
+    // A monitor of another project lends a test none of its secrets.
+    let elsewhere = evaluator
+        .hide_monitor_test_secret_values(Uuid::new_v4(), Some(monitor), &steps, &check)
+        .await?;
+    assert_eq!(elsewhere, check);
+    // Steps that name no secret cost no query and hide nothing.
+    let plain = single_criteria_steps(step_id, "crit-down", &seeded, json!([]), None);
+    let untouched = evaluator
+        .hide_monitor_test_secret_values(seeded.project_id, Some(monitor), &plain, &check)
+        .await?;
+    assert_eq!(untouched, check);
     Ok(())
 }
 
