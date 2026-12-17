@@ -2183,9 +2183,10 @@ async fn an_uploaded_backup_answers_a_run_to_review_and_is_not_kept() -> TestRes
     .execute(&pool)
     .await?;
     let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
     let state = PlatformDomainState::with_components(
-        config.clone(),
-        Arc::new(PgPlatformStore::new(pool.clone(), &config)),
+        config,
+        store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
