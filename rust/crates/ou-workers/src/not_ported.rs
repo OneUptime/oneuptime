@@ -398,11 +398,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    partial(
-        "Kubernetes:CleanupStaleResources",
-        14440,
-        "Archives stale resources, but does not mark the inventory changed, so compliance is not scored again.",
-    ),
     not_run(
         "Kubernetes:RefreshComplianceSummaries",
         14503,
@@ -451,7 +446,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "MicrosoftTeams:SyncReactionNotes",
         14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
+        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -606,7 +601,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEntityRisk:RecomputeProject",
         14511,
-        "Nothing queues it when a project's entity criticality changes; when run it only does what SecurityEntityRisk:Refresh does.",
+        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
     ),
     partial(
         "SecurityEntityRisk:Refresh",

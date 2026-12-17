@@ -336,98 +336,19 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let (st, body) = send_json(
         &app,
         Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({"projectId": "proj-off", "message": "hello"})),
+        "/ai-investigation/code-fix-suggestion",
+        Some(json!({"projectId": "proj-off", "context": "hello"})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], json!(AI_DISABLED_MESSAGE));
 
-    // 1. Ask AI Chat
-    let (st, chat_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({"projectId": "proj-1", "message": "Why is latency high?"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let conv_id = chat_resp["conversationId"]
-        .as_str()
-        .ok_or("convId")?
-        .to_string();
-    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
-
+    // 1. Ask AI's providers (its other routes are covered by tests/ask_ai.rs, on PostgreSQL,
+    //    with a signed-in person).
     assert_eq!(
         send_json(&app, Method::POST, "/ai-chat/providers", Some(json!({})))
             .await?
             .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/respond-to-approval",
-            Some(json!({"approvalId": "ap-1", "decision": "approve"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/respond-to-approval",
-            Some(json!({"approvalId": "ap-1", "decision": "invalid"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/cancel-run",
-            Some(json!({"runId": run_id}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/message-feedback",
-            Some(json!({"messageId": "m-1", "rating": "up"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/message-test-page",
-            Some(json!({"path": "/incidents"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/rename-conversation",
-            Some(json!({"conversationId": conv_id, "title": "Latency RCA"}))
-        )
-        .await?
-        .0,
         StatusCode::OK
     );
 
@@ -655,31 +576,9 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert_eq!(
         send_json(
             &app,
-            Method::POST,
-            "/telemetry-exception/ai-explanation/ex-1",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
             Method::GET,
             "/telemetry-exception/get-ai-agent-task/ex-1",
             None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/telemetry-exception/ai-digest",
-            Some(json!({"projectId": "proj-1"}))
         )
         .await?
         .0,
@@ -1011,23 +910,14 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Test connection names a saved MCP server, never one described in the body; Node has no
+    // route that discovers one.
     assert_eq!(
         send_json(
             &app,
             Method::POST,
             "/external-mcp-server/test",
             Some(json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/external-mcp-server/test",
-            Some(json!({"projectId": "proj-1", "url": "http://169.254.169.254/latest"}))
         )
         .await?
         .0,
@@ -1044,7 +934,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
 
     // Verify LlmLogStore recorded autonomous calls

@@ -14,7 +14,7 @@ use crate::cloud_parity::{
     AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
-use crate::infra_inventory::{self, HostRetry, InventoryPlatform, KubernetesView};
+use crate::infra_inventory::{self, HostRetry, InventoryPlatform};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
 use crate::network_parity::{
     discovery_import_row_to_view, evaluate_naming_rules_for_candidate,
@@ -4809,19 +4809,6 @@ async fn k8s_inventory_summary(
     ))
 }
 
-async fn k8s_view_not_served(
-    st: &CoreDomainState,
-    view: KubernetesView,
-    cid: &str,
-    headers: &HeaderMap,
-    qp: HashMap<String, String>,
-    body: &Bytes,
-) -> Result<Json<Value>, DomainError> {
-    Ok(Json(
-        infra_inventory::kubernetes_view_not_served(st, view, cid, headers, qp, body).await?,
-    ))
-}
-
 async fn k8s_needs_attention(
     State(st): State<Arc<CoreDomainState>>,
     Path(cid): Path<String>,
@@ -4829,8 +4816,9 @@ async fn k8s_needs_attention(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let view = KubernetesView::NeedsAttention;
-    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_needs_attention(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_part(
@@ -4840,7 +4828,9 @@ async fn k8s_part(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_view_not_served(&st, KubernetesView::Part, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_part(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_compliance(
@@ -4850,8 +4840,9 @@ async fn k8s_compliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let view = KubernetesView::Compliance;
-    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_compliance_not_served(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_latest_pod_metrics_by_namespace(

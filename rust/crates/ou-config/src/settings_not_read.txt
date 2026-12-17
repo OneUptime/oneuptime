@@ -49,7 +49,6 @@ DATABASE_SERVER_AUTO_CREATE_BUDGET		Nothing in this release of OneUptime reads i
 DATABASE_SERVER_MIN_CALLS	18.7.0	OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).
 DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS		Nothing in this release of OneUptime reads it.	1000
 DATABASE_STATEMENT_TIMEOUT_MS		Nothing in this release of OneUptime reads it.	30000
-DATASTORE_BOOT_WAIT_TIMEOUT_MS		Nothing in this release of OneUptime reads it.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	18.7.0	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
 ENABLE_PROFILING_FOR_TEST_SERVER	18.7.0	The test server has no profiler, so there is nothing to turn on.	false
 ERROR_STACK_TRACE_LIMIT	18.7.0	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.
