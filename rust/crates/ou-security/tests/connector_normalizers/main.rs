@@ -1,0 +1,6 @@
+//! The connected products' normalizers, held to Node's own suites
+//! (`packages/Common/Tests/Utils/SecurityEvent/Connectors`): the same records, and what Node made
+//! of them.
+
+mod okta;
+mod support;

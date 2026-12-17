@@ -1,0 +1,867 @@
+//! `record_deployment` records a deployment or another change as Node's did (#14465): a change
+//! event of the caller's project, written through the change events' route as the caller, of the
+//! caller's own service or of none - on a Postgres and a ClickHouse database of the test's own,
+//! through the MCP endpoint, as an API key and, for a client that signed in, as its delegation
+//! token. A caller that may not record a change, or whose credential is read-only, blocked or no
+//! one's, records nothing and is told why with the status code Node told it with.
+//!
+//! Each test makes a Postgres and a ClickHouse database of its own, which takes a while, so each
+//! goes through several cases.
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use http_body_util::BodyExt as _;
+use ou_analytics_api::caller::AuthenticatedCallers;
+use ou_analytics_api::read_scope::PgResourceScopeStore;
+use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan,
+    ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
+};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
+use ou_mcp::catalog::McpToolFailure;
+use ou_mcp::closed_loop_tools::{READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME};
+use ou_mcp::telemetry_tools::suggestion_for_status;
+use ou_mcp::*;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJECT_A: &str = "a1111111-1111-4111-8111-111111111111";
+const PROJECT_B: &str = "b2222222-2222-4222-8222-222222222222";
+const BLOCKED_PROJECT: &str = "c4444444-4444-4444-8444-444444444444";
+/// Project A's `checkout` service, which keeps its telemetry 30 days.
+const CHECKOUT: &str = "d5555555-5555-4555-8555-555555555555";
+/// Project B's `billing` service.
+const BILLING: &str = "e6666666-6666-4666-8666-666666666666";
+const USER: &str = "c3333333-3333-4333-8333-333333333333";
+const BLOCKED_USER: &str = "f7777777-7777-4777-8777-777777777777";
+const STRANGER: &str = "a8888888-8888-4888-8888-888888888888";
+const WRITER_TOKEN: &str = "delegation-token-of-a-client-that-may-write";
+const READ_ONLY_TOKEN: &str = "delegation-token-of-a-read-only-client";
+const BLOCKED_TOKEN: &str = "delegation-token-of-a-blocked-user";
+const STRANGER_TOKEN: &str = "delegation-token-of-someone-not-in-the-project";
+const DASHBOARD: &str = "https://oneuptime.test/dashboard";
+const DAY_SECONDS: i64 = 86_400;
+
+/// The app's routes as the MCP server calls them in process (`AppRouterApiClient`).
+#[derive(Debug, Clone)]
+struct Routes(Router);
+
+#[async_trait::async_trait]
+impl McpApiClient for Routes {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json");
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let request = request
+            .body(Body::from(body.to_string()))
+            .map_err(|e| e.to_string())?;
+        let response = match self.0.clone().oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let status = response.status().as_u16();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| e.to_string())?
+            .to_bytes();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+        Ok(McpApiResponse { status, body })
+    }
+}
+
+/// What `PgAuthResolver` refuses a key of a project whose plan has no API keys with
+/// (`PlanCutoffCredentialAccess`).
+const PLAN_CUTOFF_REFUSAL: &str = "API keys need the Growth plan. This project's plan does not include them, so its API keys stopped working. The keys are kept: upgrade the project to Growth in Project Settings > Billing and Invoices > Billing and they work again.";
+
+/// The in-memory resolver, but for one key, which it refuses as `PgAuthResolver` refuses a key of
+/// a project whose plan has no API keys: with a 402, whoever asks.
+#[derive(Debug)]
+struct WithPlanCutoff {
+    resolver: Arc<InMemoryAuthResolver>,
+    refused_key: Uuid,
+}
+
+#[async_trait::async_trait]
+impl AuthResolver for WithPlanCutoff {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        self.resolver.is_mcp_oauth_enabled().await
+    }
+    async fn is_enterprise_edition(&self) -> bool {
+        self.resolver.is_enterprise_edition().await
+    }
+    async fn verify_mcp_delegation(&self, raw_token: &str) -> Result<McpDelegationClaims, DbError> {
+        self.resolver.verify_mcp_delegation(raw_token).await
+    }
+    async fn resolve_api_key(&self, key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+        if key_uuid == self.refused_key {
+            return Err(DbError::PaymentRequired(PLAN_CUTOFF_REFUSAL.to_owned()));
+        }
+        self.resolver.resolve_api_key(key_uuid).await
+    }
+    async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
+        self.resolver.resolve_user_session(raw_token).await
+    }
+    async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError> {
+        self.resolver.is_user_blocked(user_id).await
+    }
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        self.resolver.get_project(project_id).await
+    }
+    async fn get_current_plan(&self, project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        self.resolver.get_current_plan(project_id).await
+    }
+    async fn check_project_sso(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError> {
+        self.resolver
+            .check_project_sso(user_id, project_id, headers)
+            .await
+    }
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        self.resolver.get_user_global_permissions(user_id).await
+    }
+    async fn get_user_tenant_permissions(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        self.resolver
+            .get_user_tenant_permissions(user_id, project_id)
+            .await
+    }
+    async fn get_user_team_ids(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        self.resolver.get_user_team_ids(user_id, project_id).await
+    }
+}
+
+fn grant(permission: &str) -> UserTenantAccessPermission {
+    UserTenantAccessPermission {
+        permissions: vec![UserPermission {
+            permission: permission.to_string(),
+            label_ids: Vec::new(),
+            is_block_permission: false,
+            scope: None,
+            team_id: None,
+            team_name: None,
+        }],
+        is_sso_sign_in_awaited: false,
+    }
+}
+
+/// The projects and their services.
+async fn seed(pool: &PgPool) -> TestResult {
+    for (project, name) in [(PROJECT_A, "Alpha"), (PROJECT_B, "Beta")] {
+        sqlx::query(r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, $2, $3)"#)
+            .bind(Uuid::parse_str(project)?)
+            .bind(name)
+            .bind(name.to_lowercase())
+            .execute(pool)
+            .await?;
+    }
+    for (service, project, name, days) in [
+        (CHECKOUT, PROJECT_A, "checkout", Some(30)),
+        (BILLING, PROJECT_B, "billing", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" (_id, version, "projectId", name, slug, "retainTelemetryDataForDays")
+               VALUES ($1, 1, $2, $3, $3, $4)"#,
+        )
+        .bind(Uuid::parse_str(service)?)
+        .bind(Uuid::parse_str(project)?)
+        .bind(name)
+        .bind(days)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The API keys the tests call with.
+struct Keys {
+    writer_a: String,
+    writer_b: String,
+    viewer_a: String,
+    read_only_a: String,
+    blocked_project: String,
+    plan_cutoff: String,
+    master: String,
+}
+
+/// The MCP endpoint and its backend, over the change events' route on `client`'s database.
+struct Mcp {
+    app: Router,
+    backend: PgMcpBackend,
+    keys: Keys,
+}
+
+fn mcp(pool: &PgPool, client: ClickHouseClient) -> Result<Mcp, Box<dyn std::error::Error>> {
+    let resolver = Arc::new(InMemoryAuthResolver::new("closed-loop-tools-signing-key"));
+    for (project_id, is_blocked) in [
+        (PROJECT_A, false),
+        (PROJECT_B, false),
+        (BLOCKED_PROJECT, true),
+    ] {
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let keys = Keys {
+        writer_a: Uuid::new_v4().to_string(),
+        writer_b: Uuid::new_v4().to_string(),
+        viewer_a: Uuid::new_v4().to_string(),
+        read_only_a: Uuid::new_v4().to_string(),
+        blocked_project: Uuid::new_v4().to_string(),
+        plan_cutoff: Uuid::new_v4().to_string(),
+        master: Uuid::new_v4().to_string(),
+    };
+    for (key, project, permission, is_read_only) in [
+        (&keys.writer_a, PROJECT_A, "ProjectMember", false),
+        (&keys.writer_b, PROJECT_B, "ProjectMember", false),
+        (&keys.viewer_a, PROJECT_A, "Viewer", false),
+        (&keys.read_only_a, PROJECT_A, "ProjectMember", true),
+        (
+            &keys.blocked_project,
+            BLOCKED_PROJECT,
+            "ProjectOwner",
+            false,
+        ),
+    ] {
+        resolver.add_project_api_key(
+            Uuid::parse_str(key)?,
+            project,
+            Uuid::new_v4().to_string(),
+            "Deploys",
+            grant(permission),
+            is_read_only,
+        );
+    }
+    resolver.set_master_api_key(Uuid::parse_str(&keys.master)?, Some(USER.to_string()));
+    // Clients that signed in to project A: its member, read and write or read-only; a member
+    // who is blocked; and someone who is not in the project.
+    for user in [USER, BLOCKED_USER] {
+        resolver.set_user_tenant_permissions(user, PROJECT_A, grant("ProjectMember"), Vec::new());
+    }
+    resolver.block_user(BLOCKED_USER);
+    for (token, user_id, can_write) in [
+        (WRITER_TOKEN, USER, true),
+        (READ_ONLY_TOKEN, USER, false),
+        (BLOCKED_TOKEN, BLOCKED_USER, true),
+        (STRANGER_TOKEN, STRANGER, true),
+    ] {
+        resolver.add_mcp_token(
+            token,
+            McpDelegationClaims {
+                grant_id: Uuid::new_v4().to_string(),
+                client_id: "client-1".to_string(),
+                client_name: "Claude".to_string(),
+                user_id: user_id.to_string(),
+                project_id: PROJECT_A.to_string(),
+                can_write,
+            },
+        );
+    }
+    let auth: Arc<dyn AuthResolver> = Arc::new(WithPlanCutoff {
+        resolver,
+        refused_key: Uuid::parse_str(&keys.plan_cutoff)?,
+    });
+
+    let callers = Arc::new(AuthenticatedCallers::new(
+        Arc::clone(&auth),
+        Arc::new(PgResourceScopeStore::new(pool.clone())),
+    ));
+    let routes = Router::new().nest(
+        "/api",
+        analytics_router(Arc::new(
+            AnalyticsApiState::new(client, callers).with_pg_pool(pool.clone()),
+        )),
+    );
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "closed-loop-tools-encryption-secret".to_owned(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&auth))
+        .with_api_client(Arc::new(Routes(routes)))
+        .with_dashboard_base_url(DASHBOARD);
+
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    let oauth = Arc::new(McpOAuthServer::new(
+        McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key"),
+        Arc::new(CimdResolver::new()),
+        Arc::new(InMemoryLiveAccessChecker::new()),
+        Arc::new(McpRateLimiter::new(cache)),
+    ));
+    let state = Arc::new(McpState::with_components(
+        Arc::new(McpCatalog::build_from_schema_ir()),
+        oauth,
+        WritePolicy::default(),
+        Arc::new(backend.clone()),
+        Arc::new(PgApiKeyVerifier::new(auth)),
+    ));
+    Ok(Mcp {
+        app: build_router(state),
+        backend,
+        keys,
+    })
+}
+
+/// Calls `record_deployment` with `arguments` over `/mcp` as `api_key`: whether it failed, and
+/// what it said.
+async fn record(
+    app: &Router,
+    api_key: &str,
+    arguments: Value,
+) -> Result<(bool, Value), Box<dyn std::error::Error>> {
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": RECORD_DEPLOYMENT_TOOL_NAME, "arguments": arguments }
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(HEADER_X_API_KEY, api_key)
+        .body(Body::from(body.to_string()))?;
+    let response = app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    let result = &answer["result"];
+    Ok((
+        result["isError"].as_bool().unwrap_or(false),
+        result["structuredContent"].clone(),
+    ))
+}
+
+/// Calls `record_deployment` as a client signed in to project A with `token`.
+async fn record_signed_in(
+    backend: &PgMcpBackend,
+    token: &str,
+    can_write: bool,
+    user_id: &str,
+    arguments: Value,
+) -> Result<Result<Value, McpToolFailure>, Box<dyn std::error::Error>> {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let tool = catalog
+        .find_tool(RECORD_DEPLOYMENT_TOOL_NAME)
+        .ok_or(RECORD_DEPLOYMENT_TOOL_NAME)?;
+    let ctx = ToolExecutionContext {
+        project_id: Some(PROJECT_A.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        delegation_token: Some(token.to_string()),
+        can_write,
+        ..ToolExecutionContext::default()
+    };
+    let arguments = arguments.as_object().cloned().unwrap_or_default();
+    Ok(backend
+        .execute_tool_reporting_status(&catalog, tool, &arguments, &ctx)
+        .await)
+}
+
+/// The change events of `project`, oldest first: their fields, their time in milliseconds, and
+/// how long after they were written they stop being kept, in seconds.
+async fn change_events(
+    client: &ClickHouseClient,
+    project: &str,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let rows = client
+        .execute(&format!(
+            "SELECT _id, projectId, primaryEntityId, primaryEntityType, eventType, title, description, \
+             attributes, attributeKeys, toString(toUnixTimestamp64Milli(time)) AS timeMs, \
+             toString(toInt64(toUnixTimestamp(retentionDate)) - toInt64(toUnixTimestamp(createdAt))) AS keptSeconds \
+             FROM ChangeEventV1 WHERE projectId = '{project}' ORDER BY time FORMAT JSONEachRow"
+        ))
+        .await?;
+    rows.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).map_err(Into::into))
+        .collect()
+}
+
+fn number(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+fn millis_of(answer: &Value) -> Result<i64, Box<dyn std::error::Error>> {
+    let time = answer["time"].as_str().ok_or("time")?;
+    Ok(DateTime::parse_from_rfc3339(time)?.timestamp_millis())
+}
+
+/// A refusal as Node's `buildErrorResult` answered it: the status code, what was wrong, and what
+/// the status code tells an agent that holds an API key to do.
+fn refused(status: u16, error: &str) -> Value {
+    json!({
+        "success": false,
+        "tool": RECORD_DEPLOYMENT_TOOL_NAME,
+        "error": error,
+        "statusCode": status,
+        "suggestion": suggestion_for_status(status, false),
+    })
+}
+
+#[tokio::test]
+async fn a_change_is_recorded_of_the_callers_own_service_in_its_own_project() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    let mcp = mcp(&pool, client.clone())?;
+
+    // Another project's service is no service the caller has: nothing is recorded anywhere.
+    let (failed, answer) = record(
+        &mcp.app,
+        &mcp.keys.writer_a,
+        json!({ "serviceId": BILLING, "version": "v9" }),
+    )
+    .await?;
+    assert!(failed);
+    assert_eq!(
+        answer,
+        refused(404, "Service not found (or you do not have access to it).")
+    );
+    for project in [PROJECT_A, PROJECT_B] {
+        assert!(change_events(&client, project).await?.is_empty());
+    }
+
+    // A deployment of the caller's own service, named by its ID in any letter case, as Node
+    // matched it.
+    let before = Utc::now().timestamp_millis();
+    let (failed, answer) = record(
+        &mcp.app,
+        &mcp.keys.writer_a,
+        json!({
+            "serviceId": CHECKOUT.to_uppercase(),
+            "version": " v1.4.2 ",
+            "previousVersion": "v1.4.1",
+            "commitSha": "abc1234",
+            "branch": "main",
+            "repositoryUrl": "https://github.com/acme/checkout",
+            "pullRequest": "42",
+            "environment": "production",
+            "description": "  Faster checkout  ",
+            "attributes": { "team": "payments", "build": 812, "oneuptime.change.source": "spoofed" },
+        }),
+    )
+    .await?;
+    let after = Utc::now().timestamp_millis();
+    assert!(!failed, "{answer}");
+
+    // The answer, in Node's shape.
+    let id = answer["changeEventId"]
+        .as_str()
+        .ok_or("changeEventId")?
+        .to_owned();
+    assert_eq!(Uuid::parse_str(&id)?.get_version_num(), 7, "{answer}");
+    let attributes = json!({
+        "team": "payments",
+        "build": "812",
+        "oneuptime.change.source": "api",
+        "service.version": "v1.4.2",
+        "oneuptime.change.previous_version": "v1.4.1",
+        "vcs.ref.head.revision": "abc1234",
+        "vcs.ref.head.name": "main",
+        "vcs.repository.url.full": "https://github.com/acme/checkout",
+        "vcs.change.id": "42",
+        "deployment.environment.name": "production",
+    });
+    let time = millis_of(&answer)?;
+    assert!((before..=after).contains(&time), "{answer}");
+    let mut expected = json!({
+        "success": true,
+        "tool": "record_deployment",
+        "changeEventId": id,
+        "eventType": "deployment",
+        "title": "Deploy v1.4.2",
+        "serviceId": CHECKOUT,
+        "serviceName": "checkout",
+        "serviceMatched": true,
+        "attributes": attributes,
+        "redactionCount": 0,
+        "citation": {
+            "label": "Recorded deployment: Deploy v1.4.2",
+            "url": format!("{DASHBOARD}/{PROJECT_A}/service/{CHECKOUT}"),
+        },
+    });
+    expected["time"] = answer["time"].clone();
+    assert_eq!(answer, expected);
+
+    // The change event: project A's, of its service, kept as long as the service keeps its
+    // metrics.
+    let rows = change_events(&client, PROJECT_A).await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["_id"], json!(id));
+    assert_eq!(row["projectId"], json!(PROJECT_A));
+    assert_eq!(row["primaryEntityId"], json!(CHECKOUT));
+    assert_eq!(row["primaryEntityType"], json!("OpenTelemetry"));
+    assert_eq!(row["eventType"], json!("deployment"));
+    assert_eq!(row["title"], json!("Deploy v1.4.2"));
+    assert_eq!(row["description"], json!("Faster checkout"));
+    assert_eq!(row["attributes"], attributes);
+    let mut keys: Vec<&str> = attributes
+        .as_object()
+        .map(|attributes| attributes.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    keys.sort_unstable();
+    assert_eq!(row["attributeKeys"], json!(keys));
+    assert_eq!(number(&row["timeMs"]), Some(time));
+    assert_eq!(number(&row["keptSeconds"]), Some(30 * DAY_SECONDS));
+    assert!(change_events(&client, PROJECT_B).await?.is_empty());
+
+    // `billing` is project B's: project A has no service of that name, so the change is
+    // project A's own, and names the service in its attributes.
+    let (failed, answer) = record(
+        &mcp.app,
+        &mcp.keys.writer_a,
+        json!({
+            "title": "  Turned on the new pricing page ",
+            "eventType": " FEATURE-FLAG ",
+            "serviceName": " billing ",
+            "attributes": { "service.name": "" },
+        }),
+    )
+    .await?;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["eventType"], json!("feature-flag"));
+    assert_eq!(answer["title"], json!("Turned on the new pricing page"));
+    assert_eq!(answer["serviceId"], Value::Null);
+    assert_eq!(answer["serviceName"], json!("billing"));
+    assert_eq!(answer["serviceMatched"], json!(false));
+    assert_eq!(
+        answer["attributes"],
+        json!({ "service.name": "billing", "oneuptime.change.source": "api" })
+    );
+    assert_eq!(
+        answer["citation"],
+        json!({
+            "label": "Recorded feature-flag: Turned on the new pricing page",
+            "url": format!("{DASHBOARD}/{PROJECT_A}/metrics"),
+        })
+    );
+    // A change of no resource is kept a year.
+    let rows = change_events(&client, PROJECT_A).await?;
+    let flag = rows
+        .iter()
+        .find(|row| row["_id"] == answer["changeEventId"])
+        .ok_or("the feature flag's change event")?;
+    assert_eq!(flag["primaryEntityId"], Value::Null);
+    assert_eq!(flag["primaryEntityType"], Value::Null);
+    assert_eq!(flag["description"], json!(""));
+    assert_eq!(number(&flag["keptSeconds"]), Some(365 * DAY_SECONDS));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(change_events(&client, PROJECT_B).await?.is_empty());
+
+    // Project B's key records project B's change of its own service, which keeps no days of
+    // its own: it is kept as long as its project keeps telemetry, 15 days when it says none.
+    let (failed, theirs) = record(
+        &mcp.app,
+        &mcp.keys.writer_b,
+        json!({ "serviceName": "billing", "version": "2026.12.1" }),
+    )
+    .await?;
+    assert!(!failed, "{theirs}");
+    assert_eq!(theirs["serviceId"], json!(BILLING));
+    let rows = change_events(&client, PROJECT_B).await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["primaryEntityId"], json!(BILLING));
+    assert_eq!(rows[0]["title"], json!("Deploy 2026.12.1"));
+    assert_eq!(number(&rows[0]["keptSeconds"]), Some(15 * DAY_SECONDS));
+    assert_eq!(change_events(&client, PROJECT_A).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_caller_or_arguments_node_refused_record_nothing() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    let mcp = mcp(&pool, client.clone())?;
+    let change = json!({ "title": "Rolled back checkout", "eventType": "rollback" });
+
+    // A key whose permissions do not take creating change events is refused by the route.
+    let (failed, viewer) = record(&mcp.app, &mcp.keys.viewer_a, change.clone()).await?;
+    assert!(failed);
+    assert_eq!(viewer["statusCode"], json!(403), "{viewer}");
+    assert_eq!(
+        viewer["suggestion"],
+        json!(suggestion_for_status(403, false))
+    );
+    assert!(viewer.get("details").is_none(), "{viewer}");
+
+    // A read-only key, a key of a blocked project, a key of a plan that has no API keys, a key no
+    // project has, a value that is no key and the Master API Key record nothing, each told why
+    // as Node told it.
+    let unknown = Uuid::new_v4().to_string();
+    for (key, status, error) in [
+        (
+            mcp.keys.read_only_a.as_str(),
+            403,
+            READ_ONLY_CONNECTION_REFUSAL,
+        ),
+        (
+            mcp.keys.blocked_project.as_str(),
+            403,
+            "This project has been blocked.",
+        ),
+        (mcp.keys.plan_cutoff.as_str(), 402, PLAN_CUTOFF_REFUSAL),
+        (unknown.as_str(), 401, "Invalid API Key."),
+        ("not-a-key", 401, "Invalid API Key."),
+        (mcp.keys.master.as_str(), 401, "Invalid API Key."),
+    ] {
+        let (failed, answer) = record(&mcp.app, key, change.clone()).await?;
+        assert!(failed, "{answer}");
+        assert_eq!(answer, refused(status, error));
+    }
+
+    // Arguments Node refused, refused as Node refused them - an unexpected one before the
+    // caller is looked at.
+    for (key, arguments, error) in [
+        (
+            &mcp.keys.writer_a,
+            json!({ "title": "x", "url": "https://example.com", "commit": "abc" }),
+            "Unexpected argument(s) for 'record_deployment': commit, url.",
+        ),
+        (
+            &mcp.keys.viewer_a,
+            json!({ "title": "x", "url": "https://example.com" }),
+            "Unexpected argument(s) for 'record_deployment': url.",
+        ),
+        (
+            &mcp.keys.writer_a,
+            json!({}),
+            "Provide a non-empty 'title' (or 'version' for a deployment event).",
+        ),
+        (
+            &mcp.keys.writer_a,
+            json!({ "eventType": "rollback", "version": "v2" }),
+            "Provide a non-empty 'title' (or 'version' for a deployment event).",
+        ),
+        (
+            &mcp.keys.writer_a,
+            json!({ "title": "x", "eventType": "Deploy" }),
+            "Invalid 'eventType': \"Deploy\". Expected one of: deployment, config-change, scaling, rollback, feature-flag, custom.",
+        ),
+        (
+            &mcp.keys.writer_a,
+            json!({ "title": "x", "serviceId": "checkout" }),
+            "'serviceId' must be a valid UUID like \"550e8400-e29b-41d4-a716-446655440000\".",
+        ),
+        (
+            &mcp.keys.writer_a,
+            json!({ "title": "x", "serviceName": 7 }),
+            "'serviceName' must be a string.",
+        ),
+    ] {
+        let (failed, answer) = record(&mcp.app, key, arguments).await?;
+        assert!(failed, "{answer}");
+        assert_eq!(answer, refused(400, error));
+    }
+
+    // A client that signed in: read-only, blocked, or no longer in the project.
+    for (token, user, can_write, status, error) in [
+        (
+            READ_ONLY_TOKEN,
+            USER,
+            false,
+            403,
+            READ_ONLY_CONNECTION_REFUSAL,
+        ),
+        (
+            BLOCKED_TOKEN,
+            BLOCKED_USER,
+            true,
+            401,
+            "Your user account has been blocked.",
+        ),
+        (
+            STRANGER_TOKEN,
+            STRANGER,
+            true,
+            401,
+            "You are no longer a member of the project this MCP client is connected to.",
+        ),
+    ] {
+        let failure = record_signed_in(&mcp.backend, token, can_write, user, change.clone())
+            .await?
+            .err()
+            .ok_or("a caller that may not record a change recorded one")?;
+        assert_eq!(failure.status_code, Some(status), "{failure:?}");
+        assert_eq!(failure.message, error);
+        assert_eq!(failure.details, None);
+    }
+    assert!(change_events(&client, PROJECT_A).await?.is_empty());
+    assert!(change_events(&client, BLOCKED_PROJECT).await?.is_empty());
+
+    // Its member, signed in with read and write access, records it as itself.
+    let recorded = record_signed_in(&mcp.backend, WRITER_TOKEN, true, USER, change)
+        .await?
+        .map_err(|failure| failure.message)?;
+    assert_eq!(recorded["title"], json!("Rolled back checkout"));
+    assert_eq!(recorded["eventType"], json!("rollback"));
+    let rows = change_events(&client, PROJECT_A).await?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["_id"], recorded["changeEventId"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_far_from_now_is_recorded_now_and_its_title_is_redacted_in_the_answer(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    let mcp = mcp(&pool, client.clone())?;
+    let key = &mcp.keys.writer_a;
+
+    // An hour ago, as an ISO time and as seconds since 1970: recorded when it was.
+    let hour_ago = Utc::now() - ChronoDuration::hours(1);
+    let (_, iso) = record(
+        &mcp.app,
+        key,
+        json!({
+            "title": "Scaled up",
+            "eventType": "scaling",
+            "time": hour_ago.to_rfc3339_opts(SecondsFormat::Millis, true),
+        }),
+    )
+    .await?;
+    assert_eq!(millis_of(&iso)?, hour_ago.timestamp_millis(), "{iso}");
+    assert!(
+        iso["attributes"].get("oneuptime.original_time").is_none(),
+        "{iso}"
+    );
+    let (_, seconds) = record(
+        &mcp.app,
+        key,
+        json!({ "title": "Scaled down", "eventType": "scaling", "time": hour_ago.timestamp() }),
+    )
+    .await?;
+    assert_eq!(
+        millis_of(&seconds)?,
+        hour_ago.timestamp() * 1000,
+        "{seconds}"
+    );
+
+    // More than a year ago, or more than an hour ahead: recorded now, with the time it was sent
+    // as JavaScript writes a date.
+    for (time, original) in [
+        (
+            json!("2020-01-01T00:00:00Z"),
+            "Wed Jan 01 2020 00:00:00 GMT+0000 (Coordinated Universal Time)",
+        ),
+        (
+            json!("2099-06-15T12:30:00.000Z"),
+            "Mon Jun 15 2099 12:30:00 GMT+0000 (Coordinated Universal Time)",
+        ),
+    ] {
+        let before = Utc::now().timestamp_millis();
+        let (failed, answer) = record(
+            &mcp.app,
+            key,
+            json!({ "title": "Backfilled", "time": time }),
+        )
+        .await?;
+        assert!(!failed, "{answer}");
+        assert!(millis_of(&answer)? >= before, "{answer}");
+        assert_eq!(
+            answer["attributes"]["oneuptime.original_time"],
+            json!(original)
+        );
+    }
+    // A time that is no date is no time: now.
+    let before = Utc::now().timestamp_millis();
+    let (_, unread) = record(
+        &mcp.app,
+        key,
+        json!({ "title": "Sometime", "time": "last tuesday" }),
+    )
+    .await?;
+    assert!(millis_of(&unread)? >= before, "{unread}");
+    assert!(
+        unread["attributes"]
+            .get("oneuptime.original_time")
+            .is_none(),
+        "{unread}"
+    );
+
+    // What a title should not show is kept out of the answer, and counted; the change event
+    // keeps the title it was given, as Node's did.
+    let title = "Hotfix by jane@example.com with password=hunter2";
+    let (failed, answer) = record(&mcp.app, key, json!({ "title": title })).await?;
+    assert!(!failed, "{answer}");
+    let shown = answer["title"].as_str().ok_or("title")?;
+    assert!(
+        !shown.contains("jane@example.com") && !shown.contains("hunter2"),
+        "{answer}"
+    );
+    assert!(
+        number(&answer["redactionCount"]).is_some_and(|count| count >= 2),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["citation"]["label"],
+        json!(format!("Recorded deployment: {shown}"))
+    );
+
+    let rows = change_events(&client, PROJECT_A).await?;
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert_eq!(
+        number(&rows[0]["timeMs"]),
+        Some(hour_ago.timestamp() * 1000)
+    );
+    let hotfix = rows
+        .iter()
+        .find(|row| row["_id"] == answer["changeEventId"])
+        .ok_or("the hotfix's change event")?;
+    assert_eq!(hotfix["title"], json!(title));
+    Ok(())
+}

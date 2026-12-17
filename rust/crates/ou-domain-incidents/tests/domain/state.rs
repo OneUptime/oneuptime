@@ -25,13 +25,13 @@ use ou_domain_incidents::state::{
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
     is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
     AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, CallSummaryStatus, DomainClock,
-    DomainError, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
-    IncidentsSharedParts, ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord,
-    OnCallScheduleRecord, PagingLadderStep, PostmortemActionItemRecord, ProjectRecord,
-    ProviderTranscriptResult, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
-    ReferenceTranscriptProvider, StateTimelineRecordKind as Kind, StateTimelineRow,
-    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider,
-    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    DomainError, DraftKind, DraftRequest, EpisodeKind, EscalationRuleRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
+    MonitorSummary, NoteAudience, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
+    PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
+    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
+    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
+    TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
@@ -757,10 +757,30 @@ async fn the_recording_dispatcher_can_fail_pages_and_reminders_per_person() -> T
 #[tokio::test]
 async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
     let ai = ReferenceAiDraftProvider;
+    let mut request = DraftRequest {
+        project_id: PROJ.to_string(),
+        kind: DraftKind::IncidentNote(NoteAudience::Public),
+        record_id: PROJ.to_string(),
+        record_title: "Checkout down".to_string(),
+        template: None,
+        reader: InteractionProps::root(),
+    };
     assert_eq!(
-        ai.generate_note(PROJ, "Checkout down", "public", None)
-            .await?,
+        ai.generate_draft(&request).await?,
         "AI public note (Default) for Checkout down."
+    );
+    // An empty template is no template, as Node's `if (template)` reads it.
+    request.kind = DraftKind::EpisodePostmortem;
+    request.template = Some(String::new());
+    assert_eq!(
+        ai.generate_draft(&request).await?,
+        "# Postmortem: Checkout down\n\nTemplate: Standard Postmortem\n\n## Summary\nAutomated draft generated for Checkout down."
+    );
+    request.kind = DraftKind::AlertNote;
+    request.template = Some("Triage".to_string());
+    assert_eq!(
+        ai.generate_draft(&request).await?,
+        "AI internal note (Triage) for Checkout down."
     );
     let out = ai
         .summarize_call_transcript(PROJ, "call", "\n  \nAll quiet here.")

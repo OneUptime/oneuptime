@@ -458,7 +458,7 @@ fn map_decision_row(
     })
 }
 
-const PR_COLUMNS: &str = r#""_id", "projectId", "aiAgentId", "codeRepositoryId", "aiRunId", "title", "description", "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState", "headRefName", "baseRefName", "repoOrganizationName", "repoName", "createdAt""#;
+const PR_COLUMNS: &str = r#""_id", "projectId", "aiAgentId", "codeRepositoryId", "aiRunId", "title", "description", "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState", "headRefName", "baseRefName", "repoOrganizationName", "repoName", "runnerVerificationStatus", "runnerVerificationSummary", "createdAt""#;
 
 /// The join every claim statement reads a run's repository through, as it is now - not as
 /// it was when the run was queued (Node's `CodeFixClaimQuery`).
@@ -633,6 +633,8 @@ fn map_pr_row(row: &sqlx::postgres::PgRow) -> Result<PullRequestRecord, sqlx::Er
         base_ref_name: row.try_get("baseRefName")?,
         repo_organization_name: row.try_get("repoOrganizationName")?,
         repo_name: row.try_get("repoName")?,
+        runner_verification_status: row.try_get("runnerVerificationStatus")?,
+        runner_verification_summary: row.try_get("runnerVerificationSummary")?,
         created_at: row.try_get("createdAt")?,
     })
 }
@@ -681,13 +683,14 @@ async fn insert_pull_request_row(
                "aiRunId", "title", "description", "pullRequestUrl",
                "pullRequestNumber", "pullRequestId", "pullRequestState",
                "headRefName", "baseRefName", "repoOrganizationName", "repoName",
-               "securityCaseId"
+               "runnerVerificationStatus", "runnerVerificationSummary", "securityCaseId"
            )
            VALUES (
                $1, 1, $2, $3, $4,
                $5, $6, $7, $8,
                $9, $10, $11,
                $12, $13, $14, $15,
+               $16, $17,
                (SELECT run."triggeredBySecurityCaseId"
                 FROM "AIRun" run
                 WHERE run."_id" = $5
@@ -712,6 +715,16 @@ async fn insert_pull_request_row(
         .bind(pr.base_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
         .bind(pr.repo_organization_name.as_deref())
         .bind(pr.repo_name.as_deref().map(|s| truncate_chars(s, 100)))
+        .bind(
+            pr.runner_verification_status
+                .as_deref()
+                .map(|s| truncate_chars(s, 100)),
+        )
+        .bind(
+            pr.runner_verification_summary
+                .as_deref()
+                .map(|s| truncate_chars(s, 500)),
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(failed("AIAgentTaskPullRequest"))?;
