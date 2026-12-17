@@ -272,20 +272,20 @@ fn owner_added_messages(
     }
 }
 
-fn put(vars: &mut Map<String, Value>, key: &str, value: impl Into<String>) {
+pub(crate) fn put(vars: &mut Map<String, Value>, key: &str, value: impl Into<String>) {
     vars.insert(key.to_string(), Value::String(value.into()));
 }
 
 /// `EmailColorUtil.getTemplateVariables(name, color)`: `{name}Color` and `{name}TextColor`,
 /// none when the colour is none or not one.
-fn put_colors(vars: &mut Map<String, Value>, name: &str, color: Option<&str>) {
+pub(crate) fn put_colors(vars: &mut Map<String, Value>, name: &str, color: Option<&str>) {
     for (key, value) in template_variables(name, color) {
         vars.insert(key, Value::String(value));
     }
 }
 
 /// `x.numberWithPrefix || (x.number ? "#" + x.number : "")`.
-fn number_label(with_prefix: Option<&str>, number: Option<i32>) -> String {
+pub(crate) fn number_label(with_prefix: Option<&str>, number: Option<i32>) -> String {
     match with_prefix.filter(|label| !label.is_empty()) {
         Some(label) => label.to_string(),
         None => number
@@ -295,11 +295,11 @@ fn number_label(with_prefix: Option<&str>, number: Option<i32>) -> String {
     }
 }
 
-fn text(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
+pub(crate) fn text(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
     row.try_get::<Option<String>, _>(column).ok().flatten()
 }
 
-fn number(row: &sqlx::postgres::PgRow, column: &str) -> Option<i32> {
+pub(crate) fn number(row: &sqlx::postgres::PgRow, column: &str) -> Option<i32> {
     row.try_get::<Option<i32>, _>(column).ok().flatten()
 }
 
