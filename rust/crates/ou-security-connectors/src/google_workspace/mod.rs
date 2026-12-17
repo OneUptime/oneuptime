@@ -153,7 +153,7 @@ impl SecurityEventConnector for GoogleWorkspaceConnector {
         let read = read_probe(&client, options.skip_availability).await;
         let (read_check, probe) = match read {
             Ok((read_check, probe)) => (read_check, Some(probe)),
-            Err(read_check) => (read_check, None),
+            Err(read_check) => (*read_check, None),
         };
         checks.push(read_check);
         if parsed.reads_drive {
@@ -260,7 +260,7 @@ fn last_day() -> FetchWindow {
 async fn read_probe(
     client: &WorkspaceClient,
     one_is_enough: bool,
-) -> Result<(ConnectorCheck, Probe), ConnectorCheck> {
+) -> Result<(ConnectorCheck, Probe), Box<ConnectorCheck>> {
     let started = Instant::now();
     let size = if one_is_enough { 1 } else { PAGE_SIZE };
     let window = last_day();
@@ -272,8 +272,10 @@ async fn read_probe(
             .activities(application, None, window, size, None)
             .await
             .map_err(|error| {
-                check(READ_CHECK, CheckStatus::Fail, started, error.message())
-                    .with_remediation(remediation(&error))
+                Box::new(
+                    check(READ_CHECK, CheckStatus::Fail, started, error.message())
+                        .with_remediation(remediation(&error)),
+                )
             })?;
         let more = if page.next.is_some() { "+" } else { "" };
         counts.push(format!("{}{more}", page.activities.len()));
