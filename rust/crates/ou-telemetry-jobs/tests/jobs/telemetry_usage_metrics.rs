@@ -35,6 +35,21 @@ async fn seed_project(pool: &PgPool, publishes: bool) -> Result<Uuid, AnyError> 
     Ok(id)
 }
 
+/// The project's service `checkout`, which the catalog links to the series.
+async fn seed_service(pool: &PgPool, project: Uuid) -> Result<Uuid, AnyError> {
+    let id = Uuid::new_v4();
+    write_unchecked(
+        pool,
+        &format!(
+            r#"INSERT INTO "Service" ("_id", version, "projectId", name, slug)
+               VALUES ('{id}', 1, '{project}', 'checkout', 'checkout-{}')"#,
+            &id.simple().to_string()[..8]
+        ),
+    )
+    .await?;
+    Ok(id)
+}
+
 async fn set_publishes(pool: &PgPool, project: Uuid, publishes: bool) -> TestResult {
     sqlx::query(r#"UPDATE "Project" SET "publishTelemetryUsageMetrics" = $2 WHERE "_id" = $1"#)
         .bind(project)
@@ -89,7 +104,7 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
 
     let project = seed_project(&pool, true).await?;
     let stopped = seed_project(&pool, true).await?;
-    let service = Uuid::new_v4();
+    let service = seed_service(&pool, project).await?;
     let host = Uuid::new_v4();
     let gate = PgValkeyBudgetGate::new(pool.clone(), Some(client.clone()));
 

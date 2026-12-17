@@ -137,7 +137,8 @@ async fn of_several_signals_only_the_one_over_its_budget_is_dropped() -> TestRes
     assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
 
     // Datadog's agent is not made to send the same logs again all day.
-    let (status, _, _) = post(&app, "/api/v2/logs", r#"[{"message":"order placed"}]"#).await?;
+    let logs = r#"[{"message":"order placed"}]"#;
+    let (status, _, _) = post(&app, "/datadog/api/v2/logs", logs).await?;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert!(buffer.rows_for_table("LogItemV3").is_empty());
     Ok(())
