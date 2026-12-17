@@ -11,6 +11,8 @@
 //!   project's does.
 //! - The teams on a project's SAML or OIDC provider are teams the person saving it could add
 //!   someone to: people who sign in with it join them.
+//! - Every server hears at once of a provider turned off, turned on or deleted, and of a change
+//!   to whom the server's own providers sign in.
 
 use crate::sso_hooks::{fill_oidc_provider_defaults, fill_saml_provider_defaults};
 use async_trait::async_trait;
@@ -18,11 +20,14 @@ use ou_db_pg::grant_ceiling::{
     assert_can_save_provider_teams, is_only_switching_off, SsoProviderKind,
 };
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
-    PgHookRegistry, UpdateBy,
+    relation_id, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,
+    DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks, OnCreate, OnDelete, OnUpdate,
+    PgHookRegistry, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Whose clock a provider's `signInsEndedAt` is written by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,5 +278,190 @@ pub fn register_sso_provider_write_hooks(
         "ProjectOIDC",
         Arc::new(ProviderTeamGrantHooks::new(SsoProviderKind::Oidc)),
     )?;
+    Ok(())
+}
+
+/// Which sign-in rules a write changes, for who hears of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignInRulesOf {
+    /// A project's own provider: its project's.
+    Project,
+    /// One of the server's providers, or the projects attached to one: every project's.
+    Server,
+}
+
+/// Every server hears at once of a provider turned off, on or deleted, and of a change to whom
+/// the server's own providers sign in (Node's `ProjectSsoProviderChanges.announce` and
+/// `announceGlobalSignInChange`): what each keeps of the providers is read again, so a page
+/// signed in with a provider that was turned off is told to sign in again then, not a minute
+/// later, and no server keeps answering "off" for one turned on.
+#[derive(Debug, Clone)]
+pub struct SignInRulesAnnounceHooks {
+    access_changes: AccessChangeRelay,
+    rules_of: SignInRulesOf,
+}
+
+/// The projects whose provider a write turns off or on, or deletes.
+struct ChangedProjects(BTreeSet<String>);
+
+/// The columns of the server's providers and their attachments that decide whom they sign in.
+const SERVER_RULE_COLUMNS: &[&str] = &["isEnabled", "restrictToAttachedProjects"];
+
+impl SignInRulesAnnounceHooks {
+    async fn announce(&self, project_id: Option<String>) {
+        self.access_changes
+            .announce(AccessChange::SignInRulesChanged { project_id })
+            .await;
+    }
+
+    async fn announce_carried(&self, carried: &mut CarryForward) {
+        if let Some(ChangedProjects(projects)) = carried.take::<ChangedProjects>() {
+            for project in projects {
+                self.announce(Some(project)).await;
+            }
+        }
+    }
+}
+
+/// What is read of a project's providers before a write of them.
+fn provider_standing_select() -> Map<String, Value> {
+    ["_id", "projectId", "isEnabled"]
+        .into_iter()
+        .map(|column| (column.to_string(), Value::Bool(true)))
+        .collect()
+}
+
+#[async_trait]
+impl ModelHooks for SignInRulesAnnounceHooks {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if self.rules_of == SignInRulesOf::Server {
+            self.announce(None).await;
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let written = update_by.data.get("isEnabled").and_then(Value::as_bool);
+        let (Some(written), SignInRulesOf::Project) = (written, self.rules_of) else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(
+                ctx.table,
+                &mut update_by,
+                &provider_standing_select(),
+            )
+            .await?;
+        let changed = rows
+            .iter()
+            .filter(|row| row.get("isEnabled").and_then(Value::as_bool) != Some(written))
+            .filter_map(|row| row.get("projectId").and_then(relation_id::read))
+            .collect();
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(ChangedProjects(changed)),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.announce_carried(&mut on_update.carry_forward).await;
+        let data = &on_update.update_by.data;
+        let changes_rules = SERVER_RULE_COLUMNS
+            .iter()
+            .any(|column| data.contains_key(*column));
+        if self.rules_of == SignInRulesOf::Server && changes_rules && !updated_ids.is_empty() {
+            self.announce(None).await;
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if self.rules_of == SignInRulesOf::Server {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(
+                ctx.table,
+                &mut delete_by,
+                &provider_standing_select(),
+            )
+            .await?;
+        let changed = rows
+            .iter()
+            .filter(|row| row.get("isEnabled") == Some(&Value::Bool(true)))
+            .filter_map(|row| row.get("projectId").and_then(relation_id::read))
+            .collect();
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(ChangedProjects(changed)),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.announce_carried(&mut on_delete.carry_forward).await;
+        if self.rules_of == SignInRulesOf::Server && !deleted_ids.is_empty() {
+            self.announce(None).await;
+        }
+        Ok(())
+    }
+
+    /// A purge runs no `on_delete_success`.
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
+    }
+}
+
+/// Registers the hooks telling every server, through `access_changes`, of a change to whom the
+/// single sign-on providers sign in.
+pub fn register_sign_in_rule_announcements(
+    registry: &mut PgHookRegistry,
+    access_changes: &AccessChangeRelay,
+) -> Result<(), HookRegistryError> {
+    for (table, rules_of) in [
+        ("ProjectSSO", SignInRulesOf::Project),
+        ("ProjectOIDC", SignInRulesOf::Project),
+        ("GlobalSSO", SignInRulesOf::Server),
+        ("GlobalOIDC", SignInRulesOf::Server),
+        ("GlobalSSOProject", SignInRulesOf::Server),
+        ("GlobalOIDCProject", SignInRulesOf::Server),
+    ] {
+        registry.register_additional(
+            table,
+            Arc::new(SignInRulesAnnounceHooks {
+                access_changes: access_changes.clone(),
+                rules_of,
+            }),
+        )?;
+    }
     Ok(())
 }

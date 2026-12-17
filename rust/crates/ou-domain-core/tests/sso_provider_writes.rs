@@ -3,20 +3,27 @@
 //! server's hooks, with who is who read by `PgAuthResolver` from rows written as Node writes
 //! them (Node's `SsoSignInsEnded`, `SsoProviderTeamGrant` and provider services): a provider
 //! turned off ends the sign-ins it gave, turning it on again brings none back; a dashboard's
-//! provider gets its usual settings; and a project's provider hands people only to teams its
-//! saver could invite them to.
+//! provider gets its usual settings; a project's provider hands people only to teams its saver
+//! could invite them to; and every server hears at once of a provider turned off, turned on or
+//! deleted, so a sign-in with it stops counting then and not when what the server keeps runs out.
 
 use axum::body::Body;
 use axum::Router;
-use http::{Method, Request, StatusCode};
+use http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_auth::crypto_tokens::{JsonWebToken, SsoSignInClaims, TokenSigningKey};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::store::{IdentityStore, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
-use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
+use ou_base_api::{
+    AuthResolver, BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings, SsoCheckStatus,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, AccessChangeRelay, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
 use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
@@ -38,6 +45,10 @@ struct Shared {
     _db: TestPgDatabase,
     pool: PgPool,
     app: Router,
+    /// The app's own writes, through the same hooks.
+    service: PgService,
+    /// Who is who, as the app's servers keep it and forget it.
+    resolver: Arc<PgAuthResolver>,
 }
 
 /// A scene: a project, over the shared database.
@@ -93,6 +104,8 @@ async fn shared() -> TestResult<Option<Shared>> {
     )?;
     register_domain_hooks(&mut hooks)?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut hooks)?;
+    let access_changes = AccessChangeRelay::new();
+    ou_auth::sso_provider_writes::register_sign_in_rule_announcements(&mut hooks, &access_changes)?;
     let resolver = PgAuthResolver::with_signing_key(
         pool.clone(),
         PgAuthSettings {
@@ -107,19 +120,32 @@ async fn shared() -> TestResult<Option<Shared>> {
         SECRET.to_string(),
     )
     .with_shared_cache(auth_cache);
+    let resolver = Arc::new(resolver);
+    access_changes.relay_to(resolver.clone());
+    let service_config = PgServiceConfig {
+        encryption_secret: SECRET.to_string(),
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        service_config.clone(),
+    );
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        auth_resolver: Arc::new(resolver),
-        service_config: PgServiceConfig {
-            encryption_secret: SECRET.to_string(),
-            hooks,
-            ..PgServiceConfig::default()
-        },
+        auth_resolver: resolver.clone(),
+        service_config,
         hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });
-    Ok(Some(Shared { _db: db, pool, app }))
+    Ok(Some(Shared {
+        _db: db,
+        pool,
+        app,
+        service,
+        resolver,
+    }))
 }
 
 async fn scene(shared: &Shared) -> TestResult<World> {
@@ -506,6 +532,127 @@ async fn a_project_provider_hands_people_only_to_teams_its_saver_could_invite_th
     Ok(())
 }
 
+/// The cookies of a sign-in `provider` (of kind `kind`) gives `user` now: to `project`, or - the
+/// server's own provider - to every project.
+fn signed_in_with(
+    user: &str,
+    project: Option<&str>,
+    (provider, kind): (&str, &str),
+) -> TestResult<HeaderMap> {
+    let token = JsonWebToken::sign_sso_token(
+        &TokenSigningKey::from_encryption_secret(Some(SECRET)),
+        &SsoSignInClaims {
+            user_id: user.to_string(),
+            project_id: project.map(str::to_string),
+            name: "Someone".to_string(),
+            email: format!("{user}@example.com"),
+            is_master_admin: false,
+            is_general_login: false,
+            sso_provider_id: Some(provider.to_string()),
+            sso_provider_type: Some(kind.to_string()),
+        },
+        None,
+        None,
+    )?;
+    let cookie = project.map_or_else(
+        || format!("global-sso-token={token}"),
+        |project| format!("sso-{project}={token}"),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(http::header::COOKIE, HeaderValue::from_str(&cookie)?);
+    Ok(headers)
+}
+
+async fn a_provider_turned_off_or_deleted_is_heard_of_at_once(shared: &Shared) -> TestResult {
+    let world = scene(shared).await?;
+    let owner = person(&world, &[allow("ProjectOwner")]).await?;
+    let (_, user) = person_with_id(&world, &[allow("ProjectMember")]).await?;
+    let created = create(
+        &world,
+        &owner,
+        "project-sso",
+        json!({
+            "name": "Okta", "description": "SAML", "signatureMethod": "RSA-SHA256",
+            "digestMethod": "SHA256", "signOnURL": "https://idp.example.com/sso",
+            "issuerURL": "https://idp.example.com", "publicCertificate": "certificate",
+            "isEnabled": true,
+        }),
+    )
+    .await?;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let provider = created.body["_id"]
+        .as_str()
+        .or_else(|| created.body["data"]["_id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let standing = |headers: HeaderMap| {
+        let (resolver, user, project) =
+            (shared.resolver.clone(), user.clone(), world.project.clone());
+        async move { resolver.check_project_sso(&user, &project, &headers).await }
+    };
+
+    // The server has just read the provider, and keeps it: the change is told, not waited for.
+    let before = signed_in_with(&user, Some(&world.project), (&provider, "ProjectSSO"))?;
+    assert_eq!(standing(before.clone()).await?, SsoCheckStatus::Satisfied);
+    for on in [false, true] {
+        let changed = change(
+            &world,
+            &owner,
+            "project-sso",
+            &provider,
+            json!({"isEnabled": on}),
+        )
+        .await?;
+        assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+        // Off, it vouches for nobody; on again, not for a sign-in from before it was off.
+        assert_eq!(standing(before.clone()).await?, SsoCheckStatus::Awaited);
+    }
+    // A sign-in's time is in whole seconds.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let after = signed_in_with(&user, Some(&world.project), (&provider, "ProjectSSO"))?;
+    assert_eq!(standing(after.clone()).await?, SsoCheckStatus::Satisfied);
+    let (name, value) = signed_in(&owner);
+    let deleted = ask(
+        &world,
+        Method::DELETE,
+        &format!("/api/project-sso/{provider}"),
+        (name, &value),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(standing(after).await?, SsoCheckStatus::Awaited);
+
+    // One of the server's own providers, which signs people in to every project.
+    let global = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "GlobalSSO" ("_id", "version", "name", "signatureMethod", "digestMethod", "signOnURL", "issuerURL", "publicCertificate", "isEnabled")
+        VALUES ($1, 1, 'Company', 'RSA-SHA256', 'SHA256', 'https://idp.example.com/sso', 'https://idp.example.com', 'certificate', true)"#,
+    )
+    .bind(global)
+    .execute(&world.pool)
+    .await?;
+    let everywhere = signed_in_with(&user, None, (&global.to_string(), "GlobalSSO"))?;
+    assert_eq!(
+        standing(everywhere.clone()).await?,
+        SsoCheckStatus::Satisfied
+    );
+    let table = find_table("GlobalSSO").ok_or("no table GlobalSSO")?;
+    let off = json!({"isEnabled": false});
+    shared
+        .service
+        .update_one_by_id(
+            table,
+            global,
+            off.as_object().cloned().unwrap_or_default(),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    assert_eq!(standing(everywhere).await?, SsoCheckStatus::Awaited);
+    Ok(())
+}
+
 #[tokio::test]
 async fn saving_a_provider_ends_its_sign_ins_and_hands_people_only_to_teams_its_saver_could(
 ) -> TestResult {
@@ -516,5 +663,6 @@ async fn saving_a_provider_ends_its_sign_ins_and_hands_people_only_to_teams_its_
     a_project_provider_hands_people_only_to_teams_its_saver_could_invite_them_to(
         &scene(&shared).await?,
     )
-    .await
+    .await?;
+    a_provider_turned_off_or_deleted_is_heard_of_at_once(&shared).await
 }

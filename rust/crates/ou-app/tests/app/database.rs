@@ -17,8 +17,8 @@ use ou_billing::{
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{
-    find_table, AccessChange, AccessChangeAnnouncer, DbError, HookRegistryError, InteractionProps,
-    PgHookRegistry,
+    find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
+    InteractionProps, PgHookRegistry,
 };
 use ou_model_hooks::ModelHookDeps;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
@@ -65,6 +65,10 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
+    ou_auth::sso_provider_writes::register_sign_in_rule_announcements(
+        &mut each_crates,
+        &AccessChangeRelay::new(),
+    )?;
     register_telemetry_validation_hooks(&mut each_crates)?;
     ou_ingest::host_collector::register_model_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
