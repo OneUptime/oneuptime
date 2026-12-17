@@ -12,7 +12,6 @@ import Email from "Common/Types/Email";
 import HashedString from "Common/Types/HashedString";
 import ObjectID from "Common/Types/ObjectID";
 import { describe, expect, it } from "@jest/globals";
-import { Equal } from "typeorm";
 
 /*
  * CredentialGuard is the gate that keeps `undefined` out of WHERE clauses on unauthenticated
@@ -78,7 +77,13 @@ describe("CredentialGuard", () => {
           new InBetween("a@example.com", "z@example.com"),
         ),
       ).toBe(false);
-      expect(CredentialGuard.isPresent(Equal("user@example.com"))).toBe(false);
+      expect(
+        CredentialGuard.isPresent({
+          "@instanceof": Symbol.for("FindOperator"),
+          _type: "equal",
+          _value: "user@example.com",
+        }),
+      ).toBe(false);
       expect(CredentialGuard.isPresent({})).toBe(false);
       expect(CredentialGuard.isPresent([])).toBe(false);
       expect(CredentialGuard.isPresent(["user@example.com"])).toBe(false);
