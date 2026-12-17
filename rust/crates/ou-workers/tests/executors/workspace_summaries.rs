@@ -250,8 +250,8 @@ async fn seed(pool: &PgPool, now: DateTime<Utc>) -> Result<Seeded, Box<dyn std::
         sqlx::query(
             r#"INSERT INTO "Incident" ("_id", "projectId", "title", "description", "incidentNumber",
                    "incidentNumberWithPrefix", "incidentSeverityId", "currentIncidentStateId",
-                   "declaredAt", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8, $8, NOW(), 1)"#,
+                   "declaredAt", "createdAt", "updatedAt", "version", "slug")
+               VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8, $8, NOW(), 1, gen_random_uuid()::text)"#,
         )
         .bind(id)
         .bind(project)
@@ -536,14 +536,17 @@ async fn conditions_keep_the_records_they_match_by_severity_owner_and_monitor_la
     .execute(&pool)
     .await?;
     let label = insert_named(&pool, "Label", seeded.project, "eu", &[]).await?;
+    let up = [("priority", json!(1))];
+    let up = insert_named(&pool, "MonitorStatus", seeded.project, "Up", &up).await?;
     let monitor = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'Search API', $3, 'Manual', NOW(), NOW(), 1)"#,
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Search API', $3, 'Manual', $4, NOW(), NOW(), 1)"#,
     )
     .bind(monitor)
     .bind(seeded.project)
     .bind(format!("search-{}", monitor.simple()))
+    .bind(up)
     .execute(&pool)
     .await?;
     for (sql, left, right) in [

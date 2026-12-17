@@ -3533,7 +3533,7 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: true,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 2700000,
         allow_overlap: false,
         is_enterprise: false,
     },
