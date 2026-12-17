@@ -20,9 +20,10 @@
 //! permissions of the teams that own it and of the people named as its owners
 //! ([`PgService::check_named_private_records`]).
 //!
-//! The parent a model is read through is the parent rule's (`PgService::check_parents_readable`),
-//! and every other record - labels, teams, people, severities - is one every member reads, which
-//! the reference checks hold to the project. OneUptime and master admins are not asked.
+//! The parent a model is read through is the parent rule's (`PgService::check_create_parents`
+//! and `PgService::check_update_parents`), and every other record - labels, teams, people,
+//! severities - is one every member reads, which the reference checks hold to the project.
+//! OneUptime and master admins are not asked.
 
 use crate::hooks::{CreateBy, FindBy, UpdateBy};
 use crate::labelled_references::labelled_references;
