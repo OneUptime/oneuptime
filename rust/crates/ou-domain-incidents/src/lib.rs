@@ -5,6 +5,8 @@
 pub mod ai_activity;
 pub mod call_keypad;
 pub mod domain_jobs;
+pub mod draft_context;
+pub mod draft_prompts;
 pub mod escalation;
 pub mod fire_drill;
 pub mod grouping;

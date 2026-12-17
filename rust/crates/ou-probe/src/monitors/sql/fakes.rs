@@ -519,6 +519,9 @@ async fn tds_write<S: AsyncWrite + Unpin>(socket: &mut S, payload: &[u8]) -> std
     socket.flush().await
 }
 
+/// The type of the TDS packets a TLS handshake is sent in. No TLS record starts with it.
+const PRELOGIN_PACKET: u8 = 0x12;
+
 /// Server-side TDS PRELOGIN TLS wrapper: unwraps/wraps TLS handshake records inside TDS `0x12`
 /// packets during `TlsAcceptor::accept`, then passes raw TLS stream bytes straight through.
 struct ServerTlsPreloginStream {
@@ -571,6 +574,14 @@ impl AsyncRead for ServerTlsPreloginStream {
                         return Poll::Ready(Ok(()));
                     }
                     this.read_hdr_pos += n;
+                    // The client can send its login right behind the last handshake packet,
+                    // before the handshake is over here: that is TLS, no packet.
+                    if this.read_hdr[0] != PRELOGIN_PACKET {
+                        this.handshake = false;
+                        buf.put_slice(&this.read_hdr[..this.read_hdr_pos]);
+                        this.read_hdr_pos = 0;
+                        return Poll::Ready(Ok(()));
+                    }
                     if this.read_hdr_pos == 8 {
                         let total =
                             usize::from(u16::from_be_bytes([this.read_hdr[2], this.read_hdr[3]]));
@@ -608,7 +619,7 @@ impl AsyncWrite for ServerTlsPreloginStream {
         if this.write_buf.is_empty() {
             let chunk = data.len().min(4088);
             let mut pkt = Vec::with_capacity(8 + chunk);
-            pkt.extend_from_slice(&[0x12, 0x01]);
+            pkt.extend_from_slice(&[PRELOGIN_PACKET, 0x01]);
             pkt.extend_from_slice(&((chunk + 8) as u16).to_be_bytes());
             pkt.extend_from_slice(&[0, 0, 0, 0]);
             pkt.extend_from_slice(&data[..chunk]);
