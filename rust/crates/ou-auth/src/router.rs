@@ -131,6 +131,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
+use ou_security::disposable_email::{
+    self, DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+};
 use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
@@ -1656,6 +1659,15 @@ async fn handle_signup(
         CredentialGuard::assert_present(typed_text(data, "name", TextType::Name), "Name", None)?;
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
+    }
+    // OneUptime Cloud makes no account at a disposable email service
+    // (`DisposableEmailDomain`), an invitation's included: refused alike for
+    // every address at the domain, before the account the address has is
+    // looked up or an invitation's token is spent. Node throws the refusal,
+    // so it is in `error`.
+    if disposable_email::is_refused_for_account(email, state.config.is_billing_enabled) {
+        let refusal = AuthError::BadData(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string());
+        return Ok(refusal.into_thrown_response());
     }
     let attribution = SignUpAttribution::from_signup_data(data);
     let profile = extract_sign_up_profile(data);
@@ -4618,6 +4630,18 @@ async fn finish_social_provider_sign_in(
     // Past the gate, an address with an account signs in as it
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
     let is_new_account = existing.is_none();
+    // OneUptime Cloud makes no account at a disposable email service
+    // (`DisposableEmailDomain`): a Google or Microsoft account can be made
+    // for any address, a disposable one too.
+    if is_new_account
+        && disposable_email::is_refused_for_account(email, state.config.is_billing_enabled)
+    {
+        return Ok(provider_message(
+            DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+            DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+            is_mobile,
+        ));
+    }
     let user = match existing {
         Some(existing) => existing,
         None => create_sso_or_provider_user(state, email, name, attribution).await?,
