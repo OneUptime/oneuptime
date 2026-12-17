@@ -6,9 +6,9 @@
 use crate::client::ClickHouseError;
 use crate::mutable_metric::is_mutable_metric_name;
 use crate::query::{
-    build_bucket_timestamp_select_statement, wire_value_to_string, AggregateRequest,
-    AggregationInterval, AggregationType, CompiledQuery, CountRequest, SortOrder,
-    StatementGenerator, MAX_GROUP_BY_ATTRIBUTE_KEYS,
+    build_bucket_timestamp_select_statement, push_attribute_group_values, wire_value_to_string,
+    AggregateRequest, AggregateShape, AggregationInterval, AggregationType, CompiledQuery,
+    CountRequest, SortOrder, StatementGenerator, MAX_GROUP_BY_ATTRIBUTE_KEYS,
 };
 use crate::settings::QuerySettings;
 use crate::statement::{
@@ -644,7 +644,7 @@ impl MetricRollupRouter {
         }
 
         // 3b. Distribution-aware scalar aggregation when point_type is distribution
-        if is_distribution && req.aggregate_column_name == "value" && req.top_k.is_none() {
+        if is_distribution && req.aggregate_column_name == "value" {
             let compiled = self.build_distribution_scalar_query(&raw_req, &gen, interval)?;
             return Ok(MetricAggregatePlan {
                 target: MetricRouteTarget::Raw {
@@ -1081,89 +1081,24 @@ impl MetricRollupRouter {
         gen: &StatementGenerator<'_>,
         interval: AggregationInterval,
     ) -> Result<CompiledQuery, ClickHouseError> {
-        let has_attr_keys = !req.group_by_attribute_keys.is_empty();
-        if req.group_by_attribute_keys.len() > MAX_GROUP_BY_ATTRIBUTE_KEYS {
-            return Err(ClickHouseError::BadQuery(format!(
-                "groupByAttributeKeys supports at most {MAX_GROUP_BY_ATTRIBUTE_KEYS} keys."
-            )));
-        }
-
-        let agg_col = &req.aggregate_column_name;
-        let ts_col = &req.aggregation_timestamp_column_name;
-        let bucket_by_time = !interval.is_total();
-        let agg_expr = distribution_aware_aggregation_expression(req.aggregation_type, agg_col);
-        let bucket_select = build_bucket_timestamp_select_statement(
-            interval,
-            ts_col,
-            ts_col,
-            req.timezone.as_deref(),
-        )?;
+        check_group_by_attribute_keys(req)?;
         let where_stmt = gen.to_where_statement(&req.query, Some("MetricItemV3"))?;
         let read_filter = gen.read_filter_sql(Some("MetricItemV3"));
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
-        let settings = QuerySettings::for_aggregate();
-
-        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as {agg_col}, "));
-        stmt.append(&bucket_select);
-        for g in &req.group_by {
-            stmt.push_sql(", ");
-            stmt.push_identifier(g);
-        }
-        if has_attr_keys {
-            gen.append_attribute_group_map_select(
-                &mut stmt,
-                &req.group_by_attribute_keys,
-                req.include_sample_attributes,
-            );
-        }
-        stmt.push_sql(" FROM ");
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".MetricItemV3 WHERE TRUE");
-        stmt.append(&where_stmt);
-        stmt.push_sql(&read_filter);
-
-        if bucket_by_time || !req.group_by.is_empty() || has_attr_keys {
-            stmt.push_sql(" GROUP BY ");
-            let mut first = true;
-            if bucket_by_time {
-                stmt.push_sql(ts_col);
-                first = false;
-            }
-            for g in &req.group_by {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_identifier(g);
-                first = false;
-            }
-            for k in &req.group_by_attribute_keys {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_sql("attributes[");
-                stmt.push_text_param(k, ParamOptions::plain());
-                stmt.push_sql("]");
-                first = false;
-            }
-        } else {
-            stmt.push_sql(" HAVING count() > 0");
-        }
-        stmt.push_sql(&format!(" ORDER BY {ts_col} ASC LIMIT "));
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
-        stmt.push_sql(&settings.to_sql_clause());
-
-        let mut columns = vec![agg_col.clone(), ts_col.clone()];
-        columns.extend(req.group_by.iter().cloned());
-        if has_attr_keys && !columns.iter().any(|c| c == "attributes") {
-            columns.push("attributes".to_string());
-        }
-
-        Ok(CompiledQuery {
-            statement: stmt,
-            columns,
-            settings,
+        let source = gen.aggregate_source(
+            req,
+            &["value", "sum", "count", "min", "max"],
+            &where_stmt,
+            &read_filter,
+        );
+        gen.to_grouped_statement(AggregateShape {
+            req,
+            interval,
+            value: &distribution_aware_aggregation_expression(
+                req.aggregation_type,
+                &req.aggregate_column_name,
+            ),
+            source: &source,
+            ranks_by_column: true,
         })
     }
 
@@ -1174,141 +1109,78 @@ impl MetricRollupRouter {
         level: f64,
         interval: AggregationInterval,
     ) -> Result<CompiledQuery, ClickHouseError> {
-        let has_attr_keys = !req.group_by_attribute_keys.is_empty();
-        if req.group_by_attribute_keys.len() > MAX_GROUP_BY_ATTRIBUTE_KEYS {
-            return Err(ClickHouseError::BadQuery(format!(
-                "groupByAttributeKeys supports at most {MAX_GROUP_BY_ATTRIBUTE_KEYS} keys."
-            )));
-        }
-
-        let ts_col = &req.aggregation_timestamp_column_name;
-        let bucket_by_time = !interval.is_total();
+        check_group_by_attribute_keys(req)?;
         let metric_name = req
             .query
             .get("name")
             .and_then(|v| wire_value_to_string(v).ok())
             .unwrap_or_default();
         let is_classic = is_classic_histogram_bucket_name(&metric_name);
-
-        let fanout = if is_classic {
-            classic_histogram_fanout_expression().to_string()
-        } else {
-            percentile_sample_fanout_expression(level)
-        };
-        let bucket_select = build_bucket_timestamp_select_statement(
-            interval,
-            ts_col,
-            ts_col,
-            req.timezone.as_deref(),
-        )?;
         let where_stmt = gen.to_where_statement(&req.query, None)?;
         let read_filter = gen.read_filter_sql(None);
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
-        let settings = QuerySettings::for_aggregate();
 
-        let mut inner_cols = vec![ts_col.clone()];
-        for g in &req.group_by {
-            if !inner_cols.contains(g) {
-                inner_cols.push(g.clone());
+        // Each row fans out into its samples, with its time, its group and its keys' values
+        // beside each.
+        let mut kept = vec![req.aggregation_timestamp_column_name.clone()];
+        for column in &req.group_by {
+            if !kept.contains(column) {
+                kept.push(column.clone());
             }
         }
-        if has_attr_keys && !is_classic && !inner_cols.iter().any(|c| c == "attributes") {
-            inner_cols.push("attributes".to_string());
-        }
-        let inner_cols_sql = inner_cols.join(", ");
-
-        let mut stmt = Statement::from_sql(format!(
-            "SELECT quantileExactWeighted({level})(__pcl_pair.1, toUInt64(greatest(0, round(__pcl_pair.2)))) as value, "
-        ));
-        stmt.append(&bucket_select);
-        for g in &req.group_by {
-            stmt.push_sql(", ");
-            stmt.push_identifier(g);
-        }
-        if has_attr_keys {
-            gen.append_attribute_group_map_select(
-                &mut stmt,
-                &req.group_by_attribute_keys,
-                req.include_sample_attributes,
-            );
-        }
-
+        let kept = kept.join(", ");
+        let mut source = Statement::from_sql(format!(" FROM (SELECT {kept}"));
         if is_classic {
-            let classic_attr_select = if has_attr_keys {
-                ", __classic_attributes AS attributes"
-            } else {
-                ""
-            };
-            stmt.push_sql(&format!(
-                " FROM (SELECT {inner_cols_sql}{classic_attr_select}, arrayJoin({fanout}) AS __pcl_pair FROM (\
-                SELECT {inner_cols_sql}, \
+            // The buckets of one scrape of one series are one histogram.
+            push_attribute_group_values(&mut source, req, "__classic_attributes");
+            source.push_sql(&format!(
+                ", arrayJoin({}) AS __pcl_pair FROM (\
+                SELECT {kept}, \
                 mapSort(mapFilter((k, v) -> k != 'le', attributes)) AS __classic_attributes, \
                 arraySort(b -> b.1, groupArray(tuple(toFloat64OrZero(attributes['le']), toFloat64(coalesce(value, 0))))) AS __classic_buckets \
-                FROM "
+                FROM ",
+                classic_histogram_fanout_expression()
             ));
-            stmt.push_identifier(&self.database);
-            stmt.push_sql(".MetricItemV3 WHERE TRUE");
-            stmt.append(&where_stmt);
-            stmt.push_sql(&read_filter);
-            stmt.push_sql(&format!(
+            source.push_identifier(&self.database);
+            source.push_sql(".MetricItemV3 WHERE TRUE");
+            source.append(&where_stmt);
+            source.push_sql(&read_filter);
+            source.push_sql(&format!(
                 " AND NOT isNaN(ifNull(toFloat64OrNull(attributes['le']), nan)) \
-                GROUP BY primaryEntityId, timeUnixNano, {inner_cols_sql}, __classic_attributes))"
+                GROUP BY primaryEntityId, timeUnixNano, {kept}, __classic_attributes))"
             ));
         } else {
-            stmt.push_sql(&format!(
-                " FROM (SELECT {inner_cols_sql}, arrayJoin({fanout}) AS __pcl_pair FROM "
+            push_attribute_group_values(&mut source, req, "attributes");
+            source.push_sql(&format!(
+                ", arrayJoin({}) AS __pcl_pair FROM ",
+                percentile_sample_fanout_expression(level)
             ));
-            stmt.push_identifier(&self.database);
-            stmt.push_sql(".MetricItemV3 WHERE TRUE");
-            stmt.append(&where_stmt);
-            stmt.push_sql(&read_filter);
-            stmt.push_sql(")");
+            source.push_identifier(&self.database);
+            source.push_sql(".MetricItemV3 WHERE TRUE");
+            source.append(&where_stmt);
+            source.push_sql(&read_filter);
+            source.push_sql(")");
         }
-
-        if bucket_by_time || !req.group_by.is_empty() || has_attr_keys {
-            stmt.push_sql(" GROUP BY ");
-            let mut first = true;
-            if bucket_by_time {
-                stmt.push_sql(ts_col);
-                first = false;
-            }
-            for g in &req.group_by {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_identifier(g);
-                first = false;
-            }
-            for k in &req.group_by_attribute_keys {
-                if !first {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_sql("attributes[");
-                stmt.push_text_param(k, ParamOptions::plain());
-                stmt.push_sql("]");
-                first = false;
-            }
-        } else {
-            stmt.push_sql(" HAVING count() > 0");
-        }
-        stmt.push_sql(&format!(" ORDER BY {ts_col} ASC LIMIT "));
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
-        stmt.push_sql(&settings.to_sql_clause());
-
-        let mut columns = vec!["value".to_string(), ts_col.clone()];
-        columns.extend(req.group_by.iter().cloned());
-        if has_attr_keys && !columns.iter().any(|c| c == "attributes") {
-            columns.push("attributes".to_string());
-        }
-
-        Ok(CompiledQuery {
-            statement: stmt,
-            columns,
-            settings,
+        gen.to_grouped_statement(AggregateShape {
+            req,
+            interval,
+            value: &format!(
+                "quantileExactWeighted({level})(__pcl_pair.1, toUInt64(greatest(0, round(__pcl_pair.2))))"
+            ),
+            source: &source,
+            // The samples are what it is a percentile of: there is no column to rank by.
+            ranks_by_column: false,
         })
     }
+}
+
+/// Refuses an aggregate grouped by more attribute keys than one may be.
+fn check_group_by_attribute_keys(req: &AggregateRequest) -> Result<(), ClickHouseError> {
+    if req.group_by_attribute_keys.len() > MAX_GROUP_BY_ATTRIBUTE_KEYS {
+        return Err(ClickHouseError::BadQuery(format!(
+            "groupByAttributeKeys supports at most {MAX_GROUP_BY_ATTRIBUTE_KEYS} keys."
+        )));
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -2367,8 +2239,8 @@ mod tests {
             "expected attribute map select in distribution SQL: {dist_sql}"
         );
         assert!(
-            dist_sql.contains("GROUP BY time, attributes["),
-            "expected GROUP BY attributes[...] in distribution SQL: {dist_sql}"
+            dist_sql.contains("GROUP BY time, __attr_grp_0, __attr_grp_1 "),
+            "expected the keys' values grouped by in distribution SQL: {dist_sql}"
         );
         assert!(dist_plan.compiled.columns.iter().any(|c| c == "attributes"));
 
@@ -2387,16 +2259,16 @@ mod tests {
         assert!(pcl_sql.contains("explicitBounds"));
         assert!(pcl_sql.contains("positiveBucketCounts"));
         assert!(
-            pcl_sql.contains("SELECT time, attributes, arrayJoin("),
-            "expected inner subquery to project attributes: {pcl_sql}"
+            pcl_sql.contains("] AS __attr_grp_1, arrayJoin("),
+            "expected inner subquery to extract the keys' values: {pcl_sql}"
         );
         assert!(
             pcl_sql.contains(") AS attributes"),
             "expected outer attribute map select in percentile SQL: {pcl_sql}"
         );
         assert!(
-            pcl_sql.contains("GROUP BY time, attributes["),
-            "expected outer GROUP BY attributes[...] in percentile SQL: {pcl_sql}"
+            pcl_sql.contains("GROUP BY time, __attr_grp_0, __attr_grp_1 "),
+            "expected the keys' values grouped by in percentile SQL: {pcl_sql}"
         );
         assert!(pcl_plan.compiled.columns.iter().any(|c| c == "attributes"));
 
@@ -2410,16 +2282,16 @@ mod tests {
         let classic_plan = router.route_aggregate(&classic_req, &MetricRoutingHints::default())?;
         let classic_sql = &classic_plan.compiled.statement.sql;
         assert!(
-            classic_sql.contains("__classic_attributes AS attributes"),
-            "expected classic histogram middle subquery to forward __classic_attributes AS attributes: {classic_sql}"
+            classic_sql.contains("__classic_attributes AS __sample_attrs, time AS __sample_time"),
+            "expected the series' own attributes sampled: {classic_sql}"
         );
         assert!(
-            classic_sql.contains("any(attributes) AS attributes"),
+            classic_sql.contains("mapUpdate(argMax(__sample_attrs, __sample_time), map("),
             "expected sample attributes select: {classic_sql}"
         );
         assert!(
-            classic_sql.contains("GROUP BY time, attributes["),
-            "expected classic outer GROUP BY attributes[...]: {classic_sql}"
+            classic_sql.contains("GROUP BY time, __attr_grp_0, __attr_grp_1 "),
+            "expected the keys' values grouped by: {classic_sql}"
         );
 
         // 4. Reject more than MAX_GROUP_BY_ATTRIBUTE_KEYS keys.

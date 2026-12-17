@@ -953,6 +953,15 @@ impl ValkeyCacheBackend {
     /// The `server` section of the server's `INFO`, as it answers it: which
     /// server it is, and its release.
     pub async fn server_info(&self) -> Result<String, CacheError> {
+        self.info_of(vec!["server".to_string()]).await
+    }
+
+    /// The server's `INFO`, its default sections, as it answers it.
+    pub async fn info(&self) -> Result<String, CacheError> {
+        self.info_of(Vec::new()).await
+    }
+
+    async fn info_of(&self, sections: Vec<String>) -> Result<String, CacheError> {
         Ok(self
             .client
             .custom(
@@ -961,9 +970,25 @@ impl ValkeyCacheBackend {
                     fred::types::ClusterHash::Random,
                     false,
                 ),
-                vec!["server"],
+                sections,
             )
             .await?)
+    }
+
+    /// The server's clock, in milliseconds since the epoch (`TIME`).
+    pub async fn server_time_ms(&self) -> Result<i64, CacheError> {
+        let (seconds, microseconds): (i64, i64) = self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "TIME",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                Vec::<String>::new(),
+            )
+            .await?;
+        Ok(seconds * 1000 + microseconds / 1000)
     }
 }
 
