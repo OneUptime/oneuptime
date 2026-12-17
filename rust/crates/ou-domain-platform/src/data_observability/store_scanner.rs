@@ -21,6 +21,12 @@
 //! - On missing credentials, unreachable hosts, or unsupported store engines,
 //!   records an honest `'Failed'` status and explicit error message.
 
+use crate::data_observability::collection::{
+    claim_and_queue_due_stores, collect_store, database_connection_refusal, CollectionContext,
+    DatabaseHostGuard, EgressDatabaseHostGuard,
+};
+use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricCatalog};
+use crate::data_observability::table_health_ingest::NoWatchedTableLimit;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
@@ -33,6 +39,7 @@ use sqlx::mysql::MySqlPoolOptions;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Column, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
@@ -51,15 +58,9 @@ pub const SCAN_STATUS_FAILED: &str = "Failed";
 /// Skipped content scan (e.g., disabled by project settings or owned by probe).
 pub const SCAN_STATUS_SKIPPED: &str = "Skipped";
 
-/// Canonical `DataStore.tableHealthStatus` values matching Node (`DataObservability`).
-pub const TABLE_HEALTH_STATUS_COLLECTED: &str = "Collected";
-/// Failed table health collection.
-pub const TABLE_HEALTH_STATUS_FAILED: &str = "Failed";
-
 const DEFAULT_MAX_TABLES_PER_SCAN: usize = 50;
 const DEFAULT_MAX_ROWS_PER_TABLE: usize = 200;
 const DEFAULT_SCAN_INTERVAL_HOURS: i64 = 24;
-const DEFAULT_TABLE_HEALTH_INTERVAL_MINUTES: i64 = 60;
 const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(10);
 
 /// Sensitive data classification hit.
@@ -348,8 +349,48 @@ pub struct StoreScanOutcome {
     pub message: Option<String>,
 }
 
+/// The egress guard this server holds its own database connections to: private addresses are
+/// kept off where `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so, and with billing.
+pub fn server_database_host_guard(deps: &ExecutorDeps) -> EgressDatabaseHostGuard {
+    let mut warnings = Vec::new();
+    EgressDatabaseHostGuard {
+        block_private_addresses: deps.billing_enabled
+            || deps.env.parse_switch(
+                "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+                false,
+                false,
+                &mut warnings,
+            ),
+    }
+}
+
+/// Why this server may not connect where a store's connection string points
+/// (`assertDatabaseConnectionAllowed`): every host it can reach is held to the guard.
+async fn scan_refusal(
+    guard: &dyn DatabaseHostGuard,
+    kind: &str,
+    connection_string: &str,
+) -> Option<String> {
+    if is_postgres_target(kind, connection_string) {
+        return database_connection_refusal(guard, "postgresql", connection_string).await;
+    }
+    if is_mysql_target(kind, connection_string) {
+        return database_connection_refusal(guard, "mysql", connection_string).await;
+    }
+    if is_clickhouse_target(kind, connection_string) {
+        return match url::Url::parse(connection_string.trim()) {
+            Ok(url) => guard.refusal(url.host_str().unwrap_or_default()).await,
+            Err(error) => Some(format!("Invalid ClickHouse connection URL: {error}")),
+        };
+    }
+    None
+}
+
 /// Scans all due, server-owned (`scanProbeId IS NULL`) data stores.
-pub async fn scan_due_data_stores(deps: &ExecutorDeps) -> Result<u64, String> {
+pub async fn scan_due_data_stores(
+    deps: &ExecutorDeps,
+    guard: &dyn DatabaseHostGuard,
+) -> Result<u64, String> {
     let rows = sqlx::query(
         r#"SELECT ds."_id", ds."projectId"
            FROM "DataStore" ds
@@ -369,16 +410,18 @@ pub async fn scan_due_data_stores(deps: &ExecutorDeps) -> Result<u64, String> {
     for r in rows {
         let store_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
         let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = scan_single_data_store(deps, project_id, store_id).await?;
+        let _ = scan_single_data_store(deps, guard, project_id, store_id).await?;
         scanned += 1;
     }
     Ok(scanned)
 }
 
 /// Scans one `DataStore`, refusing to hijack probe-owned stores and respecting
-/// project `"DataSecuritySetting"."isContentScanEnabled"`.
+/// project `"DataSecuritySetting"."isContentScanEnabled"`. It connects only where `guard` lets
+/// it.
 pub async fn scan_single_data_store(
     deps: &ExecutorDeps,
+    guard: &dyn DatabaseHostGuard,
     project_id: Uuid,
     store_id: Uuid,
 ) -> Result<StoreScanOutcome, String> {
@@ -548,6 +591,18 @@ pub async fn scan_single_data_store(
         );
         return fail_content_scan(&deps.pool, store_id, scan_id, started, next_scan_at, &msg).await;
     };
+
+    if let Some(refusal) = scan_refusal(guard, &kind, &conn_url).await {
+        return fail_content_scan(
+            &deps.pool,
+            store_id,
+            scan_id,
+            started,
+            next_scan_at,
+            &refusal,
+        )
+        .await;
+    }
 
     let sample_res = if is_postgres_target(&kind, &conn_url) {
         scan_postgres_content(&conn_url, &exclusions, max_tables, max_rows).await
@@ -1165,427 +1220,6 @@ async fn persist_findings_and_issues(
     Ok(persisted)
 }
 
-// ============================================================================
-// Data Observability Table Health Collector
-// ============================================================================
-
-/// Collected table health metadata for one table/view in a data store.
-#[derive(Debug, Clone)]
-pub struct CollectedTableAsset {
-    /// Schema or database name.
-    pub schema_name: String,
-    /// Table name.
-    pub table_name: String,
-    /// Asset kind (`Table`, `View`).
-    pub asset_kind: String,
-    /// Column count.
-    pub column_count: i32,
-    /// Estimated or exact row count.
-    pub row_count: i64,
-    /// Total relation size in bytes.
-    pub size_in_bytes: i64,
-    /// Last modification timestamp when available.
-    pub last_changed_at: Option<DateTime<Utc>>,
-}
-
-/// Outcome of collecting table health for one `DataStore`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableHealthOutcome {
-    /// Final status (`Collected`, `Failed`, or `Skipped`).
-    pub status: String,
-    /// Number of `"DataAsset"` rows updated/created.
-    pub assets_collected: u64,
-    /// Optional status/error message.
-    pub message: Option<String>,
-}
-
-/// Collects table health for all due server-owned (`scanProbeId IS NULL AND
-/// tableHealthDatabaseServerId IS NULL`) data stores.
-pub async fn collect_due_table_health_stores(deps: &ExecutorDeps) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId"
-           FROM "DataStore"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isArchived", false) = false
-             AND "scanProbeId" IS NULL
-             AND "tableHealthDatabaseServerId" IS NULL
-             AND COALESCE("isTableHealthEnabled", false) = true
-             AND ("nextTableHealthCollectionAt" IS NULL OR "nextTableHealthCollectionAt" <= NOW())
-           ORDER BY "nextTableHealthCollectionAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 25"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due table-health DataStores: {err}"))?;
-
-    let mut collected = 0u64;
-    for r in rows {
-        let store_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = collect_single_table_health_store(deps, project_id, store_id).await?;
-        collected += 1;
-    }
-    Ok(collected)
-}
-
-/// Collects live table health for one `DataStore`, refusing to touch stores
-/// owned by a probe (`scanProbeId`) or database agent (`tableHealthDatabaseServerId`).
-pub async fn collect_single_table_health_store(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    store_id: Uuid,
-) -> Result<TableHealthOutcome, String> {
-    let row_opt = sqlx::query(
-        r#"SELECT "_id", "name", "kind", "connectionString", "scanProbeId",
-                  "tableHealthDatabaseServerId"
-           FROM "DataStore"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(store_id)
-    .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to load DataStore {store_id}: {err}"))?;
-
-    let Some(row) = row_opt else {
-        return Ok(TableHealthOutcome {
-            status: SCAN_STATUS_SKIPPED.to_string(),
-            assets_collected: 0,
-            message: Some("DataStore not found.".to_string()),
-        });
-    };
-
-    let scan_probe_id: Option<Uuid> = row.try_get("scanProbeId").unwrap_or(None);
-    let db_server_id: Option<Uuid> = row.try_get("tableHealthDatabaseServerId").unwrap_or(None);
-    if scan_probe_id.is_some() || db_server_id.is_some() {
-        return Ok(TableHealthOutcome {
-            status: SCAN_STATUS_SKIPPED.to_string(),
-            assets_collected: 0,
-            message: Some(
-                "Store table health is collected by a probe or database agent; server collector skipped."
-                    .to_string(),
-            ),
-        });
-    }
-
-    let now = Utc::now();
-    let next_at = now + Duration::minutes(DEFAULT_TABLE_HEALTH_INTERVAL_MINUTES);
-    let store_name: String = row
-        .try_get("name")
-        .unwrap_or_else(|_| "Data Store".to_string());
-    let kind: String = row.try_get("kind").unwrap_or_default();
-    let raw_conn: Option<String> = row.try_get("connectionString").unwrap_or(None);
-    let prev_secret = deps.env.previous_encryption_secret();
-    let conn_str = raw_conn.as_deref().map(|s| {
-        decrypt_with_rotation(s, deps.service.encryption_secret(), prev_secret.as_deref())
-            .unwrap_or_else(|_| s.to_string())
-    });
-
-    let Some(conn_url) = conn_str.filter(|s| !s.trim().is_empty()) else {
-        let msg = format!(
-            "No connectionString is configured on data store `{store_name}`; cannot collect table health."
-        );
-        return fail_table_health(&deps.pool, store_id, now, next_at, &msg).await;
-    };
-
-    let assets_res = if is_postgres_target(&kind, &conn_url) {
-        collect_postgres_table_health(&conn_url).await
-    } else if is_mysql_target(&kind, &conn_url) {
-        collect_mysql_table_health(&conn_url).await
-    } else if is_clickhouse_target(&kind, &conn_url) {
-        collect_clickhouse_table_health(&conn_url).await
-    } else {
-        Err(format!(
-            "Direct table health collection is not supported for store kind `{kind}` without a configured probe or database agent."
-        ))
-    };
-
-    match assets_res {
-        Ok(assets) => {
-            for asset in &assets {
-                let asset_key = format!("{}.{}", asset.schema_name, asset.table_name);
-                let existing_id: Option<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "DataAsset"
-                       WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "assetKey" = $3 AND "deletedAt" IS NULL
-                       LIMIT 1"#,
-                )
-                .bind(project_id)
-                .bind(store_id)
-                .bind(&asset_key)
-                .fetch_optional(&deps.pool)
-                .await
-                .unwrap_or(None);
-
-                if let Some(aid) = existing_id {
-                    sqlx::query(
-                        r#"UPDATE "DataAsset"
-                           SET "columnCount" = $2,
-                               "rowCount" = $3,
-                               "sizeInBytes" = $4,
-                               "lastChangedAt" = COALESCE($5, "lastChangedAt"),
-                               "lastCollectedAt" = $6,
-                               "isDropped" = false,
-                               "droppedAt" = NULL,
-                               "updatedAt" = NOW()
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(aid)
-                    .bind(asset.column_count)
-                    .bind(asset.row_count)
-                    .bind(asset.size_in_bytes)
-                    .bind(asset.last_changed_at)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(|err| format!("Failed to update DataAsset: {err}"))?;
-                } else {
-                    sqlx::query(
-                        r#"INSERT INTO "DataAsset" (
-                               "_id", "projectId", "dataStoreId", "dataStoreName", "dataStoreKind",
-                               "assetKey", "schemaName", "name", "assetKind",
-                               "columnCount", "rowCount", "sizeInBytes",
-                               "lastChangedAt", "lastCollectedAt", "firstSeenAt",
-                               "isDropped", "version", "createdByActorType", "createdAt", "updatedAt"
-                           )
-                           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, false, 1, 'System', $14, $14)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(store_id)
-                    .bind(&store_name)
-                    .bind(&kind)
-                    .bind(&asset_key)
-                    .bind(&asset.schema_name)
-                    .bind(&asset.table_name)
-                    .bind(&asset.asset_kind)
-                    .bind(asset.column_count)
-                    .bind(asset.row_count)
-                    .bind(asset.size_in_bytes)
-                    .bind(asset.last_changed_at)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(|err| format!("Failed to insert DataAsset: {err}"))?;
-                }
-            }
-
-            let count = assets.len() as u64;
-            sqlx::query(
-                r#"UPDATE "DataStore"
-                   SET "tableHealthCollectedAt" = $2,
-                       "tableHealthAttemptedAt" = $2,
-                       "tableHealthStatus" = $3,
-                       "tableHealthMessage" = NULL,
-                       "tableHealthAssetCount" = $4,
-                       "nextTableHealthCollectionAt" = $5,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(store_id)
-            .bind(now)
-            .bind(TABLE_HEALTH_STATUS_COLLECTED)
-            .bind(count as i32)
-            .bind(next_at)
-            .execute(&deps.pool)
-            .await
-            .map_err(|err| format!("Failed to update DataStore tableHealthStatus: {err}"))?;
-
-            Ok(TableHealthOutcome {
-                status: TABLE_HEALTH_STATUS_COLLECTED.to_string(),
-                assets_collected: count,
-                message: None,
-            })
-        }
-        Err(err) => fail_table_health(&deps.pool, store_id, now, next_at, &err).await,
-    }
-}
-
-async fn fail_table_health(
-    pool: &PgPool,
-    store_id: Uuid,
-    now: DateTime<Utc>,
-    next_at: DateTime<Utc>,
-    msg: &str,
-) -> Result<TableHealthOutcome, String> {
-    let _ = sqlx::query(
-        r#"UPDATE "DataStore"
-           SET "tableHealthAttemptedAt" = $2,
-               "tableHealthStatus" = $3,
-               "tableHealthMessage" = $4,
-               "nextTableHealthCollectionAt" = $5,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
-    .bind(store_id)
-    .bind(now)
-    .bind(TABLE_HEALTH_STATUS_FAILED)
-    .bind(msg.chars().take(1000).collect::<String>())
-    .bind(next_at)
-    .execute(pool)
-    .await;
-    Ok(TableHealthOutcome {
-        status: TABLE_HEALTH_STATUS_FAILED.to_string(),
-        assets_collected: 0,
-        message: Some(msg.to_string()),
-    })
-}
-
-async fn collect_postgres_table_health(conn_url: &str) -> Result<Vec<CollectedTableAsset>, String> {
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(CONNECT_TIMEOUT)
-        .connect(conn_url)
-        .await
-        .map_err(|err| format!("Failed to connect to PostgreSQL for table health: {err}"))?;
-
-    let rows = sqlx::query(
-        r#"SELECT
-               n.nspname AS schema_name,
-               c.relname AS table_name,
-               CASE WHEN c.relkind = 'v' THEN 'View' ELSE 'Table' END AS asset_kind,
-               (SELECT COUNT(*)::int FROM pg_attribute a
-                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS col_count,
-               GREATEST(COALESCE(s.n_live_tup, GREATEST(c.reltuples::bigint, 0)), 0)::bigint AS row_count,
-               pg_total_relation_size(c.oid)::bigint AS size_bytes
-           FROM pg_class c
-           JOIN pg_namespace n ON n.oid = c.relnamespace
-           LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
-           WHERE c.relkind IN ('r', 'p', 'v')
-             AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-           ORDER BY n.nspname ASC, c.relname ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(&pool)
-    .await
-    .map_err(|err| format!("Failed to read PostgreSQL table health metadata: {err}"))?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        out.push(CollectedTableAsset {
-            schema_name: r.try_get("schema_name").unwrap_or_default(),
-            table_name: r.try_get("table_name").unwrap_or_default(),
-            asset_kind: r
-                .try_get("asset_kind")
-                .unwrap_or_else(|_| "Table".to_string()),
-            column_count: r.try_get("col_count").unwrap_or(0),
-            row_count: r.try_get("row_count").unwrap_or(0),
-            size_in_bytes: r.try_get("size_bytes").unwrap_or(0),
-            last_changed_at: None,
-        });
-    }
-    pool.close().await;
-    Ok(out)
-}
-
-async fn collect_mysql_table_health(conn_url: &str) -> Result<Vec<CollectedTableAsset>, String> {
-    let pool = MySqlPoolOptions::new()
-        .max_connections(2)
-        .acquire_timeout(CONNECT_TIMEOUT)
-        .connect(conn_url)
-        .await
-        .map_err(|err| format!("Failed to connect to MySQL for table health: {err}"))?;
-
-    let rows = sqlx::query(
-        r#"SELECT
-               t.table_schema AS schema_name,
-               t.table_name AS table_name,
-               CASE WHEN t.table_type = 'VIEW' THEN 'View' ELSE 'Table' END AS asset_kind,
-               COALESCE(t.table_rows, 0) AS row_count,
-               COALESCE(t.data_length, 0) + COALESCE(t.index_length, 0) AS size_bytes,
-               (SELECT COUNT(*) FROM information_schema.columns c
-                WHERE c.table_schema = t.table_schema AND c.table_name = t.table_name) AS col_count
-           FROM information_schema.tables t
-           WHERE t.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
-           ORDER BY t.table_schema ASC, t.table_name ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(&pool)
-    .await
-    .map_err(|err| format!("Failed to read MySQL table health metadata: {err}"))?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        out.push(CollectedTableAsset {
-            schema_name: r.try_get("schema_name").unwrap_or_default(),
-            table_name: r.try_get("table_name").unwrap_or_default(),
-            asset_kind: r
-                .try_get("asset_kind")
-                .unwrap_or_else(|_| "Table".to_string()),
-            column_count: r.try_get::<i64, _>("col_count").unwrap_or(0) as i32,
-            row_count: r.try_get::<i64, _>("row_count").unwrap_or(0),
-            size_in_bytes: r.try_get::<i64, _>("size_bytes").unwrap_or(0),
-            last_changed_at: None,
-        });
-    }
-    pool.close().await;
-    Ok(out)
-}
-
-async fn collect_clickhouse_table_health(
-    conn_url: &str,
-) -> Result<Vec<CollectedTableAsset>, String> {
-    let ch = build_target_clickhouse_client(conn_url)?;
-    let stmt = Statement::from_sql(
-        "SELECT database, name, engine, \
-         coalesce(total_rows, 0) AS row_count, \
-         coalesce(total_bytes, 0) AS size_bytes \
-         FROM system.tables \
-         WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema') \
-         ORDER BY database ASC, name ASC LIMIT 500",
-    );
-    let rows = ch
-        .query_statement_json_values(&stmt, &QuerySettings::background())
-        .await
-        .map_err(|err| format!("Failed to read ClickHouse table health metadata: {err}"))?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        let schema_name = r
-            .get("database")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let table_name = r
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let engine = r.get("engine").and_then(Value::as_str).unwrap_or("");
-        let row_count = r
-            .get("row_count")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
-            .unwrap_or(0);
-        let size_in_bytes = r
-            .get("size_bytes")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
-            .unwrap_or(0);
-        out.push(CollectedTableAsset {
-            schema_name,
-            table_name,
-            asset_kind: if engine.contains("View") {
-                "View".to_string()
-            } else {
-                "Table".to_string()
-            },
-            column_count: 0,
-            row_count,
-            size_in_bytes,
-            last_changed_at: None,
-        });
-    }
-    Ok(out)
-}
-
-// ============================================================================
-// Additional Real Data Observability & Data Security Helpers
-// ============================================================================
-
 /// Counts active watched tables (`DataAsset` where `isDropped = false`) and
 /// reconciles `DataStore.tableHealthAssetCount`.
 pub async fn count_watched_tables(pool: &PgPool) -> Result<u64, String> {
@@ -1797,10 +1431,46 @@ fn quote_mysql_ident(ident: &str) -> String {
 }
 
 fn extract_uuid_payload(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
-    ctx.payload
-        .get(key)
+    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+    data.get(key)
+        .or_else(|| ctx.payload.get(key))
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
+}
+
+/// The collection of one store, with what the executor's deps reach: ClickHouse for its
+/// metric rows, the egress guard the server keeps, the key its connection string is kept with.
+pub async fn collect_store_with_deps(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    store_id: Uuid,
+) -> Result<Option<crate::data_observability::table_health_ingest::TableHealthIngestResult>, String>
+{
+    let Some(clickhouse) = deps.clickhouse.clone() else {
+        return Err(
+            "Data Observability cannot collect a store: the telemetry database is not reachable from this process.".to_string(),
+        );
+    };
+    let writer = ClickHouseMetricRowsWriter::new(
+        clickhouse,
+        Some(MetricCatalog {
+            pool: deps.pool.clone(),
+            service: Arc::clone(&deps.service),
+            valkey: deps.valkey.clone(),
+        }),
+    );
+    let guard = server_database_host_guard(deps);
+    let previous_secret = deps.env.previous_encryption_secret();
+    let ctx = CollectionContext {
+        pool: &deps.pool,
+        service: &deps.service,
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &guard,
+        encryption_secret: deps.service.encryption_secret(),
+        previous_encryption_secret: previous_secret.as_deref(),
+    };
+    collect_store(&ctx, project_id, store_id).await
 }
 
 // ============================================================================
@@ -1829,7 +1499,8 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         match spec.name {
             "DataSecurity:ScanDueStores" => {
-                let count = scan_due_data_stores(&self.deps)
+                let guard = server_database_host_guard(&self.deps);
+                let count = scan_due_data_stores(&self.deps, &guard)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
@@ -1854,7 +1525,8 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                     .map_err(|e| HandlerError::Failed(e.to_string()))?
                     .ok_or_else(|| HandlerError::Failed(format!("DataStore {store_id} not found.")))?,
                 };
-                let out = scan_single_data_store(&self.deps, project_id, store_id)
+                let guard = server_database_host_guard(&self.deps);
+                let out = scan_single_data_store(&self.deps, &guard, project_id, store_id)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
@@ -1866,40 +1538,39 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                 })
             }
             "DataObservability:CollectDueStores" => {
-                let count = collect_due_table_health_stores(&self.deps)
+                let deadline = ctx.deadline.clone();
+                let has_passed = move || deadline.has_passed();
+                let count = claim_and_queue_due_stores(&self.deps.pool, &has_passed)
                     .await
-                    .map_err(HandlerError::Failed)?;
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
                 Ok(JobExecutionResult {
-                    records_processed: count,
-                    summary: format!("Collected table health for {count} due server-owned DataStores"),
+                    records_processed: u64::try_from(count).unwrap_or(0),
+                    summary: format!("Queued the collection of {count} due stores"),
                 })
             }
             "DataObservability:CollectStore" => {
-                let Some(store_id) = extract_uuid_payload(ctx, "dataStoreId") else {
-                    return Err(HandlerError::Failed(
-                        "DataObservability:CollectStore requires `dataStoreId`.".to_string(),
-                    ));
+                let (Some(project_id), Some(store_id)) = (
+                    extract_uuid_payload(ctx, "projectId"),
+                    extract_uuid_payload(ctx, "dataStoreId"),
+                ) else {
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "DataObservability:CollectStore names no store".to_string(),
+                    });
                 };
-                let project_id = match extract_uuid_payload(ctx, "projectId") {
-                    Some(pid) => pid,
-                    None => sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "projectId" FROM "DataStore" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(store_id)
-                    .fetch_optional(&self.deps.pool)
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
-                    .ok_or_else(|| HandlerError::Failed(format!("DataStore {store_id} not found.")))?,
-                };
-                let out = collect_single_table_health_store(&self.deps, project_id, store_id)
+                let collected = collect_store_with_deps(&self.deps, project_id, store_id)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: out.assets_collected,
-                    summary: format!(
-                        "DataStore {store_id} table health {}: {} assets",
-                        out.status, out.assets_collected
-                    ),
+                    records_processed: collected
+                        .map_or(0, |r| u64::try_from(r.created + r.updated).unwrap_or(0)),
+                    summary: match collected {
+                        Some(r) => format!(
+                            "Store {store_id} collected: {} tables found, {} changed, {} dropped, {} restored, {} metric rows",
+                            r.created, r.updated, r.dropped, r.restored, r.metric_rows
+                        ),
+                        None => format!("Store {store_id} was not collected here"),
+                    },
                 })
             }
             "DataObservability:CountWatchedTables" => {
