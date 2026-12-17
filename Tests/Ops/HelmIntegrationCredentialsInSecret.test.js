@@ -152,6 +152,10 @@ const INTEGRATION_CREDENTIALS = [
     "AZURE_MARKETPLACE_CLIENT_SECRET",
   ),
   inIntegrations(
+    "cloudMarketplace.googleCloud.serviceAccountKey",
+    "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
+  ),
+  inIntegrations(
     "cloudMarketplace.vercel.clientSecret",
     "VERCEL_MARKETPLACE_CLIENT_SECRET",
   ),

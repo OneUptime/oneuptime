@@ -510,13 +510,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/kubernetes-resource/compliance/:clusterId",
-        ],
-        issue: 14503,
-    },
-    NotPortedRoute {
         answer: "Testing AI connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -877,13 +870,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
-    },
-    NotPortedHook {
-        table: "SecurityPlaybook",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
     },
     NotPortedHook {
         table: "ServiceAINote",

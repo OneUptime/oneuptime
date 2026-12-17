@@ -65,6 +65,7 @@ pub mod slo_evaluator;
 pub mod slo_feed;
 pub mod slo_metrics;
 pub mod slo_notifications;
+pub mod slo_request_filter;
 pub mod slo_templates;
 pub mod state;
 pub mod status_page_content;
