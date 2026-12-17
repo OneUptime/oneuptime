@@ -2155,6 +2155,7 @@ dependencies = [
  "ou-db-pg",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-tz",
  "ou-wire",
  "parking_lot",

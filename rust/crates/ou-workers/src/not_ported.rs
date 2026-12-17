@@ -601,7 +601,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEntityRisk:RecomputeProject",
         14511,
-        "Nothing queues it when a project's entity criticality changes; when run it only does what SecurityEntityRisk:Refresh does.",
+        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
     ),
     partial(
         "SecurityEntityRisk:Refresh",
