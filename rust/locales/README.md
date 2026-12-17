@@ -101,7 +101,8 @@ test report.
   time zone); percentages and durations from `ou_i18n::figures`, the same way.
   Rust has no such data of its own, so each language's is kept in
   `rust/crates/ou-i18n/data`: after you add a language, run
-  `npm run i18n:server-dates`.
+  `npm run i18n:server-dates`, and `node Scripts/I18n/ServerIntl.js` for the
+  money, percents and days below.
 - **Text messages** keep a space before every link in every language: a link
   goes out exactly as written (`Common/Utils/Sms/SubscriberSms.ts`), and only a
   word that starts with it is a link.
