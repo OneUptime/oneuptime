@@ -1151,6 +1151,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         } else {
             NOTE_MAX_TOKENS
         });
+        ai_request.llm_provider_id = request.llm_provider_id;
         ai_request.temperature = Some(DRAFT_TEMPERATURE);
         // The browser waits on this answer behind the proxy's budget: one bounded attempt.
         ai_request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
