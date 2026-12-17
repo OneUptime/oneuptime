@@ -24,8 +24,8 @@ use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLength
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
 use ou_db_pg::{
-    find_table, AuditEmitter, AuditEvent, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor, UpdateBy,
+    find_table, AuditEmitter, AuditEvent, DeleteBy, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_ee::governance::{
     build_governance_api_router, build_pg_session_length_router, build_redacted_audit_changes,
