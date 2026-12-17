@@ -150,10 +150,12 @@ fn read_url(value: &str) -> Result<SearchConnection, String> {
                     _ => return refuse("Set verify_certificate to true or false."),
                 }
             }
-            name => return refuse(format!(
+            name => {
+                return refuse(format!(
                 "OneUptime reads only api_key and verify_certificate after the address. Remove {}.",
                 first_64(name)
-            )),
+            ))
+            }
         }
     }
     let (username, password) = (
