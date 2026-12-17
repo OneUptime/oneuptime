@@ -116,7 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea; Node also started a repair of failing CI, kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
     partial(
         "AIAgent:UpdateConnectionStatus",
@@ -373,11 +373,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14998,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    not_run(
-        "Kubernetes:RefreshComplianceSummaries",
-        14503,
-        "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
-    ),
     partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
@@ -392,16 +387,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "LlmObservability:PullDueConnections",
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
-    ),
-    not_run(
-        "Marketplace:ReportUsage",
-        14512,
-        "Reported each marketplace-billed project's usage to AWS, Azure or Google Cloud; no marketplace is connected here.",
-    ),
-    not_run(
-        "Marketplace:SyncPurchases",
-        14512,
-        "Read each live marketplace purchase back and ended or resumed it; no marketplace is connected here.",
     ),
     not_run(
         "Marketplace:VercelBilling",
@@ -649,14 +634,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
     partial(
-        "SignInSettingsCleared:SendEmail",
-        14752,
-        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
-    ),
-    partial(
         "Slo:EvaluateSlos",
         14514,
-        "A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
+        "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",

@@ -2139,6 +2139,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
  "log",
@@ -2240,6 +2241,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
  "ou-runbook",
@@ -3024,6 +3026,7 @@ dependencies = [
 name = "ou-i18n"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -3264,6 +3267,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "ou-testkit",
@@ -3281,6 +3285,13 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-network-events"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3785,6 +3796,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",

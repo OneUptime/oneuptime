@@ -35,6 +35,7 @@ use ou_db_pg::PgService;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::code_fix::ci_repair::CiRepairs;
 use crate::code_fix::fix_pull_request_read::FixPullRequestReads;
 use crate::code_fix::github_deliveries::GitHubDeliveries;
 use crate::code_fix::pull_request_opener::CodeHosts;
@@ -98,6 +99,8 @@ pub struct CodeWebhooks {
     product_name: Option<Arc<dyn ProductNameSource>>,
     /// The products this server keeps on: none means every one.
     server_products: Option<ServerProducts>,
+    /// What repairs a failing check on one of OneUptime AI's pull requests.
+    ci_repairs: Option<CiRepairs>,
 }
 
 impl std::fmt::Debug for CodeWebhooks {
@@ -130,6 +133,7 @@ impl CodeWebhooks {
             dashboard_url: dashboard_url.into().trim_end_matches('/').to_string(),
             product_name: None,
             server_products: None,
+            ci_repairs: None,
         }
     }
 
@@ -154,6 +158,14 @@ impl CodeWebhooks {
     #[must_use]
     pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
         self.server_products = Some(server_products);
+        self
+    }
+
+    /// Repairs a failing check GitHub says of on one of OneUptime AI's pull requests with
+    /// `ci_repairs`; without it, such a check starts nothing.
+    #[must_use]
+    pub fn with_ci_repairs(mut self, ci_repairs: CiRepairs) -> Self {
+        self.ci_repairs = Some(ci_repairs);
         self
     }
 

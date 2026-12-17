@@ -5,7 +5,9 @@
 
 use crate::js::number_value;
 use crate::plain::Plain;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// `POD_SECURITY_BLOCK_VERSION`: raised when the block changes shape.
 pub const POD_SECURITY_BLOCK_VERSION: i64 = 1;
@@ -332,6 +334,424 @@ pub fn read_pod_security(spec_value: &Plain, annotations: &Map<String, Value>) -
     block.value("containers", Some(Value::Array(containers)));
     block.value("volumes", Some(Value::Array(volumes)));
     Value::Object(block.0)
+}
+
+// ---------------------------------------------------------------------------
+// A stored block read back (`toPodSecurity`): what the compliance scoring reads
+// ---------------------------------------------------------------------------
+
+/// `PodSecurityContainerList`: the list a container is in, as Kubernetes names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PodSecurityContainerList {
+    /// `containers`.
+    #[serde(rename = "containers")]
+    Containers,
+    /// `initContainers`.
+    #[serde(rename = "initContainers")]
+    InitContainers,
+    /// `ephemeralContainers`.
+    #[serde(rename = "ephemeralContainers")]
+    EphemeralContainers,
+}
+
+impl PodSecurityContainerList {
+    /// As Kubernetes names the list.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Containers => "containers",
+            Self::InitContainers => "initContainers",
+            Self::EphemeralContainers => "ephemeralContainers",
+        }
+    }
+
+    /// The list of a name.
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Containers,
+            Self::InitContainers,
+            Self::EphemeralContainers,
+        ]
+        .into_iter()
+        .find(|list| list.as_str() == value)
+    }
+}
+
+/// `PodSecurityProbeHost`: a probe or a lifecycle hook that names a host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodSecurityProbeHost {
+    /// `field`: from the container, "livenessProbe.httpGet.host".
+    pub field: String,
+    /// `host`.
+    pub host: String,
+}
+
+/// `PodSecuritySecretEnv`: a secret a container reads into one environment variable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodSecuritySecretEnv {
+    /// `variable`.
+    pub variable: String,
+    /// `secret`.
+    pub secret: String,
+}
+
+/// `PodSecurityContainer`: what one container says, its securityContext as Kubernetes
+/// names its fields. A field it does not set is `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodSecurityContainer {
+    /// `name`.
+    pub name: String,
+    /// `list`.
+    pub list: PodSecurityContainerList,
+    /// `privileged`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privileged: Option<bool>,
+    /// `allowPrivilegeEscalation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_privilege_escalation: Option<bool>,
+    /// `capabilitiesAdd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities_add: Option<Vec<String>>,
+    /// `capabilitiesDrop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities_drop: Option<Vec<String>>,
+    /// `runAsNonRoot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_non_root: Option<bool>,
+    /// `runAsUser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_user: Option<i64>,
+    /// `seccompProfileType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seccomp_profile_type: Option<String>,
+    /// `appArmorProfileType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile_type: Option<String>,
+    /// `seLinuxType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_type: Option<String>,
+    /// `seLinuxUser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_user: Option<String>,
+    /// `seLinuxRole`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_role: Option<String>,
+    /// `procMount`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc_mount: Option<String>,
+    /// `readOnlyRootFilesystem`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_root_filesystem: Option<bool>,
+    /// `windowsHostProcess`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_host_process: Option<bool>,
+    /// `hostPorts`: `ports[*].hostPort`, those that are set and not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ports: Option<Vec<i64>>,
+    /// `probeHosts`: probes and lifecycle hooks that name a host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_hosts: Option<Vec<PodSecurityProbeHost>>,
+    /// `secretEnv`: `env[*].valueFrom.secretKeyRef`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<Vec<PodSecuritySecretEnv>>,
+    /// `secretEnvFrom`: `envFrom[*].secretRef.name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env_from: Option<Vec<String>>,
+    /// `limits`: `resources.limits`' keys, read only into a block that says
+    /// `resourcesRead` (#9875).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Vec<String>>,
+}
+
+impl PodSecurityContainer {
+    /// A container of the list that sets nothing: what a test starts from.
+    pub fn new(name: &str, list: PodSecurityContainerList) -> Self {
+        Self {
+            name: name.to_string(),
+            list,
+            privileged: None,
+            allow_privilege_escalation: None,
+            capabilities_add: None,
+            capabilities_drop: None,
+            run_as_non_root: None,
+            run_as_user: None,
+            seccomp_profile_type: None,
+            app_armor_profile_type: None,
+            se_linux_type: None,
+            se_linux_user: None,
+            se_linux_role: None,
+            proc_mount: None,
+            read_only_root_filesystem: None,
+            windows_host_process: None,
+            host_ports: None,
+            probe_hosts: None,
+            secret_env: None,
+            secret_env_from: None,
+            limits: None,
+        }
+    }
+}
+
+/// `PodSecurityVolume`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodSecurityVolume {
+    /// `name`.
+    pub name: String,
+    /// `type`: the volume's source, as its spec names it (hostPath, configMap, nfs...).
+    #[serde(rename = "type")]
+    pub volume_type: String,
+    /// `hostPath`: a hostPath volume's path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_path: Option<String>,
+}
+
+/// `PodSecurity`: what a pod says about its own security, as the block holds it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodSecurity {
+    /// `version`.
+    pub version: i64,
+    /// `hostNetwork`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_network: Option<bool>,
+    /// `hostPID`.
+    #[serde(default, rename = "hostPID", skip_serializing_if = "Option::is_none")]
+    pub host_pid: Option<bool>,
+    /// `hostIPC`.
+    #[serde(default, rename = "hostIPC", skip_serializing_if = "Option::is_none")]
+    pub host_ipc: Option<bool>,
+    /// `hostUsers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_users: Option<bool>,
+    /// `osName`: `spec.os.name` - "linux", "windows", or unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_name: Option<String>,
+    /// `automountServiceAccountToken`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automount_service_account_token: Option<bool>,
+    /// `runtimeClassName`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_class_name: Option<String>,
+    /// `runAsNonRoot`: the pod's own securityContext.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_non_root: Option<bool>,
+    /// `runAsUser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_user: Option<i64>,
+    /// `seccompProfileType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seccomp_profile_type: Option<String>,
+    /// `appArmorProfileType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_profile_type: Option<String>,
+    /// `seLinuxType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_type: Option<String>,
+    /// `seLinuxUser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_user: Option<String>,
+    /// `seLinuxRole`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_linux_role: Option<String>,
+    /// `sysctls`: `securityContext.sysctls[*].name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sysctls: Option<Vec<String>>,
+    /// `windowsHostProcess`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_host_process: Option<bool>,
+    /// `appArmorAnnotations`: the AppArmor profile by container, as Kubernetes set it
+    /// before the field. A reader that goes through them takes them in the order Node
+    /// read them from Postgres' jsonb ([`jsonb_key_order`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_armor_annotations: Option<BTreeMap<String, String>>,
+    /// `resourcesRead`: whether its containers' limits were read (#9875).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources_read: Option<bool>,
+    /// `containers`.
+    pub containers: Vec<PodSecurityContainer>,
+    /// `volumes`.
+    pub volumes: Vec<PodSecurityVolume>,
+}
+
+impl PodSecurity {
+    /// A block of this version that sets nothing: what a test starts from.
+    pub fn new(containers: Vec<PodSecurityContainer>, volumes: Vec<PodSecurityVolume>) -> Self {
+        Self {
+            version: POD_SECURITY_BLOCK_VERSION,
+            host_network: None,
+            host_pid: None,
+            host_ipc: None,
+            host_users: None,
+            os_name: None,
+            automount_service_account_token: None,
+            runtime_class_name: None,
+            run_as_non_root: None,
+            run_as_user: None,
+            seccomp_profile_type: None,
+            app_armor_profile_type: None,
+            se_linux_type: None,
+            se_linux_user: None,
+            se_linux_role: None,
+            sysctls: None,
+            windows_host_process: None,
+            app_armor_annotations: None,
+            resources_read: None,
+            containers,
+            volumes,
+        }
+    }
+}
+
+fn read_whole(value: &Plain) -> Option<i64> {
+    // Exact: readInteger keeps safe integers only.
+    #[allow(clippy::cast_possible_truncation)]
+    read_integer(value).map(|number| number as i64)
+}
+
+fn read_stored_host_ports(value: &Plain) -> Option<Vec<i64>> {
+    let ports: Vec<i64> = value
+        .items()
+        .iter()
+        .filter_map(read_whole)
+        .filter(|port| *port != 0)
+        .collect();
+    (!ports.is_empty()).then_some(ports)
+}
+
+fn read_stored_probe_hosts(value: &Plain) -> Option<Vec<PodSecurityProbeHost>> {
+    let hosts: Vec<PodSecurityProbeHost> = value
+        .items()
+        .iter()
+        .filter_map(|item| {
+            let entry = as_object(item);
+            let field = read_text(entry.get("field")).filter(|field| !field.is_empty())?;
+            let host = read_text(entry.get("host")).filter(|host| !host.is_empty())?;
+            Some(PodSecurityProbeHost { field, host })
+        })
+        .collect();
+    (!hosts.is_empty()).then_some(hosts)
+}
+
+fn read_stored_secret_env(value: &Plain) -> Option<Vec<PodSecuritySecretEnv>> {
+    let variables: Vec<PodSecuritySecretEnv> = value
+        .items()
+        .iter()
+        .filter_map(|item| {
+            let entry = as_object(item);
+            let variable = read_text(entry.get("variable")).filter(|text| !text.is_empty())?;
+            let secret = read_text(entry.get("secret")).filter(|text| !text.is_empty())?;
+            Some(PodSecuritySecretEnv { variable, secret })
+        })
+        .collect();
+    (!variables.is_empty()).then_some(variables)
+}
+
+fn read_stored_container(value: &Plain) -> Option<PodSecurityContainer> {
+    let container = as_object(value);
+    let name = read_text(container.get("name")).filter(|name| !name.is_empty())?;
+    let list = container
+        .get("list")
+        .as_text()
+        .and_then(PodSecurityContainerList::parse)?;
+    Some(PodSecurityContainer {
+        name,
+        list,
+        privileged: read_boolean(container.get("privileged")),
+        allow_privilege_escalation: read_boolean(container.get("allowPrivilegeEscalation")),
+        capabilities_add: read_text_list(container.get("capabilitiesAdd")),
+        capabilities_drop: read_text_list(container.get("capabilitiesDrop")),
+        run_as_non_root: read_boolean(container.get("runAsNonRoot")),
+        run_as_user: read_whole(container.get("runAsUser")),
+        seccomp_profile_type: read_text(container.get("seccompProfileType")),
+        app_armor_profile_type: read_text(container.get("appArmorProfileType")),
+        se_linux_type: read_text(container.get("seLinuxType")),
+        se_linux_user: read_text(container.get("seLinuxUser")),
+        se_linux_role: read_text(container.get("seLinuxRole")),
+        proc_mount: read_text(container.get("procMount")),
+        read_only_root_filesystem: read_boolean(container.get("readOnlyRootFilesystem")),
+        windows_host_process: read_boolean(container.get("windowsHostProcess")),
+        host_ports: read_stored_host_ports(container.get("hostPorts")),
+        probe_hosts: read_stored_probe_hosts(container.get("probeHosts")),
+        secret_env: read_stored_secret_env(container.get("secretEnv")),
+        secret_env_from: read_text_list(container.get("secretEnvFrom")),
+        limits: read_text_list(container.get("limits")),
+    })
+}
+
+fn read_stored_volume(value: &Plain) -> Option<PodSecurityVolume> {
+    let volume = as_object(value);
+    let name = read_text(volume.get("name")).filter(|name| !name.is_empty())?;
+    let volume_type = read_text(volume.get("type"))?;
+    Some(PodSecurityVolume {
+        name,
+        volume_type,
+        host_path: read_text(volume.get("hostPath")),
+    })
+}
+
+/// The order Postgres' jsonb keeps an object's keys in, and so the order Node read a
+/// stored object's keys in: shortest first, then by their bytes.
+pub fn jsonb_key_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// `toPodSecurity`: a stored block read back, defensively - the version this server
+/// knows, and every field of the type it should be; anything else is `None`, and the
+/// pod reads as not evaluated rather than as one that sets nothing.
+pub fn to_pod_security(value: &Value) -> Option<PodSecurity> {
+    let plain = Plain::from_json(value);
+    let block = as_object(&plain);
+    if block.get("version") != &Plain::Number(POD_SECURITY_BLOCK_VERSION as f64)
+        || !matches!(block.get("containers"), Plain::List(_))
+        || !matches!(block.get("volumes"), Plain::List(_))
+    {
+        return None;
+    }
+    let containers = block
+        .get("containers")
+        .items()
+        .iter()
+        .filter_map(read_stored_container)
+        .collect();
+    let volumes = block
+        .get("volumes")
+        .items()
+        .iter()
+        .filter_map(read_stored_volume)
+        .collect();
+    let annotations: BTreeMap<String, String> = as_object(block.get("appArmorAnnotations"))
+        .entries()
+        .iter()
+        .filter_map(|(container, profile)| {
+            profile
+                .as_text()
+                .map(|profile| (container.clone(), profile.to_string()))
+        })
+        .collect();
+    Some(PodSecurity {
+        version: POD_SECURITY_BLOCK_VERSION,
+        host_network: read_boolean(block.get("hostNetwork")),
+        host_pid: read_boolean(block.get("hostPID")),
+        host_ipc: read_boolean(block.get("hostIPC")),
+        host_users: read_boolean(block.get("hostUsers")),
+        os_name: read_text(block.get("osName")),
+        automount_service_account_token: read_boolean(block.get("automountServiceAccountToken")),
+        runtime_class_name: read_text(block.get("runtimeClassName")),
+        run_as_non_root: read_boolean(block.get("runAsNonRoot")),
+        run_as_user: read_whole(block.get("runAsUser")),
+        seccomp_profile_type: read_text(block.get("seccompProfileType")),
+        app_armor_profile_type: read_text(block.get("appArmorProfileType")),
+        se_linux_type: read_text(block.get("seLinuxType")),
+        se_linux_user: read_text(block.get("seLinuxUser")),
+        se_linux_role: read_text(block.get("seLinuxRole")),
+        sysctls: read_text_list(block.get("sysctls")),
+        windows_host_process: read_boolean(block.get("windowsHostProcess")),
+        app_armor_annotations: (!annotations.is_empty()).then_some(annotations),
+        resources_read: (block.get("resourcesRead") == &Plain::Bool(true)).then_some(true),
+        containers,
+        volumes,
+    })
 }
 
 #[cfg(test)]
