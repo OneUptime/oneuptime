@@ -36,11 +36,12 @@ mod host;
 pub(crate) mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
-mod reads;
+pub(crate) mod reads;
 mod routes;
 pub(crate) mod runner;
 mod runners;
 mod source_links;
+mod stack_repository;
 pub mod telemetry;
 mod writes;
 
@@ -73,6 +74,7 @@ use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
+pub use host::RepositoryReaders;
 use telemetry::TelemetryReads;
 
 pub use access::{
@@ -134,12 +136,8 @@ pub struct CodeTaskApiState {
     /// Whether global Runners stay out of repositories reached with their connection's own
     /// token (OneUptime Cloud, `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
     keeps_connection_tokens_off_global_runners: bool,
-    /// The OneUptime GitHub App, which GitHub's repositories are read through.
-    github_app: Option<Arc<GitHubApp>>,
-    /// What every other repository's Git server is read through: its connection.
-    code_hosts: Option<CodeHosts>,
-    /// The lists of files read lately, for stack frames' links.
-    trees: Arc<host::TreeCache>,
+    /// What the repositories' branches and files are read with.
+    readers: RepositoryReaders,
     /// What tells a run's open pages that it changed.
     live: Option<CodeTaskLive>,
     /// What reads the traces and logs a person adds to a request, as they may read them.
@@ -160,6 +158,7 @@ impl CodeTaskApiState {
     ) -> Self {
         let server_products = ServerProducts::new(Arc::clone(&db), "", false);
         Self {
+            readers: RepositoryReaders::new(Arc::clone(&db)),
             resolver,
             db,
             pool,
@@ -171,9 +170,6 @@ impl CodeTaskApiState {
             counters: None,
             locks: Semaphore::in_process(),
             keeps_connection_tokens_off_global_runners: false,
-            github_app: None,
-            code_hosts: None,
-            trees: Arc::default(),
             live: None,
             telemetry: None,
         }
@@ -194,14 +190,14 @@ impl CodeTaskApiState {
 
     /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
-        self.github_app = Some(app);
+        self.readers = self.readers.with_github_app(app);
         self
     }
 
     /// Reads the repositories of GitLab, Forgejo, Gitea and Git servers through their
     /// connections, with `code_hosts`.
     pub fn with_code_hosts(mut self, code_hosts: CodeHosts) -> Self {
-        self.code_hosts = Some(code_hosts);
+        self.readers = self.readers.with_code_hosts(code_hosts);
         self
     }
 

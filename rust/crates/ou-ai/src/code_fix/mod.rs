@@ -14,6 +14,8 @@
 //!   model (`CiFailureLogSanitizer`).
 //! - [`code_host_run_reply`]: how a run started from a comment on GitLab, Forgejo or Gitea
 //!   answers its conversation when it ends.
+//! - [`exception_fix`]: OneUptime AI put to work on an exception, from its page
+//!   (`TelemetryExceptionService.createCodeFixRunForException`).
 //! - [`fix_pull_request_read`]: what was read of one of its pull requests on its host,
 //!   written to its row with what follows from it (`FixPullRequestRead`).
 //! - [`github_deliveries`]: whether GitHub's webhooks reach this server
@@ -45,6 +47,7 @@ pub mod auto_retry;
 pub mod ci_log;
 pub mod ci_repair;
 pub mod code_host_run_reply;
+pub mod exception_fix;
 pub mod fix_budget;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;

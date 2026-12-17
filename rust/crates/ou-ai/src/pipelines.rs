@@ -95,7 +95,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
@@ -2119,14 +2119,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
         )
-        .route(
-            "/telemetry-exception/create-ai-agent-task/{id}",
-            post(exception_create_task),
-        )
-        .route(
-            "/telemetry-exception/get-ai-agent-task/{id}",
-            get(exception_get_task),
-        )
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2399,14 +2391,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route(
             "/ai-insight/highlights",
             post(crate::insights_api::ai_insight_highlights),
-        )
-        .route(
-            "/telemetry-exception/create-ai-agent-task/{id}",
-            post(exception_create_task),
-        )
-        .route(
-            "/telemetry-exception/get-ai-agent-task/{id}",
-            get(exception_get_task),
         )
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
@@ -2978,51 +2962,6 @@ async fn ai_insight_triage_run(
         // Try again is for a triage that did not finish, and for whoever reads this insight.
         "mayTryAgain": did_not_finish(&run.status),
     })))
-}
-
-async fn exception_create_task(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    state
-        .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
-        .await?;
-    let task = CodeFixTaskRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id,
-        task_type: "FixException".to_string(),
-        status: "Queued".to_string(),
-        source_id: Some(id.clone()),
-        pull_request_url: None,
-    };
-    let saved = state.pipeline_store.create_code_fix_task(task).await?;
-    Ok(Json(json!({ "exceptionId": id, "task": saved })))
-}
-
-async fn exception_get_task(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, None).await?;
-    authorize_optional_project(None, caller.as_ref(), PipelineAccess::Read)?;
-    let found = state
-        .pipeline_store
-        .find_code_fix_task_by_source_id(&id)
-        .await?;
-    if let Some(ref task) = found {
-        authorize_resource_project(
-            None,
-            caller.as_ref(),
-            &task.project_id,
-            PipelineAccess::Read,
-        )?;
-    }
-    Ok(Json(json!({ "exceptionId": id, "task": found })))
 }
 
 // --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
