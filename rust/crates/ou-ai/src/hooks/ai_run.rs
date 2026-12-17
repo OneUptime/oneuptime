@@ -10,6 +10,8 @@
 //!   while a product the run works on is switched off on the server (`assertProductsAreOn`),
 //!   carries the incidents and alerts its request names, adding them to its task's
 //!   (`carryWhatTheTurnCarries`), and a code fix's first turn takes the project's next task number.
+//!   A fix's run is written only while no other fix of the same problem is on its way
+//!   (`getCreateLimit`, [`crate::code_fix::on_its_way`]).
 //! - `AIAgentTaskPullRequest`: a read, a count, an update and a delete reach only the pull requests
 //!   of runs the reader may read, and carrying no incident or alert they do not see
 //!   (`applyPrivacyFilters`); a person records a pull request only for a run they may read
@@ -19,12 +21,13 @@ use async_trait::async_trait;
 use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader, CARRIED_KEYS};
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProductsSource};
 use ou_db_pg::{
-    CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks, OnCreate,
-    OnDelete, OnFind, OnUpdate, PgRow, ScopePredicate, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnFind, OnUpdate, PgRow, ScopePredicate, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::code_fix::on_its_way::{problems_of, FixesOnTheirWay};
 use crate::code_task::context::carried_records;
 
 /// What someone signed in as no person is told who reads AI runs (`getAIRunPrivacyRaw`).
@@ -332,6 +335,44 @@ impl ModelHooks for AiRunHooks {
             }
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    /// One fix at a time of the same problem: asked of the run as it will be written, with the
+    /// project's other fixes kept waiting until it is.
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let run = &on_create.create_by.data;
+        let project = id_in(run, "projectId").and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let (problems, Some(project), Some(pool)) =
+            (problems_of(run), project, ctx.service.primary_pool())
+        else {
+            return Ok(());
+        };
+        if problems.is_empty() {
+            return Ok(());
+        }
+        let fixes = FixesOnTheirWay::hold(pool, project).await?;
+        for problem in &problems {
+            fixes
+                .refuse_second_of(problem, is_set(run, "codeTaskId"))
+                .await?;
+        }
+        on_create.carry_forward = CarryForward::new(fixes);
+        Ok(())
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        // The run is written: the next fix asked sees it.
+        drop(on_create.carry_forward.take::<FixesOnTheirWay>());
+        Ok(created)
     }
 }
 
