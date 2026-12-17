@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::{DbError, PgService, PostgresErrorTranslator};
+use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -186,31 +187,6 @@ impl PgAiPipelinesStore {
             connection_credentials: conn_credentials.map(|v| self.decrypt_if_encrypted(v)),
         })
     }
-}
-
-/// Detects Kubernetes-agent Runner rows (matching Node's
-/// `RunnerService.isKubernetesAgentRunnerRow`), which are minted with the
-/// project's telemetry ingestion key and MUST NEVER authenticate as code-fix
-/// workers.
-fn is_kubernetes_agent_runner_row(name: &str, host_info: Option<&Value>) -> bool {
-    if name.starts_with("oneuptime-k8s-ai-agent:")
-        || name.starts_with("kubernetes-agent:")
-        || name.contains("[kubernetes-agent]")
-    {
-        return true;
-    }
-    if let Some(obj) = host_info.and_then(Value::as_object) {
-        if obj.get("agentPosture").is_some_and(|v| !v.is_null())
-            || obj.get("kubernetesClusterId").is_some_and(|v| !v.is_null())
-            || obj
-                .get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|k| k.eq_ignore_ascii_case("kubernetes-agent"))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn failed(table: &'static str) -> impl Fn(sqlx::Error) -> DbError {
@@ -3328,7 +3304,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         };
         let name: String = row.try_get("name").map_err(failed("Runner"))?;
         let host_info: Option<Value> = row.try_get("hostInfo").map_err(failed("Runner"))?;
-        if is_kubernetes_agent_runner_row(&name, host_info.as_ref()) {
+        if is_kubernetes_agent_runner_row(Some(&name), host_info.as_ref()) {
             return Ok(None);
         }
         let can_run_code_fixes: bool = row.try_get("canRunCodeFixes").map_err(failed("Runner"))?;
