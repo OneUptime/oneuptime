@@ -14,6 +14,7 @@
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_admin::delivery_ledger::{record_on_call_page, DeliveryChannel, DeliveryOutcome};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
@@ -537,8 +538,10 @@ pub async fn record_timeline_send_result_from(
 ) -> Result<Option<String>, sqlx::Error> {
     let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
     for _ in 0..3 {
-        let row: Option<(String, Option<String>, i32)> = sqlx::query_as(
-            r#"SELECT "status", "statusMessage", "version"
+        let row: Option<TimelineSendRow> = sqlx::query_as(
+            r#"SELECT "status", "statusMessage", "version",
+                      "userEmailId", "userSmsId", "userCallId", "userPushId",
+                      "userWhatsAppId", "userTelegramId", "customNotificationChannelId"
                FROM "UserOnCallLogTimeline"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -546,7 +549,9 @@ pub async fn record_timeline_send_result_from(
         .fetch_optional(pool)
         .await?;
 
-        let Some((current_status, current_msg, version)) = row else {
+        let Some((current_status, current_msg, version, email, sms, call, push, whatsapp, telegram, custom)) =
+            row
+        else {
             return Ok(None);
         };
         let can_update = current_status == "Sending"
@@ -576,11 +581,46 @@ pub async fn record_timeline_send_result_from(
         .await?;
 
         if updated.rows_affected() == 1 {
+            // Each on-call page's result, counted once for OneUptime Health (#14998).
+            let channel = [
+                (email, DeliveryChannel::Email),
+                (sms, DeliveryChannel::Sms),
+                (call, DeliveryChannel::Call),
+                (push, DeliveryChannel::Push),
+                (whatsapp, DeliveryChannel::WhatsApp),
+                (telegram, DeliveryChannel::Telegram),
+                (custom, DeliveryChannel::CustomChannel),
+            ]
+            .into_iter()
+            .find_map(|(id, channel)| id.map(|_| channel));
+            let outcome = match new_status {
+                "Sent" => Some(DeliveryOutcome::Sent),
+                "Error" => Some(DeliveryOutcome::Failed),
+                _ => None,
+            };
+            if let (Some(channel), Some(outcome)) = (channel, outcome) {
+                record_on_call_page(channel, outcome);
+            }
             return Ok(Some(current_status));
         }
     }
     Ok(None)
 }
+
+/// A notification of an on-call page as its result is written: its status,
+/// message and version, and which of the person's channels it went by.
+type TimelineSendRow = (
+    String,
+    Option<String>,
+    i32,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
 
 /// Told of each notification of an on-call page (`UserOnCallLogTimeline`) whose send result a
 /// [`ChannelDispatcher`] wrote: what Node's `UserOnCallLogTimelineService` hooks did on that

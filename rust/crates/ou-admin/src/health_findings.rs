@@ -42,6 +42,10 @@ use crate::clickhouse_health::{
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
+use crate::delivery_ledger::{
+    facts as delivery_facts, notification_delivery_findings, DeliveryFacts, DeliveryLedger,
+    NOTIFICATION_DELIVERY_CHECK, ON_CALL_PAGES_FAILING,
+};
 use crate::enterprise_license::{
     enterprise_license_findings, LicenseSource, ENTERPRISE_LICENSE_CHECK,
     ENTERPRISE_LICENSE_FINDING,
@@ -131,6 +135,7 @@ pub const CHECKS_MADE: &[&str] = &[
     GLOBAL_RUNNERS_CHECK,
     PROCESSES_CHECK,
     ENTERPRISE_LICENSE_CHECK,
+    NOTIFICATION_DELIVERY_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -166,6 +171,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("own-checks-not-running", OWN_CHECKS_CHECK),
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
+    (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -592,6 +598,7 @@ pub struct PgInstallationHealthFindings {
     updates: Option<Arc<dyn UpdateSource>>,
     process_registry_keys: ProcessRegistryKeys,
     license: Option<Arc<dyn LicenseSource>>,
+    delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
@@ -635,6 +642,7 @@ impl PgInstallationHealthFindings {
             updates: None,
             process_registry_keys: ProcessRegistryKeys::default(),
             license: None,
+            delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
@@ -674,6 +682,13 @@ impl PgInstallationHealthFindings {
     /// none on the Community Edition, which has no license to judge.
     pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
         self.license = license;
+        self
+    }
+
+    /// Where the on-call pages are counted: under the Node release's keys,
+    /// or under keys that start with `prefix`, a test's own.
+    pub fn with_delivery_ledger_prefix(mut self, prefix: &str) -> Self {
+        self.delivery_ledger_prefix = prefix.to_string();
         self
     }
 
@@ -880,6 +895,7 @@ impl PgInstallationHealthFindings {
             runners,
             scheduled_jobs,
             clocks,
+            delivery,
             processes,
         ) = tokio::join!(
             async {
@@ -938,6 +954,22 @@ impl PgInstallationHealthFindings {
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
+                let ledger = DeliveryLedger::new(Arc::new(backend.clone()))
+                    .with_prefix(&self.delivery_ledger_prefix);
+                let now = Utc::now();
+                let read = async {
+                    ledger
+                        .read_last_hour(now)
+                        .await
+                        .map(|minutes| delivery_facts(&minutes, now))
+                };
+                Some(within_deadline(read).await)
+            },
+            async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
                 let now = Utc::now();
                 // This process's own view, live, as the Node release's read took it.
                 let own = crate::process_registry::running().map(|registry| registry.own_view(now));
@@ -981,6 +1013,7 @@ impl PgInstallationHealthFindings {
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
         self.judge_processes(&mut checks, processes);
+        self.judge_delivery(&mut checks, delivery);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1721,6 +1754,40 @@ impl PgInstallationHealthFindings {
         choices
             .flatten()
             .is_some_and(|choices| choices["choices"]["probes"]["kind"] == "skipped")
+    }
+
+    /// The on-call pages of the last hour (`notification-delivery`, the Node
+    /// release's `notificationDeliveryFindings`): as each process counted
+    /// them in Valkey. Not made where the server has no Valkey.
+    fn judge_delivery(
+        &self,
+        checks: &mut Checks,
+        delivery: Option<Result<Result<DeliveryFacts, String>, UncheckedReason>>,
+    ) {
+        match delivery {
+            Some(Ok(Ok(facts))) => {
+                for found in notification_delivery_findings(&facts, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(NOTIFICATION_DELIVERY_CHECK, err),
+            Some(Err(reason)) => checks.not_run(NOTIFICATION_DELIVERY_CHECK, reason),
+            None if self
+                .cache
+                .as_deref()
+                .and_then(|cache| cache.as_valkey())
+                .is_some() =>
+            {
+                checks.not_run(
+                    NOTIFICATION_DELIVERY_CHECK,
+                    UncheckedReason::DatastoreDown("valkey"),
+                );
+            }
+            None => checks.not_made(
+                NOTIFICATION_DELIVERY_CHECK,
+                "Valkey is not set up on this server",
+            ),
+        }
     }
 
     /// The server's processes (`processes`, the Node release's

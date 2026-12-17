@@ -40,6 +40,7 @@ pub mod clock_skew;
 pub mod custom_domain_allowed;
 pub mod datastore_failure;
 mod datastore_ping;
+pub mod delivery_ledger;
 pub mod enterprise_license;
 pub mod fleet_processes;
 pub mod health_actions;
