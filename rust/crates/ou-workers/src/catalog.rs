@@ -533,7 +533,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, import and age out what discovery found and provision
 /// alert policies' monitors through the services' hooks,
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
+/// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
+/// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
 /// to, `ou_telemetry_jobs` meters telemetry usage, erases
 /// the session recordings people ask to have erased and publishes the session replay
@@ -593,6 +595,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryUsage:MeterTelemetryUsage",
+    "VideoCall:DeleteTranscriptsOfRemovedSignIns",
+    "VideoCall:GetIncidentCallTranscripts",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].

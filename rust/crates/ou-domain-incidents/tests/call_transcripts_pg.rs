@@ -14,6 +14,8 @@ use axum::routing::{any, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
@@ -22,8 +24,8 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceUpdateKind,
 };
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::call_transcripts::fetch::FetchOutcome;
@@ -33,6 +35,7 @@ use ou_domain_incidents::call_transcripts::{
     TranscriptToSave, UPLOAD_SOURCE,
 };
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::state::{
     AiDraftProvider, CallSummaryOutput, DomainError, DraftRequest, IncidentsDomainState,
     IncidentsSharedParts, ReferenceAiDraftProvider, ReferenceTranscriptProvider, SystemClock,
@@ -246,6 +249,34 @@ impl AiDraftProvider for Refusing {
     }
 }
 
+/// The project's model, which answers every request with [`DRAFT`].
+#[derive(Debug, Default)]
+struct Drafting {
+    asked: Mutex<usize>,
+}
+
+/// What [`Drafting`] answers.
+const DRAFT: &str = "The checkout's database pool filled up; it was raised.";
+
+#[async_trait]
+impl ProjectLlm for Drafting {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        *self.asked.lock() += 1;
+        Ok(AiLogResponse {
+            content: DRAFT.to_string(),
+            tool_calls: None,
+            stop_reason: None,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+        })
+    }
+}
+
 struct World {
     pool: PgPool,
     service: Arc<PgService>,
@@ -455,6 +486,16 @@ impl World {
         Err("the reading did not end".into())
     }
 
+    /// The incident's postmortem.
+    async fn postmortem(&self) -> TestResult<String> {
+        let note: Option<String> =
+            sqlx::query_scalar(r#"SELECT "postmortemNote" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(self.incident)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(note.unwrap_or_default())
+    }
+
     /// The incident's feed: what each entry is, what it says and who did it.
     async fn feed(&self) -> TestResult<Vec<(String, String, Option<Uuid>)>> {
         Ok(sqlx::query_as(
@@ -541,6 +582,69 @@ async fn a_recorded_call_has_its_transcript_got_read_and_posted_by_itself() -> T
         .fetch_due(now + minutes(60), always)
         .await?
         .is_empty());
+    Ok(())
+}
+
+/// A resolved incident's postmortem draft waits while its call's transcript may still come, and
+/// is written once the job got the transcript and OneUptime AI read it. (Node's job wrote the
+/// drafts that waited after asking about the calls; here the AI queue's drafter writes them
+/// on its next run, from what the job keeps on the call.)
+#[tokio::test]
+async fn a_postmortem_draft_waits_for_the_calls_transcript_and_is_written_once_it_is_read(
+) -> TestResult {
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let call_id = w.call().await?;
+    let transcripts = w.transcripts();
+    let llm = Arc::new(Drafting::default());
+    let drafter = PostmortemDrafter::new(
+        w.pool.clone(),
+        Arc::clone(&w.service),
+        Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+        "test-secret",
+    );
+    // The incident is resolved, in a project that drafts its postmortems.
+    let resolved = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order",
+               "isResolvedState", "version")
+           VALUES ($1, $2, 'Resolved', $3, '#000000', 3, TRUE, 1)"#,
+    )
+    .bind(resolved)
+    .bind(w.project)
+    .bind(resolved.simple().to_string())
+    .execute(&w.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableAutomaticPostmortemDraft" = TRUE WHERE "_id" = $1"#)
+        .bind(w.project)
+        .execute(&w.pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "Incident" SET "currentIncidentStateId" = $2, "postmortemDraftWaitingSince" = now()
+           WHERE "_id" = $1"#,
+    )
+    .bind(w.incident)
+    .bind(resolved)
+    .execute(&w.pool)
+    .await?;
+    // The call waits for its transcript: so does the draft.
+    assert_eq!(w.read(call_id).await?["transcriptFetchStatus"], "Waiting");
+    assert_eq!(drafter.write_wanted().await?, 0);
+    assert_eq!(w.postmortem().await?, "");
+    assert_eq!(*llm.asked.lock(), 0);
+
+    // The job gets the transcript, and OneUptime AI reads it: the draft is written.
+    w.recorded();
+    let outcomes = transcripts
+        .fetch_due(Utc::now() + minutes(11), || true)
+        .await?;
+    assert_eq!(outcomes, [FetchOutcome::Found]);
+    assert_eq!(w.once_read(call_id).await?["callSummaryStatus"], "Ready");
+    assert_eq!(drafter.write_wanted().await?, 1);
+    let written = w.postmortem().await?;
+    assert!(written.contains(DRAFT), "{written}");
+    assert_eq!(*llm.asked.lock(), 1);
+    // Once.
+    assert_eq!(drafter.write_wanted().await?, 0);
     Ok(())
 }
 

@@ -674,11 +674,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
-        "VideoCall:GetIncidentCallTranscripts",
-        14466,
-        "Writes no postmortem draft that waited for a call's transcript: nothing here starts one when an incident resolves yet.",
-    ),
-    partial(
         "XcpNg:WarnExpiringApiTokens",
         14440,
         "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",

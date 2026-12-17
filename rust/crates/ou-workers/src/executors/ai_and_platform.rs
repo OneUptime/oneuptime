@@ -269,6 +269,16 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "WorkspaceNotificationSummary:SendSummary" => {
                 workspace_summaries::send_workspace_summaries(&self.deps, &ctx.deadline).await?
             }
+            // An incident call's transcript is got from its provider, read by OneUptime AI and
+            // posted, and taken back with its sign-in, by `ou_app::call_transcripts`, which the
+            // server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+            "VideoCall:GetIncidentCallTranscripts"
+            | "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the incidents' call transcripts (ou_app::call_transcripts), which this process did not register.",
+                    spec.name
+                )));
+            }
             "VideoCall:KeepVideoCallSignInsAlive" => {
                 platform_jobs::keep_video_call_sign_ins_alive(&self.deps, &ctx.deadline).await?
             }
