@@ -30,7 +30,9 @@ pub mod read_scope;
 pub mod scope;
 pub mod session_replay;
 pub mod source_maps;
+pub mod telemetry_ai;
 pub mod telemetry_api;
+pub mod telemetry_exception_ai;
 pub mod telemetry_exception_api;
 
 use axum::extract::Request;
