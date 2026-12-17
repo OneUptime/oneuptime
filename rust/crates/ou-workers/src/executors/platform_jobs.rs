@@ -8,12 +8,10 @@
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::sending_health::run_real_server_credentials_checks;
@@ -29,7 +27,7 @@ use ou_notifications::workspace_app_health::{
 };
 use ou_notifications::TelegramClient;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
