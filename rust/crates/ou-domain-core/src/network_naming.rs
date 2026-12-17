@@ -12,6 +12,7 @@ use crate::network_import::hosts::{self, DiscoveredHost, EndpointFacts};
 use crate::network_import::model::host_key;
 use crate::network_import::names::MAX_DEVICE_NAME_LENGTH;
 use crate::network_import::vendor::vendor_name;
+use crate::network_manufacturer::ManufacturerInputs;
 use crate::network_rule_matching::{
     criteria_matches, rule_pattern_matches, RuleCriteriaFilter, RuleCriteriaOperator,
     MAX_PATTERN_SUBJECT_LENGTH,
@@ -766,7 +767,8 @@ async fn devices_to_plan(
     let limit = i64::try_from(MAX_DEVICES_PER_PLAN + 1).unwrap_or(i64::MAX);
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "hostname", "discoveredName", "ruleAssignedName", "macAddress",
-                  "vendor", "sysDescr", "sysObjectId", "discoveredDetails", "siteId"
+                  "vendor", "sysDescr", "sysObjectId", "lastSnmpSeenAt", "discoveredDetails",
+                  "siteId"
            FROM "NetworkDevice"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
              AND CASE WHEN $2::uuid[] IS NULL THEN COALESCE("isArchived", false) = false
@@ -792,6 +794,14 @@ async fn devices_to_plan(
             let (discovered, assigned) = (text("discoveredName")?, text("ruleAssignedName")?);
             let details: Option<Value> = row.try_get("discoveredDetails")?;
             let given = |text: String| (!text.is_empty()).then_some(text);
+            let vendor = ManufacturerInputs {
+                vendor: Some(&text("vendor")?),
+                sys_descr: Some(&text("sysDescr")?),
+                sys_object_id: Some(&text("sysObjectId")?),
+                last_polled_at: row.try_get("lastSnmpSeenAt")?,
+                details: details.as_ref(),
+            }
+            .manufacturer();
             Ok(PlannedDevice {
                 id: row.try_get("_id")?,
                 site_id: row.try_get("siteId")?,
@@ -799,14 +809,8 @@ async fn devices_to_plan(
                 facts: NamingFacts {
                     ip_address: given(hostname),
                     mac_address: given(text("macAddress")?)
-                        .or_else(|| read_detail(details.as_ref(), "macAddress"))
-                        .or_else(|| read_detail(details.as_ref(), "scannedMacAddress")),
-                    vendor: crate::network_manufacturer::manufacturer_of(
-                        &text("vendor")?,
-                        &text("sysObjectId")?,
-                        &text("sysDescr")?,
-                        details.as_ref(),
-                    ),
+                        .or_else(|| read_mac(details.as_ref())),
+                    vendor,
                     discovered_name: given(discovered).or_else(|| given(name.clone())),
                     ..NamingFacts::default()
                 },
@@ -817,14 +821,21 @@ async fn devices_to_plan(
     Ok((devices, is_truncated))
 }
 
-/// A value discovery read about a device.
-fn read_detail(details: Option<&Value>, field: &str) -> Option<String> {
-    details?
-        .get(field)?
-        .get("value")?
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+/// The MAC discovery read of a device that has none saved: a router's, its controller's, its
+/// own, or a scan's.
+fn read_mac(details: Option<&Value>) -> Option<String> {
+    let details = details?;
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|mac| !mac.is_empty())
+            .map(str::to_string)
+    };
+    let detail = |field: &str| details.get(field)?.get("value").and_then(text);
+    detail("macAddress")
+        .or_else(|| text(details.get("controller")?.get("values")?.get("macAddress")?))
+        .or_else(|| detail("ownMacAddress"))
+        .or_else(|| detail("scannedMacAddress"))
 }
 
 /// What the rules would rename of the devices a project has (`planExistingDevices`).
