@@ -4,6 +4,7 @@
 //! async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
+use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
 use crate::hooks::{
     id_query, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks,
     OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
@@ -7134,6 +7135,17 @@ impl PgService {
             let Some(val) = row.get(col.name).cloned() else {
                 continue;
             };
+            // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
+            // An empty text is read below as any secret's is.
+            if is_encrypted_json(col) && !val.is_null() && val.as_str() != Some("") {
+                let stored = encrypt_json(
+                    &val,
+                    encrypted_fields(table.table_name, col.name),
+                    &self.config.encryption_secret,
+                );
+                row.insert(col.name.to_string(), stored);
+                continue;
+            }
             let raw_str_opt = match &val {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
@@ -7205,6 +7217,18 @@ impl PgService {
     fn decrypt_row(&self, table: &PgTableDescriptor, row: &mut PgRow) {
         for col in table.columns() {
             if !col.encrypted {
+                continue;
+            }
+            if is_encrypted_json(col) {
+                if let Some(stored) = row.get(col.name).filter(|stored| !stored.is_null()) {
+                    let read = decrypt_json(
+                        stored,
+                        encrypted_fields(table.table_name, col.name),
+                        &self.config.encryption_secret,
+                        self.config.previous_encryption_secret.as_deref(),
+                    );
+                    row.insert(col.name.to_string(), read);
+                }
                 continue;
             }
             let Some(val) = row.get(col.name).and_then(Value::as_str) else {
@@ -12384,6 +12408,97 @@ mod tests {
         let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
         check_required_fields(monitor, &mut monitor_row, &InteractionProps::root())?;
         assert!(!monitor_row.contains_key("disableActiveMonitoring"));
+        Ok(())
+    }
+
+    /// A JSON column's secrets are encrypted inside it on every write, its shape and the rest of
+    /// it readable, and read back as they were given (Node's `EncryptedColumnValue`).
+    #[tokio::test]
+    async fn a_json_column_keeps_its_secrets_encrypted_and_its_shape_readable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let svc = PgService::new(exec.clone(), PgServiceConfig::default());
+        let root = InteractionProps::root();
+        let is_ciphertext = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.starts_with(ENCRYPTED_VALUE_PREFIX))
+        };
+
+        // The named fields of an object, and of each object of a list.
+        let devices = find_pg_table("NetworkDevice").ok_or("NetworkDevice")?;
+        let auth = json!({ "username": "netops", "securityLevel": "authPriv", "authKey": "auth-key", "privKey": "priv-key" });
+        let device = svc
+            .create(
+                devices,
+                row_of(json!({ "projectId": P1, "name": "core-1", "hostname": "10.0.0.1", "snmpV3Auth": auth })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(device.record["snmpV3Auth"], auth);
+        let stored = exec.all_rows("NetworkDevice");
+        assert_eq!(stored[0]["snmpV3Auth"]["username"], "netops");
+        assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["authKey"]));
+        assert!(is_ciphertext(&stored[0]["snmpV3Auth"]["privKey"]));
+
+        // Each value of an object whose model names no fields, whatever its name is.
+        let sources = find_pg_table("DataSource").ok_or("DataSource")?;
+        let headers = json!({ "X-API-Key": "key-1", "value": "v" });
+        let source = svc
+            .create(
+                sources,
+                row_of(json!({ "projectId": P1, "name": "Metrics", "dataSourceType": "Prometheus", "customHeaders": headers })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(source.record["customHeaders"], headers);
+        let stored = exec.all_rows("DataSource");
+        assert!(is_ciphertext(&stored[0]["customHeaders"]["X-API-Key"]));
+        assert!(is_ciphertext(&stored[0]["customHeaders"]["value"]));
+
+        // An update encrypts what it writes, a read gives it back, and an empty text leaves
+        // what is stored, as an edit form that shows no secret sends it.
+        let id = validate_uuid(source.record["_id"].as_str().ok_or("_id")?)?;
+        svc.update_one_by_id(
+            sources,
+            id,
+            row_of(json!({ "customHeaders": { "X-API-Key": "key-2" } })),
+            None,
+            &root,
+        )
+        .await?;
+        let written = exec.all_rows("DataSource")[0]["customHeaders"].clone();
+        assert!(is_ciphertext(&written["X-API-Key"]));
+        svc.update_one_by_id(
+            sources,
+            id,
+            row_of(json!({ "name": "Renamed", "customHeaders": "" })),
+            None,
+            &root,
+        )
+        .await?;
+        assert_eq!(exec.all_rows("DataSource")[0]["customHeaders"], written);
+        let found = svc
+            .find_one_by_id(sources, id, None, &root)
+            .await?
+            .ok_or("data source")?;
+        assert_eq!(found["customHeaders"], json!({ "X-API-Key": "key-2" }));
+
+        // A value stored before its column was kept encrypted reads as it is.
+        let scans = find_pg_table("NetworkDeviceDiscoveryScan").ok_or("scans")?;
+        let scan = Uuid::new_v4();
+        let sets = json!([{ "name": "Core", "snmpCommunityString": "core-ro" }]);
+        exec.seed_row(
+            "NetworkDeviceDiscoveryScan",
+            row_of(json!({ "_id": scan.to_string(), "projectId": P1, "snmpConfigs": sets })),
+        );
+        let found = svc
+            .find_one_by_id(scans, scan, None, &root)
+            .await?
+            .ok_or("scan")?;
+        assert_eq!(found["snmpConfigs"], sets);
         Ok(())
     }
 

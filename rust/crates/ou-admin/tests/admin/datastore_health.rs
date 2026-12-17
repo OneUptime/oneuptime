@@ -27,6 +27,7 @@ use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::json;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection as _, PgPool};
 use uuid::Uuid;
 
@@ -171,6 +172,89 @@ async fn postgresql_the_clocks_and_the_receiving_record_are_checked() -> TestRes
         7,
         "the card's days"
     );
+    Ok(())
+}
+
+/// A PostgreSQL that does not answer is said with why, and the fix for that
+/// on this install (#14399, Node's `DatastoreErrorReadings`): one that
+/// refuses the connection, and OneUptime's pool full while it answers - the
+/// check's own connection tells them apart from a ping that only waited.
+#[tokio::test]
+async fn why_postgresql_does_not_answer_is_said_with_its_fix() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let finding_of = |report: &InstallationHealthReport, id: &str| {
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.id == id)
+            .cloned()
+            .ok_or_else(|| format!("{id} in {:?}", ids(report)))
+    };
+
+    // Nothing listens where OneUptime's pool connects.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed_port = closed.local_addr()?.port();
+    drop(closed);
+    let nowhere = PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect_lazy_with(
+            PgConnectOptions::new()
+                .host("127.0.0.1")
+                .port(closed_port)
+                .username("oneuptime")
+                .database("oneuptime"),
+        );
+    let report = PgInstallationHealthFindings::new(nowhere)
+        .with_install_kind(InstallKind::DockerCompose)
+        .evaluate_detailed()
+        .await;
+    let refused = finding_of(&report, "postgres")?;
+    assert_eq!(refused.level, InstallationHealthLevel::Fix);
+    assert!(
+        refused.sentence.starts_with(
+            "PostgreSQL refused the connection: nothing listens at the address OneUptime connects to ("
+        ),
+        "{}",
+        refused.sentence
+    );
+    assert_eq!(
+        refused.fix_sentence.as_deref(),
+        Some("Start PostgreSQL with npm start, which starts every OneUptime container that has stopped. If it runs elsewhere, set DATABASE_HOST, DATABASE_PORT in config.env to its address, then run npm start.")
+    );
+
+    // Every connection of the pool in use, while PostgreSQL answers.
+    let full = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect_lazy_with((*pool.connect_options()).clone());
+    let held = full.acquire().await?;
+    let report = PgInstallationHealthFindings::new(full.clone())
+        .with_install_kind(InstallKind::Kubernetes)
+        .evaluate_detailed()
+        .await;
+    drop(held);
+    let pool_full = finding_of(&report, "postgres")?;
+    assert_eq!(
+        pool_full.sentence,
+        "OneUptime's pool is full while PostgreSQL answers: all 1 connections this process may open are in use, so its queries wait for one and fail."
+    );
+    assert!(
+        pool_full
+            .fix_sentence
+            .as_deref()
+            .is_some_and(|fix| fix.contains("deployment.databaseMaxOpenConnections")),
+        "{:?}",
+        pool_full.fix_sentence
+    );
+
+    // With a connection free again, PostgreSQL answers its ping.
+    let report = PgInstallationHealthFindings::new(full)
+        .evaluate_detailed()
+        .await;
+    assert!(!ids(&report).contains(&"postgres"), "{:?}", ids(&report));
     Ok(())
 }
 

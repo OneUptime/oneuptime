@@ -23,7 +23,7 @@ pub use pipelines::{
     CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
     CreateConversationMessageInput, PullRequestRecord, RepositoryRunnerDecision,
     SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 pub use pipelines_memory::InMemoryAiPipelinesStore;
 pub use pipelines_pg::PgAiPipelinesStore;

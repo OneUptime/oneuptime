@@ -15,6 +15,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::PgJobEnqueuer;
 use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::probe_scheduling::{ProbeSchedulingLimiter, ProbeSchedulingShares};
 use ou_ingest::probe_work::{self, PgProbeWorkStore};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
@@ -89,6 +90,17 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
             .unwrap_or_else(|| "oneuptime-app".to_string()),
         std::process::id()
     );
+    // The probes' requests run in lanes sized from the pool they hold connections of, unless
+    // PROBE_SCHEDULING_MAX_CONCURRENT_* set them (`ConnectionShares.ts`).
+    let mut warnings = Vec::new();
+    let shares = ProbeSchedulingShares::from_env(
+        env,
+        postgres.options().get_max_connections(),
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
@@ -100,7 +112,9 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_billing_enabled(crate::billing_enabled(env))
     .with_scheduling_metrics(
         ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
-    );
+    )
+    .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(shares))
+    .with_pending_count_cache(datastores.cache_backend());
     // The most network devices one fetch hands a probe (#14400).
     let mut warnings = Vec::new();
     let fetch_limit = probe_work::network_device_poll_fetch_limit(env, &mut warnings);
