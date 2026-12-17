@@ -32,6 +32,7 @@ const {
   readNginxConf,
   withoutOtlpGrpcPort,
   withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
 } = require("./NginxConfigParser");
 const { readDemoAddresses } = require("./HomeShortAddresses");
 const { defaultConfInPrefix } = require("./RealNginx");
@@ -165,6 +166,10 @@ function render(environment) {
 
   if (env.NGINX_PROXY_PROTOCOL !== "true") {
     source = withoutProxyProtocol(source);
+  }
+
+  if (env.NGINX_TRUSTED_EDGE_ONLY !== "true") {
+    source = withoutTrustedEdgeOnly(source);
   }
 
   const shellFormat = Object.keys(env)
