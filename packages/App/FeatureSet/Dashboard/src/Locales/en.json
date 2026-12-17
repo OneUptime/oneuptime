@@ -36164,7 +36164,6 @@
   "POST the case as JSON to a URL: a ticketing system, a firewall's API gateway, or your own automation.": "POST the case as JSON to a URL: a ticketing system, a firewall's API gateway, or your own automation.",
   "PR #": "PR #",
   "PR #{{number}}": "PR #{{number}}",
-  "PR Number": "PR Number",
   "PR {{number}}: {{title}}": "PR {{number}}: {{title}}",
   "PUT": "PUT",
   "PV": "PV",

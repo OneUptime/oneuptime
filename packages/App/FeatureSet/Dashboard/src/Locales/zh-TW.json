@@ -36164,7 +36164,6 @@
   "POST the case as JSON to a URL: a ticketing system, a firewall's API gateway, or your own automation.": "將案例以 JSON 格式 POST 到一個 URL：工單系統、防火牆的 API 閘道或你自己的自動化。",
   "PR #": "PR #",
   "PR #{{number}}": "PR #{{number}}",
-  "PR Number": "PR 編號",
   "PR {{number}}: {{title}}": "PR {{number}}：{{title}}",
   "PUT": "PUT",
   "PV": "PV",
