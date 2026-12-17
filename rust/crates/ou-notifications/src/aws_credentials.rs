@@ -433,12 +433,11 @@ pub fn default_can_write_file(path: &str) -> bool {
         match access(path, Access::WRITE_OK) {
             Ok(()) => true,
             Err(error) if error == Errno::ROFS => false,
-            Err(error) if error == Errno::ACCESS || error == Errno::PERM => {
-                std::fs::metadata(path).map_or(true, |metadata| {
+            Err(error) if error == Errno::ACCESS || error == Errno::PERM => std::fs::metadata(path)
+                .map_or(true, |metadata| {
                     use std::os::unix::fs::MetadataExt as _;
                     metadata.uid() == rustix::process::getuid().as_raw()
-                })
-            }
+                }),
             Err(_) => true,
         }
     }
@@ -605,7 +604,10 @@ impl AwsDefaultCredentialChain {
         if self.source() != Some(AwsCredentialSource::Container) {
             return None;
         }
-        if !self.env(AWS_CONTAINER_CREDENTIALS_RELATIVE_URI_ENV).is_empty() {
+        if !self
+            .env(AWS_CONTAINER_CREDENTIALS_RELATIVE_URI_ENV)
+            .is_empty()
+        {
             return Some("ecs");
         }
         let host = host_of(&self.env(AWS_CONTAINER_CREDENTIALS_FULL_URI_ENV));
@@ -633,7 +635,7 @@ impl AwsDefaultCredentialChain {
         let source = self.source();
         // Keys in the environment are read as they are, every time.
         if source == Some(AwsCredentialSource::Environment) {
-            return self.from_environment();
+            return self.read_environment();
         }
         let seen = {
             let state = self.state.lock();
@@ -709,11 +711,11 @@ impl AwsDefaultCredentialChain {
         region_hint: Option<&str>,
     ) -> Result<AwsChainCredentials, AwsCredentialChainError> {
         match source {
-            Some(AwsCredentialSource::Environment) => self.from_environment(),
-            Some(AwsCredentialSource::Profile) => self.from_profile().await,
-            Some(AwsCredentialSource::WebIdentity) => self.from_web_identity(region_hint).await,
-            Some(AwsCredentialSource::Container) => self.from_container().await,
-            Some(AwsCredentialSource::InstanceProfile) => self.from_instance_profile().await,
+            Some(AwsCredentialSource::Environment) => self.read_environment(),
+            Some(AwsCredentialSource::Profile) => self.read_profile().await,
+            Some(AwsCredentialSource::WebIdentity) => self.read_web_identity(region_hint).await,
+            Some(AwsCredentialSource::Container) => self.read_container().await,
+            Some(AwsCredentialSource::InstanceProfile) => self.read_instance_profile().await,
             None => Err(AwsCredentialChainError {
                 message: NO_AWS_CREDENTIALS_MESSAGE.to_string(),
                 is_retryable: false,
@@ -722,7 +724,7 @@ impl AwsDefaultCredentialChain {
         }
     }
 
-    fn from_environment(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
+    fn read_environment(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
         let source = AwsCredentialSource::Environment;
         let access_key_id = self.env(AWS_ACCESS_KEY_ID_ENV);
         let secret_access_key = self.env(AWS_SECRET_ACCESS_KEY_ENV);
@@ -773,7 +775,7 @@ impl AwsDefaultCredentialChain {
     /// The profile the environment names, from the shared config and credentials files: its
     /// keys, or what its `credential_process` prints. Every message names the profile and the
     /// files, never a value of them.
-    async fn from_profile(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
+    async fn read_profile(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
         let source = AwsCredentialSource::Profile;
         let fail = |message: String| Err(AwsCredentialChainError::new(message, false, source));
         let home = self.home_directory();
@@ -820,7 +822,9 @@ impl AwsDefaultCredentialChain {
                 } else {
                     ("aws_access_key_id", "aws_secret_access_key")
                 };
-                return fail(format!("{profile} has {has} but not {lacks}. Give it both."));
+                return fail(format!(
+                    "{profile} has {has} but not {lacks}. Give it both."
+                ));
             }
             if !is_header_safe(&access_key_id)
                 || !is_header_safe(&secret_access_key)
@@ -837,7 +841,7 @@ impl AwsDefaultCredentialChain {
             });
         }
         if let Some(process) = settings.get("credential_process") {
-            return self.from_credential_process(&paths.profile, process).await;
+            return self.read_credential_process(&paths.profile, process).await;
         }
         let other_sign_in = UNREAD_PROFILE_SIGN_INS
             .into_iter()
@@ -890,7 +894,7 @@ impl AwsDefaultCredentialChain {
 
     /// What a profile's `credential_process` prints, run with no shell, by its full path, in its
     /// time, from a file the server cannot change. Only the program's path reaches a message.
-    async fn from_credential_process(
+    async fn read_credential_process(
         &self,
         profile_name: &str,
         setting: &ProfileSetting,
@@ -911,7 +915,10 @@ impl AwsDefaultCredentialChain {
             }
         };
         let Some((program, args)) = words.split_first() else {
-            return fail(format!("{} is not one program: it is empty.", capitalize(&place)), false);
+            return fail(
+                format!("{} is not one program: it is empty.", capitalize(&place)),
+                false,
+            );
         };
         if !Path::new(program).is_absolute() || program.contains('\0') {
             return fail(
@@ -1012,7 +1019,7 @@ impl AwsDefaultCredentialChain {
 
     /// IRSA, or any OIDC provider the role trusts: the token in the file, traded at STS for an
     /// hour of the role's credentials.
-    async fn from_web_identity(
+    async fn read_web_identity(
         &self,
         region_hint: Option<&str>,
     ) -> Result<AwsChainCredentials, AwsCredentialChainError> {
@@ -1098,7 +1105,7 @@ impl AwsDefaultCredentialChain {
 
     /// Amazon ECS's task role, or the EKS Pod Identity agent: one GET, its answer the
     /// credentials.
-    async fn from_container(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
+    async fn read_container(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
         let source = AwsCredentialSource::Container;
         let relative = self.env(AWS_CONTAINER_CREDENTIALS_RELATIVE_URI_ENV);
         let url = if relative.is_empty() {
@@ -1155,7 +1162,11 @@ impl AwsDefaultCredentialChain {
             .await
             .map_err(|error| {
                 AwsCredentialChainError::new(
-                    format!("{} did not answer: {}.", capitalize(&endpoint), error.message),
+                    format!(
+                        "{} did not answer: {}.",
+                        capitalize(&endpoint),
+                        error.message
+                    ),
                     true,
                     source,
                 )
@@ -1196,13 +1207,10 @@ impl AwsDefaultCredentialChain {
 
     /// The EC2 instance profile: a session token (IMDSv2), the role's name, then its
     /// credentials - three requests to the metadata service.
-    async fn from_instance_profile(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
+    async fn read_instance_profile(&self) -> Result<AwsChainCredentials, AwsCredentialChainError> {
         let source = AwsCredentialSource::InstanceProfile;
         let endpoint = self.instance_metadata_endpoint()?;
-        let service = format!(
-            "the EC2 instance metadata service ({})",
-            host_of(&endpoint)
-        );
+        let service = format!("the EC2 instance metadata service ({})", host_of(&endpoint));
         let ask = |method: Method, path: String, headers: Vec<(String, String)>, is_first: bool| {
             let service = &service;
             let url = format!("{endpoint}{path}");
@@ -1344,7 +1352,11 @@ impl AwsDefaultCredentialChain {
         let configured = self.env(AWS_EC2_METADATA_SERVICE_ENDPOINT_ENV);
         if configured.is_empty() {
             return Ok(
-                if self.env(AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE_ENV).to_lowercase() == "ipv6" {
+                if self
+                    .env(AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE_ENV)
+                    .to_lowercase()
+                    == "ipv6"
+                {
                     EC2_METADATA_ENDPOINT_IPV6.to_string()
                 } else {
                     EC2_METADATA_ENDPOINT_IPV4.to_string()
@@ -1690,7 +1702,10 @@ fn said_part(text: &str, secrets: &[&str], who: &str) -> String {
         return String::new();
     }
     let said = if said.chars().count() > MAX_DETAIL_LENGTH {
-        format!("{}…", said.chars().take(MAX_DETAIL_LENGTH).collect::<String>())
+        format!(
+            "{}…",
+            said.chars().take(MAX_DETAIL_LENGTH).collect::<String>()
+        )
     } else {
         said
     };
@@ -1775,7 +1790,8 @@ mod tests {
         let json = r#"{"AssumeRoleWithWebIdentityResponse":{"AssumeRoleWithWebIdentityResult":{"Credentials":{"AccessKeyId":"ASIA1","SecretAccessKey":"s1","SessionToken":"t1","Expiration":1797508800}}}}"#;
         let read = read_sts_credentials(json);
         assert_eq!(
-            read.as_ref().map(|c| (c.access_key_id.as_str(), c.session_token.as_deref())),
+            read.as_ref()
+                .map(|c| (c.access_key_id.as_str(), c.session_token.as_deref())),
             Some(("ASIA1", Some("t1")))
         );
         assert_eq!(
@@ -1794,7 +1810,11 @@ mod tests {
             status: 400,
             body_text: "<ErrorResponse><Error><Code>InvalidIdentityToken</Code><Message>Token eyJTOKENVALUE is not valid</Message></Error></ErrorResponse>".to_string(),
         };
-        let error = explain_sts_error(&refusal, "arn:aws:iam::111122223333:role/r", &["eyJTOKENVALUE"]);
+        let error = explain_sts_error(
+            &refusal,
+            "arn:aws:iam::111122223333:role/r",
+            &["eyJTOKENVALUE"],
+        );
         assert!(!error.is_retryable);
         assert_eq!(
             error.message,
@@ -1806,24 +1826,35 @@ mod tests {
         };
         let error = explain_sts_error(&throttled, "arn:aws:iam::1:role/r", &[]);
         assert!(error.is_retryable);
-        assert!(error.message.starts_with("AWS STS could not give this server credentials just now (HTTP 400 Throttling)."));
+        assert!(error.message.starts_with(
+            "AWS STS could not give this server credentials just now (HTTP 400 Throttling)."
+        ));
     }
 
     #[test]
     fn a_source_s_words_are_cut_to_a_line_and_end_as_a_sentence() {
-        assert_eq!(said_part("  no\n role  ", &[], "It said"), " It said: no role.");
+        assert_eq!(
+            said_part("  no\n role  ", &[], "It said"),
+            " It said: no role."
+        );
         assert_eq!(said_part("done!", &[], "It said"), " It said: done!");
         assert_eq!(said_part("", &[], "It said"), "");
         let long = "x".repeat(400);
         let said = said_part(&long, &[], "It said");
         assert!(said.ends_with("x…"));
         assert_eq!(said.chars().count(), " It said: ".chars().count() + 301);
-        assert_eq!(said_part("abc secret abc", &["abc"], "It said"), " It said: abc secret abc.");
+        assert_eq!(
+            said_part("abc secret abc", &["abc"], "It said"),
+            " It said: abc secret abc."
+        );
     }
 
     #[test]
     fn words_and_names_follow_node() {
-        assert_eq!(describe_time_limit(Duration::from_millis(500)), "500 milliseconds");
+        assert_eq!(
+            describe_time_limit(Duration::from_millis(500)),
+            "500 milliseconds"
+        );
         assert_eq!(describe_time_limit(Duration::from_secs(1)), "1 second");
         assert_eq!(describe_time_limit(Duration::from_secs(30)), "30 seconds");
         assert_eq!(sts_host(" CN-North-1 "), "sts.cn-north-1.amazonaws.com.cn");

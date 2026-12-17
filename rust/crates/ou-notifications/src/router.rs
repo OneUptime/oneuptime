@@ -3115,9 +3115,8 @@ async fn handle_server_aws_identity(
     if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
         return resp;
     }
-    let region = crate::server_aws_identity::read_identity_region(
-        query.get("region").map(String::as_str),
-    );
+    let region =
+        crate::server_aws_identity::read_identity_region(query.get("region").map(String::as_str));
     let answer = state.server_aws_identity.check(region.as_deref()).await;
     (StatusCode::OK, Json(answer)).into_response()
 }

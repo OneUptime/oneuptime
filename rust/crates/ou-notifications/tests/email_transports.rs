@@ -158,7 +158,11 @@ async fn amazon_ses_signs_in_as_nodes_provider_allows() -> TestResult {
     // A server with no AWS credentials, whatever the machine running the test has.
     all.aws_sts.chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
         env: AwsEnvironment::Given(
-            [(AWS_EC2_METADATA_DISABLED_ENV.to_string(), "true".to_string())].into(),
+            [(
+                AWS_EC2_METADATA_DISABLED_ENV.to_string(),
+                "true".to_string(),
+            )]
+            .into(),
         ),
         ..AwsChainOptions::default()
     }));

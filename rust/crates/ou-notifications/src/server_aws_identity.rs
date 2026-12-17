@@ -16,8 +16,7 @@ use reqwest::{redirect, Client};
 use serde::Serialize;
 
 use crate::aws_credentials::{
-    read_xml_element, sts_host, AwsChainCredentials, AwsCredentialSource,
-    AwsDefaultCredentialChain,
+    read_xml_element, sts_host, AwsChainCredentials, AwsCredentialSource, AwsDefaultCredentialChain,
 };
 use crate::email::sign_aws_sigv4;
 use crate::email_settings::is_aws_region;
@@ -239,7 +238,7 @@ impl ServerAwsIdentityCheck {
                 };
                 failure(
                     String::new(),
-                    format!("AWS did not answer the sign-in check: {why}"),
+                    format!("AWS sign-in check did not complete: {why}."),
                 )
             })?;
         let status = response.status().as_u16();
@@ -248,7 +247,7 @@ impl ServerAwsIdentityCheck {
             let code = read_xml_element(&text, "Code").unwrap_or_default();
             let message = read_xml_element(&text, "Message").unwrap_or_default();
             let detail = match (code.is_empty(), message.is_empty()) {
-                (_, false) if code.is_empty() => message,
+                (true, false) => message,
                 (false, false) => format!("{code}: {message}"),
                 (false, true) => code.clone(),
                 (true, true) => text.chars().take(500).collect(),
@@ -265,10 +264,7 @@ impl ServerAwsIdentityCheck {
                 "AWS did not say which account the credential belongs to.".to_string(),
             ));
         }
-        Ok((
-            read_xml_element(&text, "Arn").unwrap_or_default(),
-            account,
-        ))
+        Ok((read_xml_element(&text, "Arn").unwrap_or_default(), account))
     }
 }
 
@@ -297,7 +293,10 @@ mod tests {
 
     #[test]
     fn the_region_is_read_as_node_reads_it() {
-        assert_eq!(read_identity_region(Some("  eu-west-1 ")), Some("eu-west-1".to_string()));
+        assert_eq!(
+            read_identity_region(Some("  eu-west-1 ")),
+            Some("eu-west-1".to_string())
+        );
         assert_eq!(read_identity_region(Some("   ")), None);
         assert_eq!(read_identity_region(None), None);
         assert_eq!(

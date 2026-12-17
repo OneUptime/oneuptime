@@ -60,12 +60,12 @@ pub fn split_command_line(line: &str) -> Result<Vec<String>, String> {
                     match characters.next() {
                         Some('"') => break,
                         Some(quoted) if is_control(quoted) => return Err(CONTROL.to_string()),
-                        Some('\\') => match characters
-                            .next_if(|next| DOUBLE_QUOTE_ESCAPES.contains(*next))
-                        {
-                            Some(escaped) => word.push(escaped),
-                            None => word.push('\\'),
-                        },
+                        Some('\\') => {
+                            match characters.next_if(|next| DOUBLE_QUOTE_ESCAPES.contains(*next)) {
+                                Some(escaped) => word.push(escaped),
+                                None => word.push('\\'),
+                            }
+                        }
                         Some(quoted) if DOUBLE_QUOTE_EXPANSIONS.contains(quoted) => {
                             return Err(operator_problem(quoted, "in double quotes"))
                         }

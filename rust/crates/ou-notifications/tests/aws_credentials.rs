@@ -122,7 +122,10 @@ async fn a_profile_s_keys_or_credential_process_are_read_from_the_files() -> Tes
     );
     let found = named.chain.credentials(None).await?;
     assert_eq!(
-        (found.access_key_id.as_str(), found.secret_access_key.as_str()),
+        (
+            found.access_key_id.as_str(),
+            found.secret_access_key.as_str()
+        ),
         ("AKIAPROFILE", "p")
     );
     assert_eq!(found.source, AwsCredentialSource::Profile);
@@ -289,11 +292,19 @@ async fn a_web_identity_token_is_traded_at_sts_and_never_shown() -> TestResult {
 
     let gone = dir.path().join("rotated").to_string_lossy().into_owned();
     let unread = chain(
-        &[("AWS_ROLE_ARN", ROLE_ARN), ("AWS_WEB_IDENTITY_TOKEN_FILE", &gone)],
+        &[
+            ("AWS_ROLE_ARN", ROLE_ARN),
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", &gone),
+        ],
         Some(&sts),
         false,
     );
-    let error = unread.chain.credentials(None).await.err().ok_or("no error")?;
+    let error = unread
+        .chain
+        .credentials(None)
+        .await
+        .err()
+        .ok_or("no error")?;
     assert!(error.is_retryable);
     assert_eq!(
         error.message,
@@ -334,11 +345,7 @@ async fn a_container_agent_is_asked_with_its_token_file() -> TestResult {
         ("http://credentials.example.com/v1", false),
         ("https://user:pass@credentials.example.com/v1", false),
     ] {
-        let elsewhere = chain(
-            &[("AWS_CONTAINER_CREDENTIALS_FULL_URI", uri)],
-            None,
-            false,
-        );
+        let elsewhere = chain(&[("AWS_CONTAINER_CREDENTIALS_FULL_URI", uri)], None, false);
         assert_eq!(
             problem(&elsewhere.chain).await
                 == "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an https address, or http to a loopback address or the ECS or EKS Pod Identity agent (169.254.170.2, 169.254.170.23).",
@@ -356,8 +363,11 @@ async fn a_container_agent_is_asked_with_its_token_file() -> TestResult {
         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path on Amazon ECS's credentials endpoint. Leave it as Amazon ECS sets it."
     );
 
-    let refusing = FakeServer::start(vec![Answer::new(403, "token pod-identity-token is not valid")])
-        .await?;
+    let refusing = FakeServer::start(vec![Answer::new(
+        403,
+        "token pod-identity-token is not valid",
+    )])
+    .await?;
     let refused_uri = format!("{}/v1/credentials", refusing.base);
     let refused = chain(
         &[
@@ -417,9 +427,9 @@ async fn the_instance_profile_is_read_with_an_imdsv2_session() -> TestResult {
         ]
     );
     assert_eq!(
-        asked
-            .first()
-            .map(|request| request.header("x-aws-ec2-metadata-token-ttl-seconds").to_string()),
+        asked.first().map(|request| request
+            .header("x-aws-ec2-metadata-token-ttl-seconds")
+            .to_string()),
         Some("21600".to_string())
     );
     assert!(asked
@@ -490,7 +500,7 @@ struct Sessions(RequestSession);
 #[async_trait]
 impl RequestSessions for Sessions {
     async fn read(&self, _headers: &HeaderMap) -> Result<RequestSession, (ExceptionCode, String)> {
-        Ok(self.0.clone())
+        Ok(self.0)
     }
 }
 
@@ -521,7 +531,7 @@ async fn a_master_admin_sees_which_identity_the_server_signs_in_as() -> TestResu
         is_master_admin: true,
     };
     let app = identity_router(
-        admin.clone(),
+        admin,
         ServerAwsIdentityCheck::new(Arc::clone(&keys.chain), Some(sts.base.clone())),
     );
     for path in [
@@ -554,7 +564,7 @@ async fn a_master_admin_sees_which_identity_the_server_signs_in_as() -> TestResu
     )])
     .await?;
     let app = identity_router(
-        admin.clone(),
+        admin,
         ServerAwsIdentityCheck::new(Arc::clone(&keys.chain), Some(refusing.base.clone())),
     );
     let reply = get_with_headers(&app, "/server-aws-identity", &[]).await?;
