@@ -91,55 +91,6 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     let missing = StatusCode::NOT_FOUND;
     let cases = [
         (
-            "/ai-chat/send-message",
-            json!({}),
-            bad,
-            "projectId is required",
-        ),
-        (
-            "/ai-chat/send-message",
-            json!({"projectId": " "}),
-            bad,
-            "projectId is required",
-        ),
-        (
-            "/ai-chat/send-message",
-            json!({"projectId": "p1"}),
-            bad,
-            "message is required",
-        ),
-        (
-            "/ai-chat/respond-to-approval",
-            json!({}),
-            bad,
-            "approvalId is required",
-        ),
-        (
-            "/ai-chat/respond-to-approval",
-            json!({"approvalId": "a"}),
-            bad,
-            "decision is required",
-        ),
-        ("/ai-chat/cancel-run", json!({}), bad, "runId is required"),
-        (
-            "/ai-chat/message-feedback",
-            json!({}),
-            bad,
-            "messageId is required",
-        ),
-        (
-            "/ai-chat/rename-conversation",
-            json!({}),
-            bad,
-            "conversationId is required",
-        ),
-        (
-            "/ai-chat/rename-conversation",
-            json!({"conversationId": "c"}),
-            bad,
-            "title is required",
-        ),
-        (
             "/ai-first-responder/page-now",
             json!({}),
             bad,
@@ -338,19 +289,33 @@ async fn the_provider_test_asks_the_saved_provider() -> TestResult {
     Ok(())
 }
 
+/// Ask AI tells its callers apart before it reads anything: a server that cannot refuses
+/// everyone, in Node's words, rather than answer as no one in particular.
+#[tokio::test]
+async fn ask_ai_refuses_everyone_when_the_server_cannot_tell_callers_apart() -> TestResult {
+    let (app, _) = app();
+    for uri in [
+        "/ai-chat/send-message",
+        "/ai-chat/respond-to-approval",
+        "/ai-chat/cancel-run",
+        "/ai-chat/message-feedback",
+        "/ai-chat/message-test-page",
+        "/ai-chat/rename-conversation",
+    ] {
+        let (status, reply) = post(&app, uri, json!({"content": "hello"})).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {reply}");
+        assert_eq!(
+            reply["error"].as_str(),
+            Some(ou_ai::api::AUTHENTICATION_REQUIRED_MESSAGE),
+            "{uri}: {reply}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn records_that_do_not_exist_are_left_alone() -> TestResult {
     let (app, _) = app();
-    let (status, reply) = post(
-        &app,
-        "/ai-chat/rename-conversation",
-        json!({"conversationId": "c", "title": "New"}),
-    )
-    .await?;
-    assert_eq!(
-        (status, reply["title"].as_str()),
-        (StatusCode::OK, Some("New"))
-    );
     for uri in [
         "/security-case/none/ai-response/take-over",
         "/security-case/none/ai-response/page-now",

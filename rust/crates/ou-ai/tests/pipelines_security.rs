@@ -570,23 +570,9 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     let readonly_a = [("apikey", f.readonly_a_key.as_str())];
     let owner_b = [("apikey", f.owner_b_key.as_str())];
 
-    // 1. Project A owner creates a chat conversation, run, and investigation in Project A.
-    let (st, chat) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-chat/send-message",
-        &owner_a,
-        Some(json!({"projectId": f.project_a, "message": "Check latency"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{chat}");
-    let conv_id = chat["conversationId"].as_str().ok_or("conv_id")?;
-    let run_id = chat["runId"].as_str().ok_or("run_id")?;
-    let msg_id = chat["messageId"].as_str().ok_or("msg_id")?;
-
-    // The investigation card is read and its buttons pressed by a signed-in person, as in
-    // Node (`getLoggedInProps`): an API key is told so (`tests/investigation_card.rs` covers
-    // people of another project and private incidents).
+    // 1. The investigation card is read and its buttons pressed by a signed-in person, as in
+    //    Node (`getLoggedInProps`): an API key is told so (`tests/investigation_card.rs` covers
+    //    people of another project and private incidents, and tests/ask_ai.rs Ask AI's routes).
     for (uri, body) in [
         (
             "/api/ai-investigation/investigate-now",
@@ -623,19 +609,6 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     // 2. Project B owner CANNOT call Project A routes directly or access Project A resources by ID!
     let cross_tenant_calls = [
         (
-            "/api/ai-chat/send-message",
-            json!({"projectId": f.project_a, "message": "hijack"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"conversationId": conv_id, "title": "pwned"}),
-        ),
-        ("/api/ai-chat/cancel-run", json!({"runId": run_id})),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"messageId": msg_id, "rating": "down"}),
-        ),
-        (
             "/api/auto-remediation/approve",
             json!({"projectId": f.project_a}),
         ),
@@ -659,10 +632,6 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
 
     // 3. Viewer in Project A CANNOT mutate/execute writes.
     for (uri, body) in [
-        (
-            "/api/ai-chat/send-message",
-            json!({"projectId": f.project_a, "message": "viewer write"}),
-        ),
         (
             "/api/auto-remediation/approve",
             json!({"projectId": f.project_a}),
@@ -1145,31 +1114,6 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             json!({"incidentId": "inc-1"}),
         ),
         (
-            "/api/ai-chat/respond-to-approval",
-            json!({"approvalId": "ap-none", "decision": "approve"}),
-        ),
-        (
-            "/api/ai-chat/respond-to-approval",
-            json!({
-                "approvalId": "ap-none",
-                "decision": "approve",
-                "runId": "missing-run",
-                "messageId": "missing-msg"
-            }),
-        ),
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"runId": "nonexistent-run-unpriv"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"messageId": "nonexistent-msg-unpriv", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
-        ),
-        (
             "/api/ai-insight/verdict",
             json!({"insightId": "nonexistent-insight-unpriv", "verdict": "Confirmed"}),
         ),
@@ -1231,18 +1175,6 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             json!({"projectId": f.project_a, "incidentId": "inc-1"}),
         ),
         (
-            "/api/ai-chat/cancel-run",
-            json!({"projectId": f.project_a, "runId": "nonexistent-run-unpriv"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"projectId": f.project_a, "messageId": "nonexistent-msg-unpriv", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"projectId": f.project_a, "conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
-        ),
-        (
             "/api/ai-insight/verdict",
             json!({"projectId": f.project_a, "insightId": "nonexistent-insight-unpriv", "verdict": "Confirmed"}),
         ),
@@ -1288,7 +1220,6 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     }
 
     // Confirm unprivileged attempts on missing resource IDs NEVER mutated in-memory state.
-    assert!(!f.store.is_run_cancelled("nonexistent-run-unpriv").await?);
     assert!(f
         .store
         .get_insight("nonexistent-insight-unpriv")
@@ -1322,27 +1253,6 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     .await?;
     assert_eq!(st_page, StatusCode::OK);
 
-    for (uri, body) in [
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
-        ),
-        (
-            "/api/ai-chat/message-feedback",
-            json!({"projectId": f.project_a, "messageId": "missing-msg-owner", "rating": "up"}),
-        ),
-        (
-            "/api/ai-chat/rename-conversation",
-            json!({"projectId": f.project_a, "conversationId": "missing-conv-owner", "title": "x"}),
-        ),
-    ] {
-        let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
-        assert_eq!(
-            st,
-            StatusCode::NOT_FOUND,
-            "owner on missing resource at {uri} must get 404: {resp}"
-        );
-    }
     // A missing insight is refused as Node refuses it (`InsightNotFoundOrNoAccess`, 400), the
     // same answer an insight of another project gets.
     for (uri, body) in [
@@ -1462,14 +1372,8 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
 }
 
 #[tokio::test]
-async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestResult {
+async fn an_approval_is_recorded_only_on_its_own_projects_message() -> TestResult {
     let f = build_fixture();
-    let owner_a = [("apikey", f.owner_a_key.as_str())];
-    let owner_b = [("apikey", f.owner_b_key.as_str())];
-    let owner_a_bearer = format!("Bearer {}", f.owner_a_user_jwt);
-    let owner_a_jwt = [("authorization", owner_a_bearer.as_str())];
-    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
-    let viewer_jwt = [("authorization", viewer_bearer.as_str())];
 
     // 1. Seed a conversation, run, and pending-approval message in Project B.
     let conv_b = Uuid::new_v4().to_string();
@@ -1509,7 +1413,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
         })
         .await?;
 
-    // Also seed a legitimate run in Project A so we can test cross-project runId + messageId.
+    // A run of Project A, to pair with Project B's message.
     let run_a = Uuid::new_v4().to_string();
     f.store
         .create_run(AiRunRecord::new(
@@ -1519,98 +1423,9 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
             "WaitingForApproval",
         ))
         .await?;
-    let msg_a = f
-        .store
-        .create_conversation_message(CreateConversationMessageInput {
-            id: None,
-            project_id: f.project_a.clone(),
-            conversation_id: Uuid::new_v4().to_string(),
-            user_id: None,
-            role: "Assistant".to_string(),
-            content_in_markdown: Some("Project A action".to_string()),
-            status: "WaitingForApproval".to_string(),
-            ai_run_id: Some(run_a.clone()),
-            tool_actions: Some(json!([
-                {"id": "ap-a-1", "toolName": "restart_api", "status": "pending"}
-            ])),
-            ..CreateConversationMessageInput::default()
-        })
-        .await?;
 
-    // 2. Project A owner (API key & JWT) CANNOT approve/reject Project B's messageId,
-    //    whether omitting runId, pairing with Project A's runId, or passing/omitting projectId.
-    let attack_bodies = [
-        json!({
-            "projectId": f.project_a,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        }),
-        json!({
-            "projectId": f.project_a,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "runId": run_a,
-            "messageId": msg_b.id
-        }),
-        json!({
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        }),
-        json!({
-            "projectId": f.project_b,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        }),
-    ];
-    for (label, headers) in [("owner_a_api", &owner_a), ("owner_a_jwt", &owner_a_jwt)] {
-        for body in &attack_bodies {
-            for endpoint in [
-                "/api/ai-chat/respond-to-approval",
-                "/api/ai-investigation/conversation/respond-to-approval",
-            ] {
-                let (st, resp) =
-                    send(&f.app, Method::POST, endpoint, headers, Some(body.clone())).await?;
-                if endpoint == "/api/ai-chat/respond-to-approval" {
-                    assert_eq!(
-                        st,
-                        StatusCode::FORBIDDEN,
-                        "{label} cross-tenant messageId IDOR on {endpoint} with {body} must get 403: {resp}"
-                    );
-                } else {
-                    // An investigation's thread is answered by no one here: refused before any
-                    // message is read.
-                    assert!(
-                        st.is_client_error(),
-                        "{label} on {endpoint} with {body} must be refused: {resp}"
-                    );
-                }
-            }
-        }
-    }
-
-    // Viewer JWT passing Project A's messageId without projectId must also get 403 Forbidden.
-    let (st_viewer, resp_viewer) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-chat/respond-to-approval",
-        &viewer_jwt,
-        Some(json!({
-            "approvalId": "ap-a-1",
-            "decision": "approve",
-            "messageId": msg_a.id
-        })),
-    )
-    .await?;
-    assert_eq!(
-        st_viewer,
-        StatusCode::FORBIDDEN,
-        "viewer JWT passing Project A messageId must get 403: {resp_viewer}"
-    );
-
-    // 3. Defense-in-depth at store layer: direct cross-tenant record_approval_decision returns Forbidden.
+    // 2. Project A cannot decide on Project B's message, with or without a run of its own
+    //    (the routes over it are covered by tests/ask_ai.rs).
     assert!(matches!(
         f.store
             .record_approval_decision(ApprovalDecisionInput {
@@ -1640,7 +1455,7 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
         Err(DbError::Forbidden(_))
     ));
 
-    // 4. Verify Project B's message toolActions and run events remain completely unmodified!
+    // 3. Project B's message and run are untouched.
     let intact_msg_b = f
         .store
         .get_conversation_message(&msg_b.id)
@@ -1652,22 +1467,20 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
         "Project B run events must remain untouched after cross-tenant attack"
     );
 
-    // 5. Project B owner CAN legitimately approve Project B's messageId (even without runId).
-    let (st_ok, resp_ok) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-chat/respond-to-approval",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "approvalId": "ap-b-1",
-            "decision": "approve",
-            "messageId": msg_b.id
-        })),
-    )
-    .await?;
-    assert_eq!(st_ok, StatusCode::OK, "{resp_ok}");
-    assert_eq!(resp_ok["eventType"], json!("ActionExecuted"));
+    // 4. Project B decides on its own message, even without naming the run.
+    let approved = f
+        .store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "ap-b-1".to_string(),
+            decision: "approve".to_string(),
+            project_id: Some(f.project_b.clone()),
+            ai_run_id: None,
+            message_id: Some(msg_b.id.clone()),
+            tool_name: Some("restart_prod_db".to_string()),
+            user_id: None,
+        })
+        .await?;
+    assert_eq!(approved.event_type, "ActionExecuted");
     let updated_msg_b = f
         .store
         .get_conversation_message(&msg_b.id)

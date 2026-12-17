@@ -1975,7 +1975,6 @@ async fn pg_a_run_ends_once_and_a_passing_failure_is_tried_again_while_nothing_w
 async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
-    let user_id = seed_user(&pool, "http-user").await?;
     let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
     let case_id = seed_security_case(&pool, project_id).await?;
     let agent_id = seed_ai_agent(&pool, project_id).await?;
@@ -2009,79 +2008,6 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     );
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
-
-    // 1. Ask AI Chat persisted to PostgreSQL.
-    let (st, chat_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "userId": user_id.to_string(),
-            "message": "Why are requests timing out?"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{chat_resp}");
-    let conv_id = chat_resp["conversationId"]
-        .as_str()
-        .ok_or("convId")?
-        .to_string();
-    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
-    let msg_id = chat_resp["messageId"]
-        .as_str()
-        .ok_or("messageId")?
-        .to_string();
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/rename-conversation",
-        Some(json!({"conversationId": conv_id, "title": "Timeout triage"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/message-feedback",
-        Some(json!({"messageId": msg_id, "rating": "up"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, appr) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/respond-to-approval",
-        Some(json!({
-            "approvalId": "ap-http-1",
-            "decision": "approve",
-            "runId": run_id,
-            "messageId": msg_id,
-            "toolName": "restart_service"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{appr}");
-    assert_eq!(appr["eventType"], json!("ActionExecuted"));
-    assert!(appr["eventId"].is_string());
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/cancel-run",
-        Some(json!({"runId": run_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let conversation = pg_store
-        .get_conversation(&conv_id)
-        .await?
-        .ok_or("missing conversation")?;
-    assert_eq!(conversation.title.as_deref(), Some("Timeout triage"));
 
     // 2. The investigation card and its buttons are read and pressed by a signed-in person
     // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.

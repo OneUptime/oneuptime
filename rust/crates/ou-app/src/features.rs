@@ -1766,7 +1766,7 @@ const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
 /// The AI pipeline routes' name in the report.
-const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI chat, investigations, insights, auto remediation, security AI, code-fix server APIs, external MCP and LLM provider tests; under /api) on PgAiPipelinesStore";
+const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI chat, investigations, insights, auto remediation, security AI, code-fix server APIs, external MCP and LLM provider tests; under /api) on PgAiPipelinesStore and ServerProducts";
 
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
@@ -1945,8 +1945,9 @@ fn ai(
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
         )),
     );
-    // The investigation card's buttons refuse while the incident's or alert's product is
-    // switched off on this server, as Node's `ServerProductRoutes` refuse them (#14462).
+    // Ask AI's routes and the investigation card's buttons refuse while their product is
+    // switched off on this server (Admin Dashboard > Settings > Products), as Node's
+    // `ServerProductRoutes` refuse them (#14462).
     state_builder = state_builder.with_server_products(products);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())

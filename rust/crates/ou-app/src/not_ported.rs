@@ -112,6 +112,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-chat/respond-to-approval",
+        ],
+        issue: 14462,
+    },
+    NotPortedRoute {
         answer: "Asking OneUptime AI about an investigation is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-investigation/conversation/cancel-run",
