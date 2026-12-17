@@ -1606,6 +1606,54 @@ async fn a_target_records_its_users_next_session_once() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_chunk_of_a_session_erasure_took_is_never_written() -> TestResult {
+    let Some(replay) = build(
+        Backend::Postgres,
+        Options {
+            valkey: true,
+            ..Options::default()
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    replay.put_app("shop", &json!({}), 3).await?;
+    // Erasure tombstoned the session before deleting it.
+    let erased = format!("replay:erased:{}", replay.project_id);
+    let valkey = replay.valkey.as_ref().ok_or("no Valkey")?;
+    let _: i64 = valkey
+        .client()
+        .eval(
+            "redis.call('SADD', KEYS[1], ARGV[1]); return redis.call('EXPIRE', KEYS[1], 300)",
+            vec![erased.clone()],
+            vec!["gone".to_string()],
+        )
+        .await?;
+    let headers = for_app("shop");
+    let mut both = chunk("shop", "gone", 0, json!({}));
+    both.extend(chunk("shop", "kept", 0, json!({})));
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), both)?).await?;
+    assert_eq!(answer.status, StatusCode::ACCEPTED);
+    let sessions: Vec<String> = replay
+        .buffer
+        .rows_for_table("RumSessionChunkV1")
+        .iter()
+        .filter_map(|row| row["sessionId"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        sessions.iter().all(|session| session != "gone"),
+        "{sessions:?}"
+    );
+    assert!(
+        sessions.iter().any(|session| session == "kept"),
+        "{sessions:?}"
+    );
+    replay.delete_key(&erased).await?;
+    Ok(())
+}
+
 // ============================================================================
 // The recorder's files, as Node's artifact routes send them.
 // ============================================================================

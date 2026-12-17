@@ -825,6 +825,22 @@ pub enum ScopePredicate {
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
+    /// The rows whose `column` names no record linked in `join_table` to one of `label_ids`, and
+    /// the rows whose `column` is empty (Node's `QueryHelper.parentLinkedToNoneInManyToMany`): a
+    /// block with labels on a model without labels of its own leaves out the rows naming a record
+    /// that carries one of them, its parent among them.
+    KeyLinkedToNoLabel {
+        /// The row's column naming the record (`"incidentId"`).
+        column: String,
+        /// The named records' label join table (`"IncidentLabel"`).
+        join_table: String,
+        /// Its column naming the record.
+        source_fk: String,
+        /// Its column naming the label.
+        target_fk: String,
+        /// The labels the block takes away.
+        label_ids: Vec<Uuid>,
+    },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -875,6 +891,26 @@ impl ScopePredicate {
                 let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
                 Ok(format!(
                     "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\" AND {sub}.{tfk} = ANY({p}::uuid[]))"
+                ))
+            }
+            Self::KeyLinkedToNoLabel {
+                column,
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids,
+            } => {
+                if label_ids.is_empty() {
+                    return Ok("TRUE".to_string());
+                }
+                let col = quote_ident(column)?;
+                let jt = quote_ident(join_table)?;
+                let sfk = quote_ident(source_fk)?;
+                let tfk = quote_ident(target_fk)?;
+                let sub = binder.next_alias("kb");
+                let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
+                Ok(format!(
+                    "({alias}.{col} IS NULL OR NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.{col} AND {sub}.{tfk} = ANY({p}::uuid[])))"
                 ))
             }
             Self::HasAnyLabel {
