@@ -644,6 +644,13 @@ pub struct PullRequestRecord {
     pub repo_organization_name: Option<String>,
     /// Repository name (`varchar(100)`).
     pub repo_name: Option<String>,
+    /// How the worker's build and test of the change went (`Passed`, `Failed` or
+    /// `Skipped`), as it said (`runnerVerificationStatus`).
+    #[serde(default)]
+    pub runner_verification_status: Option<String>,
+    /// What that verification says (`runnerVerificationSummary`, `varchar(500)`).
+    #[serde(default)]
+    pub runner_verification_summary: Option<String>,
     /// Created UTC timestamp.
     pub created_at: DateTime<Utc>,
 }
@@ -671,6 +678,8 @@ impl PullRequestRecord {
             base_ref_name: None,
             repo_organization_name: None,
             repo_name: None,
+            runner_verification_status: None,
+            runner_verification_summary: None,
             created_at: Utc::now(),
         }
     }
