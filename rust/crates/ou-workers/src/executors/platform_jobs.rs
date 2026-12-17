@@ -1,20 +1,17 @@
-//! Executors for Platform, Custom-Domain Certificates, Messaging/Integrations,
+//! Executors for Platform, Messaging/Integrations,
 //! Instance Health/Server Alerts, and AI Autonomy/Insights jobs (`#14021`),
 //! registered over the count-only arms of `ai_and_platform.rs`. Several still
 //! do less than Node's jobs did: `crate::not_ported` names them with what is
 //! missing, and the server neither schedules nor runs those it says are not
 //! run.
 
-use crate::cron::{HandlerError, WorkerJobContext};
+use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
-use ou_i18n::to_reader_language;
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::sending_health::run_real_server_credentials_checks;
@@ -30,7 +27,7 @@ use ou_notifications::workspace_app_health::{
 };
 use ou_notifications::TelegramClient;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,7 +38,6 @@ const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
 const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
@@ -59,48 +55,6 @@ pub const PRUNABLE_LOCAL_TABLES: [&str; 8] = [
     "ProfileItemV3Local",
     "ProfileSampleItemV3Local",
 ];
-
-/// Custom-domain table kinds managed by `StatusPageCerts:*`, `DashboardCerts:*`, `FormCerts:*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomDomainKind {
-    StatusPage,
-    Dashboard,
-    Form,
-}
-
-impl CustomDomainKind {
-    const fn table(self) -> &'static str {
-        match self {
-            Self::StatusPage => "StatusPageDomain",
-            Self::Dashboard => "DashboardDomain",
-            Self::Form => "FormDomain",
-        }
-    }
-
-    fn cname_target(self, deps: &ExecutorDeps) -> Option<String> {
-        match self {
-            Self::StatusPage => deps.env.get_non_empty("STATUS_PAGE_CNAME_RECORD"),
-            Self::Dashboard => deps
-                .env
-                .get_non_empty("DASHBOARD_CNAME_RECORD")
-                .or_else(|| deps.env.get_non_empty("STATUS_PAGE_CNAME_RECORD")),
-            Self::Form => deps
-                .env
-                .get_non_empty("FORM_CNAME_RECORD")
-                .or_else(|| deps.env.get_non_empty("STATUS_PAGE_CNAME_RECORD")),
-        }
-    }
-}
-
-/// Custom-domain certificate operations (`#14021`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomDomainCertAction {
-    VerifyCname,
-    OrderSsl,
-    CheckOrderStatus,
-    CheckSslProvisioningStatus,
-    RenewCerts,
-}
 
 // ============================================================================
 // 1. Platform Jobs
@@ -342,89 +296,6 @@ pub async fn check_server_sending_credentials(
     Ok(outcomes.len() as u64)
 }
 
-/// `SignInSettingsCleared:SendEmail`: reads the user's current email & language
-/// from PostgreSQL (never trusting caller-supplied addresses) and sends the
-/// security notice idempotently.
-pub async fn send_sign_in_settings_cleared_email(
-    deps: &ExecutorDeps,
-    ctx: &WorkerJobContext,
-) -> Result<u64, HandlerError> {
-    if ctx.deadline.has_passed() {
-        return Ok(0);
-    }
-    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let user_id = data
-        .get("userId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let Some(uid) = user_id else {
-        return Ok(0);
-    };
-
-    let event_key = data
-        .get("idempotencyKey")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("sign-in-cleared:{uid}:{}", Utc::now().format("%Y%m%d%H")));
-    if deps.cache.get(&event_key).await.ok().flatten().is_some() {
-        return Ok(0);
-    }
-
-    let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "email", "language"
-           FROM "User"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(uid)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-    let Some((Some(email), lang_opt)) = user_row else {
-        return Ok(0);
-    };
-    let clean_email = email.trim();
-    if clean_email.is_empty() {
-        return Ok(0);
-    }
-
-    let lang = to_reader_language(lang_opt.as_deref()).to_string();
-    let subj = "Your local sign-in settings were cleared".to_string();
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subj));
-    vars.insert(
-        "message".to_string(),
-        json!(
-            "An administrator updated sign-in requirements for your account and cleared local sign-in credentials. Sign in using your organization's SSO provider."
-        ),
-    );
-    let envelope = EmailEnvelope {
-        subject: subj,
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        body: None,
-        language: (lang != "en").then_some(lang),
-    };
-    let about = NotificationAbout {
-        user_id: Some(uid),
-        ..NotificationAbout::default()
-    };
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let out = dispatcher
-        .send_email(clean_email, envelope, &about, None)
-        .await;
-    if out.sent {
-        let _ = deps
-            .cache
-            .set(&event_key, "1".to_string(), SIGN_IN_CLEARED_DEDUPE_TTL)
-            .await;
-        Ok(1)
-    } else {
-        Ok(0)
-    }
-}
-
 /// Where every self-hosted install checks in once a day (Node's
 /// `Common/Server/Utils/InstanceCheckIn.ts::INSTANCE_CHECK_IN_URL`).
 const INSTANCE_CHECK_IN_URL: &str = "https://oneuptime.com/api/open-source-deployment/check-in";
@@ -539,358 +410,6 @@ pub async fn check_primary_host_certificate(
         .set("core-ssl-primary-host-status", status.to_string(), DAY_TTL)
         .await;
     Ok(1)
-}
-
-/// `Certificates:NotifyCustomDomainOwners`: scans all 3 custom domain tables for
-/// expiring custom certificates (`<= 30 days`) or unprovisioned SSL orders,
-/// updates `certificateNotice`, and emails project owners (unless
-/// `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`).
-pub async fn notify_custom_domain_owners(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let emails_enabled = !deps
-        .env
-        .get_non_empty("CUSTOM_DOMAIN_CERTIFICATE_EMAILS")
-        .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0");
-    let now = Utc::now();
-    let soon = now + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let mut notified = 0u64;
-
-    for kind in [
-        CustomDomainKind::StatusPage,
-        CustomDomainKind::Dashboard,
-        CustomDomainKind::Form,
-    ] {
-        if deadline.has_passed() {
-            break;
-        }
-        let table = kind.table();
-        let sql = format!(
-            r#"SELECT "_id", "projectId", "fullDomain", "isCustomCertificate",
-                      "customCertificateExpiresAt", "isSslOrdered", "isSslProvisioned"
-               FROM "{table}"
-               WHERE "deletedAt" IS NULL
-                 AND (
-                     ("isCustomCertificate" = TRUE
-                      AND "customCertificateExpiresAt" IS NOT NULL
-                      AND "customCertificateExpiresAt" <= $1)
-                     OR ("isCustomCertificate" = FALSE
-                         AND "isCnameVerified" = TRUE
-                         AND "isSslOrdered" = TRUE
-                         AND COALESCE("isSslProvisioned", FALSE) = FALSE)
-                 )
-               ORDER BY "_id" ASC
-               LIMIT $2"#
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(soon)
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-        for row in rows {
-            if deadline.has_passed() {
-                break;
-            }
-            let dom_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let full_domain: String = row.try_get("fullDomain").unwrap_or_default();
-            let is_custom: bool = row.try_get("isCustomCertificate").unwrap_or(false);
-            let exp: Option<DateTime<Utc>> =
-                row.try_get("customCertificateExpiresAt").ok().flatten();
-
-            let notice_msg = if is_custom {
-                match exp {
-                    Some(e) if e <= now => format!(
-                        "Custom TLS certificate for {full_domain} expired on {}.",
-                        e.format("%Y-%m-%d")
-                    ),
-                    Some(e) => format!(
-                        "Custom TLS certificate for {full_domain} expires on {}.",
-                        e.format("%Y-%m-%d")
-                    ),
-                    None => format!("Custom TLS certificate for {full_domain} needs renewal."),
-                }
-            } else {
-                format!(
-                    "Managed TLS certificate for {full_domain} is not yet provisioned; check CNAME and DNS settings."
-                )
-            };
-
-            let upd = format!(
-                r#"UPDATE "{table}"
-                   SET "certificateNotice" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-            );
-            let _ = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
-                .bind(dom_id)
-                .bind(json!({ "message": notice_msg, "notifiedAt": now.to_rfc3339() }))
-                .execute(&deps.pool)
-                .await;
-
-            if emails_enabled {
-                let dedupe_key = format!(
-                    "custom-domain-cert-notice:{table}:{dom_id}:{}",
-                    now.format("%Y%m%d")
-                );
-                if deps.cache.get(&dedupe_key).await.ok().flatten().is_none() {
-                    let _ = deps.cache.set(&dedupe_key, "1".to_string(), DAY_TTL).await;
-                    let owners: Vec<(Uuid, String)> = sqlx::query_as(
-                        r#"SELECT DISTINCT u."_id", u."email"
-                           FROM "TeamMember" tm
-                           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-                           WHERE tm."projectId" = $1
-                             AND tm."hasAcceptedInvitation" = TRUE
-                             AND tm."deletedAt" IS NULL
-                             AND u."email" IS NOT NULL
-                           LIMIT 25"#,
-                    )
-                    .bind(project_id)
-                    .fetch_all(&deps.pool)
-                    .await
-                    .unwrap_or_default();
-
-                    for (uid, email) in owners {
-                        let subj = format!("Certificate notice for {full_domain}");
-                        let mut vars = Map::new();
-                        vars.insert("subject".to_string(), json!(subj));
-                        vars.insert("message".to_string(), json!(notice_msg));
-                        let env = EmailEnvelope {
-                            subject: subj,
-                            is_subject_literal: true,
-                            template_type: Some("SimpleMessage.hbs".to_string()),
-                            vars,
-                            body: None,
-                            language: None,
-                        };
-                        let about = NotificationAbout {
-                            project_id: Some(project_id),
-                            user_id: Some(uid),
-                            ..NotificationAbout::default()
-                        };
-                        let _ = dispatcher.send_email(&email, env, &about, None).await;
-                    }
-                }
-            }
-            notified += 1;
-        }
-    }
-
-    Ok(notified)
-}
-
-/// Real executor for all 15 `StatusPageCerts:*`, `DashboardCerts:*`, and
-/// `FormCerts:*` jobs across `StatusPageDomain`, `DashboardDomain`, and `FormDomain`.
-pub async fn run_custom_domain_cert_job(
-    deps: &ExecutorDeps,
-    kind: CustomDomainKind,
-    action: CustomDomainCertAction,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(_cname_target) = kind.cname_target(deps) else {
-        // Matches Node: skip custom-domain cert automation when CNAME target is unconfigured.
-        return Ok(0);
-    };
-    let table = kind.table();
-    let now = Utc::now();
-
-    match action {
-        CustomDomainCertAction::VerifyCname => {
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "_id", "fullDomain"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND COALESCE("isCnameVerified", FALSE) = FALSE
-                     AND "fullDomain" IS NOT NULL
-                   ORDER BY "_id" ASC
-                   LIMIT 50"#
-            )))
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            let mut verified = 0u64;
-            for (id, domain) in rows {
-                if deadline.has_passed() {
-                    break;
-                }
-                let backoff_key = format!("cname-check:{table}:{id}");
-                if deps.cache.get(&backoff_key).await.ok().flatten().is_some() {
-                    continue;
-                }
-                let _ = deps
-                    .cache
-                    .set(&backoff_key, "1".to_string(), Duration::from_secs(900))
-                    .await;
-                // Check if domain already has an active issued AcmeCertificate (proving domain ownership).
-                let has_cert: bool = sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1 FROM "AcmeCertificate"
-                           WHERE "deletedAt" IS NULL
-                             AND LOWER("domain") = LOWER($1)
-                             AND ("expiresAt" IS NULL OR "expiresAt" > $2)
-                       )"#,
-                )
-                .bind(domain.trim())
-                .bind(now)
-                .fetch_one(&deps.pool)
-                .await
-                .unwrap_or(false);
-                if has_cert {
-                    let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                        r#"UPDATE "{table}"
-                           SET "isCnameVerified" = TRUE, "updatedAt" = NOW()
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                    )))
-                    .bind(id)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(failed)?;
-                    verified = verified.saturating_add(res.rows_affected());
-                }
-            }
-            Ok(verified)
-        }
-        CustomDomainCertAction::OrderSsl => {
-            // Find CNAME-verified domains without an SSL order yet. If a valid AcmeCertificate
-            // already exists, mark ordered + provisioned; otherwise mark ordered for ACME issuance.
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "_id", "fullDomain"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isSslOrdered", FALSE) = FALSE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                   ORDER BY "_id" ASC
-                   LIMIT 25"#
-            )))
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            let mut ordered = 0u64;
-            for (id, domain) in rows {
-                if deadline.has_passed() {
-                    break;
-                }
-                let has_valid_cert: bool = sqlx::query_scalar(
-                    r#"SELECT EXISTS(
-                           SELECT 1 FROM "AcmeCertificate"
-                           WHERE "deletedAt" IS NULL
-                             AND LOWER("domain") = LOWER($1)
-                             AND ("expiresAt" IS NULL OR "expiresAt" > $2)
-                       )"#,
-                )
-                .bind(domain.trim())
-                .bind(now)
-                .fetch_one(&deps.pool)
-                .await
-                .unwrap_or(false);
-
-                let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    r#"UPDATE "{table}"
-                       SET "isSslOrdered" = TRUE,
-                           "isSslProvisioned" = $2,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                )))
-                .bind(id)
-                .bind(has_valid_cert)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-                ordered = ordered.saturating_add(res.rows_affected());
-            }
-            Ok(ordered)
-        }
-        CustomDomainCertAction::CheckOrderStatus => {
-            // Reset stale `isSslOrdered = TRUE` domains whose AcmeCertificate is missing or expired.
-            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{table}" AS d
-                   SET "isSslOrdered" = FALSE,
-                       "isSslProvisioned" = FALSE,
-                       "updatedAt" = NOW()
-                   WHERE d."deletedAt" IS NULL
-                     AND d."isSslOrdered" = TRUE
-                     AND COALESCE(d."isCustomCertificate", FALSE) = FALSE
-                     AND d."updatedAt" < $1
-                     AND NOT EXISTS (
-                         SELECT 1 FROM "AcmeCertificate" ac
-                         WHERE ac."deletedAt" IS NULL
-                           AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                           AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $2)
-                     )"#
-            )))
-            .bind(now - ChronoDuration::minutes(30))
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        CustomDomainCertAction::CheckSslProvisioningStatus => {
-            // Reconcile `isSslProvisioned` against valid stored `AcmeCertificate` rows.
-            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{table}" AS d
-                   SET "isSslProvisioned" = EXISTS (
-                           SELECT 1 FROM "AcmeCertificate" ac
-                           WHERE ac."deletedAt" IS NULL
-                             AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                             AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $1)
-                       ),
-                       "updatedAt" = NOW()
-                   WHERE d."deletedAt" IS NULL
-                     AND d."isSslOrdered" = TRUE
-                     AND COALESCE(d."isCustomCertificate", FALSE) = FALSE
-                     AND COALESCE(d."isSslProvisioned", FALSE) IS DISTINCT FROM EXISTS (
-                           SELECT 1 FROM "AcmeCertificate" ac
-                           WHERE ac."deletedAt" IS NULL
-                             AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                             AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $1)
-                       )"#
-            )))
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-        CustomDomainCertAction::RenewCerts => {
-            let lead = now + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{table}" AS d
-                   SET "certificateReissueRequestedAt" = $1,
-                       "updatedAt" = $1
-                   WHERE d."deletedAt" IS NULL
-                     AND d."isCnameVerified" = TRUE
-                     AND COALESCE(d."isCustomCertificate", FALSE) = FALSE
-                     AND (d."certificateReissueRequestedAt" IS NULL OR d."certificateReissueRequestedAt" < $2)
-                     AND EXISTS (
-                         SELECT 1 FROM "AcmeCertificate" ac
-                         WHERE ac."deletedAt" IS NULL
-                           AND LOWER(ac."domain") = LOWER(d."fullDomain")
-                           AND ac."expiresAt" IS NOT NULL
-                           AND ac."expiresAt" <= $3
-                     )"#
-            )))
-            .bind(now)
-            .bind(now - ChronoDuration::hours(12))
-            .bind(lead)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
-    }
 }
 
 // ============================================================================

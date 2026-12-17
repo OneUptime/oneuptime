@@ -130,6 +130,35 @@ impl CodeRepositoryConnection {
     }
 }
 
+/// The connection `connection_id` of `project_id`, as OneUptime reads it - or `None` when
+/// the project has no such connection (Node's `CodeHostAccess.readConnections` for one).
+pub async fn read_connection(
+    db: &PgService,
+    project_id: Uuid,
+    connection_id: Uuid,
+) -> Result<Option<CodeRepositoryConnection>, DbError> {
+    let select = CONNECTION_COLUMNS
+        .iter()
+        .map(|column| ((*column).to_string(), json!(true)))
+        .collect();
+    let found = db
+        .find_by(
+            table(CONNECTION_TABLE)?,
+            object([
+                ("_id", json!(connection_id.to_string())),
+                ("projectId", json!(project_id.to_string())),
+            ]),
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(found.rows.first().map(CodeRepositoryConnection::from_row))
+}
+
 /// The credentials as stored: one JSON text, encrypted by the column.
 pub fn write_credentials(credentials: &CodeRepositoryConnectionCredentials) -> String {
     json!({
