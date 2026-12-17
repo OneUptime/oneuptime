@@ -5079,7 +5079,18 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        let branches = narrowed(rbac_res.branches, &count_by.narrowed_by);
+        // A column grouped by that the caller reads on fewer of the records than the count
+        // reaches counts only the records it is read on: its groups say what it holds (Node's
+        // `aggregateBy`, narrowed by the columns it reads).
+        let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        let mut narrowed_by = count_by.narrowed_by.clone();
+        narrowed_by.extend(crate::kept_columns::query_narrowing(
+            table,
+            &pseudo_select,
+            props,
+            &held,
+        ));
+        let branches = narrowed(rbac_res.branches, &narrowed_by);
         let compiled = compile_count_by_group(table, &branches, group_by, props, include_deleted)?;
         let use_replica = self.should_use_replica(props, table.table_name, true).await;
         self.executor
