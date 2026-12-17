@@ -10,7 +10,9 @@ use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_db_pg::refusal_message;
-use ou_runbook::{build_router, PgRunbookStore, RunbookExecutionEngine, RunbookServerState};
+use ou_runbook::{
+    build_router, PgRunbookStore, RunbookExecutionEngine, RunbookJobExecutor, RunbookServerState,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -153,9 +155,12 @@ async fn a_run_about_a_private_incident_is_its_owners_to_start_move_along_and_ca
         },
         SECRET.to_string(),
     );
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
     let state = RunbookServerState::new(engine.clone())
-        .with_pg_store(Arc::new(PgRunbookStore::new(pool.clone())))
+        .with_pg_store(store.clone())
         .with_auth_resolver(Arc::new(resolver));
+    // The worker that takes a run from PostgreSQL, runs it and writes it back.
+    let worker = RunbookJobExecutor::with_pg_store(engine.clone(), store);
     let app = build_router(Arc::new(state));
 
     let project = row(&pool, "Project", json!({ "name": "Acme", "slug": "acme" })).await?;
@@ -196,7 +201,10 @@ async fn a_run_about_a_private_incident_is_its_owners_to_start_move_along_and_ca
         .as_str()
         .ok_or("no run id")?
         .parse()?;
-    engine.run_execution(execution, chrono::Utc::now()).await?;
+    worker
+        .execute_by_id(execution)
+        .await
+        .map_err(|error| error.to_string())?;
 
     // Nobody else moves it along or cancels it: to them there is no such run.
     let complete = format!("execution/{execution}/step/first/complete");

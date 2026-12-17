@@ -5,6 +5,7 @@
 
 use crate::support::{Answer, TestResult, World};
 use http::{Method, StatusCode};
+use ou_db_pg::find_table;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -54,19 +55,26 @@ async fn contact_details_are_read_through_a_rule_only_by_whose_they_are() -> Tes
         json!({ "query": query, "select": { "userId": true } })
     };
 
+    // Named as the tables name themselves.
+    let number_of = find_table("UserSMS")
+        .ok_or("no UserSMS table")?
+        .singular_name;
+    let rule_of = find_table("UserNotificationRule")
+        .ok_or("no UserNotificationRule table")?
+        .singular_name;
     let of_everyone = world
         .ask(&admin, Method::POST, LIST, reads_phone(json!({})))
         .await?;
     assert_refused(
         &of_everyone,
-        "You do not have permissions to read phone of User SMS through userSms on User Notification Rule. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.",
+        &format!("You do not have permissions to read phone of {number_of} through userSms on {rule_of}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records."),
     );
     let found_by_it = world
         .ask(&admin, Method::POST, LIST, by_phone(json!({})))
         .await?;
     assert_refused(
         &found_by_it,
-        "You do not have permissions to query on phone of User SMS through userSms on User Notification Rule. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.",
+        &format!("You do not have permissions to query on phone of {number_of} through userSms on {rule_of}. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records."),
     );
     // A list of somebody else's, or of everyone else's, is not the caller's own.
     for user in [
@@ -93,7 +101,11 @@ async fn contact_details_are_read_through_a_rule_only_by_whose_they_are() -> Tes
     }
     let own = reads_phone(json!({ "userId": person.user }));
     let listed = world.ask(&person, Method::POST, LIST, own).await?;
-    assert_eq!(rows(&listed)[0]["userSms"]["phone"], json!(PHONE));
+    // As the API writes a phone number: typed.
+    assert_eq!(
+        rows(&listed)[0]["userSms"]["phone"],
+        json!({ "_type": "Phone", "value": PHONE })
+    );
     Ok(())
 }
 

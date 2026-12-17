@@ -6,7 +6,7 @@ use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
-use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{ModelHooks, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -67,6 +67,12 @@ impl Answer {
 impl World {
     /// A project in a database of its own, or none where there is no test server.
     pub async fn new() -> TestResult<Option<Self>> {
+        Self::with_hooks(&[]).await
+    }
+
+    /// The same, with `more` hooks beside this crate's: what a crate this one does not build on
+    /// does to a table's writes, by table.
+    pub async fn with_hooks(more: &[(&str, Arc<dyn ModelHooks>)]) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -75,6 +81,9 @@ impl World {
             &mut hooks,
             &ModelHookDeps::new().with_postgres(pool.clone()),
         )?;
+        for (table, table_hooks) in more {
+            hooks.register(table, table_hooks.clone())?;
+        }
         let resolver = PgAuthResolver::with_signing_key(
             pool.clone(),
             PgAuthSettings {

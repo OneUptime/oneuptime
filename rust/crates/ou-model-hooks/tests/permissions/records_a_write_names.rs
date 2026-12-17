@@ -4,10 +4,12 @@
 //! may read what it names.
 
 use crate::support::{Answer, Member, TestResult, World};
+use async_trait::async_trait;
 use http::{Method, StatusCode};
-use ou_db_pg::refusal_message;
+use ou_db_pg::{refusal_message, CreateBy, DbError, HookContext, ModelHooks, OnCreate};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A refusal of records as if they did not exist: what names them, and each as sent.
@@ -224,9 +226,33 @@ async fn private_incident(world: &World, owner: &Member) -> TestResult<Uuid> {
     Ok(incident)
 }
 
+/// What the on-call service does to a run of an on-call policy as it is created
+/// (`ou-domain-incidents`' run hooks, which this crate does not build on): one paging now is
+/// Scheduled, and says so. Its status is OneUptime's to write, so a run made through the API has
+/// it from there.
+struct ScheduledRuns;
+
+#[async_trait]
+impl ModelHooks for ScheduledRuns {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        create_by
+            .data
+            .insert("status".to_string(), json!("Scheduled"));
+        create_by
+            .data
+            .insert("statusMessage".to_string(), json!("Scheduled."));
+        Ok(OnCreate::new(create_by))
+    }
+}
+
 #[tokio::test]
 async fn a_record_about_a_private_incident_is_made_only_by_who_sees_it() -> TestResult {
-    let Some(world) = World::new().await? else {
+    let runs: Arc<dyn ModelHooks> = Arc::new(ScheduledRuns);
+    let Some(world) = World::with_hooks(&[("OnCallDutyPolicyExecutionLog", runs)]).await? else {
         return Ok(());
     };
     let owner = world.member(&["ProjectMember"]).await?;
@@ -240,8 +266,7 @@ async fn a_record_about_a_private_incident_is_made_only_by_who_sees_it() -> Test
         .await?;
     let page = json!({ "data": {
         "projectId": world.project, "onCallDutyPolicyId": policy,
-        "triggeredByIncidentId": incident, "status": "Scheduled",
-        "statusMessage": "Scheduled.", "userNotificationEventType": "IncidentCreated",
+        "triggeredByIncidentId": incident, "userNotificationEventType": "IncidentCreated",
     }});
     const PAGES: &str = "on-call-duty-policy-execution-log";
     let refused = world.ask(&other, Method::POST, PAGES, page.clone()).await?;
