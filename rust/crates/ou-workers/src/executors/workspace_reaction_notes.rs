@@ -14,7 +14,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::executors::workspace_summaries::workspace_bot_posts_of;
 
 /// How many reactions a process remembers as handled where no shared cache is set.
-const LOCAL_CLAIMS: usize = 100_000;
+const LOCAL_CLAIMS: u64 = 100_000;
 
 /// Where reactions are claimed when no cache is shared: in this process, the only one.
 static PROCESS_CLAIMS: LazyLock<Arc<LocalCacheBackend>> =
