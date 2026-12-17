@@ -53,6 +53,7 @@ pub mod own_telemetry;
 pub mod platform;
 pub mod probes;
 pub mod realtime;
+pub mod receiving;
 pub mod workers;
 pub mod workflow;
 

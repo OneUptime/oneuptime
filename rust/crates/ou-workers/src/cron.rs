@@ -1581,7 +1581,7 @@ impl ServerAlertsCheckStore for InMemoryServerAlertsCheckStore {
 
 /// Valkey key where Node's `OwnCheckRuns` keeps when `ServerAlerts:TellMasterAdmins`
 /// last succeeded (`GlobalCache.formatKey("own-check-last-run", "server-alerts")`).
-pub const OWN_CHECK_SERVER_ALERTS_KEY: &str = "own-check-last-run-server-alerts";
+pub const OWN_CHECK_SERVER_ALERTS_KEY: &str = ou_admin::own_work::SERVER_ALERTS_RUN_KEY;
 
 /// How long an `OwnCheckRuns` record is kept (7 days, `OWN_CHECK_RUN_TTL_IN_SECONDS`).
 pub const OWN_CHECK_RUN_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
