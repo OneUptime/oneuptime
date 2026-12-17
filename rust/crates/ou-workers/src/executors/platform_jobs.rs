@@ -2336,6 +2336,7 @@ pub async fn check_expo_push_receipts(
     let default_relay_url = deps.env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
     let summary = process_pending_expo_push_receipts(
         &deps.pool,
+        Some(&deps.service),
         &deps.cache,
         expo_access_token.as_deref(),
         default_relay_url.as_deref(),
