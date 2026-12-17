@@ -172,6 +172,12 @@ impl CodeHostApiClient {
             .await
     }
 
+    /// A read of text - a job's log, a pull request's diff - with the same rules.
+    pub async fn get_text(&self, path: &str) -> Result<CodeHostApiAnswer, CodeHostHttpError> {
+        self.request(CodeHostHttpMethod::Get, path, Vec::new(), None, true)
+            .await
+    }
+
     /// A JSON write.
     pub async fn post_json(
         &self,
@@ -371,6 +377,17 @@ impl CodeHostApiClient {
         clean(text, &secrets)
     }
 
+    /// `text` with this connection's secrets cut out, and nothing else changed: for what is read
+    /// as a whole, such as a CI job's log, which [`Self::clean`] would make one short line of.
+    pub fn without_secrets(&self, text: &str) -> String {
+        self.secrets
+            .iter()
+            .filter(|secret| crate::js::length(secret) >= 4)
+            .fold(text.to_string(), |text, secret| {
+                text.replace(secret.as_str(), "[REDACTED]")
+            })
+    }
+
     /// The API's host, or the server's name.
     fn host(&self) -> String {
         Url::parse(&self.api_base_url)
@@ -530,6 +547,26 @@ mod tests {
             "glpat-secret-token".to_string()
         )));
         Ok(())
+    }
+
+    #[test]
+    fn a_log_keeps_its_lines_with_the_token_cut_out_where_a_message_is_one_short_line() {
+        let (_, client) = scripted(Vec::new());
+        let log = format!(
+            "$ npm test\n  using glpat-secret-token\n{}\nFAIL checkout\n",
+            "x".repeat(400)
+        );
+        let kept = client.without_secrets(&log);
+        assert_eq!(
+            kept,
+            format!(
+                "$ npm test\n  using [REDACTED]\n{}\nFAIL checkout\n",
+                "x".repeat(400)
+            )
+        );
+        let message = client.clean(&log);
+        assert!(!message.contains('\n') && !message.contains("glpat-secret-token"));
+        assert!(message.ends_with('\u{2026}'), "{message}");
     }
 
     #[tokio::test]

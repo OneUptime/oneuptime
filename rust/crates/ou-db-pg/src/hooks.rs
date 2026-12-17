@@ -669,6 +669,20 @@ pub trait ModelHooks: Send + Sync {
         Ok(())
     }
 
+    /// The record that stands already for what a create asks for, on a table whose Node service
+    /// answers such a create with it instead of refusing it (`RumSessionPinService.create`: a
+    /// recording pinned twice is pinned). Asked once the create's permission checks have passed,
+    /// before every other hook, and once more when a unique index refuses the insert: another
+    /// create made the record meanwhile. The create answers with it, and writes nothing. Not
+    /// asked when the props say `ignore_hooks`.
+    async fn standing_record(
+        &self,
+        _ctx: HookContext<'_>,
+        _create_by: &CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        Ok(None)
+    }
+
     /// Node's `ProjectReferencesService.checkCreateBeforeReferences`: on a table whose Node
     /// service checks the records its writes name (`project_references`), what the service
     /// checks of a create before that check, which runs before `on_before_create`. Run, as the
@@ -934,6 +948,17 @@ fn both_layers(base: Vec<&'static str>, own: Vec<&'static str>) -> Vec<&'static 
 
 #[async_trait]
 impl ModelHooks for Layered {
+    async fn standing_record(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        match self.base.standing_record(ctx, create_by).await? {
+            Some(record) => Ok(Some(record)),
+            None => self.own.standing_record(ctx, create_by).await,
+        }
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,

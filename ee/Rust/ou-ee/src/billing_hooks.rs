@@ -24,12 +24,10 @@ use crate::billing::{
 use crate::pg_billing::{PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_billing::{
-    active_monitor_limit_refusal_message, ActiveMonitorPlanLimit,
-    ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN, ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN,
-};
+use ou_billing::{active_monitor_limit_refusal_message, ActiveMonitorPlanLimit};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
+use ou_config::FreePlanLimits;
 use ou_db_pg::{
     CarryForward, CountBy, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
@@ -132,13 +130,16 @@ impl Default for BillingHookRuntime {
 #[derive(Debug, Default)]
 pub struct BillingHookRuntimeCell {
     inner: RwLock<BillingHookRuntime>,
+    /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
+    free_plan: RwLock<FreePlanLimits>,
 }
 
 impl BillingHookRuntimeCell {
-    /// Creates a cell initialized with `runtime`.
+    /// Creates a cell initialized with `runtime` and Node's Free plan limits.
     pub fn new(runtime: BillingHookRuntime) -> Self {
         Self {
             inner: RwLock::new(runtime),
+            free_plan: RwLock::new(FreePlanLimits::default()),
         }
     }
 
@@ -150,6 +151,16 @@ impl BillingHookRuntimeCell {
     /// Clones the current runtime snapshot.
     pub fn get(&self) -> BillingHookRuntime {
         self.inner.read().clone()
+    }
+
+    /// Holds a project on the Free plan to `limits` from now on.
+    pub fn set_free_plan_limits(&self, limits: FreePlanLimits) {
+        *self.free_plan.write() = limits;
+    }
+
+    /// What a project on the Free plan may have now.
+    pub fn free_plan_limits(&self) -> FreePlanLimits {
+        *self.free_plan.read()
     }
 }
 
@@ -329,11 +340,8 @@ impl BillingPaymentMethodHooks {
             Ok(tx) => tx,
             Err(mut rx) => {
                 let _ = rx.wait_for(|v| v.is_some()).await;
-                return rx.borrow().clone().unwrap_or_else(|| {
-                    Err(DbError::Database(
-                        "Payment method sync interrupted".to_string(),
-                    ))
-                });
+                let interrupted = DbError::Database("Payment method sync interrupted".to_string());
+                return rx.borrow().clone().unwrap_or(Err(interrupted));
             }
         };
 
@@ -1473,8 +1481,8 @@ impl ModelHooks for ProjectBillingHooks {
     }
 }
 
-/// Enforces Free plan status page cap (`1`) and unpaid refusal (`StatusPageService.onBeforeCreate`,
-/// `#14483` Finding 3).
+/// Enforces the Free plan status page cap (`ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN`, `1` by
+/// default) and unpaid refusal (`StatusPageService.onBeforeCreate`, `#14483` Finding 3).
 pub struct StatusPageBillingHooks {
     runtime: Arc<BillingHookRuntimeCell>,
 }
@@ -1521,8 +1529,8 @@ impl ModelHooks for StatusPageBillingHooks {
                 .fetch_one(pool)
                 .await
                 .map_err(sqlx_db_err)?;
-                if usize::try_from(count.max(0)).unwrap_or(0)
-                    >= ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN
+                if u64::try_from(count.max(0)).unwrap_or(0)
+                    >= self.runtime.free_plan_limits().status_pages
                 {
                     return Err(DbError::BadData(
                         "You have reached the maximum allowed status page limit for the free plan. Please upgrade your plan to add more status pages.".to_string(),
@@ -1534,8 +1542,8 @@ impl ModelHooks for StatusPageBillingHooks {
     }
 }
 
-/// Enforces Free plan subscriber cap (`100`) and unpaid refusal (`StatusPageSubscriberService`,
-/// `#14483` Finding 3).
+/// Enforces the Free plan subscriber cap (`ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN`, `100` by
+/// default) and unpaid refusal (`StatusPageSubscriberService`, `#14483` Finding 3).
 pub struct StatusPageSubscriberBillingHooks {
     runtime: Arc<BillingHookRuntimeCell>,
 }
@@ -1582,8 +1590,8 @@ impl ModelHooks for StatusPageSubscriberBillingHooks {
                 .fetch_one(pool)
                 .await
                 .map_err(sqlx_db_err)?;
-                if usize::try_from(count.max(0)).unwrap_or(0)
-                    >= ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN
+                if u64::try_from(count.max(0)).unwrap_or(0)
+                    >= self.runtime.free_plan_limits().subscribers
                 {
                     return Err(DbError::BadData(
                         "You have reached the maximum allowed subscriber limit for the free plan. Please upgrade your plan to add more subscribers.".to_string(),
