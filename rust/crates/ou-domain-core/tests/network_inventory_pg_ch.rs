@@ -960,6 +960,10 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
 async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecycle_pg(
 ) -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
+    // The job queue a status change's follow-up job is queued in, as the server has it.
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
 
     let project_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
