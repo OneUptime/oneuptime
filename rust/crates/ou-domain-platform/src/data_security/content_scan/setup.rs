@@ -2,7 +2,7 @@
 //! `DataSecurityRunner.ts`): the built-in detectors and the project's own, the types and values it
 //! turned off, and its limits.
 
-use crate::security_data_hooks::linear_pattern::linear_regexp;
+use ou_model_hooks::linear_pattern::linear_regexp;
 use chrono::{DateTime, Duration, Utc};
 use ou_data_classifier::custom_data_type_detector::{
     compile_custom_data_type, custom_data_type_id, CustomDataTypeDefinition,
