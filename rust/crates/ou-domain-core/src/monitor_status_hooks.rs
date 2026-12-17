@@ -482,6 +482,8 @@ impl ModelHooks for MonitorStatusChangeHooks {
         let Some(carried) = on_create.carry_forward.take::<StatusEventCreate>() else {
             return Ok(created);
         };
+        // One that only marks monitoring turned off or on is no status change to start one on.
+        on_create.starts_workflows = !carried.marks_the_switch_only;
         let is_current = !is_set(created.get("endsAt"));
         let moved = write_around(ctx, &carried, &created, is_current, &on_create.create_by).await;
         // Queued under the lock, so a later status change is queued, and followed up, after.

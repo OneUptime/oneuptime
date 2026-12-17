@@ -5,6 +5,7 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::service::RecordingWorkflowEmitter;
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
@@ -56,6 +57,7 @@ struct World {
     _db: ou_testkit::TestPgDatabase,
     pool: PgPool,
     service: PgService,
+    workflows: Arc<RecordingWorkflowEmitter>,
     project: Uuid,
     person: Uuid,
     severity: Uuid,
@@ -161,10 +163,12 @@ impl World {
             DashboardUrl::new(false, "localhost"),
         )?;
         register_monitor_pause_hooks(&mut hooks, &pool)?;
+        let workflows = Arc::new(RecordingWorkflowEmitter::default());
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
+                workflow_emitter: Some(workflows.clone()),
                 encryption_secret: "holds-test-secret".to_string(),
                 ..PgServiceConfig::default()
             },
@@ -173,6 +177,7 @@ impl World {
             _db: db,
             pool,
             service,
+            workflows,
             project,
             person,
             severity,
@@ -399,6 +404,17 @@ impl World {
             .ok_or_else(|| "no status event".into())
     }
 
+    /// How many new status events started the workflows that listen for one.
+    fn workflow_starts(&self) -> usize {
+        let events = self.workflows.events();
+        events
+            .iter()
+            .filter(|event| {
+                event.table_name == "MonitorStatusTimeline" && event.trigger == "on-create"
+            })
+            .count()
+    }
+
     /// The monitors each waiting follow-up job is about: one a status change made alone has,
     /// and the changes made together share one.
     async fn follow_ups(&self) -> TestResult<Vec<usize>> {
@@ -465,6 +481,7 @@ async fn an_incident_moves_its_monitors_and_gives_them_back() -> TestResult {
         assert!(!events[0].is_off, "a status someone declared counts");
     }
     assert_eq!(world.follow_ups().await?, [2], "one follow-up for both");
+    assert_eq!(world.workflow_starts(), 2);
 
     world.resolve(incident).await?;
     for monitor in monitors {

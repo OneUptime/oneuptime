@@ -4258,9 +4258,10 @@ impl PgService {
                 }
             }
         }
+        let starts_workflows = table.workflow_create && on_create.starts_workflows;
         self.emit_workflow_with_meta(
             table,
-            (DatabaseRequestType::Create, table.workflow_create),
+            (DatabaseRequestType::Create, starts_workflows),
             &record_id,
             tenant_id.clone(),
             &persisted,
