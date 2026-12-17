@@ -524,8 +524,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s cloud
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
-/// (stops, resizes, clean-ups) and it publishes the telemetry ingestion budgets as metrics,
-/// its custom domains' certificate jobs check CNAME records, order, re-order and renew
+/// (stops, resizes, clean-ups), its cloud tag watch catches the resources missing a required
+/// tag and tells their people, it publishes the telemetry ingestion budgets as metrics, its
+/// custom domains' certificate jobs check CNAME records, order, re-order and renew
 /// certificates from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
@@ -543,6 +544,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:SendCloudCostReports",
+    "Cloud:WatchCloudTags",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "DashboardCerts:CheckOrderStatus",

@@ -203,11 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14597,
         "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
     ),
-    not_run(
-        "Cloud:WatchCloudTags",
-        14468,
-        "Checked resources against tag watches and told people about changes; nothing here checks them.",
-    ),
     partial(
         "CloudConnection:Read",
         14468,
