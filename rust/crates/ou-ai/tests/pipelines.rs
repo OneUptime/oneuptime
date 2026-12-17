@@ -88,7 +88,6 @@ async fn post(
 async fn each_route_refuses_what_it_lacks() -> TestResult {
     let (app, _) = app();
     let bad = StatusCode::BAD_REQUEST;
-    let missing = StatusCode::NOT_FOUND;
     let cases = [
         (
             "/ai-first-responder/page-now",

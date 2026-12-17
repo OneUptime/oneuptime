@@ -16,8 +16,8 @@
  *     Helm values (IronBank/values.yaml) run that release under the name Iron
  *     Bank will publish it; its manifest's labels are ones Iron Bank's schema
  *     allows; its other
- *     resources (the probe's ODBC driver) are pinned by checksum and copied
- *     by the Dockerfile, which copies nothing else from its build context; its
+ *     resources, if it has any (none has today), are pinned by checksum and
+ *     copied by the Dockerfile, which copies nothing else from its build context; its
  *     RUN instructions fetch nothing but Alpine or Debian packages; and its
  *     LICENSE, Renovate configuration and justifications are in order.
  *
