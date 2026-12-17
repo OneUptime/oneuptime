@@ -7705,7 +7705,9 @@ mod tests {
                 "the week of Jul 20, 2026",
                 "Jul 20, 2026 - Jul 26, 2026",
             ),
-            (&year, "fa", "۲۰۲۵", "۱ ژانویهٔ ۲۰۲۵ تا ۳۱ دسامبر ۲۰۲۵"),
+            // A day of a report has the month's short name, as Node's "MMM D, YYYY" asked
+            // Intl for: Persian's has no ezafe, where its long name, "ژانویهٔ", has one.
+            (&year, "fa", "۲۰۲۵", "۱ ژانویه ۲۰۲۵ تا ۳۱ دسامبر ۲۰۲۵"),
             (
                 &quarter,
                 "en",
