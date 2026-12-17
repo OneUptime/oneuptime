@@ -37,6 +37,9 @@ use ou_admin::{
     AdminState, HealthSettings,
 };
 use ou_ai::code_task::readiness::{build_ai_readiness_router, CodeFixReadiness};
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::PgExternalMcpServerStore;
+use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -1890,12 +1893,7 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
-    let mut warnings = Vec::new();
-    let external_mcp_settings =
-        ou_ai::external_mcp::check::ExternalMcpSettings::from_env(context.env, &mut warnings);
-    for warning in &warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
+    let external_mcp = external_mcp_access(context.env, context.datastores, context.database);
     let mut state_builder = ou_ai::AiState::with_pipeline_store(
         default_provider,
         pipeline_billing,
@@ -1916,17 +1914,9 @@ fn ai(
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
     )))
-    // Test connection reaches the projects' own MCP servers, directly or through their
-    // Runners (#14466).
-    .with_external_mcp_servers(
-        Arc::new(ou_ai::external_mcp::store::PgExternalMcpServerStore::new(
-            context.datastores.postgres.clone(),
-            context.database.service(),
-            keys::encryption_secret(context.env),
-            context.env.previous_encryption_secret(),
-        )),
-        external_mcp_settings,
-    )
+    // Test connection and Ask AI reach the projects' own MCP servers, directly or through
+    // their Runners (#14466).
+    .with_external_mcp_servers(external_mcp.store, external_mcp.settings)
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
@@ -2061,6 +2051,29 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
             context.env,
         ),
         products,
+    }
+}
+
+/// What the projects' own MCP servers are reached with (#14466): their sign-ins decrypted with
+/// this deployment's key, under its timeouts and its rules for outgoing requests.
+pub(crate) fn external_mcp_access(
+    env: &EnvSource,
+    datastores: &Datastores,
+    database: &AppDatabase,
+) -> ExternalMcpAccess {
+    let mut warnings = Vec::new();
+    let settings = ExternalMcpSettings::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    ExternalMcpAccess {
+        store: Arc::new(PgExternalMcpServerStore::new(
+            datastores.postgres.clone(),
+            database.service(),
+            keys::encryption_secret(env),
+            env.previous_encryption_secret(),
+        )),
+        settings,
     }
 }
 

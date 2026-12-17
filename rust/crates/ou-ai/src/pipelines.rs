@@ -38,6 +38,7 @@ use crate::code_fix::runner_token::{
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
+use crate::external_mcp::toolkit::ExternalMcpAccess;
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
@@ -897,6 +898,15 @@ impl AiState {
         self.external_mcp_store = Some(store);
         self.external_mcp_settings = settings;
         self
+    }
+
+    /// What the projects' own MCP servers are reached with, when the server was given their
+    /// store; host names are looked up with [`AiState::with_dns_lookup`]'s resolver.
+    pub(crate) fn external_mcp_access(&self) -> Option<ExternalMcpAccess> {
+        let store = self.external_mcp_store.clone()?;
+        let mut settings = self.external_mcp_settings.clone();
+        settings.egress.dns = Arc::clone(&self.dns_lookup);
+        Some(ExternalMcpAccess { store, settings })
     }
 
     /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.

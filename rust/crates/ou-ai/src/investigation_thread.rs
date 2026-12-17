@@ -38,6 +38,7 @@ use crate::ask_ai::routes::{cancel_active_run, APPROVALS_NOT_SERVED, NEEDS_AI_SE
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
 use crate::ask_ai::turn::{run_turn, SharedThread, TurnDeps, TurnRequest};
+use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::investigation_card::{
     assert_subject_readable, bad_data, database, latest_run, posted_report,
@@ -207,6 +208,7 @@ pub async fn investigation_conversation_send_message(
         llm,
         tools: Arc::clone(&state.observability_executor),
         run_limits: state.run_limits_source(),
+        external_mcp: state.external_mcp_access(),
     };
     let turn = TurnRequest {
         project_id: viewer.tenant,
@@ -220,6 +222,7 @@ pub async fn investigation_conversation_send_message(
         timezone: requested_timezone(body.get("timezone")),
         offered_tools: offered_tool_names(&viewer.props, state.reads_telemetry()),
         shared_thread: Some(SharedThread::default()),
+        may_use_mcp_servers: may_use_servers(&viewer.props),
     };
     tokio::spawn(answer_in_thread(deps, turn, pool, kind, subject_id));
 

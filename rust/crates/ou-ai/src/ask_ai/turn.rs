@@ -25,6 +25,10 @@ use crate::agentic::{
     ObservabilityToolExecutor, ToolExecutionOutcome,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
+use crate::external_mcp::toolkit::{
+    servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpRunToolkit, CALL_MCP_TOOL,
+    LIST_MCP_TOOLS,
+};
 use crate::llm::{
     is_js_white_space, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LlmError,
     StopReason, THINKING_ROOM_TOKENS,
@@ -91,6 +95,8 @@ pub struct TurnDeps {
     /// The project's limits per run, read when the turn starts (`AIRunLimitsReader`), with the
     /// link under an answer a project's limit stopped.
     pub run_limits: Option<Arc<dyn AiRunLimitsSource>>,
+    /// What the project's own MCP servers are reached with; without it a turn uses none.
+    pub external_mcp: Option<ExternalMcpAccess>,
 }
 
 /// What a turn asked in the shared thread of an incident's or alert's investigation reads
@@ -133,6 +139,8 @@ pub struct TurnRequest {
     pub offered_tools: Vec<String>,
     /// The shared thread it is asked in; `None` in a person's own conversation.
     pub shared_thread: Option<SharedThread>,
+    /// Whether the person may use the project's own MCP servers.
+    pub may_use_mcp_servers: bool,
 }
 
 impl TurnRequest {
@@ -368,6 +376,8 @@ impl LlmCompletionBackend for TurnLlm {
 #[derive(Debug)]
 struct TurnTools {
     turn: Arc<Turn>,
+    /// The project's MCP servers the person asking may use.
+    mcp: Option<Arc<McpRunToolkit>>,
 }
 
 #[async_trait]
@@ -392,11 +402,19 @@ impl ObservabilityToolExecutor for TurnTools {
         })
         .await;
         let started = Instant::now();
-        let executed = turn
-            .deps
-            .tools
-            .execute_observability_tool(project_id, tool_name, arguments)
-            .await;
+        let executed = match self
+            .mcp
+            .as_ref()
+            .filter(|_| McpRunToolkit::is_tool(tool_name))
+        {
+            Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
+            None => {
+                turn.deps
+                    .tools
+                    .execute_observability_tool(project_id, tool_name, arguments)
+                    .await
+            }
+        };
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = match executed {
             Ok(outcome) if outcome.success => outcome,
@@ -549,6 +567,8 @@ async fn initial_messages(
     turn: &Turn,
     page_context: Option<&PageContext>,
     ai_context: Option<&AiContextActivity>,
+    offered_tools: &[String],
+    mcp_instructions: Option<&str>,
 ) -> Result<Vec<LLMMessage>, DbError> {
     let request = &turn.request;
     let (reader, limit) = match &request.shared_thread {
@@ -578,14 +598,17 @@ async fn initial_messages(
     let mut prompt = build_system_prompt(&PromptInputs {
         now: Utc::now(),
         page_context,
-        offered_tools: &request.offered_tools,
+        offered_tools,
         language: request.language,
         timezone: request.timezone.as_deref(),
     });
-    if let Some(instructions) = request
+    let thread_instructions = request
         .shared_thread
         .as_ref()
-        .and_then(|thread| thread.instructions.as_deref())
+        .and_then(|thread| thread.instructions.as_deref());
+    for instructions in [thread_instructions, mcp_instructions]
+        .into_iter()
+        .flatten()
     {
         prompt.push_str("\n\n");
         prompt.push_str(instructions);
@@ -639,9 +662,26 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
         .await;
     }
     let page_context = resolve_page_context(turn).await;
-    let messages = initial_messages(turn, page_context.as_ref(), ai_context.as_ref())
-        .await
-        .map_err(|error| failure_text(&error))?;
+    // The project's own MCP servers, for the person asking: their tools that only read.
+    let mcp = match &turn.deps.external_mcp {
+        Some(access) => {
+            servers_for_answer(access, request.project_id, request.may_use_mcp_servers).await
+        }
+        None => AnswerMcpServers::default(),
+    };
+    let mut offered_tools = request.offered_tools.clone();
+    if mcp.toolkit.is_some() {
+        offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
+    }
+    let messages = initial_messages(
+        turn,
+        page_context.as_ref(),
+        ai_context.as_ref(),
+        &offered_tools,
+        mcp.instructions.as_deref(),
+    )
+    .await
+    .map_err(|error| failure_text(&error))?;
 
     let mut step = AgenticStepRunRequest::new(
         request.project_id.to_string(),
@@ -651,8 +691,8 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
     );
     step.max_tokens = MAX_OUTPUT_TOKENS;
     step.temperature = Some(TEMPERATURE);
-    step.enable_observability_toolbox = !request.offered_tools.is_empty();
-    step.allowed_toolbox_tool_names = Some(request.offered_tools.clone());
+    step.enable_observability_toolbox = !offered_tools.is_empty();
+    step.allowed_toolbox_tool_names = Some(offered_tools);
     step.inject_observability_instructions = false;
     step.is_cancelled = Some(Arc::new(TurnCancellation {
         turn: Arc::clone(turn),
@@ -673,6 +713,7 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
         }),
         Arc::new(TurnTools {
             turn: Arc::clone(turn),
+            mcp: mcp.toolkit,
         }),
     );
     // The project's limits per run, read as every run's are when it starts.

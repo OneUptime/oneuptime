@@ -25,6 +25,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_context::{read_ai_context, AiContextRule};
+use crate::external_mcp::toolkit::McpServerAllowance;
 
 /// The longest wait a rule may set, in minutes: a day (`MAX_INVESTIGATION_RULE_WAIT_MINUTES`).
 const MAX_INVESTIGATION_RULE_WAIT_MINUTES: i32 = 24 * 60;
@@ -609,6 +610,8 @@ pub struct InvestigationRule {
     pub llm_provider_id: Option<Uuid>,
     /// Its notes for OneUptime AI, when it has any.
     pub ai_context: Option<String>,
+    /// The external MCP servers it names; none for all of the project's.
+    pub external_mcp_server_ids: HashSet<Uuid>,
 }
 
 /// What a project's AI rules that investigate say of one incident or alert
@@ -658,7 +661,10 @@ pub async fn investigation_rules(
 ) -> Result<Vec<InvestigationRule>, sqlx::Error> {
     let sql = format!(
         r#"SELECT r."_id", r."name", r."onlyIfOpenAfterMinutes", r."llmProviderId",
-                  r."aiContext", {}
+                  r."aiContext",
+                  ARRAY(SELECT "externalMcpServerId" FROM "AutoRemediationRuleExternalMcpServer"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "externalMcpServerIds",
+                  {}
              FROM "AutoRemediationRule" r
             WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
               AND COALESCE(r."isEnabled", TRUE) = TRUE
@@ -687,6 +693,10 @@ pub async fn investigation_rules(
                 wait_minutes: wait_minutes_of(row.try_get("onlyIfOpenAfterMinutes")?),
                 llm_provider_id: row.try_get("llmProviderId")?,
                 ai_context: read_ai_context(ai_context.as_deref()).map(str::to_string),
+                external_mcp_server_ids: row
+                    .try_get::<Vec<Uuid>, _>("externalMcpServerIds")?
+                    .into_iter()
+                    .collect(),
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -779,6 +789,48 @@ pub async fn ai_context_rules(
         tracing::error!(%project_id, %subject_id, "AI: could not read which AI rules' AI context the subject matches; using the project's AI context alone: {error}");
         Vec::new()
     })
+}
+
+/// The external MCP servers an investigation of the incident or alert may use
+/// (`getIncidentMcpServerAllowance`): with no rule, no matching rule or a matching one that
+/// names none, all of the project's; else those the matching rules name.
+fn mcp_servers_of(rules: &[InvestigationRule], subject: &RuleSubject) -> McpServerAllowance {
+    let mut named = HashSet::new();
+    let mut matched = false;
+    for rule in rules.iter().filter(|rule| rule.conditions.matches(subject)) {
+        matched = true;
+        if rule.external_mcp_server_ids.is_empty() {
+            return McpServerAllowance::Every;
+        }
+        named.extend(rule.external_mcp_server_ids.iter().copied());
+    }
+    if matched {
+        McpServerAllowance::Only(named)
+    } else {
+        McpServerAllowance::Every
+    }
+}
+
+/// [`mcp_servers_of`] the project's rules, for an incident or alert. Rules that cannot be read
+/// allow none: one of them might have kept a server out.
+pub async fn mcp_server_allowance(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> McpServerAllowance {
+    let read = async {
+        let subject = RuleSubject::load(pool, project_id, entity, subject_id).await?;
+        let rules = investigation_rules(pool, project_id, entity).await?;
+        Ok::<_, sqlx::Error>(subject.map(|subject| mcp_servers_of(&rules, &subject)))
+    };
+    match read.await {
+        Ok(allowance) => allowance.unwrap_or_else(|| McpServerAllowance::Only(HashSet::new())),
+        Err(error) => {
+            tracing::error!(%project_id, "AI: could not read which MCP servers the AI rules allow; the investigation uses none: {error}");
+            McpServerAllowance::Only(HashSet::new())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1037,6 +1089,7 @@ mod tests {
                 wait_minutes: wait,
                 llm_provider_id: provider.map(id),
                 ai_context: None,
+                external_mcp_server_ids: HashSet::new(),
             }
         };
         assert_eq!(
@@ -1067,6 +1120,39 @@ mod tests {
                 wait_minutes: 10,
                 llm_provider_id: Some(id(73)),
             }
+        );
+    }
+
+    #[test]
+    fn the_matching_rules_name_the_mcp_servers() {
+        let subject = incident();
+        let rule = |title: &str, servers: &[u128]| InvestigationRule {
+            conditions: RuleConditions {
+                title_pattern: Some(title.to_string()),
+                ..RuleConditions::default()
+            },
+            external_mcp_server_ids: servers.iter().map(|n| id(*n)).collect(),
+            ..InvestigationRule::default()
+        };
+        assert_eq!(mcp_servers_of(&[], &subject), McpServerAllowance::Every);
+        assert_eq!(
+            mcp_servers_of(&[rule("payments", &[81])], &subject),
+            McpServerAllowance::Every
+        );
+        assert_eq!(
+            mcp_servers_of(
+                &[
+                    rule("payments", &[81]),
+                    rule("checkout", &[82]),
+                    rule("down", &[83])
+                ],
+                &subject
+            ),
+            McpServerAllowance::Only([id(82), id(83)].into())
+        );
+        assert_eq!(
+            mcp_servers_of(&[rule("checkout", &[82]), rule("down", &[])], &subject),
+            McpServerAllowance::Every
         );
     }
 

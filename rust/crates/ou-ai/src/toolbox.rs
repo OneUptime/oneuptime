@@ -1815,9 +1815,10 @@ impl PgClickHouseToolExecutor {
             "run_kubectl" => self.tool_run_kubectl(args).await,
             "run_infrastructure_command" => self.tool_run_infrastructure_command(args).await,
             "roll_back_change" => self.tool_roll_back_change(args).await,
-            "list_mcp_tools" => self.tool_list_mcp_tools(args).await,
-            "call_mcp_tool" | "call_mcp_tool_with_approval" => {
-                self.tool_call_mcp_tool(tool_name, args).await
+            // A run that may use the project's MCP servers has a toolkit for them
+            // (`external_mcp::toolkit`), which answers these before they come here.
+            "list_mcp_tools" | "call_mcp_tool" | "call_mcp_tool_with_approval" => {
+                Err("No MCP server of this project can be used here.".to_string())
             }
 
             // --- Write / Mutation Tools (executed when allow_mutations = true) ---
@@ -3382,57 +3383,6 @@ impl PgClickHouseToolExecutor {
                 "changeId": change_id,
                 "reason": reason,
                 "synthesizedCommand": format!("kubectl rollout undo --change-id={change_id}"),
-            }),
-            1,
-        ))
-    }
-
-    async fn tool_list_mcp_tools(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let server_filter = arg_str(args, "server");
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 25"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let mut servers = Vec::new();
-        for r in rows {
-            let name = r
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if server_filter.is_some_and(|f| !name.eq_ignore_ascii_case(f)) {
-                continue;
-            }
-            servers.push(json!({
-                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                "name": name,
-                "url": r.try_get::<Option<String>, _>("url").ok().flatten(),
-                "tools": r.try_get::<Option<Value>, _>("tools").ok().flatten().unwrap_or(json!([])),
-            }));
-        }
-        let n = servers.len();
-        Ok(json_outcome(json!({ "servers": servers, "count": n }), n))
-    }
-
-    async fn tool_call_mcp_tool(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let server = arg_str(args, "server").ok_or_else(|| "server is required.".to_string())?;
-        let tool = arg_str(args, "tool").ok_or_else(|| "tool is required.".to_string())?;
-        Ok(json_outcome(
-            json!({
-                "status": if tool_name == "call_mcp_tool_with_approval" { "approval_required" } else { "dispatched" },
-                "server": server,
-                "tool": tool,
-                "arguments": args.get("arguments").cloned().unwrap_or(json!({})),
             }),
             1,
         ))

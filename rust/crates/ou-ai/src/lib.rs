@@ -143,9 +143,9 @@ pub use investigation::{
     release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
     run_agentic_investigation, trigger_investigation_on_create, AiFirstResponderHoldDecision,
     ExecutedInvestigationResult, InvestigationServices, InvestigationToRun,
-    InvestigationTriggerOutcome, AI_HOLD_OUTAGE_RECORD_COUNT, AI_HOLD_OUTAGE_WINDOW_MINUTES,
-    AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS, DEFAULT_AI_HOLD_MINUTES,
-    MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
+    InvestigationTriggerOutcome, QueuedRunServices, AI_HOLD_OUTAGE_RECORD_COUNT,
+    AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS,
+    DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
 };
 pub use llm::{
     anthropic_adaptation_for_error, azure_endpoint_uses_v1_api, build_llm_ssrf_policy,

@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
-    execute_queued_ai_run, LLMToolCall, MessageRole, PgAiRunLimitsReader, StopReason,
-    AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
+    execute_queued_ai_run, LLMToolCall, MessageRole, PgAiRunLimitsReader, QueuedRunServices,
+    StopReason, AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INVESTIGATION_TLDR_FEATURE,
 };
 use ou_db_pg::DbError;
@@ -210,17 +210,16 @@ async fn fixture(pool: PgPool) -> Result<Fixture, Failure> {
 
 impl Fixture {
     async fn investigate(&self, llm: &Arc<ScriptedProjectLlm>) -> Result<(), String> {
-        execute_queued_ai_run(
-            &self.pool,
-            None,
-            Arc::clone(llm) as Arc<dyn ProjectLlm>,
-            Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
-            Some(self.run),
-            None,
-            Some(self.project),
-        )
-        .await
-        .map(|_| ())
+        let services = QueuedRunServices {
+            pool: self.pool.clone(),
+            clickhouse: None,
+            project_llm: Arc::clone(llm) as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
+            external_mcp: None,
+        };
+        execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
+            .await
+            .map(|_| ())
     }
 
     async fn posted(&self) -> Result<Vec<String>, Failure> {

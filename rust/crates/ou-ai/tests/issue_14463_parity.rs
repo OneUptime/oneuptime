@@ -551,6 +551,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             },
             project_llm: None,
             run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+            external_mcp: None,
         },
         ou_ai::InvestigationToRun {
             run_id: inv_run_id,
@@ -609,16 +610,14 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .fetch_one(&pool)
     .await?;
     // The run asks the project's provider through `AiService`, which finds none.
-    let err_res = execute_queued_ai_run(
-        &pool,
-        None,
-        ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
-        Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
-        Some(no_prov_run),
-        None,
-        None,
-    )
-    .await;
+    let services = QueuedRunServices {
+        pool: pool.clone(),
+        clickhouse: None,
+        project_llm: ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
+        run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+        external_mcp: None,
+    };
+    let err_res = execute_queued_ai_run(&services, Some(no_prov_run), None, None).await;
     let err_message = err_res.err().ok_or("a run with no provider must fail")?;
     assert!(
         err_message.contains("LLM provider"),

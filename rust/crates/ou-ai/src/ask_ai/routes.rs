@@ -22,6 +22,7 @@ use crate::api::{
     assert_authenticated_project_member, body_of, holds_any_of, next_err, request_id_of, wire,
     AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
+use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::llm::is_js_white_space;
 use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
@@ -404,6 +405,7 @@ async fn send(
             llm,
             tools: Arc::clone(&state.observability_executor),
             run_limits: state.run_limits_source(),
+            external_mcp: state.external_mcp_access(),
         },
         TurnRequest {
             project_id,
@@ -417,6 +419,7 @@ async fn send(
             timezone: requested_timezone(body.get("timezone")),
             offered_tools: offered_tool_names(props, state.reads_telemetry()),
             shared_thread: None,
+            may_use_mcp_servers: may_use_servers(props),
         },
     );
 

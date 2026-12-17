@@ -9,11 +9,14 @@ use crate::agentic::{
 };
 use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{
-    ai_context_rules, investigation_rules, investigation_scope, InvestigationScope, RuleEntity,
-    RuleSubject,
+    ai_context_rules, investigation_rules, investigation_scope, mcp_server_allowance,
+    InvestigationScope, RuleEntity, RuleSubject,
 };
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
+use crate::external_mcp::toolkit::{
+    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
+};
 use crate::governance::{
     AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
@@ -256,6 +259,8 @@ pub struct InvestigationServices {
     pub project_llm: Option<Arc<dyn ProjectLlm>>,
     /// The project's limits per run.
     pub run_limits: Arc<dyn AiRunLimitsSource>,
+    /// What the project's own MCP servers are reached with; without it the run uses none.
+    pub external_mcp: Option<ExternalMcpAccess>,
 }
 
 /// A claimed run, and what it investigates.
@@ -355,12 +360,16 @@ async fn brief(
     services: &InvestigationServices,
     run: &InvestigationToRun,
     activity: &RunActivity,
+    mcp: Option<&McpRunToolkit>,
 ) -> Result<Briefing, String> {
-    let offered_tools = offered_tools(
+    let mut offered_tools = offered_tools(
         services.clickhouse.is_some(),
         has_command_targets(&services.pool, run.project_id).await,
     );
     let can_run_commands = offered_tools.iter().any(|tool| tool == "run_kubectl");
+    if mcp.is_some() {
+        offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
+    }
     let (persona, context) = if run.subject_kind == "security_case" {
         let context = load_security_case(&services.pool, run.project_id, run.subject_id)
             .await
@@ -400,11 +409,38 @@ async fn brief(
         system.push_str("\n\n");
         system.push_str(COMMAND_ACCESS_ADDENDUM);
     }
+    // The external MCP servers last: what the run may do with them.
+    if let Some(mcp) = mcp {
+        system.push_str("\n\n");
+        system.push_str(&mcp.addendum());
+    }
     Ok(Briefing {
         system,
         question: format!("{INVESTIGATION_QUESTION}\n\n{context}"),
         offered_tools,
     })
+}
+
+/// The project's MCP servers the run may use (`McpInvestigationTools`): those the rules that
+/// investigate the incident or alert allow; every one for a security case. A failure leaves
+/// the run with every other tool.
+async fn mcp_servers(
+    services: &InvestigationServices,
+    run: &InvestigationToRun,
+) -> Option<McpRunToolkit> {
+    let access = services.external_mcp.clone()?;
+    let allowance = match RuleEntity::of_kind(run.subject_kind) {
+        Some(entity) => {
+            mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await
+        }
+        None => McpServerAllowance::Every,
+    };
+    McpRunToolkit::for_run(access, run.project_id, &allowance, McpPurpose::Investigation)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(run_id = %run.run_id, "AI: could not offer the project's external MCP servers; investigating without them: {error}");
+            None
+        })
 }
 
 /// What a security case's response is told it is. Its own triage and response are not ported
@@ -460,7 +496,8 @@ pub async fn run_agentic_investigation(
             })
             .await;
     }
-    let briefing = match brief(services, &run, &activity).await {
+    let mcp = mcp_servers(services, &run).await;
+    let briefing = match brief(services, &run, &activity, mcp.as_ref()).await {
         Ok(briefing) => briefing,
         Err(error) => {
             mark_run_failed(pool, &activity, run_id, &error).await;
@@ -484,6 +521,7 @@ pub async fn run_agentic_investigation(
                 shared_report_of: Some(subject_id),
             },
         )),
+        mcp,
     ));
     let system = match &ai_context {
         Some(ai_context) => ai_context.with_prompt(&briefing.system),
@@ -748,6 +786,21 @@ fn executed(
     }
 }
 
+/// What the queue's worker runs an investigation with.
+#[derive(Debug, Clone)]
+pub struct QueuedRunServices {
+    /// The projects' records.
+    pub pool: PgPool,
+    /// Their telemetry, when the server reads ClickHouse.
+    pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The projects' AI service, every model call's way to the provider.
+    pub project_llm: Arc<dyn ProjectLlm>,
+    /// The projects' limits per run.
+    pub run_limits: Arc<dyn AiRunLimitsSource>,
+    /// What the projects' own MCP servers are reached with.
+    pub external_mcp: Option<ExternalMcpAccess>,
+}
+
 /// Entry point exposed for `ou-workers/src/consumers/ai_investigation.rs`:
 /// executes a queued `AIRun` (by `run_id`) OR creates & runs a `SecurityCaseResponse`
 /// investigation (by `security_case_id`) with the full toolbox, every model call through the
@@ -756,14 +809,12 @@ fn executed(
 /// whose project has no provider, has AI off or is out of credits ends as `Error` with the
 /// reason.
 pub async fn execute_queued_ai_run(
-    pool: &PgPool,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    project_llm: Arc<dyn ProjectLlm>,
-    run_limits: Arc<dyn AiRunLimitsSource>,
+    services: &QueuedRunServices,
     run_id: Option<Uuid>,
     security_case_id: Option<Uuid>,
     project_id_hint: Option<Uuid>,
 ) -> Result<ExecutedInvestigationResult, String> {
+    let pool = &services.pool;
     let (resolved_run_id, project_id, subject_kind, subject_id, preferred_provider) = if let Some(
         rid,
     ) = run_id
@@ -831,7 +882,7 @@ pub async fn execute_queued_ai_run(
     };
 
     let llm_backend = investigation_llm_backend(
-        Arc::clone(&project_llm),
+        Arc::clone(&services.project_llm),
         project_id,
         subject_kind,
         subject_id,
@@ -843,11 +894,12 @@ pub async fn execute_queued_ai_run(
     run_agentic_investigation(
         &InvestigationServices {
             pool: pool.clone(),
-            clickhouse,
+            clickhouse: services.clickhouse.clone(),
             llm: llm_backend,
             provider_config: ProjectLlmBackend::request_provider_config(),
-            project_llm: Some(project_llm),
-            run_limits,
+            project_llm: Some(Arc::clone(&services.project_llm)),
+            run_limits: Arc::clone(&services.run_limits),
+            external_mcp: services.external_mcp.clone(),
         },
         InvestigationToRun {
             run_id: resolved_run_id,

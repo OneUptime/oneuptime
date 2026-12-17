@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::agentic::{LlmCompletionBackend, ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::page_context::utf16_prefix;
 use crate::ask_ai::tools::all_tools;
+use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
 use crate::insights_api::flatten_summary;
 use crate::investigation_report::{derive_citation_target, humanize_tool_name, ReportCitation};
@@ -242,6 +243,8 @@ impl LlmCompletionBackend for EngineLlm {
 pub(crate) struct EngineTools {
     activity: Arc<RunActivity>,
     inner: Arc<dyn ObservabilityToolExecutor>,
+    /// The project's own MCP servers the run may use.
+    mcp: Option<McpRunToolkit>,
     citations: Mutex<Vec<ReportCitation>>,
 }
 
@@ -249,10 +252,12 @@ impl EngineTools {
     pub(crate) fn new(
         activity: Arc<RunActivity>,
         inner: Arc<dyn ObservabilityToolExecutor>,
+        mcp: Option<McpRunToolkit>,
     ) -> Self {
         Self {
             activity,
             inner,
+            mcp,
             citations: Mutex::new(Vec::new()),
         }
     }
@@ -281,10 +286,18 @@ impl ObservabilityToolExecutor for EngineTools {
             })
             .await;
         let started = Instant::now();
-        let executed = self
-            .inner
-            .execute_observability_tool(project_id, tool_name, arguments)
-            .await;
+        let executed = match self
+            .mcp
+            .as_ref()
+            .filter(|_| McpRunToolkit::is_tool(tool_name))
+        {
+            Some(mcp) => Ok(mcp.execute(tool_name, arguments).await),
+            None => {
+                self.inner
+                    .execute_observability_tool(project_id, tool_name, arguments)
+                    .await
+            }
+        };
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = match executed {
             Ok(outcome) if outcome.success => outcome,
