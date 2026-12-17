@@ -264,7 +264,10 @@ async fn a_probes_syslog_is_dropped_for_the_projects_over_their_budget_alone() -
 
     // A batch that could not be stored counts nothing: the probe sends it again.
     let noting = NotingGate::default();
-    HeldBatch::of(&noting, batch.clone()).await.settle(false).await;
+    HeldBatch::of(&noting, batch.clone())
+        .await
+        .settle(false)
+        .await;
     assert_eq!(
         noting.settled.lock().map(|settled| settled.clone()).ok(),
         Some(vec![(arrived(&p1), 0), (arrived(&p2), 0)])

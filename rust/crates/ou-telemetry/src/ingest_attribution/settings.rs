@@ -102,10 +102,20 @@ pub struct AttributionConfig {
 }
 
 /// A value served while it is read again.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Remembered<T> {
     value: Arc<T>,
     read_again_at: Instant,
+}
+
+// Not derived: the value is shared, so it need not be `Clone` itself.
+impl<T> Clone for Remembered<T> {
+    fn clone(&self) -> Self {
+        Self {
+            value: Arc::clone(&self.value),
+            read_again_at: self.read_again_at,
+        }
+    }
 }
 
 /// A read every batch shares: the first is waited for, the next ones run

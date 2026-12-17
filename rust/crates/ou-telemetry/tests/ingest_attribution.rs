@@ -6,13 +6,16 @@
 //! `TelemetryIngestAttribution` and `TelemetryIngestionBudgetBatchMeter`).
 
 use axum::body::Body;
+use bytes::Bytes;
 use chrono::Utc;
 use fred::clients::Client;
 use fred::interfaces::{ClientLike, KeysInterface};
 use fred::types::{ClusterHash, CustomCommand};
 use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
-use ou_db_ch::WalConfig;
+use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_telemetry::auth::{
     BudgetRefusalKind, BudgetSignal, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     IngestionBudgetGate, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -26,6 +29,11 @@ use ou_telemetry::ingest_attribution::counter::{
     delete_usage, list_usage_projects, read_usage, usage_bucket_id, UsageEntry,
 };
 use ou_telemetry::ingest_attribution::settings::read_project_budgets;
+use ou_telemetry::otlp_codec::{
+    encode_logs_protobuf, AnyValue, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpResource,
+    ResourceLogs, ScopeLogs,
+};
+use ou_telemetry::otlp_grpc::{encode_grpc_frame, spawn_otlp_grpc_server, GRPC_PATH_LOGS};
 use ou_telemetry::otlp_http::{
     build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
 };
@@ -77,6 +85,7 @@ struct Fixture {
     gate: Arc<PgValkeyBudgetGate>,
     scrub: Arc<InMemoryScrubRuleStore>,
     wal: Arc<WalBatchWriter>,
+    service: Arc<OtlpIngestService>,
     app: axum::Router,
     project: Uuid,
     team: Uuid,
@@ -198,7 +207,8 @@ impl Fixture {
             gate,
             scrub,
             wal,
-            app: build_otlp_http_router(service),
+            app: build_otlp_http_router(Arc::clone(&service)),
+            service,
             project,
             team,
             label,
@@ -239,6 +249,58 @@ impl Fixture {
         Ok(response.status())
     }
 
+    /// Sends a log line of `service` over gRPC, and the status it ended with.
+    async fn send_log_over_grpc(&self, service: &str, body: &str) -> Result<String, AnyError> {
+        let request = encode_logs_protobuf(&OtlpLogsRequest {
+            resource_logs: vec![ResourceLogs {
+                resource: Some(OtlpResource {
+                    attributes: vec![KeyValue {
+                        key: "service.name".into(),
+                        value: AnyValue::String(service.into()),
+                    }],
+                    ..OtlpResource::default()
+                }),
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![OtlpLogRecord {
+                        body: Some(AnyValue::String(body.into())),
+                        ..OtlpLogRecord::default()
+                    }],
+                    ..ScopeLogs::default()
+                }],
+                ..ResourceLogs::default()
+            }],
+        });
+        let server =
+            spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&self.service)).await?;
+        let stream = tokio::net::TcpStream::connect(server.local_addr).await?;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await?;
+        let connection = tokio::spawn(connection);
+        let response = sender
+            .send_request(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{}{GRPC_PATH_LOGS}", server.local_addr))
+                    .header("content-type", "application/grpc")
+                    .header("te", "trailers")
+                    .header(HEADER_ONEUPTIME_TOKEN, "mine")
+                    .body(Full::new(Bytes::from(encode_grpc_frame(&request, false))))?,
+            )
+            .await?;
+        let status = |headers: &http::HeaderMap| {
+            let value = headers.get("grpc-status")?.to_str().ok()?;
+            Some(value.to_string())
+        };
+        let refused = status(response.headers());
+        let body = response.into_body().collect().await?;
+        connection.abort();
+        server.shutdown().await;
+        Ok(refused
+            .or_else(|| body.trailers().and_then(status))
+            .ok_or("the call ended without a status")?)
+    }
+
     /// What was stored so far, by service: its rows, and their bytes.
     async fn stored(&self) -> Result<HashMap<String, (usize, u64)>, AnyError> {
         let mut stored: HashMap<String, (usize, u64)> = HashMap::new();
@@ -246,14 +308,20 @@ impl Fixture {
             if !matches!(record.table.as_str(), "LogItemV3" | "ExceptionItemV3") {
                 continue;
             }
-            let row: Value = serde_json::from_slice(&record.payload)?;
-            let name = row["attributes"]["oneuptime.service.name"]
-                .as_str()
-                .ok_or("the row names its service")?
-                .to_string();
-            let (rows, bytes) = stored.entry(name).or_default();
-            *rows += 1;
-            *bytes += estimate_row_bytes(&row);
+            // A record holds a batch's rows, a line each.
+            for line in record.payload.split(|byte| *byte == b'\n') {
+                if line.is_empty() {
+                    continue;
+                }
+                let row: Value = serde_json::from_slice(line)?;
+                let name = row["attributes"]["oneuptime.service.name"]
+                    .as_str()
+                    .ok_or("the row names its service")?
+                    .to_string();
+                let (rows, bytes) = stored.entry(name).or_default();
+                *rows += 1;
+                *bytes += estimate_row_bytes(&row);
+            }
         }
         Ok(stored)
     }
@@ -403,6 +471,31 @@ async fn an_export_counts_what_it_stored_in_every_budget_and_its_services_usage(
         let mut counting = list_usage_projects(&fixture.client, now).await?;
         counting.extend(list_usage_projects(&fixture.client, now - 1).await?);
         assert!(counting.contains(&fixture.project.to_string()));
+        TestResult::Ok(())
+    }
+    .await;
+    fixture.clean().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn an_export_over_grpc_counts_what_it_stored_too() -> TestResult {
+    let fixture = ou_testkit::or_skip!(Fixture::new(1024 * 1024).await?);
+    let outcome = async {
+        let status = fixture
+            .send_log_over_grpc("checkout", "order placed")
+            .await?;
+        assert_eq!(status, "0");
+
+        let stored = fixture.stored().await?;
+        let checkout = stored.get("checkout").map_or(0, |(_, bytes)| *bytes);
+        assert!(checkout > 64, "{stored:?}");
+        let project_day = fixture.day_key("project", fixture.project, "logs");
+        assert_eq!(fixture.counted(&project_day, "used").await?, checkout);
+        let team_day = fixture.day_key("team", fixture.team, "logs");
+        assert_eq!(fixture.counted(&team_day, "used").await?, checkout);
+        let usage: Vec<u64> = fixture.usage().await?.iter().map(|e| e.bytes).collect();
+        assert_eq!(usage, [checkout]);
         TestResult::Ok(())
     }
     .await;
