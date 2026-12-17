@@ -3188,6 +3188,7 @@ dependencies = [
  "ou-wire",
  "parking_lot",
  "rand 0.8.8",
+ "regex-automata",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",

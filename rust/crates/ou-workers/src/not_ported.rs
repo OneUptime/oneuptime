@@ -203,11 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14597,
         "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
     ),
-    not_run(
-        "Cloud:WatchCloudTags",
-        14468,
-        "Checked resources against tag watches and told people about changes; nothing here checks them.",
-    ),
     partial(
         "CloudConnection:Read",
         14468,
@@ -498,11 +493,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    partial(
-        "NetworkAlertPolicy:ReconcilePolicies",
-        14515,
-        "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
-    ),
     not_run(
         "NetworkControllerConnection:AddDevices",
         14515,
@@ -516,27 +506,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "NetworkDeviceDiscovery:ProcessAutoImportRules",
         14515,
-        "Imports discovered hosts, but a rule with no conditions imports every host where Node imported none, and exclusions are wrongly limited to ping.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        14515,
-        "Requeues due recurring scans, but never rescues scans silent for two hours and does not say why pending scans were not taken.",
+        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
     ),
     partial(
         "NetworkDeviceDiscovery:SweepDiscoveryImports",
         14515,
-        "Fails every import quiet for 30 minutes; Node resumed stalled imports up to a cap and said what was kept.",
+        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
     ),
-    not_run(
+    partial(
         "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
         14515,
-        "Copied vendor, model and inventory from discovered devices onto monitored devices; the job here copied nothing.",
-    ),
-    not_run(
-        "NetworkSite:RecomputeStaleRollups",
-        14515,
-        "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
+        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
         "OnCallDutyPolicy:WeeklyReadinessDigest",
@@ -747,11 +727,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryUsage:MeterTelemetryUsage",
-        14517,
-        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",
