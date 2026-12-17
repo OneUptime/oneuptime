@@ -11,7 +11,6 @@ use crate::AiError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::DbError;
 use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

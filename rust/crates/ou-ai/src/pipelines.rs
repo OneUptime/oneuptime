@@ -2921,12 +2921,13 @@ async fn auto_remediation_approve(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(suggestion_id_str),
     ) {
-        let approver = match caller.as_ref() {
-            Some(props) => Approver::Person(Person {
-                service: permissions_service(&state)?,
-                props,
-            }),
-            None => {
+        let service = match caller {
+            Some(_) => Some(permissions_service(&state)?),
+            None => None,
+        };
+        let approver = match (caller.as_ref(), service.as_deref()) {
+            (Some(props), Some(service)) => Approver::Person(Person { service, props }),
+            _ => {
                 Approver::NotSignedIn(acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok()))
             }
         };
@@ -2992,7 +2993,7 @@ async fn auto_remediation_approve(
         }
     }
     if existing.suggestion_type == "CommandPlan" {
-        if let Some(reason) = refusal_of_plan(existing.command_plan.as_ref()) {
+        if let Some(reason) = crate::remediation::refusal_of_plan(existing.command_plan.as_ref()) {
             return Err(AiError::Forbidden(reason));
         }
     }
@@ -3074,7 +3075,7 @@ async fn auto_remediation_dry_run(
 
 /// The service a person's permissions on a fix are read through. A server that has none decides
 /// about no fix.
-fn permissions_service(state: &AiState) -> Result<&ou_db_pg::PgService, AiError> {
+fn permissions_service(state: &AiState) -> Result<Arc<ou_db_pg::PgService>, AiError> {
     state.pipeline_store.pg_service().ok_or_else(|| {
         AiError::Internal(
             "This server cannot tell who may decide about a fix, so nothing was done.".to_string(),
@@ -3117,8 +3118,9 @@ async fn auto_remediation_dismiss(
         let subject = record(&existing.incident_id)
             .map(Subject::Incident)
             .or_else(|| record(&existing.alert_id).map(Subject::Alert));
+        let service = permissions_service(&state)?;
         let person = Person {
-            service: permissions_service(&state)?,
+            service: &service,
             props,
         };
         person

@@ -1669,12 +1669,6 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         None
     }
 
-    /// The service over the same database, which holds what a person reads and changes to their
-    /// permissions, if this store has one.
-    fn pg_service(&self) -> Option<&ou_db_pg::PgService> {
-        None
-    }
-
     /// Returns `(encryption_secret, previous_encryption_secret)` if configured on this store.
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
         None

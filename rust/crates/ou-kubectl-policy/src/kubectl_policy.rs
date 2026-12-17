@@ -353,6 +353,23 @@ const RISKY_WRITE_VERBS: &[&str] = &[
 
 const NODE_NAME_VERBS: &[&str] = &["cordon", "uncordon", "drain"];
 
+/// The writes the policy judges in branches of their own (`OWN_BRANCH_WRITE_VERBS`).
+const OWN_BRANCH_WRITE_VERBS: &[&str] = &[
+    "rollout", "delete", "scale", "cordon", "uncordon", "label", "annotate",
+];
+
+/// The groups of reads named by their own word (`READ_COMMAND_GROUPS`).
+const READ_COMMAND_GROUPS: &[&str] = &["cluster-info", "auth"];
+
+/// Whether `verb` is one OneUptime AI may run at all (`isVerbOneUptimeAiMayRun`): a read, a
+/// write the policy judges, or a group of reads. Any other verb is denied.
+pub(crate) fn is_command_ai_may_run(verb: &str) -> bool {
+    READ_VERBS.contains(&verb)
+        || RISKY_WRITE_VERBS.contains(&verb)
+        || OWN_BRANCH_WRITE_VERBS.contains(&verb)
+        || READ_COMMAND_GROUPS.contains(&verb)
+}
+
 const DENIED_VERBS: &[&str] = &[
     "kuberc",
     "exec",
