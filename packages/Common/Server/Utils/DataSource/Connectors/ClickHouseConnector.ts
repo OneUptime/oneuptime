@@ -1,3 +1,4 @@
+import http from "http";
 import https from "https";
 import { ClickHouseClient, createClient } from "@clickhouse/client";
 import AggregatedResult from "../../../../Types/BaseDatabase/AggregatedResult";
@@ -10,7 +11,7 @@ import {
 import DataSourceTableResult from "../../../../Types/DataSource/DataSourceTableResult";
 import DataSourceType from "../../../../Types/DataSource/DataSourceType";
 import BadDataException from "../../../../Types/Exception/BadDataException";
-import DataSourceEgressGuard from "../EgressGuard";
+import DataSourceEgressGuard, { ResolvedAddress } from "../EgressGuard";
 import SqlQueryGuard from "../SqlQueryGuard";
 import SqlResultShaper from "../SqlResultShaper";
 import {
@@ -48,7 +49,7 @@ export interface ClickHouseClientConfig {
     request: boolean;
     response: boolean;
   };
-  http_agent?: https.Agent;
+  http_agent?: http.Agent | https.Agent;
 }
 
 /*
@@ -108,15 +109,19 @@ export default class ClickHouseConnector implements DataSourceConnector {
     this.assertDatabaseHost(settings);
 
     // SSRF gate: validate the resolved target before any socket is opened.
-    await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost!);
+    const addresses: Array<ResolvedAddress> =
+      await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost!);
 
     /*
      * Connection tests get the (shorter) connect timeout — a ping does no
      * server-side work, so there is no execution time to wait out.
      */
-    const client: ClickHouseClientLike = this.clientFactory(
-      this.buildClientConfig(settings, DATA_SOURCE_CONNECT_TIMEOUT_IN_MS),
+    const config: ClickHouseClientConfig = this.buildClientConfig(
+      settings,
+      DATA_SOURCE_CONNECT_TIMEOUT_IN_MS,
+      addresses,
     );
+    const client: ClickHouseClientLike = this.clientFactory(config);
 
     try {
       let pingResult: { success: boolean };
@@ -134,7 +139,7 @@ export default class ClickHouseConnector implements DataSourceConnector {
         );
       }
     } finally {
-      await this.closeQuietly(client);
+      await this.closeQuietly(client, config);
     }
   }
 
@@ -194,6 +199,7 @@ export default class ClickHouseConnector implements DataSourceConnector {
   private buildClientConfig(
     settings: DataSourceConnectionSettings,
     requestTimeoutInMs: number,
+    addresses: Array<ResolvedAddress>,
   ): ClickHouseClientConfig {
     const sslEnabled: boolean =
       settings.additionalOptions?.["sslEnabled"] === true;
@@ -235,18 +241,30 @@ export default class ClickHouseConnector implements DataSourceConnector {
       config.database = settings.databaseName;
     }
 
-    if (sslEnabled && !rejectUnauthorized) {
-      /*
-       * A custom agent is the only way @clickhouse/client can skip TLS
-       * certificate verification. The custom agent takes over connection
-       * pooling (max_open_connections is ignored when http_agent is set), so
-       * the single-connection cap is mirrored here via maxSockets.
-       */
-      config.http_agent = new https.Agent({
-        rejectUnauthorized: false,
-        maxSockets: 1,
-      });
-    }
+    /*
+     * Always a custom agent, whose lookup answers the URL's host name with
+     * the addresses the egress guard approved: the client never looks the
+     * name up again, so DNS rebinding cannot swap in an internal address
+     * after the check. TLS still checks the certificate against the host
+     * name in the URL. A custom agent takes over connection pooling
+     * (max_open_connections is ignored when http_agent is set), so the
+     * single-connection cap is mirrored here via maxSockets. It is also the
+     * only way @clickhouse/client can skip TLS certificate verification.
+     */
+    const lookup: never = DataSourceEgressGuard.createPinnedLookup(
+      addresses,
+    ) as never;
+
+    config.http_agent = sslEnabled
+      ? new https.Agent({
+          rejectUnauthorized: rejectUnauthorized,
+          maxSockets: 1,
+          lookup: lookup,
+        })
+      : new http.Agent({
+          maxSockets: 1,
+          lookup: lookup,
+        });
 
     return config;
   }
@@ -260,7 +278,8 @@ export default class ClickHouseConnector implements DataSourceConnector {
     this.assertDatabaseHost(settings);
 
     // SSRF gate: validate the resolved target before any socket is opened.
-    await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost!);
+    const addresses: Array<ResolvedAddress> =
+      await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost!);
 
     const finalSql: string = SqlQueryGuard.applyTimeMacros(
       query,
@@ -276,9 +295,12 @@ export default class ClickHouseConnector implements DataSourceConnector {
      */
     const executedSql: string = finalSql.replace(/;\s*$/, "");
 
-    const client: ClickHouseClientLike = this.clientFactory(
-      this.buildClientConfig(settings, DATA_SOURCE_QUERY_TIMEOUT_IN_MS + 5000),
+    const config: ClickHouseClientConfig = this.buildClientConfig(
+      settings,
+      DATA_SOURCE_QUERY_TIMEOUT_IN_MS + 5000,
+      addresses,
     );
+    const client: ClickHouseClientLike = this.clientFactory(config);
 
     try {
       const result: { json<T>(): Promise<T> } = await client.query({
@@ -321,11 +343,14 @@ export default class ClickHouseConnector implements DataSourceConnector {
         SqlResultShaper.sanitizeError(error, this.getSecrets(settings)),
       );
     } finally {
-      await this.closeQuietly(client);
+      await this.closeQuietly(client, config);
     }
   }
 
-  private async closeQuietly(client: ClickHouseClientLike): Promise<void> {
+  private async closeQuietly(
+    client: ClickHouseClientLike,
+    config: ClickHouseClientConfig,
+  ): Promise<void> {
     try {
       await client.close();
     } catch {
@@ -334,5 +359,7 @@ export default class ClickHouseConnector implements DataSourceConnector {
        * this call's outcome.
        */
     }
+
+    config.http_agent?.destroy();
   }
 }

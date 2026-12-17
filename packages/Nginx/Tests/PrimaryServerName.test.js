@@ -1052,8 +1052,8 @@ function signUpThrough(port, hostHeader) {
 /**
  * Render the template with the real script under `host`, run a real nginx on
  * it, and send the sign-up request under each Host header of `cases`: the
- * app must receive it at the path that case names (/api/identity/signup from
- * the primary server, /identity/signup from the status pages').
+ * primary server proxies it to /api/identity/signup (200), while custom-domain
+ * hosts land on the default server and are blocked with 404 (#14866).
  */
 async function expectSignUpPaths(host, cases) {
   const app = await startApp();
@@ -1128,6 +1128,11 @@ async function expectSignUpPaths(host, cases) {
     for (const [hostHeader, appPath] of cases) {
       const response = await signUpThrough(httpPort, hostHeader);
 
+      if (appPath === null) {
+        assert.equal(response.status, 404, `${hostHeader}: ${response.body}`);
+        continue;
+      }
+
       assert.equal(response.status, 200, `${hostHeader}: ${response.body}`);
       assert.deepEqual(
         JSON.parse(response.body),
@@ -1172,9 +1177,10 @@ test(
       ["oneuptime.example.com:8080", "/api/identity/signup"],
       ["oneuptime.example.com", "/api/identity/signup"],
       ["localhost:8080", "/api/identity/signup"],
-      // Any other name is a status page's custom domain, as before.
-      ["status.example.org", "/identity/signup"],
-      ["10.0.0.5:8080", "/identity/signup"],
+      // Any other name lands on the status-page custom-domain server, which
+      // rejects control-plane identity sign-up routes with 404 (#14866).
+      ["status.example.org", null],
+      ["10.0.0.5:8080", null],
     ]);
   },
 );
@@ -1192,8 +1198,8 @@ test(
       ["[::1]:8080", "/api/identity/signup"],
       ["[::1]", "/api/identity/signup"],
       ["localhost:8080", "/api/identity/signup"],
-      ["[2001:db8::5]:8080", "/identity/signup"],
-      ["oneuptime.example.com", "/identity/signup"],
+      ["[2001:db8::5]:8080", null],
+      ["oneuptime.example.com", null],
     ]);
   },
 );

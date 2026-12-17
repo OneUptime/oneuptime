@@ -1,3 +1,4 @@
+import http from "http";
 import https from "https";
 import { afterEach, describe, expect, test } from "@jest/globals";
 import ClickHouseConnector, {
@@ -113,6 +114,45 @@ const makeHarness: MakeHarnessFunction = (
 
 type MockEgressFunction = (events?: Array<string>) => jest.SpyInstance;
 
+/*
+ * What the client's agent connects to when it looks `hostname` up: the
+ * pinned lookup the connector installed (#14865, DNS rebinding).
+ */
+type AgentLookupFunction = (
+  agent: http.Agent | https.Agent | undefined,
+  hostname: string,
+) => Promise<string>;
+
+const addressTheAgentDials: AgentLookupFunction = (
+  agent: http.Agent | https.Agent | undefined,
+  hostname: string,
+): Promise<string> => {
+  type Lookup = (
+    name: string,
+    options: Record<string, unknown>,
+    callback: (error: Error | null, address: string) => void,
+  ) => void;
+  const lookup: Lookup | undefined = (
+    agent as unknown as { options?: { lookup?: Lookup } } | undefined
+  )?.options?.lookup;
+
+  return new Promise<string>(
+    (resolve: (value: string) => void, reject: (reason: Error) => void) => {
+      if (!lookup) {
+        reject(new Error("The agent has no pinned lookup."));
+        return;
+      }
+      lookup(hostname, {}, (error: Error | null, address: string) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(address);
+      });
+    },
+  );
+};
+
 const mockEgressAllowed: MockEgressFunction = (
   events?: Array<string>,
 ): jest.SpyInstance => {
@@ -201,7 +241,39 @@ describe("ClickHouseConnector", () => {
       expect(config.request_timeout).toBe(DATA_SOURCE_CONNECT_TIMEOUT_IN_MS);
       expect(config.max_open_connections).toBe(1);
       expect(config.compression).toEqual({ request: false, response: false });
-      expect(config.http_agent).toBeUndefined();
+      // Always a pinned agent: the client dials the approved address only.
+      expect(config.http_agent).toBeInstanceOf(http.Agent);
+      expect(config.http_agent).not.toBeInstanceOf(https.Agent);
+      await expect(
+        addressTheAgentDials(config.http_agent, "clickhouse.example.com"),
+      ).resolves.toBe("203.0.113.10");
+    });
+
+    test("a rebinding host name is dialled at the address the egress guard approved, for the test and for queries", async () => {
+      const harness: FakeHarness = makeHarness({ rows: timeSeriesRows });
+      jest
+        .spyOn(DataSourceEgressGuard, "assertHostnameAllowed")
+        .mockResolvedValue([{ address: "198.51.100.7", family: 4 }]);
+      const connector: ClickHouseConnector = new ClickHouseConnector(
+        harness.factory,
+      );
+      const rebinding: DataSourceConnectionSettings = makeSettings({
+        databaseHost: "01010101.0a7b0006.rbndr.us",
+      });
+
+      await connector.testConnection(rebinding);
+      await connector.queryTimeSeries(
+        rebinding,
+        "SELECT time, value FROM metrics",
+        testWindow,
+      );
+
+      expect(harness.configs).toHaveLength(2);
+      for (const config of harness.configs) {
+        await expect(
+          addressTheAgentDials(config.http_agent, "01010101.0a7b0006.rbndr.us"),
+        ).resolves.toBe("198.51.100.7");
+      }
     });
 
     test("defaults username to 'default', password to empty, and omits database when unset", async () => {
@@ -338,7 +410,13 @@ describe("ClickHouseConnector", () => {
       expect(config.request_timeout).toBe(
         DATA_SOURCE_QUERY_TIMEOUT_IN_MS + 5000,
       );
-      expect(config.http_agent).toBeUndefined();
+      expect(config.http_agent).toBeInstanceOf(https.Agent);
+      expect(
+        (config.http_agent as https.Agent).options.rejectUnauthorized,
+      ).toBe(true);
+      await expect(
+        addressTheAgentDials(config.http_agent, "clickhouse.example.com"),
+      ).resolves.toBe("203.0.113.10");
       expect(config.compression).toEqual({ request: false, response: false });
     });
 
@@ -385,7 +463,9 @@ describe("ClickHouseConnector", () => {
 
       const config: ClickHouseClientConfig = harness.configs[0]!;
       expect(config.url).toBe("http://clickhouse.example.com:8123");
-      expect(config.http_agent).toBeUndefined();
+      // Plain HTTP: a pinned http agent, never an https one.
+      expect(config.http_agent).not.toBeInstanceOf(https.Agent);
+      expect(config.http_agent).toBeInstanceOf(http.Agent);
     });
   });
 

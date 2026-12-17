@@ -239,7 +239,8 @@ describe("PostgresConnector", () => {
       await connector.testConnection(buildSettings());
 
       const config: ClientConfig = harness.recorder.configs[0]!;
-      expect(config.host).toBe("db.example.com");
+      // The driver dials the address the egress guard approved (#14865).
+      expect(config.host).toBe("203.0.113.10");
       expect(config.port).toBe(5433);
       expect(config.database).toBe("metrics");
       expect(config.user).toBe("readonly_user");
@@ -281,7 +282,10 @@ describe("PostgresConnector", () => {
       );
 
       const config: ClientConfig = harness.recorder.configs[0]!;
-      expect(config.ssl).toEqual({ rejectUnauthorized: true });
+      expect(config.ssl).toEqual({
+        rejectUnauthorized: true,
+        servername: "db.example.com",
+      });
     });
 
     test("allows disabling certificate verification explicitly", async () => {
@@ -301,7 +305,61 @@ describe("PostgresConnector", () => {
       );
 
       const config: ClientConfig = harness.recorder.configs[0]!;
-      expect(config.ssl).toEqual({ rejectUnauthorized: false });
+      expect(config.ssl).toEqual({
+        rejectUnauthorized: false,
+        servername: "db.example.com",
+      });
+    });
+
+    /*
+     * DNS rebinding: the egress guard sees a public address, and a name that
+     * resolves to an internal one a moment later must never be dialled. The
+     * driver is handed the approved address, never the host name.
+     */
+    test("dials the approved address for the test and for queries, never the host name again", async () => {
+      const harness: FakeFactoryHarness = createFakeFactory({ fetchRows: [] });
+      jest
+        .spyOn(DataSourceEgressGuard, "assertHostnameAllowed")
+        .mockResolvedValue([
+          { address: "198.51.100.7", family: 4 },
+          { address: "203.0.113.99", family: 4 },
+        ]);
+      const connector: PostgresConnector = new PostgresConnector(
+        harness.factory,
+      );
+      const rebinding: DataSourceConnectionSettings = buildSettings({
+        databaseHost: "01010101.0a7b0413.rbndr.us",
+      });
+
+      await connector.testConnection(rebinding);
+      await connector.queryTable(rebinding, "SELECT 1 AS one", queryWindow);
+
+      expect(harness.recorder.configs).toHaveLength(2);
+      for (const config of harness.recorder.configs) {
+        expect(config.host).toBe("198.51.100.7");
+        expect(config.host).not.toBe("01010101.0a7b0413.rbndr.us");
+      }
+    });
+
+    test("a host typed as an IP address gets no TLS servername", async () => {
+      const harness: FakeFactoryHarness = createFakeFactory({});
+      jest
+        .spyOn(DataSourceEgressGuard, "assertHostnameAllowed")
+        .mockResolvedValue([{ address: "198.51.100.7", family: 4 }]);
+      const connector: PostgresConnector = new PostgresConnector(
+        harness.factory,
+      );
+
+      await connector.testConnection(
+        buildSettings({
+          databaseHost: "198.51.100.7",
+          additionalOptions: { sslEnabled: true },
+        }),
+      );
+
+      const config: ClientConfig = harness.recorder.configs[0]!;
+      expect(config.host).toBe("198.51.100.7");
+      expect(config.ssl).toEqual({ rejectUnauthorized: true });
     });
   });
 

@@ -8,7 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { SpyInstance } from "jest-mock";
+import type { SpiedFunction, SpyInstance } from "jest-mock";
 import { execFileSync } from "child_process";
 import dns from "dns";
 import fs from "fs";
@@ -1122,11 +1122,11 @@ describe("SmppSmsProvider SSRF protection", () => {
   ])(
     "refuses %s (%s:%d) without opening a TCP or TLS socket",
     async (_label: string, host: string, port: number) => {
-      const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+      const netConnectSpy: SpiedFunction<typeof net.connect> = jest.spyOn(
         net,
         "connect",
       );
-      const tlsConnectSpy: SpyInstance<typeof tls.connect> = jest.spyOn(
+      const tlsConnectSpy: SpiedFunction<typeof tls.connect> = jest.spyOn(
         tls,
         "connect",
       );
@@ -1149,11 +1149,11 @@ describe("SmppSmsProvider SSRF protection", () => {
   );
 
   test("refuses a hostname that resolves to a private or GKE ClusterIP address without opening a socket", async () => {
-    const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+    const netConnectSpy: SpiedFunction<typeof net.connect> = jest.spyOn(
       net,
       "connect",
     );
-    const lookupSpy: SpyInstance<typeof dns.promises.lookup> = jest.spyOn(
+    const lookupSpy: SpiedFunction<typeof dns.promises.lookup> = jest.spyOn(
       dns.promises,
       "lookup",
     );
@@ -1177,11 +1177,11 @@ describe("SmppSmsProvider SSRF protection", () => {
   });
 
   test("refuses a single-label internal hostname (oneuptime-postgresql) without opening a socket", async () => {
-    const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+    const netConnectSpy: SpiedFunction<typeof net.connect> = jest.spyOn(
       net,
       "connect",
     );
-    const lookupSpy: SpyInstance<typeof dns.promises.lookup> = jest.spyOn(
+    const lookupSpy: SpiedFunction<typeof dns.promises.lookup> = jest.spyOn(
       dns.promises,
       "lookup",
     );
