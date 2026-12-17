@@ -119,6 +119,69 @@ fn written(value: f64) -> String {
     js_number_to_string((value * 100.0).round() / 100.0)
 }
 
+/// The unit of a series Harvest declares none for (`ONTAP_UNIT_RULES`, the first that fits).
+pub fn unit_of(metric: &str) -> Option<&'static str> {
+    let ends = |ends: &[&str]| ends.iter().any(|end| metric.ends_with(end));
+    let starts = |starts: &[&str]| starts.iter().any(|start| metric.starts_with(start));
+    // `_space`, `_size`, `_size_used`, `_space_available`.
+    let is_a_size = || {
+        ["_space", "_size"].iter().any(|size| {
+            metric.match_indices(size).any(|(index, _)| {
+                let rest = &metric[index + size.len()..];
+                rest.is_empty()
+                    || (rest.len() > 1
+                        && rest.starts_with('_')
+                        && rest
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+            })
+        })
+    };
+    Some(match metric {
+        _ if starts(&["netapp_metadata_"]) || ends(&["_labels", "_status"]) => return None,
+        "netapp_disk_stats_average_latency" => "ms",
+        "netapp_node_uptime"
+        | "netapp_snapmirror_lag_time"
+        | "netapp_snapmirror_last_transfer_duration"
+        | "netapp_snapmirror_schedule_seconds" => "s",
+        "netapp_disk_power_on_hours" => "h",
+        "netapp_shelf_fan_rpm" => "rpm",
+        "netapp_shelf_temperature_reading" => "°C",
+        "netapp_shelf_power" | "netapp_environment_sensor_power" => "W",
+        "netapp_nic_rx_bytes" | "netapp_nic_tx_bytes" => "bytes/s",
+        "netapp_snapmirror_total_transfer_bytes" => "bytes",
+        "netapp_ems_events"
+        | "netapp_node_failed_fan"
+        | "netapp_node_failed_power"
+        | "netapp_fcp_link_failure"
+        | "netapp_fcp_loss_of_signal"
+        | "netapp_fcp_loss_of_sync"
+        | "netapp_fcp_invalid_crc"
+        | "netapp_cluster_subsystem_outstanding_alerts" => "count",
+        _ if starts(&["netapp_health_"]) && ends(&["_alerts"]) => "count",
+        _ if ends(&["_latency"]) => "µs",
+        _ if ends(&["_ops"]) => "ops/s",
+        _ if ends(&["_data"]) => "bytes/s",
+        _ if ends(&["_percent", "_busy"]) => "%",
+        _ if ends(&["_timestamp"]) => "s",
+        _ if ends(&["_count", "_errors"]) => "count",
+        "netapp_aggr_logical_used_wo_snapshots"
+        | "netapp_aggr_logical_used_wo_snapshots_flexclones"
+        | "netapp_aggr_physical_used_wo_snapshots"
+        | "netapp_aggr_physical_used_wo_snapshots_flexclones" => "bytes",
+        _ if is_a_size()
+            || starts(&[
+                "netapp_aggr_efficiency_savings",
+                "netapp_aggr_total_logical_used",
+                "netapp_aggr_total_physical_used",
+            ]) =>
+        {
+            "bytes"
+        }
+        _ => return None,
+    })
+}
+
 /// `extractOntapSeries`.
 pub fn read(reading: &Reading<'_>, array: &mut ArraySnapshot) {
     let metric = reading.metric;

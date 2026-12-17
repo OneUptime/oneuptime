@@ -1012,3 +1012,28 @@ fn a_system_nothing_here_reads_is_kept_as_its_collector_says_it() {
     array.declared_system = Some("netapp.ontap".to_string());
     assert!(said(&array).is_empty());
 }
+
+#[test]
+fn harvest_s_series_are_given_the_units_it_leaves_out() {
+    for (metric, unit) in [
+        ("netapp_volume_read_latency", Some("µs")),
+        ("netapp_disk_stats_average_latency", Some("ms")),
+        ("netapp_volume_size_used_percent", Some("%")),
+        ("netapp_volume_size_used", Some("bytes")),
+        ("netapp_aggr_space_total", Some("bytes")),
+        ("netapp_aggr_total_logical_used_wo_snapshots", Some("bytes")),
+        ("netapp_shelf_disk_count", Some("count")),
+        ("netapp_health_disk_alerts", Some("count")),
+        ("netapp_nic_rx_bytes", Some("bytes/s")),
+        ("netapp_node_new_status", None),
+        ("netapp_volume_labels", None),
+        ("netapp_metadata_collector_instances", None),
+        ("purefa_volume_read_latency", None),
+    ] {
+        assert_eq!(stored_unit(metric, Some("")), unit, "{metric}");
+    }
+    assert_eq!(
+        stored_unit("netapp_volume_read_latency", Some("ms")),
+        Some("ms")
+    );
+}

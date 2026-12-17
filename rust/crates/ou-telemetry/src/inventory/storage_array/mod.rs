@@ -22,6 +22,7 @@ use super::snapshot::{for_each_reading, int8, keep_first, numeric, text_label, R
 use super::snapshot_throttle::{compute_fingerprint, FingerprintPart, SnapshotThrottle};
 use super::{attributes_of, long_text, short_text, slot, UPSERT_BATCH_SIZE};
 use crate::otlp_codec::ResourceMetrics;
+use crate::pipelines::trim_js;
 use chrono::{DateTime, Utc};
 use platforms::Platform;
 use regex_automata::meta::Regex;
@@ -41,6 +42,19 @@ const NETWORK_INTERFACE: &str = "NetworkInterface";
 const DIRECTORY: &str = "Directory";
 const FILE_SYSTEM: &str = "FileSystem";
 const BUCKET: &str = "Bucket";
+
+/// `StorageArrayMetricUnitUtil.getStoredUnit`: the unit a metric is catalogued with - the
+/// one it declares, else the one its exporter means by it.
+pub fn stored_unit<'a>(metric: &str, declared: Option<&'a str>) -> Option<&'a str> {
+    declared
+        .filter(|unit| !trim_js(unit).is_empty())
+        .or_else(|| {
+            metric
+                .starts_with("netapp_")
+                .then(|| ontap::unit_of(metric))
+                .flatten()
+        })
+}
 
 /// The label an exporter names the endpoint a series was scraped from by.
 const SCRAPE_ENDPOINT_LABEL: &str = "scrape_endpoint";

@@ -16,6 +16,7 @@ use crate::auth::{
     IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter, TelemetryIngestSurface,
     TelemetryIngestionSwitch,
 };
+use crate::container_stats_percent_unit::stored_unit;
 use crate::correlation::{
     extract_resource_entity_keys, CloudMonitoredResources, DatabaseCallEntityKeys,
     MessagingEntityKeys, OpenStackTraceEntityKeys,
@@ -933,6 +934,12 @@ impl OtlpIngestService {
                     // Node stored a metric under its name in lower case, whatever case it
                     // was sent in.
                     let metric_name = m.name.to_lowercase();
+                    // The unit its values are in, where its scraper says another or none.
+                    let scope_name = sm.scope.as_ref().map(|scope| scope.name.as_str());
+                    let unit = inventory::storage_array::stored_unit(
+                        &metric_name,
+                        stored_unit(scope_name, &metric_name, Some(m.unit.as_str())),
+                    );
                     let iot_points = iot_fleet_id
                         .filter(|_| inventory::iot::is_snapshot_metric(&metric_name))
                         .and_then(|fleet_id| match &m.data {
@@ -967,7 +974,7 @@ impl OtlpIngestService {
                         cloud_collector.observe_metric(&row);
 
                         if !row.name.is_empty() {
-                            let unit_opt = (!m.unit.is_empty()).then(|| m.unit.clone());
+                            let unit_opt = unit.filter(|unit| !unit.is_empty()).map(str::to_string);
                             let desc_opt =
                                 (!m.description.is_empty()).then(|| m.description.clone());
                             let entry = catalog_map.entry(row.name.clone()).or_insert_with(|| {
