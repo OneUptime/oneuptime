@@ -524,11 +524,12 @@ impl DomainJobExecutor for NoRustExecutor {
 /// commitments raise alerts from the costs read, its cloud cost reports read each reader's
 /// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
 /// resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules it
-/// matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage,
-/// and `ou_monitor` judges the monitors checked on a schedule rather than by a result
-/// (telemetry, Probe Status, and silent Server, Incoming Request and Incoming Email ones),
-/// and keeps how far behind each probe is. The domain's executor here refuses them, and a
-/// registry without the domain crate's executors neither schedules nor takes them.
+/// matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage
+/// and erases the session recordings people ask to have erased, and `ou_monitor` judges the
+/// monitors checked on a schedule rather than by a result (telemetry, Probe Status, and silent
+/// Server, Incoming Request and Incoming Email ones), and keeps how far behind each probe is.
+/// The domain's executor here refuses them, and a registry without the domain crate's
+/// executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:SyncPullRequestStates",
@@ -543,6 +544,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "IncomingRequestMonitor:CheckHeartbeat",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
+    "Rum:ProcessSessionErasureRequests",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "ServerMonitor:CheckOnlineStatus",
     "Slo:EvaluateSlos",
