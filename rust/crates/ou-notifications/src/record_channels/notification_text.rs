@@ -1,10 +1,12 @@
 //! What a notification on a phone or a desktop shows of a message (Node's
-//! `WorkspaceNotificationText`): its first paragraph, or its title, as plain text - with the next
-//! one after it when it only introduces it, as "Incident INC-42 Created:" does.
+//! `WorkspaceNotificationText`): its first paragraph, or its title, as plain text with its moments
+//! in UTC - with the next one after it when it only introduces it, as "Incident INC-42 Created:"
+//! does.
 
 use ou_markdown::{cut_to_length, first_paragraphs, utf16_len};
 
 use crate::workspace_bot_posts::PostBlock;
+use crate::workspace_message_time;
 
 /// The longest text a notification shows (`MAX_LENGTH`).
 const MAX_LENGTH: usize = 200;
@@ -32,6 +34,7 @@ fn first_line(markdown: &str) -> String {
             line = format!("{line} {next}");
         }
     }
+    let line = workspace_message_time::to_plain_text(&line);
     cut(line.trim_end_matches([':', ' ']))
 }
 
@@ -81,6 +84,12 @@ mod tests {
         assert_eq!(
             notification_text(&[PostBlock::Header("Summary".to_string())]).as_deref(),
             Some("Summary")
+        );
+        // Nothing draws a moment in a notification: it is in UTC.
+        assert_eq!(
+            of("📞 Ana is on call until {{DATE(2026-12-18T16:50:07Z, SHORT)}} at {{TIME(2026-12-18T16:50:07Z)}}.")
+                .as_deref(),
+            Some("📞 Ana is on call until 2026-12-18 at 16:50 UTC.")
         );
     }
 
