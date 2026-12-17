@@ -811,7 +811,7 @@ pub struct WhatsAppClient {
     pub base_url: String,
     /// When a message that never reached Meta is sent again (Node `WhatsAppService.ts`).
     pub never_reached_retry: NeverReachedRetry,
-    client: Client,
+    pub(crate) client: Client,
 }
 
 impl Default for WhatsAppClient {

@@ -511,7 +511,7 @@ async fn an_administrator_reads_a_users_authentication_status() -> TestResult {
 }
 
 #[tokio::test]
-async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> TestResult {
+async fn an_administrator_sets_only_a_password_its_owner_could_choose() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/user/{MEMBER}/set-password");
     for not_text in [json!({}), json!({ "password": 12345678 })] {
@@ -523,15 +523,20 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
             .assert_error(StatusCode::BAD_REQUEST, "Password is required");
     }
     fx.confirm_master().await?;
-    fx.post(&uri)
-        .by_master()
-        .json(json!({ "password": "1234567" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "Password must be at least 8 characters.",
-        );
+    for (weak, refusal) in [
+        ("Tr0ub4dor&3", "Password must be at least 15 characters."),
+        (
+            "password-123456789",
+            "Choose a less predictable password. Try a few unrelated words.",
+        ),
+    ] {
+        fx.post(&uri)
+            .by_master()
+            .json(json!({ "password": weak }))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, refusal);
+    }
     fx.post(&format!("/api/user/{NOBODY}/set-password"))
         .by_master()
         .json(json!({ "password": PASSWORD }))

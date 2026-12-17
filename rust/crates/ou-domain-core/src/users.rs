@@ -34,6 +34,7 @@ use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PROD
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
+use ou_auth::password_rule::password_validation_error;
 pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
@@ -2179,10 +2180,9 @@ async fn admin_set_password(
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::BadData("Password is required".to_string()))?;
     reauthentication::assert_session_confirmed(&state, &props).await?;
-    if password.len() < 8 {
-        return Err(DomainError::BadData(
-            "Password must be at least 8 characters.".to_string(),
-        ));
+    // Before the user is looked up: a weak password is refused for anybody.
+    if let Some(refusal) = password_validation_error(password) {
+        return Err(DomainError::BadData(refusal.to_string()));
     }
     let mut user = require_user(&state, &target_uid).await?;
     let salt = generate_password_salt();

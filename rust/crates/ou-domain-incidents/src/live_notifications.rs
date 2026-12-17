@@ -28,6 +28,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
@@ -341,7 +342,9 @@ pub struct LiveNotificationDispatcher {
     slack_client: SlackClient,
     teams_client: MicrosoftTeamsClient,
     twilio_base_url: Option<String>,
-    webhook_ssrf_policy: SsrfPolicy,
+    /// The policy a test set for pages to webhooks, custom channels and browsers; `None` for
+    /// the server's own ([`Self::effective_webhook_ssrf_policy`]).
+    webhook_ssrf_policy: Option<SsrfPolicy>,
     calendar_ssrf_policy: SsrfPolicy,
     calendar_ssrf_policy_overridden: bool,
     http_client: reqwest::Client,
@@ -412,7 +415,7 @@ impl LiveNotificationDispatcher {
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
             teams_client: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true),
             twilio_base_url: None,
-            webhook_ssrf_policy: SsrfPolicy::default(),
+            webhook_ssrf_policy: None,
             calendar_ssrf_policy: SsrfPolicy::default(),
             calendar_ssrf_policy_overridden: false,
             http_client,
@@ -549,7 +552,7 @@ impl LiveNotificationDispatcher {
         .with_whatsapp_client(self.whatsapp_client.clone())
         .with_slack_client(self.slack_client.clone())
         .with_teams_client(self.teams_client.clone())
-        .with_ssrf_policy(self.webhook_ssrf_policy.clone());
+        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env));
         if self.expo_push_client_overridden {
             dispatcher = dispatcher.with_expo_push_client(self.expo_push_client.clone());
         }
@@ -641,8 +644,24 @@ impl LiveNotificationDispatcher {
 
     /// Overrides the SSRF policy used when delivering user/custom webhooks.
     pub fn with_webhook_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
-        self.webhook_ssrf_policy = policy;
+        self.webhook_ssrf_policy = Some(policy);
         self
+    }
+
+    /// What a page to a person's webhook, a custom channel or a browser may reach: the server's
+    /// own `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` (`env`), as
+    /// every other webhook the server sends reads them and Node's on-call pages did, unless a
+    /// test set one ([`Self::with_webhook_ssrf_policy`]).
+    fn effective_webhook_ssrf_policy(&self, env: &EnvSource) -> SsrfPolicy {
+        match &self.webhook_ssrf_policy {
+            Some(policy) => policy.clone(),
+            None => ssrf_policy_from_webhook_env(
+                env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                    .as_deref(),
+                env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+                    .as_deref(),
+            ),
+        }
     }
 
     /// Overrides the Expo Push client (e.g., pointing at a local mock server in tests).
@@ -2145,7 +2164,8 @@ impl LiveNotificationDispatcher {
                 let vapid_subject = env
                     .get_non_empty("VAPID_SUBJECT")
                     .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
-                let enforce_web_push_allowlist = !self.webhook_ssrf_policy.allow_private_networks;
+                let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
+                let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
                 let msg = DevicePushMessage {
                     device_token: &target.destination,
                     device_type: Some(device_type),
@@ -2175,7 +2195,7 @@ impl LiveNotificationDispatcher {
                     vapid_keys.as_ref(),
                     &vapid_subject,
                     enforce_web_push_allowlist,
-                    &self.webhook_ssrf_policy,
+                    &webhook_ssrf_policy,
                 )
                 .await;
 
