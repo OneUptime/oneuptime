@@ -38,6 +38,7 @@ pub mod shown_image_access;
 pub(crate) mod sign_in_clearing;
 pub mod state;
 pub mod telemetry_ingestion_budget;
+pub mod telemetry_ingestion_budget_metrics;
 pub mod telemetry_usage;
 pub mod users;
 pub mod welcome_checklist;
@@ -747,7 +748,9 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 
 /// Puts this crate's jobs on the worker's executors: the inventories' (`infra_jobs`), the
 /// cloud budgets' and commitments' (`cloud_budgets`), the cloud savings' (`cloud_savings`),
-/// the cost reports' (`cloud_cost_reports`) and the required tags' (`cloud_tags`).
+/// the cost reports' (`cloud_cost_reports`), the cost groups' (`cloud_cost_groups`), the
+/// required tags' (`cloud_tags`) and the telemetry ingestion budgets' metrics
+/// (`telemetry_ingestion_budget_metrics`).
 pub fn register_executors(
     registry: &mut ou_workers::catalog::DomainExecutorRegistry,
     deps: &ou_workers::ExecutorDeps,
@@ -758,4 +761,5 @@ pub fn register_executors(
     cloud_cost_reports::register_executors(registry, deps);
     cloud_cost_groups::job::register_executors(registry, deps);
     cloud_tags::register_executors(registry, deps);
+    telemetry_ingestion_budget_metrics::register_executors(registry, deps);
 }
