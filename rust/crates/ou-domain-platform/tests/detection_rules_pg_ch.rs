@@ -727,7 +727,7 @@ async fn correlations_fire_once_for_each_group_their_events_complete() -> TestRe
     );
     let findings = findings_of(&ch, new_address).await?;
     assert_eq!(findings.len(), 1, "{findings:?}");
-    let summary_text = format!("First principalIp in 7 days: {attacker}");
+    let summary_text = format!("First principalIp in 1 week: {attacker}");
     assert_eq!(
         findings[0]["message"],
         format!("Detection: New address — alice (1 events; {summary_text})")

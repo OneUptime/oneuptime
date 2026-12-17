@@ -610,6 +610,10 @@ detection:
             ),
             (
                 with_detection("  s: [a]\n  condition: 2"),
+                "Sigma rule: `detection.condition` must be a non-empty string.",
+            ),
+            (
+                with_detection("  s: [a]\n  condition: s and 2"),
                 "Sigma condition: bare number \"2\" — expected \"2 of <pattern>\".",
             ),
             (
