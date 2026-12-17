@@ -418,10 +418,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14503,
         "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
     ),
-    not_run(
+    partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
-        "Worked out each LLM cost budget's daily spend from the LLM telemetry in its scope and posted budget metrics; the job here counted OneUptime's own AI calls instead.",
+        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
     ),
     partial(
         "LlmObservability:PullConnection",
