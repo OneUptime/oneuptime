@@ -24,7 +24,9 @@ use fake_valkey::{Info, Later};
 use fred::interfaces::KeysInterface;
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
+use ou_cache::LocalCacheBackend;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::admin_health::{
     config_max_clients, failed_jobs_for_queue, postgres_cluster_health, postgres_stats,
@@ -45,7 +47,13 @@ use ou_ee::license::{
     LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
-use ou_jobs::PgJobQueue;
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::{FnJobHandler, HandlerError, WorkerJobHandler};
+use ou_workers::execution::{InMemoryRunRecorder, NoopBootMigrationHooks, PgCronLeaseStore};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::queues::QueueName;
+use ou_workers::{PgProcessRegistry, PgQueueBackend, WorkerConfig, WorkerRuntime};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -194,6 +202,206 @@ async fn seed_queues(pool: &PgPool) -> TestResult {
     )
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// What a webhook's request failed for, its password in its words.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("connection refused by 10.0.0.7:443 (password=hunter2)")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A webhook's request that was not sent, caused by [`Refused`].
+#[derive(Debug)]
+struct Unsent(Refused);
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("error sending request to https://hooks.example.com/in")
+    }
+}
+
+impl std::error::Error for Unsent {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// A worker on `pool`, as a server builds one, that works every queue.
+async fn booted_worker(pool: &PgPool) -> Result<Arc<WorkerRuntime>, Box<dyn std::error::Error>> {
+    let mut config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.8.0"),
+        ("WORKER_QUEUES", "all"),
+        ("WORKER_CRON_STAGGER_ENABLED", "false"),
+    ]));
+    config.worker_id = "worker-a".to_string();
+    let runtime = Arc::new(WorkerRuntime::new(
+        config,
+        Arc::new(PgQueueBackend::new(pool.clone())),
+        Arc::new(PgCronLeaseStore::new(pool.clone())),
+        Arc::new(LocalCacheBackend::new(1_000)),
+        Arc::new(PgProcessRegistry::new(pool.clone())),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    ));
+    runtime
+        .init_catalog(DomainExecutorRegistry::ported_only())
+        .await?;
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    Ok(runtime)
+}
+
+/// A job fails through the PostgreSQL queue as a server runs it - both its
+/// attempts, for an error whose cause holds a password, its body holding a
+/// key - and the failed-job view answers, in the keys `BackgroundQueues.tsx`
+/// reads, its reason, each attempt's error with its cause, the lines the
+/// worker wrote of each attempt, the options it ran with and its attempts,
+/// with neither secret in any of it.
+#[tokio::test]
+async fn a_job_that_failed_in_the_queue_answers_its_causes_log_and_options() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let worker = booted_worker(&pool).await?;
+    let webhook: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:Webhook", |_| {
+        std::future::ready(Err(HandlerError::caused_by(&Unsent(Refused))))
+    });
+    worker
+        .dictionary()
+        .register_handler("Test:Webhook", Some(30_000), webhook);
+    let mut job = EnqueueJob::new(
+        "Worker",
+        json!({
+            "jobName": "Test:Webhook",
+            "data": { "url": "https://hooks.example.com/in", "apiKey": "sk-live-0123456789abcdef" },
+        }),
+    );
+    job.max_attempts = 2;
+    job.priority = 1;
+    job.idempotency_key = Some("webhook-7".to_string());
+    let id = queue.enqueue(&job).await?.ok_or("queued")?;
+    worker
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the first attempt")?;
+    // Its retry, due now rather than in five seconds.
+    sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "id" = $1"#)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    worker
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the second attempt")?;
+
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let app = router(
+        pool.clone(),
+        unreachable_clickhouse()?,
+        None,
+        license_provider()?,
+        false,
+        &ids,
+    );
+    let (status, answer) = send(&app, "GET", "/queues/Worker/failed-jobs", &[admin], None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["name"], "Worker");
+    assert_eq!(answer["stats"]["failed"], 1);
+    let failed = &answer["failedJobs"][0];
+    assert_eq!(failed["id"], id.to_string());
+    assert_eq!(failed["name"], "Test:Webhook");
+    assert_eq!(failed["attemptsMade"], 2);
+    assert_eq!(
+        failed["failedReason"],
+        "job failed: error sending request to https://hooks.example.com/in"
+    );
+    assert_eq!(failed["failureCategory"], "error");
+    // Each attempt's error, with the error that caused it.
+    let stack = failed["stackTrace"].as_str().ok_or("a stack trace")?;
+    let attempts: Vec<&str> = stack
+        .lines()
+        .filter(|line| line.starts_with("Attempt "))
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            "Attempt 1: job failed: error sending request to https://hooks.example.com/in",
+            "Attempt 2: job failed: error sending request to https://hooks.example.com/in",
+        ]
+    );
+    let causes: Vec<&str> = stack
+        .lines()
+        .filter(|line| line.starts_with("Caused by: "))
+        .collect();
+    assert_eq!(causes.len(), 2, "{stack}");
+    assert!(
+        causes
+            .iter()
+            .all(|cause| cause
+                .starts_with("Caused by: connection refused by 10.0.0.7:443 (password="))
+    );
+    // The lines the worker wrote of both attempts.
+    let logs: Vec<&str> = failed["logs"]
+        .as_array()
+        .ok_or("logs")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(logs.len(), 4, "{logs:?}");
+    for attempt in [0, 2] {
+        assert!(
+            logs[attempt].contains("] Started \"Test:Webhook\" (timeout: 30s"),
+            "{logs:?}"
+        );
+        assert!(
+            logs[attempt + 1].ends_with(
+                "] Failed with error: error sending request to https://hooks.example.com/in"
+            ),
+            "{logs:?}"
+        );
+    }
+    assert_eq!(failed["lastStep"], Value::Null);
+    // The options it ran with.
+    let options = &failed["options"];
+    assert_eq!(options["attempts"], 2);
+    assert_eq!(
+        options["backoff"],
+        json!({ "type": "exponential", "delay": 5000 })
+    );
+    assert_eq!(options["priority"], 1);
+    assert_eq!(options["deduplication"], json!({ "id": "webhook-7" }));
+    assert_eq!(options["timeout"], 30_000);
+    assert_eq!(options["removeOnFail"], json!({ "count": 100 }));
+    assert_eq!(failed["configuredTimeoutMs"], 30_000);
+    assert_eq!(failed["priority"], 1);
+    assert_eq!(failed["deduplicationId"], "webhook-7");
+    assert_eq!(failed["processedBy"], "worker-a");
+    for time in ["createdAt", "processedAt", "finishedAt"] {
+        assert!(
+            failed[time].as_str().is_some_and(|at| at.ends_with('Z')),
+            "{time}"
+        );
+    }
+    assert!(failed["runDurationMs"].is_number() && failed["totalDurationMs"].is_number());
+    assert_eq!(failed["dataKeys"], json!(["apiKey", "url"]));
+    assert_eq!(failed["data"]["url"], "https://hooks.example.com/in");
+    let said = answer.to_string();
+    for secret in ["hunter2", "sk-live-0123456789abcdef"] {
+        assert!(!said.contains(secret), "{secret} in {said}");
+    }
     Ok(())
 }
 

@@ -3,6 +3,9 @@
 
 use crate::interface_addresses::read_host_addresses_setting;
 use crate::outbound_proxy::ProbeProxy;
+use crate::receivers::flow_address_namer::{
+    parse_dns_servers, FlowNameSettings, DEFAULT_LOOKUPS_PER_MINUTE, MAX_LOOKUPS_PER_MINUTE,
+};
 use crate::trusted_ca::TrustedCas;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use serde::{Deserialize, Serialize};
@@ -237,6 +240,9 @@ pub struct ProbeConfig {
     pub sflow_receiver_port: u16,
     /// Rate limit for flow datagrams per minute (`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`, default `6000`).
     pub netflow_rate_limit_per_minute: u32,
+    /// How the flows' addresses are looked up in DNS (`PROBE_FLOW_NAME_LOOKUP_ENABLED`,
+    /// `PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE`, `PROBE_FLOW_NAME_DNS_SERVERS`).
+    pub flow_names: FlowNameSettings,
     /// Optional `oneuptime-browser-runner` sidecar endpoint (`PROBE_BROWSER_RUNNER_URL`),
     /// supporting `http://...` or `unix:///path/to.sock`.
     pub browser_runner_url: Option<String>,
@@ -468,7 +474,7 @@ impl ProbeConfig {
             None,
             &mut warnings,
         ))
-        .unwrap_or(crate::monitors::revocation_cache::DEFAULT_CRL_CACHE_MAX_MB);
+        .unwrap_or(crate::monitors::revocation::cache::DEFAULT_CRL_CACHE_MAX_MB);
 
         let parsed_host_ips =
             read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
@@ -740,6 +746,42 @@ impl ProbeConfig {
         ))
         .unwrap_or(6000);
 
+        let lookups_per_minute = u32::try_from(env.parse_int(
+            "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE",
+            i64::from(DEFAULT_LOOKUPS_PER_MINUTE),
+            Some(0),
+            Some(i64::from(MAX_LOOKUPS_PER_MINUTE)),
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_LOOKUPS_PER_MINUTE);
+        let (servers, not_servers) = env
+            .get_non_empty("PROBE_FLOW_NAME_DNS_SERVERS")
+            .map(|servers| parse_dns_servers(&servers))
+            .unwrap_or_default();
+        if !not_servers.is_empty() {
+            warnings.push(ConfigWarning {
+                key: "PROBE_FLOW_NAME_DNS_SERVERS".to_string(),
+                message: format!(
+                    "PROBE_FLOW_NAME_DNS_SERVERS: not a DNS server address, left out: {}. Write each as an IP address, with a port if it is not 53 (10.0.0.53:5353, [fd00::53]:53).",
+                    not_servers.join(", ")
+                ),
+            });
+        }
+        let flow_names = FlowNameSettings {
+            is_enabled: env.parse_bool(
+                "PROBE_FLOW_NAME_LOOKUP_ENABLED",
+                true,
+                false,
+                &mut warnings,
+            ),
+            // A global probe of a hosted instance, which every sign-up shares, asks about
+            // public addresses only. A self-hosted instance's own runs in its operator's
+            // network, and asks like a project's probe.
+            looks_up_private_addresses: !(register_probe_key.is_some() && billing_enabled),
+            lookups_per_minute,
+            servers,
+        };
+
         let snmp_get_chunk_size = usize::try_from(env.parse_int(
             "PROBE_SNMP_GET_CHUNK_SIZE",
             DEFAULT_SNMP_GET_CHUNK_SIZE as i64,
@@ -843,6 +885,7 @@ impl ProbeConfig {
             ipfix_receiver_port,
             sflow_receiver_port,
             netflow_rate_limit_per_minute,
+            flow_names,
             browser_runner_url: env.get_non_empty("PROBE_BROWSER_RUNNER_URL"),
             browser_runner_key: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY"),
             browser_runner_key_file: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY_FILE"),
@@ -1022,19 +1065,7 @@ fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
 const SETTINGS_THIS_PROBE_IGNORES: &[(&str, &str)] = &[
     (
         "SQL_SERVER_ODBC_DRIVER",
-        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it. Windows Integrated Authentication is not available in this probe build; give SQL Server monitors a SQL Server login.",
-    ),
-    (
-        "PROBE_FLOW_NAME_LOOKUP_ENABLED",
-        "PROBE_FLOW_NAME_LOOKUP_ENABLED is set, but this probe does not look flow addresses up in DNS yet, and ignores it.",
-    ),
-    (
-        "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE",
-        "PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE is set, but this probe does not look flow addresses up in DNS yet, and ignores it.",
-    ),
-    (
-        "PROBE_FLOW_NAME_DNS_SERVERS",
-        "PROBE_FLOW_NAME_DNS_SERVERS is set, but this probe does not look flow addresses up in DNS yet, and ignores it.",
+        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it.",
     ),
 ];
 
@@ -1140,30 +1171,82 @@ mod tests {
             ("PROBE_ID", "11111111-2222-3333-4444-555555555555"),
             ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
         ];
-        let quiet = ProbeConfig::from_env(&EnvSource::from_pairs(base), None)?;
-        assert!(
-            !quiet
-                .warnings
-                .iter()
-                .any(|w| w.key.starts_with("PROBE_FLOW_NAME")),
-            "{:?}",
-            quiet.warnings
+        let warned = |set: Option<(&'static str, &'static str)>| {
+            let env = EnvSource::from_pairs(base.into_iter().chain(set));
+            let is_odbc = |warning: &ConfigWarning| warning.key == "SQL_SERVER_ODBC_DRIVER";
+            Ok::<_, ConfigError>(
+                ProbeConfig::from_env(&env, None)?
+                    .warnings
+                    .iter()
+                    .any(is_odbc),
+            )
+        };
+        assert!(!warned(None)?);
+        assert!(warned(Some((
+            "SQL_SERVER_ODBC_DRIVER",
+            "ODBC Driver 18 for SQL Server"
+        )))?);
+        Ok(())
+    }
+
+    /// #14538: the flows' addresses are looked up in DNS as the TS probe's settings say.
+    #[test]
+    fn the_flows_addresses_are_looked_up_as_the_probe_is_set(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with = |set: &[(&'static str, &'static str)]| {
+            let env = EnvSource::from_pairs(
+                [
+                    ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+                    ("PROBE_ID", "11111111-2222-3333-4444-555555555555"),
+                    ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+                ]
+                .into_iter()
+                .chain(set.iter().copied()),
+            );
+            ProbeConfig::from_env(&env, None)
+        };
+        let unset = FlowNameSettings {
+            is_enabled: true,
+            looks_up_private_addresses: true,
+            lookups_per_minute: 300,
+            servers: Vec::new(),
+        };
+        assert_eq!(with(&[])?.flow_names, unset);
+
+        let set = with(&[
+            ("PROBE_FLOW_NAME_LOOKUP_ENABLED", "false"),
+            ("PROBE_FLOW_NAME_LOOKUPS_PER_MINUTE", "60"),
+            (
+                "PROBE_FLOW_NAME_DNS_SERVERS",
+                "10.0.0.53, dns.corp.example, [fd00::53]:5353",
+            ),
+        ])?;
+        assert_eq!(
+            set.flow_names,
+            FlowNameSettings {
+                is_enabled: false,
+                looks_up_private_addresses: true,
+                lookups_per_minute: 60,
+                servers: vec!["10.0.0.53:53".parse()?, "[fd00::53]:5353".parse()?],
+            }
         );
-        let env = EnvSource::from_pairs(base.into_iter().chain([
-            ("PROBE_FLOW_NAME_LOOKUP_ENABLED", "true"),
-            ("PROBE_FLOW_NAME_DNS_SERVERS", "10.0.0.2"),
-        ]));
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let warned: Vec<&str> = cfg.warnings.iter().map(|w| w.key.as_str()).collect();
-        assert!(
-            warned.contains(&"PROBE_FLOW_NAME_LOOKUP_ENABLED"),
-            "{warned:?}"
+        let warnings: Vec<&str> = set
+            .warnings
+            .iter()
+            .filter(|warning| warning.key.starts_with("PROBE_FLOW_NAME"))
+            .map(|warning| warning.message.as_str())
+            .collect();
+        assert_eq!(
+            warnings,
+            ["PROBE_FLOW_NAME_DNS_SERVERS: not a DNS server address, left out: dns.corp.example. Write each as an IP address, with a port if it is not 53 (10.0.0.53:5353, [fd00::53]:53)."]
         );
-        assert!(
-            warned.contains(&"PROBE_FLOW_NAME_DNS_SERVERS"),
-            "{warned:?}"
-        );
-        assert!(!warned.contains(&"SQL_SERVER_ODBC_DRIVER"), "{warned:?}");
+
+        // A global probe asks about private addresses on a self-hosted instance, whose own
+        // network it runs in, and never on a hosted one, which every sign-up shares.
+        let global = ("REGISTER_PROBE_KEY", "a-long-random-register-probe-key-123");
+        assert!(with(&[global])?.flow_names.looks_up_private_addresses);
+        let hosted = [global, ("BILLING_ENABLED", "true")];
+        assert!(!with(&hosted)?.flow_names.looks_up_private_addresses);
         Ok(())
     }
 

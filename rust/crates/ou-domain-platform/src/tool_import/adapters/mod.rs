@@ -6,6 +6,8 @@
 //! asked for, with a message naming the issue that tracks them, so nothing
 //! claims to read what it cannot.
 
+#[cfg(test)]
+pub mod fixture_api;
 pub mod opsgenie;
 pub mod pagerduty;
 

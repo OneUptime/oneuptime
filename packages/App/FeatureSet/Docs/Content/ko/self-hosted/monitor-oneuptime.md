@@ -490,8 +490,6 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 이 메트릭은 프로브가 기록합니다. 단, `probe.scheduling.*`, `probe.dispatch.lag`, `probe.monitor_test.wait` 메트릭은 프로브에 일을 나눠 주는 `app` 서버가 기록합니다.
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | 카운터 | `1` | `monitor.type`, `outcome` | 실행된 모니터 검사, `monitor.type`과 `outcome`별 |

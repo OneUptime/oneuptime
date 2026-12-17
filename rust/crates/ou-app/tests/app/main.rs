@@ -7,6 +7,7 @@ mod auth;
 mod boot;
 mod client_routes;
 mod compose;
+mod custom_domain_certificates;
 mod database;
 mod datastores;
 mod edition;

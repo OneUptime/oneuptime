@@ -183,7 +183,16 @@ pub enum DestinationRegion {
 }
 
 impl DestinationRegion {
-    fn read(value: Option<&Value>) -> Self {
+    /// Its name, as Node keeps it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Us => "us",
+            Self::Eu => "eu",
+        }
+    }
+
+    /// The region kept or sent (`isRegion`), the US one for anything else.
+    pub(crate) fn read(value: Option<&Value>) -> Self {
         match value.and_then(Value::as_str) {
             Some("eu") => Self::Eu,
             _ => Self::Us,

@@ -23,8 +23,9 @@ use crate::replay_policy::{
     SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
 };
 use crate::replay_valkey::{
-    consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
-    monthly_application_byte_key, parse_counter_value, read_byte_counter, ReplayValkey,
+    consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
+    is_usable_user_ref, monthly_application_byte_key, parse_counter_value, read_byte_counter,
+    ReplayValkey,
 };
 use crate::wire::{capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::{Body, Bytes};
@@ -2227,6 +2228,11 @@ pub const SESSION_REPLAY_CONFIG_CACHE_CONTROL: &str = "private, max-age=60";
 pub const SESSION_REPLAY_CONFIG_NO_STORE: &str = "no-store";
 /// The config's pause for a spent budget (`SESSION_REPLAY_BUDGET_EXHAUSTED_DISABLED_REASON`).
 const BUDGET_EXHAUSTED_DISABLED_REASON: &str = "budget-exhausted";
+/// A session's seal hint: project and session follow (`SEAL_HINT_KEY_PREFIX`).
+/// The finalizers read the reason the gate cut a session off for there.
+pub const SEAL_HINT_KEY_PREFIX: &str = "replay:seal:";
+/// How long a session's sidecar keys are kept (`SESSION_SIDECAR_TTL_SECONDS`).
+const SESSION_SIDECAR_TTL_SECONDS: u64 = 6 * 60 * 60;
 /// JavaScript's largest exact integer: a setting past it is not taken.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
@@ -2894,6 +2900,36 @@ async fn session_replay_chunk(
             )
             .await
         {
+            // A session cut off by a byte budget is sealed "budget" by the
+            // finalizer, which cannot see budgets: leave it a hint. Best effort.
+            if matches!(
+                limit_decision.reason,
+                BUDGET_EXHAUSTED_DISABLED_REASON | "app-monthly-budget-exhausted"
+            ) {
+                if let Some(valkey) = state.valkey.as_deref() {
+                    let mut hinted: Vec<&str> = Vec::new();
+                    for frame in &staged {
+                        let session_id = frame.envelope.session_id.as_str();
+                        if session_id.is_empty() || hinted.contains(&session_id) {
+                            continue;
+                        }
+                        hinted.push(session_id);
+                        let key = format!(
+                            "{SEAL_HINT_KEY_PREFIX}{}:{session_id}",
+                            key_policy.project_id
+                        );
+                        if let Err(err) = valkey
+                            .set_if_absent(&key, "budget", SESSION_SIDECAR_TTL_SECONDS)
+                            .await
+                        {
+                            tracing::warn!(
+                                "SessionReplayIngestService: could not record the budget seal hint for project {}: {err}",
+                                key_policy.project_id
+                            );
+                        }
+                    }
+                }
+            }
             return match limit_decision.outcome {
                 GateOutcome::RateLimited => {
                     send_chunk_directive(StatusCode::TOO_MANY_REQUESTS, &limit_decision)
@@ -2908,6 +2944,28 @@ async fn session_replay_chunk(
 
     let country_code = trusted_country_code(&headers, state.settings.trusted_geo_header.as_deref());
     for frame in &staged {
+        // A chunk of a session erasure took is dropped, never written: it
+        // would bring part of an erased recording back (`isSessionErased`).
+        if let Some(valkey) = state.valkey.as_deref() {
+            match is_session_erased(valkey, &key_policy.project_id, &frame.envelope.session_id)
+                .await
+            {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(_) => {
+                    return send_chunk_directive(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        &GateDecision {
+                            outcome: GateOutcome::StorageUnavailable,
+                            directive: "throttle",
+                            retry_after_seconds: Some(30),
+                            reason: "staging-failed",
+                            ..decision.clone()
+                        },
+                    );
+                }
+            }
+        }
         if state
             .chunk_storage
             .store_frame_with_policy(

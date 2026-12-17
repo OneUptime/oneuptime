@@ -327,6 +327,35 @@ impl Case {
         data
     }
 
+    /// Whether the caller reads `parent`, the record a row is read through: as one that is
+    /// read through none, it reads every one.
+    async fn reads_parent(&self, parent: &str) -> Result<bool, DbError> {
+        let Some(rule) = parent_access_rule(self.table) else {
+            return Ok(true);
+        };
+        let Some(parents) = find_table(&rule.parent_table) else {
+            return Ok(true);
+        };
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(parent));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let found = self
+            .service
+            .find_by(
+                parents,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &self.props,
+                false,
+            )
+            .await?;
+        Ok(!found.rows.is_empty())
+    }
+
     /// A create of a row under `parent`.
     async fn create_under(&self, parent: &str) -> Result<(), DbError> {
         let data = self.naming(parent);
@@ -388,11 +417,23 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
                 case.create_under(OTHER_PARENT).await?;
                 created_by_every_caller.push(name);
             } else {
-                let message = refusal(name, case.create_under(OTHER_PARENT).await)?;
-                assert!(
-                    message.ends_with(" you or your teams own."),
-                    "{name}: {message}"
-                );
+                let refused = case.create_under(OTHER_PARENT).await;
+                if case.reads_parent(OTHER_PARENT).await? {
+                    let message = refusal(name, refused)?;
+                    assert!(
+                        message.ends_with(" you or your teams own."),
+                        "{name}: {message}"
+                    );
+                } else {
+                    // A parent the caller may not read - one they read only as owned, and nobody
+                    // of theirs owns - is refused as one that does not exist, before the
+                    // create's own scope is asked (Node's `CreatePermission.checkParentIds`).
+                    assert!(
+                        matches!(&refused, Err(DbError::BadData(message))
+                            if message.contains("references records that are not in this project")),
+                        "{name}: {refused:?}"
+                    );
+                }
                 if case.is_ownable {
                     case.create_under(OWNED_PARENT).await?;
                 } else {

@@ -262,7 +262,7 @@ fn find_table_block_refusal(
 
 /// `table`'s own labels: their join table, and its columns naming the record and the label.
 /// `None` for a model that carries no labels.
-fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
+pub(crate) fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
     let rel = table
         .access_control_column
         .and_then(|col| find_relation(table, col))?;
@@ -299,10 +299,45 @@ fn parent_labels_condition(
     Some(list_condition(&list, carrying(&list.parent_table)?, true))
 }
 
+/// Node's `ReadPermission.addParentLabelBlockToQuery`: what a block with labels leaves of a model
+/// without labels of its own - the rows that belong to, or name, no record carrying one of
+/// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
+/// none of them; and each labelled record a row names by key (its parent among them) carries none,
+/// a row naming none there staying.
+fn blocked_labels_condition_for_unlabelled(
+    table: &PgTableDescriptor,
+    label_ids: &[Uuid],
+) -> Vec<ScopePredicate> {
+    let mut predicates = Vec::new();
+    let list = parent_list_rule(table).and_then(|list| {
+        let parent = find_table(&list.parent_table)?;
+        Some((list, label_join_of(parent)?))
+    });
+    if let Some((list, (join_table, source_fk, target_fk))) = list {
+        let carrying = ScopePredicate::HasAnyLabel {
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids: label_ids.to_vec(),
+        };
+        predicates.push(list_condition(&list, vec![carrying], false));
+    }
+    for (column, _, join_table, source_fk, target_fk) in labelled_fk_references(table) {
+        predicates.push(ScopePredicate::KeyLinkedToNoLabel {
+            column,
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids: label_ids.to_vec(),
+        });
+    }
+    predicates
+}
+
 /// Many-to-one foreign keys on `table` pointing at tables that carry labels
 /// (`access_control_column.is_some()`), matching Node's
 /// `ReadPermission.getLabelledReferences`.
-fn labelled_fk_references(
+pub(crate) fn labelled_fk_references(
     table: &PgTableDescriptor,
 ) -> Vec<(String, String, String, String, String)> {
     let mut out = Vec::new();
@@ -365,6 +400,39 @@ fn granted_labels_condition_for_unlabelled(
         });
     }
     Some(ScopePredicate::Or(branches))
+}
+
+/// What `parent_predicates` - of the parents `list` names - leave of the rows: those on none of the
+/// parents carrying a label a block takes away, and those on one parent that meets the rest.
+fn list_conditions(
+    list: &ParentListRule,
+    parent_predicates: Vec<ScopePredicate>,
+) -> Vec<ScopePredicate> {
+    let mut conditions = Vec::new();
+    let mut reached = Vec::new();
+    for pred in parent_predicates {
+        match pred {
+            ScopePredicate::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids,
+            } => {
+                let carrying = ScopePredicate::HasAnyLabel {
+                    join_table,
+                    source_fk,
+                    target_fk,
+                    label_ids,
+                };
+                conditions.push(list_condition(list, vec![carrying], false));
+            }
+            other => reached.push(other),
+        }
+    }
+    if !reached.is_empty() {
+        conditions.push(list_condition(list, reached, true));
+    }
+    conditions
 }
 
 /// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
@@ -1471,6 +1539,73 @@ impl RbacEngine {
         op: DatabaseRequestType,
         held: &HeldPermissions,
     ) -> Result<Vec<ScopePredicate>, DbError> {
+        let mut predicates = Self::own_record_scope_predicates(table, props, op, held);
+
+        // 3. @CanAccessIfCanReadOn parent inheritance (every parent a rule names is a table).
+        let parent = parent_access_rule(table).and_then(|rule| {
+            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
+        });
+        if let Some((parent_rule, parent_table)) = parent {
+            self.check_parent_read(table, parent_table, props, op, held)?;
+            let parent_preds = self.build_record_scope_predicates(
+                parent_table,
+                props,
+                DatabaseRequestType::Read,
+                held,
+            )?;
+            if !parent_preds.is_empty() {
+                predicates.push(ScopePredicate::ParentReadable {
+                    child_fk_column: parent_rule.parent_fk_column.clone(),
+                    parent_table: parent_rule.parent_table.clone(),
+                    parent_predicates: parent_preds,
+                });
+            }
+            // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
+            // the caller may update - their update grants on the parent's table limited to
+            // labels or to owned records, and their blocks with labels on updating it.
+            if op == DatabaseRequestType::Update {
+                let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
+                if !update_preds.is_empty() {
+                    predicates.push(ScopePredicate::ParentReadable {
+                        child_fk_column: parent_rule.parent_fk_column,
+                        parent_table: parent_rule.parent_table,
+                        parent_predicates: update_preds,
+                    });
+                }
+            }
+        }
+
+        // A list of parents (an announcement's status pages): the rows on one the caller reads,
+        // and on none their block on reading the parents takes away (Node's `ReadPermission
+        // .addParentBlockedLabelsToQuery`, and the read of the relation) - and on an update, on
+        // one the caller may update, and on none their block on updating them takes away.
+        let list = parent_list_rule(table).and_then(|rule| {
+            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
+        });
+        if let Some((list, parent_table)) = list {
+            self.check_parent_read(table, parent_table, props, op, held)?;
+            let read = DatabaseRequestType::Read;
+            let read_preds = self.build_record_scope_predicates(parent_table, props, read, held)?;
+            predicates.extend(list_conditions(&list, read_preds));
+            if op == DatabaseRequestType::Update {
+                let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
+                predicates.extend(list_conditions(&list, update_preds));
+            }
+        }
+
+        Ok(predicates)
+    }
+
+    /// Node's record scope of `op` on `table`'s own records (`BasePermission.addRecordScopeToQuery`
+    /// before its parent's access): blocks with labels, and the grants limited to labels or to
+    /// owned records - leaving out the record a model is read through, which
+    /// [`Self::build_record_scope_predicates`] adds.
+    fn own_record_scope_predicates(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Vec<ScopePredicate> {
         let mut predicates = Vec::new();
         let accepted = Self::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
@@ -1478,16 +1613,23 @@ impl RbacEngine {
         // If table has an access_control_column (e.g. "labels"), resolve its join table
         let label_join = label_join_of(table);
 
-        // 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels
-        if let Some((ref jt, ref src, ref dst)) = label_join {
-            let blocked_ids = held.matching_labelled_block_ids(accepted, wildcard);
-            if !blocked_ids.is_empty() {
-                predicates.push(ScopePredicate::NotHasAnyLabel {
-                    join_table: jt.clone(),
-                    source_fk: src.clone(),
-                    target_fk: dst.clone(),
-                    label_ids: blocked_ids,
-                });
+        // 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels: a model's
+        // own labels, or - for a model without labels - those of the records it belongs to or
+        // names (Node's `ReadPermission.addLabelBlockToQuery`).
+        let blocked_ids = held.matching_labelled_block_ids(accepted, wildcard);
+        if !blocked_ids.is_empty() {
+            match label_join {
+                Some((ref jt, ref src, ref dst)) => {
+                    predicates.push(ScopePredicate::NotHasAnyLabel {
+                        join_table: jt.clone(),
+                        source_fk: src.clone(),
+                        target_fk: dst.clone(),
+                        label_ids: blocked_ids,
+                    });
+                }
+                None => {
+                    predicates.extend(blocked_labels_condition_for_unlabelled(table, &blocked_ids));
+                }
             }
         }
 
@@ -1573,62 +1715,7 @@ impl RbacEngine {
             }
         }
 
-        // 3. @CanAccessIfCanReadOn parent inheritance (every parent a rule names is a table).
-        let parent = parent_access_rule(table).and_then(|rule| {
-            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
-        });
-        if let Some((parent_rule, parent_table)) = parent {
-            self.check_parent_read(table, parent_table, props, op, held)?;
-            let parent_preds = self.build_record_scope_predicates(
-                parent_table,
-                props,
-                DatabaseRequestType::Read,
-                held,
-            )?;
-            if !parent_preds.is_empty() {
-                predicates.push(ScopePredicate::ParentReadable {
-                    child_fk_column: parent_rule.parent_fk_column,
-                    parent_table: parent_rule.parent_table,
-                    parent_predicates: parent_preds,
-                });
-            }
-        }
-
-        // A list of parents (an announcement's status pages): the rows on one the caller reads,
-        // and on none their block on reading the parents takes away (Node's `ReadPermission
-        // .addParentBlockedLabelsToQuery`, and the read of the relation).
-        let list = parent_list_rule(table).and_then(|rule| {
-            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
-        });
-        if let Some((list, parent_table)) = list {
-            self.check_parent_read(table, parent_table, props, op, held)?;
-            let mut reached = Vec::new();
-            let read = DatabaseRequestType::Read;
-            for pred in self.build_record_scope_predicates(parent_table, props, read, held)? {
-                match pred {
-                    ScopePredicate::NotHasAnyLabel {
-                        join_table,
-                        source_fk,
-                        target_fk,
-                        label_ids,
-                    } => {
-                        let carrying = ScopePredicate::HasAnyLabel {
-                            join_table,
-                            source_fk,
-                            target_fk,
-                            label_ids,
-                        };
-                        predicates.push(list_condition(&list, vec![carrying], false));
-                    }
-                    other => reached.push(other),
-                }
-            }
-            if !reached.is_empty() {
-                predicates.push(list_condition(&list, reached, true));
-            }
-        }
-
-        Ok(predicates)
+        predicates
     }
 
     /// Validates that every column/relation referenced in `query` is readable by caller

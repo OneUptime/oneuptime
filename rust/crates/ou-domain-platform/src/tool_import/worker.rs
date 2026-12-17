@@ -6,7 +6,7 @@ use super::catalog::definition;
 use super::http::{CatalogTransport, RealPacer};
 use super::runs::{execute_run, run_id_of, sweep, ExecuteDeps, ExecuteOutcome, RunSettings};
 use super::types::ToolImportSource;
-use crate::state::subscription_plans_from_env;
+use crate::state::{free_plan_active_monitor_limit_from_env, subscription_plans_from_env};
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -20,6 +20,7 @@ pub fn run_settings(deps: &ExecutorDeps) -> RunSettings {
         previous_encryption_secret: deps.env.previous_encryption_secret(),
         billing_enabled: deps.billing_enabled,
         subscription_plans: subscription_plans_from_env(&deps.env),
+        free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(&deps.env),
     }
 }
 

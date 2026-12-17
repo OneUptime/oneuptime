@@ -26,6 +26,7 @@ use ou_domain_core::{
     UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
 use ou_workers::executors::finding_alerts::ServerAlertChannel;
+use ou_workers::executors::server_alert_card::problems;
 use ou_workers::executors::server_alert_destinations::{
     DestinationKind, DestinationTestResult, ServerAlertDestination as SentDestination,
 };
@@ -617,7 +618,9 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         .send()
         .await?;
     reply.assert_ok();
-    let id = reply.json["destination"]["id"]
+    // Node answers the destinations, the one added among them.
+    assert_eq!(reply.json.get("destination"), None);
+    let id = reply.json["destinations"][0]["id"]
         .as_str()
         .ok_or("no destination id")?
         .to_string();
@@ -628,7 +631,6 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         "target": "https://hooks.slack.com/•••",
         "addedAt": "2026-01-01T00:00:00.000Z",
     });
-    assert_eq!(reply.json["destination"], row);
     assert_eq!(reply.json["destinations"], json!([row]));
     let mut expected = destination(&id, "slack", SLACK_HOOK);
     expected.name = "Ops Slack".to_string();
@@ -646,8 +648,9 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
 /// port and the case of the scheme and host as a browser reads them; one
 /// that is not a web address with a readable host is the mask alone; and
 /// nothing is nothing. PagerDuty and Opsgenie show the events address they
-/// are sent to, a project on this server its id
-/// (`ServerAlertDestinationsUtil.getTarget`).
+/// are sent to, a project on this server its name, or its id where it cannot
+/// be read (`ServerAlertDestinationsUtil.getTarget`,
+/// `ServerAlertDestinationStore.toRows`).
 #[tokio::test]
 async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() -> TestResult {
     let fx = Fixture::new()?;
@@ -733,7 +736,8 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
             "https://events.pagerduty.com/•••",
         ),
         ("opsgenie", "0p5-k3y", "https://api.opsgenie.com/•••"),
-        ("projectOnThisServer", PROJECT, PROJECT),
+        ("projectOnThisServer", PROJECT, "Acme Prod"),
+        ("projectOnThisServer", UNKNOWN_PROJECT, UNKNOWN_PROJECT),
     ];
     let seeded: Vec<ServerAlertDestination> = cases
         .iter()
@@ -1746,6 +1750,10 @@ struct KeptTests {
 
 #[async_trait::async_trait]
 impl ServerAlertTests for KeptTests {
+    async fn read_answer(&self) -> Value {
+        json!({ "reach": { "reachesWhenEmailFails": true }, "told": [] })
+    }
+
     async fn send_test(
         &self,
         requester_email: Option<&str>,
@@ -1784,7 +1792,9 @@ fn with_tests(tests: &Arc<KeptTests>) -> Res<Fixture> {
     })
 }
 
-/// The Outage Notifications card counts the destinations; its Send Test
+/// The Outage Notifications card reads whom its notifications reach and
+/// what each subject last told, as the server's senders read them (both
+/// `null` where nothing reads the server, never "nobody"); its Send Test
 /// answers, way by way, whether each took the test and what was said
 /// (`ServerAlertTestAnswer`), the master admins' own email tried on the admin
 /// who pressed it - and never says it sent what nothing sent.
@@ -1795,10 +1805,7 @@ async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -
     let test = "/api/global-config/server-alerts/test";
     let reply = fx.get(alerts).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "destinationCount": 0, "enabled": false })
-    );
+    assert_eq!(reply.json, json!({ "reach": null, "told": null }));
     fx.post(test)
         .by_master()
         .send()
@@ -1817,8 +1824,13 @@ async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -
     let reply = fx.get(alerts).by_master().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "destinationCount": 2, "enabled": true })
+        json!({ "reach": { "reachesWhenEmailFails": true }, "told": [] })
     );
+    fx.get(alerts)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.post(test)
         .by_owner()
         .send()
@@ -1846,23 +1858,44 @@ async fn the_outage_notifications_card_s_send_test_answers_what_each_way_did() -
     Ok(())
 }
 
-/// A destination is added with its kind and where it goes, and removed or
-/// sent a test by its id; a test answers what the destination said
-/// (`{ took, said }`), never that it took what was not sent.
+/// A destination is kept only once it is checked, as Node's
+/// `ServerAlertDestinationStore.add` checked it, and refused in the card's
+/// words; it is removed or sent a test by its id; a test answers what the
+/// destination said (`{ took, said }`), never that it took what was not
+/// sent.
 #[tokio::test]
-async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id() -> TestResult {
+async fn an_alert_destination_is_checked_before_it_is_kept_and_removed_or_tested_by_id(
+) -> TestResult {
     let tests = Arc::new(KeptTests::default());
     let fx = with_tests(&tests)?;
     for (body, message) in [
-        (json!({ "target": SLACK_HOOK }), "kind is required."),
         (
-            json!({ "kind": 3, "target": SLACK_HOOK }),
-            "kind is required.",
+            json!({ "kind": "slack", "url": SLACK_HOOK }),
+            problems::KIND,
         ),
-        (json!({ "kind": "slack" }), "target is required."),
         (
-            json!({ "kind": "slack", "target": " " }),
-            "target is required.",
+            json!({ "destination": { "kind": 3, "url": SLACK_HOOK } }),
+            problems::KIND,
+        ),
+        (
+            json!({ "destination": { "kind": "slack", "url": SLACK_HOOK } }),
+            problems::NAME,
+        ),
+        (
+            json!({ "destination": { "kind": "slack", "name": "Ops", "url": "https://example.com/services/T0/B0/X" } }),
+            problems::SLACK_URL,
+        ),
+        (
+            json!({ "destination": { "kind": "microsoftTeams", "name": "Ops", "url": "https://example.com/webhook" } }),
+            problems::TEAMS_URL,
+        ),
+        (
+            json!({ "destination": { "kind": "webhook", "name": "Ops", "url": "https://alerts.example.com/in", "secret": "short" } }),
+            problems::SECRET,
+        ),
+        (
+            json!({ "destination": { "kind": "projectOnThisServer", "name": "Ops", "projectId": UNKNOWN_PROJECT } }),
+            problems::PROJECT,
         ),
     ] {
         fx.post(DESTINATIONS)
@@ -1948,6 +1981,49 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
             "https://alerts.example.com/in"
         )]
     );
+    Ok(())
+}
+
+/// A project on this server is kept by its id and shown by its name
+/// (`ServerAlertDestinationStore.toRows`), and ten destinations are the
+/// most a server keeps.
+#[tokio::test]
+async fn a_project_on_this_server_is_shown_by_its_name_and_ten_destinations_are_the_most(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(DESTINATIONS)
+        .by_master()
+        .json(json!({ "destination": { "kind": "projectOnThisServer", "name": "Acme on-call", "projectId": PROJECT } }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let rows = reply.json["destinations"]
+        .as_array()
+        .ok_or("no destinations")?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "projectOnThisServer");
+    assert_eq!(rows[0]["name"], "Acme on-call");
+    assert_eq!(rows[0]["target"], "Acme Prod");
+    let kept = destinations(&fx).await?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].target, PROJECT);
+    let reply = fx.get(DESTINATIONS).by_master().send().await?;
+    assert_eq!(reply.json["destinations"][0]["target"], "Acme Prod");
+
+    configure(&fx, |cfg| {
+        cfg.server_alert_destinations = (0..10)
+            .map(|n| destination(&format!("d{n}"), "webhook", "https://alerts.example.com/in"))
+            .collect();
+    })
+    .await?;
+    fx.post(DESTINATIONS)
+        .by_master()
+        .json(json!({ "destination": { "kind": "webhook", "name": "Ops", "url": "https://alerts.example.com/in", "secret": "0123456789abcdef" } }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, problems::TOO_MANY);
+    assert_eq!(destinations(&fx).await?.len(), 10);
     Ok(())
 }
 

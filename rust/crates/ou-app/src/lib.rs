@@ -26,6 +26,7 @@ pub mod assets;
 pub mod auth;
 pub mod boot;
 pub mod core_domain;
+pub mod custom_domain_certificates;
 pub mod database;
 pub mod datastores;
 pub mod edition;
@@ -46,6 +47,7 @@ pub mod mail;
 pub mod mcp_docs;
 pub mod not_ported;
 pub mod not_served;
+pub mod own_telemetry;
 pub mod platform;
 pub mod probes;
 pub mod realtime;
@@ -276,6 +278,18 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     Ok(AppServer { router, routes })
 }
 
+/// What `GET /metrics` serves, on the server's own port and on
+/// `OPENTELEMETRY_PROMETHEUS_PORT` ([`own_telemetry`]): the runtime's metrics and
+/// OneUptime's own ([`ou_runtime::app_metrics`]), and the telemetry local-disk WAL writer's
+/// when Telemetry is mounted (`#14434`).
+pub async fn render_metrics(runtime: &RuntimeState, routes: Option<&Routes>) -> String {
+    let mut body = runtime.render_prometheus_metrics_async().await;
+    if let Some(otlp) = routes.and_then(Routes::otlp_service) {
+        body.push_str(&otlp.wal_writer.render_prometheus_metrics());
+    }
+    body
+}
+
 /// Extends `GET /metrics` with Prometheus exposition metrics from the telemetry
 /// local-disk WAL writer when Telemetry is mounted (`#14434`).
 async fn metrics_with_telemetry_wal(
@@ -284,10 +298,7 @@ async fn metrics_with_telemetry_wal(
     next: Next,
 ) -> Response {
     if request.method() == Method::GET && request.uri().path() == "/metrics" {
-        let mut body = runtime.render_prometheus_metrics();
-        if let Some(otlp) = routes.otlp_service() {
-            body.push_str(&otlp.wal_writer.render_prometheus_metrics());
-        }
+        let body = render_metrics(&runtime, Some(&routes)).await;
         let mut resp = (StatusCode::OK, body).into_response();
         resp.headers_mut().insert(
             header::CONTENT_TYPE,

@@ -221,9 +221,17 @@ pub async fn send_server_alert_test(
     Ok(results)
 }
 
-/// The Outage Notifications card's tests, as the API server sends them.
+/// The Outage Notifications card's tests, as the API server sends them,
+/// and what the card reads.
 #[async_trait]
 pub trait ServerAlertTests: Send + Sync + fmt::Debug {
+    /// Whom outage notifications reach now and what each subject last told
+    /// (`{ reach, told }`, `server_alert_card::read_answer`). Where nothing
+    /// reads the server, neither could be read: both `null`, never "nobody".
+    async fn read_answer(&self) -> Value {
+        json!({ "reach": Value::Null, "told": Value::Null })
+    }
+
     /// The Send Test, on behalf of the master admin whose email is
     /// `requester_email`; or why it could not be sent.
     async fn send_test(
@@ -271,6 +279,10 @@ impl LiveServerAlertTests {
 
 #[async_trait]
 impl ServerAlertTests for LiveServerAlertTests {
+    async fn read_answer(&self) -> Value {
+        crate::executors::server_alert_card::read_answer(&self.deps).await
+    }
+
     async fn send_test(
         &self,
         requester_email: Option<&str>,

@@ -490,8 +490,6 @@ The logs, metrics, traces and the rest that OneUptime takes in for its projects.
 
 The probes record these, but for the `probe.scheduling.*`, `probe.dispatch.lag` and `probe.monitor_test.wait` metrics, which the `app` servers that hand the probes their work record.
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Counter | `1` | `monitor.type`, `outcome` | Monitor checks run, by `monitor.type` and `outcome` |

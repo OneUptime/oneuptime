@@ -96,18 +96,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
     }
 }
 
-/// The owner notifications, but the unresolved reminders, tell the owners in words of their own
-/// (#14567): Node built each SMS with `buildNotificationSms`, saying how to turn them off, and
-/// each call ended saying how to unsubscribe.
-const OWNERS_TOLD_IN_WORDS_OF_ITS_OWN: &str =
-    "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off.";
-/// ... and their feed item counts whom they told (`OwnerNotificationFeedText`).
-const OWNERS_TOLD_COUNTED_NOT_NAMED: &str = "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off, and its feed item counts the owners told where Node's named them.";
-/// ... nor names those the record's on-call page reached (`reachedByPageMarkdown`).
-const OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED: &str = "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off, and its feed item counts the owners told where Node's named them and those the on-call page had reached.";
-/// ... and they write a monitor feed item Node did not (`writesFeedItem: false`).
-const OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE: &str = "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off, and it writes a feed item on the monitor, which Node did not.";
-
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
@@ -124,11 +112,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "AIAgent:ReviewPullRequestsInProduction",
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
-    ),
-    not_run(
-        "AIAgent:RevokeMintedRepositoryTokens",
-        14464,
-        "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
     ),
     partial(
         "AIAgent:SyncPullRequestStates",
@@ -171,44 +154,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
     ),
     partial(
-        "AlertEpisodeOwner:SendAlertAddedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "AlertEpisodeOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "AlertEpisodeOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "AlertEpisodeOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "AlertOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "AlertOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "AlertOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
         "AuditLogExport:ExportAuditLogs",
@@ -229,11 +177,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Backup:RunBackups",
         14512,
         "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
-    ),
-    not_run(
-        "Certificates:NotifyCustomDomainOwners",
-        14509,
-        "Told project owners once per new certificate problem, including failed Let's Encrypt orders and whose fault they were; the job here emailed a generic line to team members every day.",
     ),
     partial(
         "Cloud:CleanupStaleResources",
@@ -284,31 +227,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "CredentialsAtRest:EncryptInPlace",
         14508,
         "Encrypts 7 of the 12 global settings, the keys, Twilio and 3 of 4 SNMP columns; Node also encrypted project credentials, webhook addresses and discovery SNMP, and masked webhook addresses in logs.",
-    ),
-    not_run(
-        "DashboardCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "DashboardCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "DashboardCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the dashboard CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "DashboardCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -490,70 +408,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
     ),
-    not_run(
-        "FormCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of form domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "FormCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "FormCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it ignores the form CNAME switch and reissues Node-era requests.",
-    ),
-    partial(
-        "FormCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "FormCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendIncidentAddedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "IncidentOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "IncidentOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -629,16 +487,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    partial(
-        "MonitorOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE,
-    ),
-    partial(
-        "MonitorOwner:SendStatusChangeEmail",
-        14567,
-        OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE,
     ),
     partial(
         "MonitorStatusTimeline:FollowUpStatusChanges",
@@ -736,29 +584,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "Rum:FinalizeEndedSessions",
-        14517,
-        "Seals ended sessions without their trace and exception links and without checking erasures, under a seal reason Node did not use.",
-    ),
-    partial(
-        "Rum:FinalizeSessions",
-        14517,
-        "Seals idle sessions without their trace and exception links and without checking erasures.",
-    ),
-    partial(
-        "Rum:ProcessSessionErasureRequests",
-        14517,
-        "Rejects every erasure request the dashboard makes, by session, user, date range or app, as unsupported.",
-    ),
-    partial(
         "Rum:PublishSessionReplayBudgetMetrics",
         14517,
         "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
-        "Rum:SweepNeverFinalizedSessions",
-        14517,
-        "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -766,24 +594,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
     ),
     partial(
-        "ScheduledMaintenanceOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
@@ -805,11 +618,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Stamps when a case was blocked only; Node also marked the action rows, wrote a case line and failed blocks not applied within 30 minutes.",
     ),
-    not_run(
-        "SecurityBlocklist:CheckFeedsAreRead",
-        14511,
-        "Emailed project owners when a firewall stopped reading its blocklist feed; the job here marked them told without sending anything.",
-    ),
     partial(
         "SecurityBlocklist:ReconcileProject",
         14511,
@@ -829,11 +637,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    partial(
-        "SecurityCases:CheckResponseTargets",
-        14511,
-        "Stamps warned and missed response targets, but alerts nobody, and its case lines are not Node's event types.",
     ),
     not_run(
         "SecurityCases:CloseSourceAlerts",
@@ -855,10 +658,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Emailed each project a weekly digest of the AI's case work; nothing here sends it.",
     ),
-    not_run(
+    partial(
         "SecurityCases:SendNotification",
         14511,
-        "Sent a queued case notification, such as an AI hold ending, to the security team; nothing here sends it.",
+        "Tells people of a case at their priority, an assignment, a response target about to be missed or missed, a task and an AI hand-off, but not of a playbook step awaiting approval, a Response Plan step that stopped holding or the end of OneUptime AI's hold, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
     ),
     not_run(
         "SecurityCases:WorkCasesWithAi",
@@ -945,55 +748,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
-    not_run(
-        "ShownImages:RecordMissedDuringUpgrade",
-        14508,
-        "Recorded the images shown by every record updated during the upgrade, page by page; the job here read 500 rows per table and then marked the work done.",
-    ),
-    not_run(
+    partial(
         "SignInSettingsCleared:SendEmail",
-        14508,
-        "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",
+        14752,
+        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
-    ),
-    not_run(
-        "StatusPageCerts:CheckOrderStatus",
-        14509,
-        "Re-ordered the missing certificates of status page domains already ordered, with a cap and back-off; the job here only reset flags.",
-    ),
-    partial(
-        "StatusPageCerts:CheckSslProvisioningStatus",
-        14509,
-        "Sets provisioned from the stored certificate only; Node probed the domain over HTTPS and un-verified domains whose CNAME was gone.",
-    ),
-    partial(
-        "StatusPageCerts:OrderSSL",
-        14509,
-        "Orders certificates, but cannot save why an order failed, so failing domains stay first in line; it reissues Node-era requests.",
-    ),
-    partial(
-        "StatusPageCerts:RenewCerts",
-        14509,
-        "Renews the 50 domains updated longest ago rather than those expiring first, so with more domains some can lapse; no CNAME check.",
-    ),
-    not_run(
-        "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
-        14509,
-        "Checked unverified status page domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
-    ),
-    partial(
-        "StatusPageOwner:SendAnnouncementCreatedEmail",
-        14567,
-        OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "StatusPageOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
+        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
@@ -1033,12 +796,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ToolImport:RunToolImport",
         14473,
-        "Reads and imports PagerDuty and Opsgenie people, teams, schedules, policies and services only; Node also read the other eight tools and Uptime Kuma files and made monitors, status pages, subscribers and incidents.",
+        "Reads PagerDuty and Opsgenie only; Node also read incident.io, Splunk On-Call, Grafana OnCall, UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
     ),
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
-        "Marks stuck notifications as errors only; Node also wrote the feed entry, refreshed the run's message and escalated early when a whole level went undelivered.",
+        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",

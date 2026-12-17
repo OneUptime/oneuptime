@@ -41,9 +41,9 @@ use ou_workers::user_notifications::{
     EVENT_ALERT_OWNER_ADDED, EVENT_ALERT_STATE_CHANGED, EVENT_EXCEPTION_ASSIGNED,
     EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
     EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_OWNER_ADDED,
-    EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_OWNER_ADDED,
-    EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED, EVENT_MONITOR_OWNER_ADDED,
-    EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
+    EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
+    EVENT_INCIDENT_OWNER_ADDED, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
+    EVENT_MONITOR_OWNER_ADDED, EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
     EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED,
     EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED, EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
     EVENT_STATUS_PAGE_CREATED, EVENT_STATUS_PAGE_OWNER_ADDED,
@@ -616,6 +616,7 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
         EVENT_MONITOR_OWNER_ADDED,
         EVENT_INCIDENT_STATE_CHANGED,
         EVENT_INCIDENT_NOTE_POSTED,
+        EVENT_INCIDENT_MEMBER_ADDED,
         EVENT_ALERT_STATE_CHANGED,
         EVENT_ALERT_NOTE_POSTED,
         EVENT_ALERT_OWNER_ADDED,
@@ -709,7 +710,8 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
     run_owner_job(&deps, "MonitorOwner:SendCreatedResourceEmail").await?;
     run_owner_job(&deps, "MonitorOwner:SendStatusChangeEmail").await?;
 
-    // Stalled Pending row MUST have been genuinely delivered, marked Sent + Written!
+    // The stalled Pending row MUST have been genuinely delivered and marked Sent. A monitor's
+    // status change writes no feed item (Node's `writesFeedItem: false`), so none is written.
     let stalled_after = sqlx::query(
         r#"SELECT "status", "feedStatus" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
     )
@@ -721,7 +723,7 @@ async fn previously_silent_owner_jobs_and_stalled_pending_resume_deliver_real_no
         stalled_after
             .try_get::<Option<String>, _>("feedStatus")?
             .as_deref(),
-        Some("Written")
+        Some("NotWritten")
     );
     let mon_emails = transport.take_sent();
     assert!(

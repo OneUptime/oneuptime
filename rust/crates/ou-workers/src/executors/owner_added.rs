@@ -221,13 +221,6 @@ pub(crate) fn find_owner_added_spec_by_job(job_name: &str) -> Option<&'static Ow
         .find(|spec| spec.job_name == job_name)
 }
 
-/// The owner-added job of delivery kind `kind`.
-pub(crate) fn find_owner_added_spec_by_kind(kind: &str) -> Option<&'static OwnerAddedSpec> {
-    OWNER_ADDED_SPECS
-        .iter()
-        .find(|spec| spec.kind.as_str() == kind)
-}
-
 /// `getOwnerAddedSentence`: "You have been added as an owner of the {noun} {name}".
 pub fn owner_added_sentence(noun: &str, name: &str) -> String {
     format!("You have been added as an owner of the {noun} {name}")
@@ -272,20 +265,20 @@ fn owner_added_messages(
     }
 }
 
-fn put(vars: &mut Map<String, Value>, key: &str, value: impl Into<String>) {
+pub(crate) fn put(vars: &mut Map<String, Value>, key: &str, value: impl Into<String>) {
     vars.insert(key.to_string(), Value::String(value.into()));
 }
 
 /// `EmailColorUtil.getTemplateVariables(name, color)`: `{name}Color` and `{name}TextColor`,
 /// none when the colour is none or not one.
-fn put_colors(vars: &mut Map<String, Value>, name: &str, color: Option<&str>) {
+pub(crate) fn put_colors(vars: &mut Map<String, Value>, name: &str, color: Option<&str>) {
     for (key, value) in template_variables(name, color) {
         vars.insert(key, Value::String(value));
     }
 }
 
 /// `x.numberWithPrefix || (x.number ? "#" + x.number : "")`.
-fn number_label(with_prefix: Option<&str>, number: Option<i32>) -> String {
+pub(crate) fn number_label(with_prefix: Option<&str>, number: Option<i32>) -> String {
     match with_prefix.filter(|label| !label.is_empty()) {
         Some(label) => label.to_string(),
         None => number
@@ -295,11 +288,11 @@ fn number_label(with_prefix: Option<&str>, number: Option<i32>) -> String {
     }
 }
 
-fn text(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
+pub(crate) fn text(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
     row.try_get::<Option<String>, _>(column).ok().flatten()
 }
 
-fn number(row: &sqlx::postgres::PgRow, column: &str) -> Option<i32> {
+pub(crate) fn number(row: &sqlx::postgres::PgRow, column: &str) -> Option<i32> {
     row.try_get::<Option<i32>, _>(column).ok().flatten()
 }
 

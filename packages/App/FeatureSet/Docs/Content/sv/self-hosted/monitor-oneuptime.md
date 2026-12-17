@@ -490,8 +490,6 @@ De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projek
 
 Sonderna registrerar dessa, utom mätvärdena `probe.scheduling.*`, `probe.dispatch.lag` och `probe.monitor_test.wait`, som registreras av de `app`-servrar som delar ut sondernas arbete.
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Räknare | `1` | `monitor.type`, `outcome` | Körda monitorkontroller, efter `monitor.type` och `outcome` |

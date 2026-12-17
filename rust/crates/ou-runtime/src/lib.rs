@@ -8,6 +8,7 @@
 
 pub mod app_metrics;
 pub mod log_level;
+pub mod own_telemetry;
 
 use axum::{
     extract::{Request, State},

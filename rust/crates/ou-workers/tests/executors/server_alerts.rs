@@ -1185,3 +1185,93 @@ async fn the_send_test_texts_emails_and_says_what_each_way_did() -> TestResult {
     assert!(mailbox.sent.lock().is_empty());
     Ok(())
 }
+
+// ============================================================================
+// The Outage Notifications card
+// ============================================================================
+
+/// The Outage Notifications card reads, from the server itself, whom its
+/// notifications reach (`ServerAlertReachReader`): the master admins who
+/// can be told, and the verified devices push reaches, each token once; and
+/// what each subject last told and where a message about it goes now
+/// (`ServerAlertToldReader`) - nothing for a subject this release does not
+/// tell.
+#[tokio::test]
+async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = server(&pool, &mailbox);
+    global_config(&pool).await?;
+    let ada = create_master_admin(&pool, "ada@example.com").await?;
+    create_master_admin(&pool, "grace@example.com").await?;
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Devices', $1) RETURNING _id"#,
+    )
+    .bind(format!("devices-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+    for (token, is_verified) in [
+        ("token-a", true),
+        ("token-b", true),
+        ("token-a", true),
+        ("token-c", false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken", "deviceType",
+                   "deviceName", "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'web', 'Laptop', $5, 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(ada)
+        .bind(token)
+        .bind(is_verified)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "serverAlertPhoneNumber" = '+1 415 555 0100', "isServerAlertPushOn" = TRUE,
+               "serverAlertState" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(json!({
+        "email": { "told": "failing", "toldAt": "2026-12-01T10:00:00.000Z" },
+        "backups": { "told": "failing", "toldAt": "2026-11-01T10:00:00.000Z" },
+    }))
+    .execute(&pool)
+    .await?;
+
+    let answer = ou_workers::executors::server_alert_card::read_answer(&deps).await;
+    let push = &answer["reach"]["push"];
+    assert_eq!(push["isOn"], true);
+    assert_eq!(push["devices"], 2, "{answer}");
+    assert_eq!(push["masterAdminsWithDevices"], 1);
+    assert_eq!(push["masterAdmins"], 2);
+    assert_eq!(push["reaches"], push["canSend"]);
+    // A number to text, but no SMS provider set up: it reaches nobody.
+    assert_eq!(
+        answer["reach"]["sms"],
+        json!({ "isOn": true, "canSend": false, "reaches": false })
+    );
+    assert_eq!(answer["reach"]["adminNotificationEmail"]["isOn"], false);
+    assert_eq!(answer["reach"]["masterAdminsEmail"]["masterAdmins"], 2);
+    assert_eq!(answer["reach"]["reachesWhenEmailFails"], push["reaches"]);
+
+    let rows = answer["told"].as_array().ok_or("no told rows")?;
+    assert_eq!(rows.len(), 21);
+    let row = |subject: &str| {
+        rows.iter()
+            .find(|row| row["subject"] == subject)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(row("email")["told"], "failing");
+    assert_eq!(row("email")["toldAt"], "2026-12-01T10:00:00.000Z");
+    assert_eq!(row("backups")["told"], "failing");
+    assert_eq!(row("backups")["channels"], json!([]));
+    assert_eq!(row("sms")["told"], Value::Null);
+    assert_eq!(row("healthFindings")["toldAt"], Value::Null);
+    Ok(())
+}

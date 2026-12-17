@@ -490,8 +490,6 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 ये मेट्रिक्स प्रोब दर्ज करते हैं, सिवाय `probe.scheduling.*`, `probe.dispatch.lag` और `probe.monitor_test.wait` के, जिन्हें वे `app` सर्वर दर्ज करते हैं जो प्रोब को उनका काम सौंपते हैं।
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | काउंटर | `1` | `monitor.type`, `outcome` | चलाई गई मॉनिटर जाँच, `monitor.type` और `outcome` के हिसाब से |

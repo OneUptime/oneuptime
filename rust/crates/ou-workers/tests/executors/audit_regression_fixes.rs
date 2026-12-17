@@ -1835,7 +1835,7 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
         r#"SELECT COUNT(*) FROM "DataMigrations"
            WHERE name IN (
                'CredentialsAtRest:EncryptGlobalConfigCredentials',
-               'ShownImages:RecordMissedDuringUpgrade'
+               'ShownImages:RecordMissedDuringUpgrade:FirstRun'
            ) AND executed = TRUE"#,
     )
     .fetch_one(&pool)

@@ -28,6 +28,9 @@ use tokio::sync::{watch, Mutex};
 /// Runner's `METRICS_SERVER_DRAIN_MS` and Node's `HttpServerDrain`).
 pub const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The longest the last send of OneUptime's own metrics may hold up a stop.
+const OWN_TELEMETRY_FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long one Valkey reachability attempt waits during server boot before
 /// updating `/status/ready` and retrying (`#14395`).
 const VALKEY_BOOT_ATTEMPT_WAIT: Duration = Duration::from_secs(5);
@@ -730,6 +733,24 @@ pub async fn serve_with_shutdown_and_drain(
     let boot_router = ou_runtime::build_runtime_router(state.clone(), Router::new());
     let swappable_router = ou_app::features::swappable_router(boot_router, active_router_rx);
 
+    // OneUptime's own metrics, sent over OTLP and served for Prometheus, as each Node App
+    // process sent and served them (#14608): from the start, so `/metrics` on
+    // OPENTELEMETRY_PROMETHEUS_PORT answers while the server boots, as its own port does.
+    let own_telemetry = ou_app::own_telemetry::OwnTelemetry::from_env(
+        env,
+        &config.bind_host,
+        if config.role == AppRole::Home {
+            "home"
+        } else {
+            "api"
+        },
+    );
+    let mut own_telemetry_task = tokio::spawn(own_telemetry.run(
+        state.clone(),
+        routes_rx.clone(),
+        internal_shutdown.subscribe(),
+    ));
+
     // If Valkey is configured, label the startup gate immediately so the very
     // first `/status/ready` probe names the Valkey endpoint while connecting.
     let initial_valkey = (config.role != AppRole::Home
@@ -931,6 +952,20 @@ pub async fn serve_with_shutdown_and_drain(
     if let Some(routes) = routes {
         let drain_budget = budget.remaining().max(Duration::from_millis(100));
         let _ = routes.drain_background_tasks(drain_budget).await;
+    }
+
+    // Last, as Node's telemetry tier: the metrics recorded since the last send go out
+    // within what is left of the budget.
+    let telemetry_budget = budget
+        .remaining()
+        .min(OWN_TELEMETRY_FLUSH_TIMEOUT)
+        .max(Duration::from_millis(100));
+    if tokio::time::timeout(telemetry_budget, &mut own_telemetry_task)
+        .await
+        .is_err()
+    {
+        own_telemetry_task.abort();
+        let _ = own_telemetry_task.await;
     }
 
     let fatal = fatal_rx.borrow().clone();
@@ -1328,6 +1363,52 @@ mod tests {
             missing.as_ref().is_err_and(|e| e.contains("VERSION")),
             "{missing:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_serves_its_own_metrics_on_the_prometheus_port_until_it_stops(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let free = TcpListener::bind("127.0.0.1:0").await?;
+        let port = free.local_addr()?.port();
+        drop(free);
+        let port_setting = port.to_string();
+        let env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", port_setting.as_str()),
+        ]);
+        let mut cfg = AppConfig::from_env(&env, Some(AppRole::Api), None)?;
+        cfg.port = 0;
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
+        let shutdown = ShutdownController::new();
+        let gate = state.gate().clone();
+        let signal = shutdown.subscribe();
+        let task =
+            tokio::spawn(async move { serve_with_shutdown(&cfg, &env, state, signal, None).await });
+
+        // Served from the start, while the server boots.
+        let mut scraped = String::new();
+        for _ in 0..500 {
+            if let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                stream
+                    .write_all(
+                        b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                    )
+                    .await?;
+                stream.read_to_string(&mut scraped).await?;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(scraped.starts_with("HTTP/1.1 200"), "{scraped}");
+        assert!(scraped.contains("oneuptime_up{app=\"api\"} 1"), "{scraped}");
+
+        shutdown.trigger(&gate);
+        let stopped = task.await??;
+        assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err());
         Ok(())
     }
 

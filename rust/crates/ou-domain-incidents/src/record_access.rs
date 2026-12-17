@@ -22,6 +22,7 @@
 //! it finds, the operation stays refused.
 
 use crate::state::DomainError;
+use ou_db_pg::create_scope::create_scope;
 use ou_db_pg::rbac::{HeldPermissions, RbacEngine};
 use ou_db_pg::record_privacy::kind_of;
 use ou_db_pg::table_permission::{
@@ -30,8 +31,7 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{
     find_table, narrows_records, operational_wildcard_for, owned_only_team_ids,
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PgRow, PgService,
-    UserPermission,
+    DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UserPermission,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -1144,7 +1144,18 @@ fn reach_of(
             .flat_map(|row| &row.label_ids),
     );
     if op == DatabaseRequestType::Create {
-        return create_reach(table, &held, names, wildcard, blocked_label_ids);
+        // What the create's own scope reaches (`CreateScopePermission.getCreateScope`), as the
+        // create holds it.
+        let scope = create_scope(table, props);
+        let is_owned = scope.is_owned_only || scope.is_owned_beside_labels;
+        return OperationReach {
+            label_ids: scope.granted_label_ids,
+            owned_team_ids: is_owned.then_some(scope.owned_team_ids),
+            is_owned_only: scope.is_owned_only,
+            blocked_label_ids: unique_ids(
+                scope.labelled_blocks.iter().flat_map(|row| &row.label_ids),
+            ),
+        };
     }
 
     let grant = label_grant(table, &held, op, names, wildcard);
@@ -1209,59 +1220,10 @@ fn label_grant(
     (label_ids, Some(team_ids_of(owned)))
 }
 
-/// What the caller's grants to create `table` reach (`CreateScopePermission.getCreateScope`).
-fn create_reach(
-    table: &PgTableDescriptor,
-    held: &HeldPermissions,
-    names: &[&'static str],
-    wildcard: Option<&'static str>,
-    blocked_label_ids: Vec<String>,
-) -> OperationReach {
-    let granting = granting_permissions(held, names, wildcard);
-    let grant_rows: Vec<&UserPermission> = held
-        .rows
-        .iter()
-        .filter(|row| row.is_allow_row() && granting.contains(&row.permission.as_str()))
-        .collect();
-    let owned = |row: &&&UserPermission| row.scope == Some(PermissionScope::Owned);
-    // A row scoped to Owned reaches every record where the scope narrows nothing of it.
-    let owned_reaches_everything = !narrows_records(table, DatabaseRequestType::Create);
-    let is_project_wide = grant_rows
-        .iter()
-        .any(|row| row.is_project_wide() || (owned_reaches_everything && owned(&row)));
-    let (label_rows, owned_rows): (Vec<&UserPermission>, Vec<&UserPermission>) =
-        match is_project_wide {
-            true => (Vec::new(), Vec::new()),
-            false => (
-                grant_rows
-                    .iter()
-                    .filter(|row| !owned(row) && row.has_labels())
-                    .copied()
-                    .collect(),
-                grant_rows.iter().filter(owned).copied().collect(),
-            ),
-        };
-    let is_owned_only = !is_project_wide && !grant_rows.is_empty() && label_rows.is_empty();
-    let is_owned_beside_labels = !label_rows.is_empty() && !owned_rows.is_empty();
-    let owned_team_ids = if is_owned_only {
-        Some(team_ids_of(grant_rows.iter().copied()))
-    } else if is_owned_beside_labels {
-        Some(team_ids_of(owned_rows))
-    } else {
-        None
-    };
-    OperationReach {
-        label_ids: unique_ids(label_rows.iter().flat_map(|row| &row.label_ids)),
-        owned_team_ids,
-        is_owned_only,
-        blocked_label_ids,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::{find_column, UserTenantAccessPermission, UserType};
+    use ou_db_pg::{find_column, PermissionScope, UserTenantAccessPermission, UserType};
 
     const PROJECT: &str = "10272000-0000-4000-8000-000000000001";
     const USER: &str = "10272000-0000-4000-8000-0000000000b1";
@@ -1441,31 +1403,22 @@ mod tests {
         Ok(())
     }
 
-    /// A create limited to labels reaches them; one scoped to Owned on a model the scope narrows
-    /// is limited to owned records; one over the project reaches every record.
+    /// A create limited to labels reaches them; one over the project reaches every record.
     #[test]
     fn a_create_reach_reads_the_create_scope() -> Result<(), String> {
         let members = table("IncidentMember")?;
-        let held = |rows: Vec<UserPermission>| {
-            let props = reader(rows);
-            RbacEngine::held_permissions_for(&props, Some(PROJECT))
-        };
-        let names = RbacEngine::table_permissions(members, DatabaseRequestType::Create);
         let limited =
             UserPermission::allow("CreateIncidentMember").with_labels(vec![PAYMENTS.to_string()]);
-        let reach = create_reach(members, &held(vec![limited]), names, None, Vec::new());
+        let reach = reach_of(members, &reader(vec![limited]), DatabaseRequestType::Create);
         assert_eq!(reach.label_ids, vec![PAYMENTS.to_string()]);
         assert_eq!(reach.owned_team_ids, None);
         assert!(!reach.is_owned_only);
 
-        let reach = create_reach(
-            members,
-            &held(vec![UserPermission::allow("CreateIncidentMember")]),
-            names,
-            None,
-            Vec::new(),
+        let everywhere = reader(vec![UserPermission::allow("CreateIncidentMember")]);
+        assert_eq!(
+            reach_of(members, &everywhere, DatabaseRequestType::Create),
+            OperationReach::default()
         );
-        assert_eq!(reach, OperationReach::default());
         Ok(())
     }
 

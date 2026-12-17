@@ -1165,6 +1165,29 @@ async fn read_master_admin_devices(pool: &PgPool) -> Result<Vec<PushDevice>, sql
     Ok(devices)
 }
 
+/// How many devices push reaches, and how many master admins they belong to
+/// (`MasterAdminDevices`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MasterAdminDeviceCounts {
+    /// The master admins' verified devices, each token once.
+    pub devices: usize,
+    /// The master admins with one of them.
+    pub master_admins_with_devices: usize,
+}
+
+/// The devices push reaches, counted as `MasterAdminRecipients.readDevices`
+/// counts them.
+pub async fn master_admin_device_counts(
+    pool: &PgPool,
+) -> Result<MasterAdminDeviceCounts, sqlx::Error> {
+    let devices = read_master_admin_devices(pool).await?;
+    let owners: BTreeSet<Uuid> = devices.iter().filter_map(|device| device.user_id).collect();
+    Ok(MasterAdminDeviceCounts {
+        devices: devices.len(),
+        master_admins_with_devices: owners.len(),
+    })
+}
+
 impl ServerSenders {
     /// A push to every device a master admin signed in to the OneUptime app
     /// on, opening `click_action`: taken when any device took it; else what

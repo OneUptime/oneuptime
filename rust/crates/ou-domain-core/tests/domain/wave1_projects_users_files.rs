@@ -356,27 +356,6 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
             format!("/api/project/{PROJ_ID}/telemetry-retention-limits").as_str(),
             None,
         ),
-        (
-            Method::GET,
-            format!("/api/project/{PROJ_ID}/saved-sign-in-settings").as_str(),
-            None,
-        ),
-        (
-            Method::POST,
-            format!("/api/project/{PROJ_ID}/saved-sign-in-settings/people").as_str(),
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
-            format!("/api/project/{PROJ_ID}/saved-sign-in-settings/people/{USER_MEMBER}/clear")
-                .as_str(),
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
-            format!("/api/project/{PROJ_ID}/saved-sign-in-settings/clear").as_str(),
-            Some(json!({})),
-        ),
         (Method::GET, "/api/project-can-send", None),
         (Method::GET, "/api/project-products", None),
         (

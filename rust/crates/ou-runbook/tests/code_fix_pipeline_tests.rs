@@ -236,6 +236,7 @@ fn git_credentials_redact_secrets_and_cleanup_on_drop() -> TestResult {
         repository_name: Some("api".to_string()),
         username: "x-access-token".to_string(),
         server_opens_pull_request: true,
+        code_host: None,
     };
     assert!(!format!("{token_info:?}").contains(&secret));
     assert!(!format!("{token_info:#?}").contains(&secret));

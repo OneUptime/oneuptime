@@ -32,4 +32,4 @@ pub mod stuck;
 pub mod user_on_call_pending;
 
 pub use jobs::register_executors;
-pub use run_message::OnCallWorkspaceMessaging;
+pub use run_message::{OnCallWorkspaceMessaging, RunMessageRefresher};
