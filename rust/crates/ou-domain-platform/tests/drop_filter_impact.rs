@@ -107,11 +107,7 @@ fn span_row(project: &str, service: &str, name: &str, time: DateTime<Utc>) -> Va
     })
 }
 
-async fn store_rows(
-    ch: &ou_db_ch::ClickHouseClient,
-    table: &str,
-    rows: &[Value],
-) -> TestResult {
+async fn store_rows(ch: &ou_db_ch::ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
     let written: Vec<String> = rows.iter().map(Value::to_string).collect();
     ch.insert_json_each_row_bytes(table, written.join("\n").as_bytes())
         .await?;
@@ -152,12 +148,47 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
         &ch,
         "LogItemV3Local",
         &[
-            log_row(&project, &service, "DEBUG", "cache miss", json!({ "env": "prod" }), now - hour),
-            log_row(&project, &service, "DEBUG", "Failed password for root from 203.0.113.9 port 22 ssh2", json!({}), now - hour * 2),
-            log_row(&project, &service, "INFO", "GET /health 200", json!({ "resource.env": "prod" }), now - hour * 3),
+            log_row(
+                &project,
+                &service,
+                "DEBUG",
+                "cache miss",
+                json!({ "env": "prod" }),
+                now - hour,
+            ),
+            log_row(
+                &project,
+                &service,
+                "DEBUG",
+                "Failed password for root from 203.0.113.9 port 22 ssh2",
+                json!({}),
+                now - hour * 2,
+            ),
+            log_row(
+                &project,
+                &service,
+                "INFO",
+                "GET /health 200",
+                json!({ "resource.env": "prod" }),
+                now - hour * 3,
+            ),
             // Before the day, and another project's.
-            log_row(&project, &service, "DEBUG", "old", json!({}), now - hour * 30),
-            log_row(&other_project, &service, "DEBUG", "theirs", json!({}), now - hour),
+            log_row(
+                &project,
+                &service,
+                "DEBUG",
+                "old",
+                json!({}),
+                now - hour * 30,
+            ),
+            log_row(
+                &other_project,
+                &service,
+                "DEBUG",
+                "theirs",
+                json!({}),
+                now - hour,
+            ),
         ],
     )
     .await?;
@@ -169,7 +200,13 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
         count_of(&answer),
-        (json!("counted"), json!(3), json!(2), Value::Null, json!(false))
+        (
+            json!("counted"),
+            json!(3),
+            json!(2),
+            Value::Null,
+            json!(false)
+        )
     );
     assert_eq!(answer["signal"], "log");
     assert_eq!(answer["action"], "drop");
@@ -211,7 +248,13 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
     assert_eq!(answer["isQueryReadable"], false);
     assert_eq!(
         count_of(&answer),
-        (json!("counted"), json!(0), json!(0), Value::Null, json!(false))
+        (
+            json!("counted"),
+            json!(0),
+            json!(0),
+            Value::Null,
+            json!(false)
+        )
     );
     assert_eq!(answer["readers"]["Monitor"]["isChecked"], true);
     assert_eq!(answer["securityEvents"]["isChecked"], true);
@@ -238,7 +281,10 @@ async fn a_filter_counts_the_last_days_logs_it_matches_as_ingest_reads_it() -> T
         json!({ "filterQuery": "openstack.log.level = 'DEBUG'", "name": "OpenStack: DEBUG lines" }),
     )
     .await?;
-    assert_eq!(answer["securityEvents"]["keepsWhatSecurityEventsReads"], true);
+    assert_eq!(
+        answer["securityEvents"]["keepsWhatSecurityEventsReads"],
+        true
+    );
     Ok(())
 }
 
@@ -281,7 +327,10 @@ async fn a_sample_names_the_rules_that_fire_at_a_count() -> TestResult {
     let brute_force = Uuid::new_v4().to_string();
     let spraying = Uuid::new_v4().to_string();
     store
-        .seed_row("DetectionRule", rule(&brute_force, "Brute force", 10, true, None))
+        .seed_row(
+            "DetectionRule",
+            rule(&brute_force, "Brute force", 10, true, None),
+        )
         .await?;
     store
         .seed_row(
@@ -296,7 +345,10 @@ async fn a_sample_names_the_rules_that_fire_at_a_count() -> TestResult {
         .seed_row("DetectionRule", rule(&off, "Off", 3, false, None))
         .await?;
     store
-        .seed_row("DetectionRule", rule(&every_one, "Every one", 1, true, None))
+        .seed_row(
+            "DetectionRule",
+            rule(&every_one, "Every one", 1, true, None),
+        )
         .await?;
     let owner = user_headers("drop-filter-sampler", &project);
     let sample = json!({ "filterQuery": "body LIKE 'password'", "action": "sample", "samplePercentage": 10 });
@@ -332,7 +384,10 @@ async fn a_sample_names_the_rules_that_fire_at_a_count() -> TestResult {
         json!({ "filterQuery": "body LIKE 'password'", "action": "drop" }),
     )
     .await?;
-    assert_eq!(answer["securityEvents"]["thresholdRules"]["rules"], json!([]));
+    assert_eq!(
+        answer["securityEvents"]["thresholdRules"]["rules"],
+        json!([])
+    );
     Ok(())
 }
 
@@ -349,7 +404,12 @@ async fn a_trace_filter_counts_spans_and_says_what_it_could_not_check() -> TestR
         "SpanItemV3Local",
         &[
             span_row(&project, &service, "GET /health", now - Duration::hours(1)),
-            span_row(&project, &service, "POST /checkout", now - Duration::hours(2)),
+            span_row(
+                &project,
+                &service,
+                "POST /checkout",
+                now - Duration::hours(2),
+            ),
         ],
     )
     .await?;
@@ -360,7 +420,13 @@ async fn a_trace_filter_counts_spans_and_says_what_it_could_not_check() -> TestR
     assert_eq!(answer["signal"], "trace");
     assert_eq!(
         count_of(&answer),
-        (json!("counted"), json!(2), json!(1), Value::Null, json!(false))
+        (
+            json!("counted"),
+            json!(2),
+            json!(1),
+            Value::Null,
+            json!(false)
+        )
     );
     assert_eq!(answer["securityEvents"]["isChecked"], true);
     // With the Traces source on, what its scan reads of the spans is not worked out here: said
@@ -374,7 +440,10 @@ async fn a_trace_filter_counts_spans_and_says_what_it_could_not_check() -> TestR
     let (_, answer) = post(&router, TRACES, &owner, ask).await?;
     assert_eq!(answer["securityEvents"]["isChecked"], false);
     assert_eq!(answer["securityEvents"]["sources"], json!([]));
-    assert_eq!(answer["securityEvents"]["thresholdRules"]["isChecked"], false);
+    assert_eq!(
+        answer["securityEvents"]["thresholdRules"]["isChecked"],
+        false
+    );
     assert_eq!(answer["count"]["matched"], 1);
     Ok(())
 }
@@ -399,16 +468,24 @@ async fn only_whoever_may_write_filters_asks_and_a_request_is_held_to_a_saved_fi
         )
     );
     // A trace filter's writer may not ask of logs.
-    let trace_writer =
-        member_headers("drop-filter-trace-writer", &project, "EditProjectTraceDropFilter");
+    let trace_writer = member_headers(
+        "drop-filter-trace-writer",
+        &project,
+        "EditProjectTraceDropFilter",
+    );
     assert_eq!(
         post(&router, LOGS, &trace_writer, ask.clone()).await?.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
-        post(&router, TRACES, &trace_writer, json!({ "filterQuery": "name = 'x'" }))
-            .await?
-            .0,
+        post(
+            &router,
+            TRACES,
+            &trace_writer,
+            json!({ "filterQuery": "name = 'x'" })
+        )
+        .await?
+        .0,
         StatusCode::OK
     );
     let outsider = outsider_headers("drop-filter-outsider", &project);
@@ -421,7 +498,9 @@ async fn only_whoever_may_write_filters_asks_and_a_request_is_held_to_a_saved_fi
     );
     // A key of the project asks too.
     assert_eq!(
-        post(&router, LOGS, &api_key_headers(&project), ask).await?.0,
+        post(&router, LOGS, &api_key_headers(&project), ask)
+            .await?
+            .0,
         StatusCode::OK
     );
 

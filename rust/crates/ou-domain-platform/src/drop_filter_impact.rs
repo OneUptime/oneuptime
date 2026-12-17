@@ -38,8 +38,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
 use ou_analytics_api::scope::{
-    may_operate_on_table, CallerContext, OperationKind, TelemetryReadScope,
-    TelemetryServiceFilter,
+    may_operate_on_table, CallerContext, OperationKind, TelemetryReadScope, TelemetryServiceFilter,
 };
 use ou_db_ch::statement::{format_clickhouse_datetime64, ParamOptions};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement, TimeoutOverflowMode};
@@ -212,7 +211,11 @@ pub fn needed_when_sampled(threshold: u64, keep_percentage: f64) -> Option<u64> 
         return None;
     }
     // A threshold and a share between 1 and 99: the product fits a float exactly enough.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
     let needed = ((threshold as f64) * 100.0 / keep_percentage).ceil() as u64;
     Some(needed)
 }
@@ -269,7 +272,9 @@ pub fn read_request(body: &Value, signal: Signal) -> Result<Request, String> {
 
 /// The columns a record of the signal carries when a drop filter reads it, by name: the
 /// fields a query names that are no attribute (`getFilterRowColumns`).
-pub fn filter_row_columns(table: &'static ChTableDescriptor) -> BTreeMap<&'static str, &'static ChColumnDescriptor> {
+pub fn filter_row_columns(
+    table: &'static ChTableDescriptor,
+) -> BTreeMap<&'static str, &'static ChColumnDescriptor> {
     table
         .columns()
         .iter()
@@ -863,8 +868,8 @@ async fn threshold_rules(
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let threshold = threshold as u64;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let window_in_minutes =
-            whole_number(rule.get("evaluationIntervalInMinutes")).map_or(0, |minutes| minutes.max(0.0) as u64);
+        let window_in_minutes = whole_number(rule.get("evaluationIntervalInMinutes"))
+            .map_or(0, |minutes| minutes.max(0.0) as u64);
         named.push(ThresholdRule {
             id,
             name: rule
@@ -1069,7 +1074,9 @@ fn require_write_permission(props: &InteractionProps, signal: Signal) -> Result<
         return Err(refused("Project ID is required to access this resource."));
     };
     if props.tenant_access(&project_id).is_none() {
-        return Err(refused("You do not have permission to access this project."));
+        return Err(refused(
+            "You do not have permission to access this project.",
+        ));
     }
     let Some(table) = find_table(signal.filter_table()) else {
         return Err(refused(MISSING_PERMISSION));
@@ -1163,7 +1170,10 @@ mod tests {
             Err("Choose the action: \"drop\" or \"sample\".".to_string())
         );
         assert_eq!(
-            read_request(&json!({ "filterQuery": "a = 'b'", "action": "sample", "samplePercentage": "50" }), Signal::Trace),
+            read_request(
+                &json!({ "filterQuery": "a = 'b'", "action": "sample", "samplePercentage": "50" }),
+                Signal::Trace
+            ),
             Err(sample_percentage_required(Signal::Trace))
         );
         assert_eq!(
@@ -1211,7 +1221,10 @@ mod tests {
         assert!(columns.contains_key("severityText"));
         let sql = |query: &str| filter_condition(logs, &compile_filter(query, false)).sql;
         let attribute = sql("attributes.user = 'a'");
-        assert!(attribute.starts_with("(if(mapContains(attributes, "), "{attribute}");
+        assert!(
+            attribute.starts_with("(if(mapContains(attributes, "),
+            "{attribute}"
+        );
         assert!(attribute.contains(" = "), "{attribute}");
         let column = filter_condition(logs, &compile_filter("severityText != 'DEBUG'", false));
         assert!(column.sql.starts_with("(toString({p"), "{}", column.sql);
@@ -1227,7 +1240,10 @@ mod tests {
         let list = sql("severityText IN ('DEBUG', 'TRACE') AND NOT body LIKE 'x'");
         assert!(list.starts_with("(has("), "{list}");
         assert!(list.contains(" AND (NOT "), "{list}");
-        assert!(matches!(compile_filter("body ! 'x'", false), CompiledFilter::AlwaysFalse));
+        assert!(matches!(
+            compile_filter("body ! 'x'", false),
+            CompiledFilter::AlwaysFalse
+        ));
         Ok(())
     }
 
