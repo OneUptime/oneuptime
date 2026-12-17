@@ -368,6 +368,54 @@ async fn an_episode_s_roles_are_its_incidents_roles_as_node_kept_them() -> TestR
 }
 
 #[tokio::test]
+async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let first = give_role(&service, ADA, RESPONDER).await?;
+    wait_for(&recorder, 2).await;
+    recorder.asked.lock().clear();
+
+    // An edit of the row's notes, whose request also carries the change a Reassign to Bo would
+    // make, where the hook keeps it between the checks and the write: only the notes change.
+    let table = find_table("IncidentEpisodeRoleMember").ok_or("no table")?;
+    let mut update_by = UpdateBy::new(
+        obj(json!({"_id": first})),
+        obj(json!({"notes": "Paged at 09:00"})),
+        bo(),
+    );
+    update_by.misc_data_props = obj(json!({
+        "__incidentEpisodeRoleChange": {
+            "memberId": first,
+            "episodeId": EPISODE,
+            "projectId": PROJECT,
+            "fromUserId": ADA,
+            "toUserId": BO,
+            "fromRoleId": RESPONDER,
+            "toRoleId": RESPONDER,
+        }
+    }));
+    assert_eq!(service.update_by(table, update_by).await?, 1);
+    let notes: Option<String> =
+        sqlx::query_scalar(r#"SELECT notes FROM "IncidentEpisodeRoleMember" WHERE _id = $1::uuid"#)
+            .bind(&first)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(notes.as_deref(), Some("Paged at 09:00"));
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        on_both(ADA, RESPONDER)
+    );
+    // Nobody is invited for it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(recorder.asked.lock().clone(), Vec::new());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_grouping_rule_s_roles_reach_the_episode_it_opens_and_its_incident() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
