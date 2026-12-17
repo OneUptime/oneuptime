@@ -516,7 +516,7 @@ async fn wait_for_approval(
             },
         )
         .await;
-        super::approvals::tell_approvers(deps, run).await;
+        super::approvals::tell_approvers(deps, run, name).await;
     }
     Ok(())
 }

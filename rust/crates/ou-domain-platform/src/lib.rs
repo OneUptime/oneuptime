@@ -59,7 +59,7 @@ pub mod security_event_alerting;
 pub mod security_event_dedupe;
 pub mod security_event_forward;
 pub mod security_event_rows;
-mod security_event_scope;
+pub mod security_event_scope;
 mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;

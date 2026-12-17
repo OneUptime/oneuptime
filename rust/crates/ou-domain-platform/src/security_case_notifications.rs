@@ -302,6 +302,26 @@ pub fn task_assigned_job(
     Some(notification_job(data, Duration::ZERO))
 }
 
+/// The step `step` - "step 2 (Block the address)" - of the playbook run `run_id` waits for somebody
+/// to approve it (`approvalRequested`).
+pub fn approval_requested_job(
+    project_id: Uuid,
+    case_id: Uuid,
+    run_id: Uuid,
+    step: &str,
+) -> EnqueueJob {
+    notification_job(
+        json!({
+            "kind": NotificationKind::ApprovalRequested.as_str(),
+            "projectId": project_id,
+            "securityCaseId": case_id,
+            "runId": run_id,
+            "step": step,
+        }),
+        Duration::ZERO,
+    )
+}
+
 /// A case is about to miss a response target, or missed it (`targetAlert`).
 pub fn target_alert_job(
     project_id: Uuid,
@@ -434,7 +454,14 @@ pub async fn run_job(deps: &ExecutorDeps, data: &Value) -> Result<NotificationRu
                 None => Vec::new(),
             }
         }
-        NotificationKind::ApprovalRequested | NotificationKind::StepRegressed => {
+        NotificationKind::ApprovalRequested => match read_id(data, "runId") {
+            Some(run_id) => {
+                let step = read_text(data, "step").unwrap_or("a step");
+                notifier.notify_approval_requested(ids, run_id, step).await?
+            }
+            None => Vec::new(),
+        },
+        NotificationKind::StepRegressed => {
             return Err(format!(
                 "A security case's {} notification is not sent by this OneUptime server yet (https://github.com/OneUptime/oneuptime/issues/14511); nobody was told.",
                 kind.as_str()
@@ -903,6 +930,82 @@ fn task_assigned_message(
         push_title: format!("Task for you on {number}"),
         push_body: task_title.to_string(),
         force_immediate: facts.is_critical,
+    }
+}
+
+/// A playbook's step that waits for approval.
+#[derive(Debug, Clone)]
+struct WaitingStep {
+    /// "step 2 (Block the address)".
+    step: String,
+    playbook: String,
+    started_by: String,
+    targets: Vec<String>,
+}
+
+/// How a run was started, when no person started it (`describeRunTrigger`).
+fn describe_run_trigger(trigger: &str) -> &'static str {
+    match trigger {
+        "Case Opened" => "Automatically, when the case opened",
+        "Detection Added" => "Automatically, for a new detection",
+        "Triaged as Likely Malicious" => {
+            "Automatically, when AI triage read the case as Likely Malicious"
+        }
+        "OneUptime AI" => "By OneUptime AI, which is working the case",
+        "Automatic Response" => "Automatically, by an automatic response policy",
+        _ => "By hand",
+    }
+}
+
+/// What whoever may approve a playbook's step is told when it waits for them
+/// (`buildApprovalRequestedMessage`).
+fn approval_requested_message(facts: &Facts, waiting: &WaitingStep, is_on_case: bool) -> Message {
+    let number = &facts.number;
+    let WaitingStep {
+        step,
+        playbook,
+        started_by,
+        targets,
+    } = waiting;
+    let targets = targets.join(", ");
+    let mut vars = case_email_vars(facts);
+    for (key, value) in [
+        ("emailTitle", format!("Approval needed: {playbook}")),
+        ("leadSentence", format!("Playbook {playbook} is waiting for someone to approve {step} on security case {number}. The run does nothing until somebody approves or rejects it on the case.")),
+        ("reasonSentence", if is_on_case {
+            format!("You can approve playbook steps, and this case is assigned to you or to a team you are on. {SETTINGS_SENTENCE}")
+        } else {
+            format!("You can approve playbook steps, and nobody the case is assigned to can. {SETTINGS_SENTENCE}")
+        }),
+        ("playbookName", playbook.clone()),
+        ("stepDescription", step.clone()),
+        ("stepTargets", targets.clone()),
+        ("startedBy", started_by.clone()),
+        ("approvalAction", String::new()),
+        ("approvalLeftAlone", String::new()),
+        ("approvalEvidence", String::new()),
+        ("approvalUndo", String::new()),
+    ] {
+        vars.insert(key.to_string(), Value::String(value));
+    }
+    let on = if targets.is_empty() {
+        String::new()
+    } else {
+        format!(" on {targets}")
+    };
+    Message {
+        event_type: EVENT_SECURITY_PLAYBOOK_APPROVAL,
+        subject: format!("[{number}] Approval needed: {playbook}, {step}"),
+        template: "SecurityPlaybookApprovalRequested.hbs",
+        email_vars: vars,
+        sms: build_notification_sms(&format!(
+            "Approval needed on security case {number}: playbook {playbook}, {step}{on}."
+        )),
+        call: format!("This is a message from OneUptime. Playbook {playbook} is waiting for your approval on security case {number}: {}. {CALL_ENDING}", facts.title),
+        push_title: format!("Approval needed: {playbook}"),
+        push_body: format!("{step} on {number}: {}", facts.title),
+        // The run waits for them.
+        force_immediate: true,
     }
 }
 
@@ -1563,6 +1666,120 @@ impl<'a> Notifier<'a> {
         );
         self.record_in_feed(&facts, &notified, &feed, YELLOW_500)
             .await;
+        Ok(notified)
+    }
+
+    // ---------- A playbook's step that waits for approval ----------
+
+    /// Asks whoever is on the case and may approve a playbook's step to - or, when nobody on it
+    /// may, every member who may - but never the person whose run it is
+    /// (`notifyApprovalRequested`).
+    async fn notify_approval_requested(
+        &self,
+        ids: CaseIds,
+        run_id: Uuid,
+        step: &str,
+    ) -> Result<Vec<Recipient>, String> {
+        let run = sqlx::query(
+            r#"SELECT "playbookName", "trigger", "triggeredByUserId", "stepResults",
+                      "currentStepIndex"::bigint AS "step"
+               FROM "SecurityPlaybookRun"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND "status" = 'Waiting for Approval'"#,
+        )
+        .bind(run_id)
+        .bind(ids.project_id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| format!("The playbook run could not be read: {e}"))?;
+        // Decided, or cancelled, meanwhile.
+        let Some(run) = run else {
+            return Ok(Vec::new());
+        };
+        let Some(case) = self.read_case(ids).await? else {
+            return Ok(Vec::new());
+        };
+        if case.is_setup_test() {
+            return Ok(Vec::new());
+        }
+        let values = CaseValues::read(self.pool(), ids.project_id).await?;
+        let facts = self.facts(&case, &values).await?;
+        let text = |column: &str| run.try_get::<Option<String>, _>(column).ok().flatten();
+        let started_by: Option<Uuid> = run.try_get("triggeredByUserId").ok().flatten();
+        let index = run.try_get::<Option<i64>, _>("step").ok().flatten();
+        let results = run.try_get::<Option<Value>, _>("stepResults").ok().flatten();
+        let targets = results
+            .as_ref()
+            .and_then(|results| results.get(usize::try_from(index.unwrap_or(0)).ok()?))
+            .and_then(|result| result.get("targets")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|target| target.get("state").and_then(Value::as_str) == Some("Proposed"))
+            .filter_map(|target| target.get("value")?.as_str().map(str::to_string))
+            .collect();
+        let waiting = WaitingStep {
+            step: step.to_string(),
+            playbook: text("playbookName")
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Playbook".to_string()),
+            started_by: match started_by {
+                Some(user_id) => self
+                    .actor_name(user_id)
+                    .await?
+                    .unwrap_or_else(|| "By hand".to_string()),
+                None => describe_run_trigger(&text("trigger").unwrap_or_default()).to_string(),
+            },
+            targets,
+        };
+        let approvers = table("SecurityPlaybookRun")
+            .map_err(|error| error.to_string())?
+            .update_permissions();
+        let not_starter = |people: Vec<Recipient>| -> Vec<Recipient> {
+            people
+                .into_iter()
+                .filter(|person| Some(person.user_id) != started_by)
+                .collect()
+        };
+        let on_case = not_starter(self.people_on_case(&case).await?);
+        let mut recipients = self.who_can_read(ids, on_case, approvers).await;
+        let is_on_case = !recipients.is_empty();
+        if !is_on_case {
+            let members = not_starter(self.project_members(ids.project_id).await?);
+            recipients = self.who_can_read(ids, members, approvers).await;
+        }
+        let notified = self
+            .send_to_people(&facts, &recipients, None, |_| {
+                approval_requested_message(&facts, &waiting, is_on_case)
+            })
+            .await;
+        let count = people(notified.len());
+        let feed = feed_line(
+            &[
+                ("🔔 Asked ", &count),
+                (" to approve ", &waiting.step),
+                (" of playbook **", &waiting.playbook),
+            ],
+            "**.",
+        );
+        self.record_in_feed(&facts, &notified, &feed, YELLOW_500)
+            .await;
+        let headline = FeedMarkdown::builder()
+            .lit("⏸️ **Approval needed**: playbook **")
+            .text(&waiting.playbook)
+            .lit("** is waiting for someone to approve ")
+            .text(&waiting.step)
+            .lit(".")
+            .build();
+        self.post_to_channels(
+            &facts,
+            vec![WorkspaceUpdateKind::ApprovalRequested],
+            channel_markdown(&headline, &facts),
+            format!(
+                "Approval needed on {}: {}, {}",
+                facts.number, waiting.playbook, waiting.step
+            ),
+        )
+        .await;
         Ok(notified)
     }
 

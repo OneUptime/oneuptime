@@ -10,7 +10,8 @@ use crate::security_data_hooks::network_address_block::{
 };
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
+    Statement,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -95,6 +96,26 @@ const fn min_prefix(family: AddressFamily) -> u32 {
         AddressFamily::V4 => IPV4_RANGE_MIN_PREFIX_LENGTH,
         AddressFamily::V6 => IPV6_RANGE_MIN_PREFIX_LENGTH,
     }
+}
+
+/// Whether an address of the column `array` is in `range` (`buildArrayHoldsAddressInRangeSql`).
+pub fn holds_address_in_range(array: &str, range: &NetworkAddressBlock) -> Statement {
+    let (family, length) = match range.family {
+        AddressFamily::V4 => (4, 96 + range.prefix_length),
+        AddressFamily::V6 => (6, range.prefix_length),
+    };
+    let of_family = "multiIf((isIPv4String(observable) OR isIPv6String(observable)) AND IPv6CIDRToRange(toIPv6OrDefault(observable), 96).1 = toIPv6('::ffff:0.0.0.0'), 4, isIPv6String(observable), 6, 0)";
+    let network = range.text.split('/').next().unwrap_or_default();
+    let mut stmt = Statement::from_sql(format!("arrayExists(observable -> {of_family} = {family} AND IPv6CIDRToRange(toIPv6OrDefault(observable), {length}).1 = IPv6CIDRToRange(toIPv6OrDefault("));
+    stmt.push_text_param(
+        network,
+        ParamOptions {
+            keep_out_of_plan: true,
+            ..ParamOptions::plain()
+        },
+    );
+    stmt.push_sql(&format!("), {length}).1, {array})"));
+    stmt
 }
 
 /// The indicator that says most of each value matched, in the order they were found

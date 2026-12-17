@@ -34,8 +34,7 @@
 //! - `DataAsset`: [`data_asset`], its label and owner rules matched as Node's engines match
 //!   them ([`rule_criteria`]).
 //! - `SecurityUserErasureRequest`, `DataStore`, `SecurityBlocklistFeed`,
-//!   `SecurityBlockCloudWaf`, `SecurityHunt`, `SecurityPlaybookRun`:
-//!   [`security_record_hooks`].
+//!   `SecurityBlockCloudWaf`, `SecurityHunt`: [`security_record_hooks`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -114,7 +113,7 @@ use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
 use security_record_hooks::{
     DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
-    SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
+    SecurityUserErasureRequestHooks,
 };
 use security_telemetry_source::SecurityTelemetrySourceHooks;
 use slo_hooks::{
@@ -221,10 +220,6 @@ pub fn register_model_hooks(
         Arc::new(SecurityBlockCloudWafHooks::new(deps.clone())),
     )?;
     registry.register_additional("SecurityHunt", Arc::new(SecurityHuntHooks))?;
-    registry.register_additional(
-        "SecurityPlaybookRun",
-        Arc::new(SecurityPlaybookRunHooks::new(deps.clone())),
-    )?;
     registry.register_additional(
         "ServiceLevelObjective",
         Arc::new(SloValidationAndCleanupHooks::new(deps.clone())),
