@@ -104,8 +104,9 @@ docker_calls() {
 	cat "$DOCKER_LOG"
 }
 
+# $@: what follows the compose files, "--" and services among it.
 run_script() {
-	PATH="${WORK_DIR}:${PATH}" bash "$SCRIPT" "Pulling the stack's images" -f docker-compose.yml -f e2e.yml 2>&1
+	PATH="${WORK_DIR}:${PATH}" bash "$SCRIPT" "Pulling the stack's images" -f docker-compose.yml -f e2e.yml "$@" 2>&1
 }
 
 echo "pull_compose_images.sh"
@@ -167,6 +168,29 @@ assert_eq 0 "$status" "pulls the stack when the mirror answers 429"
 assert_eq 3 "$(count_matches "$DOCKER_LOG" 'pull --quiet mirror.gcr.io/library/postgres:15$')" "tries the mirror PULL_COMPOSE_MIRROR_DELAYS+1 times"
 assert_contains "$(docker_calls)" "compose -f docker-compose.yml -f e2e.yml pull app clickhouse e2e postgres postgres-replica" "then pulls every service from where it is published"
 assert_contains "$output" "toomanyrequests" "replays the mirror's answer to the log"
+
+# --- Some of the stack: a job that builds the app itself pulls the rest. ---
+new_docker_stub none
+status=0
+output="$(run_script -- postgres e2e builder)" || status=$?
+assert_eq 0 "$status" "pulls the services after --"
+assert_contains "$(docker_calls)" "pull --quiet mirror.gcr.io/library/postgres:15" "pulls a third party's of them through the mirror"
+assert_contains "$(docker_calls)" "compose -f docker-compose.yml -f e2e.yml pull e2e" "pulls OneUptime's of them, and only those, from where they are published"
+assert_not_contains "$(docker_calls)" "clickhouse" "pulls no third party's service it was not given"
+assert_not_contains "$(docker_calls)" "pull app" "pulls none of OneUptime's it was not given"
+
+new_docker_stub none
+status=0
+output="$(run_script -- postgres ingress)" || status=$?
+assert_eq 1 "$([[ $status -ne 0 ]] && echo 1 || echo 0)" "fails on a service the stack does not have"
+assert_contains "$output" "no such service: ingress" "names it"
+assert_not_contains "$(docker_calls)" "pull" "pulls nothing then"
+
+new_docker_stub none
+status=0
+output="$(run_script --)" || status=$?
+assert_eq 2 "$status" "fails on a -- with no service after it, which is not every service"
+assert_not_contains "$(docker_calls)" "pull" "pulls nothing then either"
 
 # --- Nothing left for the registry: no `compose pull`, which would pull everything. ---
 COMPOSE_CONFIG='{"services":{"postgres":{"image":"postgres:15"}}}'
