@@ -3,8 +3,8 @@
 
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
-    AnalyticsAppStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgAnalyticsAppStore,
-    PgSecondaryFeedStore, SecondaryFeedStore, ValkeyDedupStore,
+    DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore, SecondaryFeedStore,
+    ValkeyDedupStore,
 };
 use crate::wire::{
     ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
@@ -1769,20 +1769,14 @@ pub struct TelemetryState {
     pub firehose_dedup: Arc<DeduplicationLedger>,
     /// GCP Pub/Sub `messageId` deduplication ledger.
     pub pubsub_dedup: Arc<DeduplicationLedger>,
-    /// Product Analytics `batchId` deduplication ledger.
-    pub analytics_dedup: Arc<DeduplicationLedger>,
     /// Optional OpenLineage / dbt / Android session store for inspection.
     pub side_effects: Arc<Mutex<Vec<SideEffectRecord>>>,
-    /// Configured product analytics application gates keyed by lowercase `appIdentifier`.
-    pub analytics_apps: Arc<RwLock<HashMap<String, ProductAnalyticsAppPolicy>>>,
     /// The dSYMs each project uploaded, by binary UUID (in-memory fallback / tests).
     pub dsyms: Arc<DsymStore>,
     /// Optional production dSYM backend (e.g. [`PgDsymStore`]); overrides `dsyms` when set.
     pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
     /// Serialized off-loop worker bounding concurrent dSYM uploads (429 + Retry-After).
     pub dsym_worker: Arc<DsymUploadWorker>,
-    /// Optional production Product Analytics app store (e.g. [`PgAnalyticsAppStore`]); overrides `analytics_apps` when set.
-    pub analytics_app_store: Option<Arc<dyn AnalyticsAppStore>>,
     /// Optional distributed deduplication store (e.g. [`ValkeyDedupStore`]); overrides in-memory ledgers when set.
     pub distributed_dedup: Option<Arc<dyn DedupStore>>,
     /// Optional production specialized-feed store (e.g. [`PgSecondaryFeedStore`]); overrides `side_effects` when set.
@@ -1823,21 +1817,6 @@ pub struct SideEffectRecord {
     pub payload: serde_json::Value,
 }
 
-/// Application policy governing `/session-replay/v1/events` (Product Analytics).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProductAnalyticsAppPolicy {
-    /// Owning project ID.
-    pub project_id: String,
-    /// Application identifier.
-    pub app_identifier: String,
-    /// Whether product analytics is enabled (false -> 204 stop).
-    pub enabled: bool,
-    /// Whether consent is required before accepting events (missing consent -> 409).
-    pub require_consent: bool,
-    /// Allowed origins for browser requests (empty -> allow all).
-    pub allowed_origins: Vec<String>,
-}
-
 impl TelemetryState {
     /// Constructs a `TelemetryState` backed by in-memory stores for tests or local dev.
     pub fn in_memory() -> (
@@ -1859,13 +1838,10 @@ impl TelemetryState {
             gcp_oidc: oidc.clone(),
             firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
-            analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             side_effects: Arc::new(Mutex::new(Vec::new())),
-            analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: None,
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            analytics_app_store: None,
             distributed_dedup: None,
             feed_store: None,
             vercel_marketplace_client_secret: None,
@@ -1877,7 +1853,7 @@ impl TelemetryState {
     }
 
     /// Constructs a production `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
-    /// `PgDsymStore`, `PgAnalyticsAppStore`, `PgSecondaryFeedStore`) and Valkey
+    /// `PgDsymStore`, `PgSecondaryFeedStore`) and Valkey
     /// (`ValkeyDedupStore`) with zero in-memory production stores.
     pub fn postgres(
         key_store: Arc<dyn TelemetryKeyStore>,
@@ -1890,8 +1866,6 @@ impl TelemetryState {
         let distributed_dedup: Option<Arc<dyn DedupStore>> = valkey
             .as_ref()
             .map(|c| Arc::new(ValkeyDedupStore::new(c.clone())) as Arc<dyn DedupStore>);
-        let analytics_app_store: Arc<dyn AnalyticsAppStore> =
-            Arc::new(PgAnalyticsAppStore::from_pool(pool.clone(), valkey));
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
@@ -1904,13 +1878,10 @@ impl TelemetryState {
             gcp_oidc,
             firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
-            analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(600), 10_000)),
             side_effects: Arc::new(Mutex::new(Vec::new())),
-            analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: Some(dsym_store),
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            analytics_app_store: Some(analytics_app_store),
             distributed_dedup,
             feed_store: Some(feed_store),
             vercel_marketplace_client_secret: None,
@@ -1952,7 +1923,6 @@ impl TelemetryState {
         let ledger = match namespace {
             DedupNamespace::Firehose => &self.firehose_dedup,
             DedupNamespace::PubSub => &self.pubsub_dedup,
-            DedupNamespace::ProductAnalytics => &self.analytics_dedup,
         };
         if ledger.claim(key) {
             DedupClaimOutcome::Claimed
@@ -1971,7 +1941,6 @@ impl TelemetryState {
         let ledger = match namespace {
             DedupNamespace::Firehose => &self.firehose_dedup,
             DedupNamespace::PubSub => &self.pubsub_dedup,
-            DedupNamespace::ProductAnalytics => &self.analytics_dedup,
         };
         ledger.release(key);
     }

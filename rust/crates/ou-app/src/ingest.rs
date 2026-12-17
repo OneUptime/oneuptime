@@ -12,15 +12,16 @@
 //!   and ClickHouse.
 //! - Secondary telemetry protocols (`ou_ingest::secondary`): Fluentd, syslog,
 //!   Firehose, Pub/Sub, Vercel, Pyroscope, change and security events,
-//!   OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte,
-//!   OpAMP, dSYMs, Android log sessions, and MQTT over WebSocket backed by
-//!   `PgDsymStore`, `ValkeyDedupStore` (or in-process dedup ledgers in single-node
-//!   mode), `PgAnalyticsAppStore`, and `PgSecondaryFeedStore` (keeping
-//!   `/metrics/queue-size` strictly under `/telemetry` so it never collides with
-//!   the App's root `/metrics/queue-size`).
+//!   OpenLineage, dbt, Kubernetes cost, Fivetran, Airbyte, OpAMP, dSYMs,
+//!   Android log sessions, and MQTT over WebSocket backed by `PgDsymStore`,
+//!   `ValkeyDedupStore` (or in-process dedup ledgers in single-node mode), and
+//!   `PgSecondaryFeedStore` (keeping `/metrics/queue-size` strictly under
+//!   `/telemetry` so it never collides with the App's root
+//!   `/metrics/queue-size`).
 //! - Source Maps (`ou_ingest::source_maps`): `/source-maps/v1/upload` and
 //!   `/telemetry/source-maps/v1/upload` backed by `PgSourceMapsStore` and `ou-blob`.
-//! - Session Replay (`ou_ingest::session_replay`): `/session-replay/*` and
+//! - Session Replay and Product Analytics (`ou_ingest::session_replay`,
+//!   `ou_ingest::product_analytics`): `/session-replay/*` and
 //!   `/telemetry/session-replay/*` backed by PostgreSQL `RumApplication`
 //!   policies, Valkey or single-node `AppCache` byte counters & kill switches,
 //!   `ou-blob` large chunk offload, ClickHouse metadata inserts, and the image's
@@ -900,8 +901,8 @@ pub fn compatible_router(context: &Context<'_>) -> Router {
 }
 
 /// The secondary telemetry routes on PostgreSQL (`PgDsymStore`,
-/// `PgAnalyticsAppStore`, `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey
-/// (`ValkeyDedupStore`) or single-node dedup ledgers, and ClickHouse. Keeps
+/// `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey (`ValkeyDedupStore`) or
+/// single-node dedup ledgers, and ClickHouse. Keeps
 /// `/metrics/queue-size` strictly under `/telemetry` so it never collides with
 /// the App's root queue-size route.
 pub fn secondary_router(context: &Context<'_>) -> Router {

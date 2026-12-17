@@ -2610,7 +2610,7 @@ const MONITOR_INGEST_ROUTER: &str = "ou_ingest::monitor_ingest::router (/server-
 const OTLP_ROUTER: &str = "ou_telemetry::build_production_otlp_router (/otlp/v1/* and /telemetry/otlp/v1/*) on PgIngestionKeys, PgBillingProjectAdmission, PgValkeyBudgetGate, RpmRateLimiter, ValkeyQueueShedder, PgScrubRuleStore, PgPipelineConfigProvider and LocalDiskWal with ClickHouse backpressure";
 
 /// The secondary telemetry ingest routes' name in the report.
-const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT; /telemetry/metrics/queue-size) on PgDsymStore, dedup store, PgAnalyticsAppStore and PgSecondaryFeedStore";
+const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT; /telemetry/metrics/queue-size) on PgDsymStore, dedup store and PgSecondaryFeedStore";
 
 /// The source maps upload routes' name in the report.
 const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore and ou-blob";
