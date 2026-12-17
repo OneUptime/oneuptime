@@ -10,6 +10,7 @@ pub mod cloud_apps;
 pub mod cloud_catalog;
 pub mod cloud_monitored;
 pub mod cloud_platform;
+pub mod probe_read;
 
 use crate::host_readings::normalize_host_ip_addresses;
 use crate::inventory::snapshot::text_label;
@@ -191,8 +192,9 @@ fn is_told_by(kind: NonServiceResourceKind, signal: TelemetryPillar) -> bool {
 
 /// Every resource the attributes name, in the order Node picked the one that owns a batch
 /// no service owns (`selectPrimaryEntity`): a database, a host, a container host, a
-/// cluster, then the platforms. An IoT fleet, the last, owns none: its pages find its
-/// readings by the fleet's name.
+/// cluster, then the platforms - but a machine's own metrics are the machine's, also when
+/// the collector that reads them names the database it runs. An IoT fleet, the last, owns
+/// none: its pages find its readings by the fleet's name.
 pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource> {
     use NonServiceResourceKind as Kind;
     let mut found = Vec::new();
@@ -202,6 +204,7 @@ pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource
         })
     };
 
+    let mut of_the_machine = None;
     if let Some(id) = text_label(attributes, "oneuptime.database.server.id")
         .or_else(|| text_label(attributes, "database.server.id"))
         .filter(|_| is_told_by(Kind::DatabaseServer, batch.signal))
@@ -218,13 +221,14 @@ pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource
             ),
             ("discoverySource", "collector".to_string()),
         ];
-        found.push(database);
+        if batch.has_host_metrics {
+            of_the_machine = Some(database);
+        } else {
+            found.push(database);
+        }
     }
 
-    if !found
-        .iter()
-        .any(|resource| resource.kind == Kind::DatabaseServer)
-    {
+    if found.is_empty() {
         if let Some(name) = host_name(attributes, batch) {
             let mut host = DiscoveredResource::new(Kind::Host, name).with_facts(
                 attributes,
@@ -342,6 +346,7 @@ pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource
         .collect();
         found.push(resource);
     }
+    found.extend(of_the_machine);
     if let Some(name) = iot_fleet_name(attributes) {
         found.push(
             DiscoveredResource::new(Kind::IoTFleet, name).with_facts(attributes, &[AGENT_VERSION]),

@@ -1117,6 +1117,8 @@ pub struct TelemetryServiceResolver {
     /// The rows of the cloud resources a cloud's monitoring tells of, by identity; empty
     /// for one the project has no room for.
     pub(crate) monitored_resource_ids: LocalCacheBackend,
+    /// What a probe reads of what agents name.
+    pub(crate) probe_reads: LocalCacheBackend,
     dashboard_url: DashboardUrl,
     maintenance_fences: LocalCacheBackend,
 }
@@ -1174,6 +1176,7 @@ impl TelemetryServiceResolver {
             fleet_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             cloud_app_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             monitored_resource_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
+            probe_reads: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             dashboard_url: DashboardUrl::default(),
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
         }
@@ -1471,7 +1474,6 @@ impl TelemetryServiceResolver {
     /// `oneuptime.database.server.*`) matching `Telemetry.ts:525-596`.
     pub async fn resolve_resource_stamps(
         &self,
-        project_id: &str,
         attributes: &[KeyValue],
         resolved: &ResolvedPrimaryEntity,
     ) -> std::collections::BTreeMap<String, String> {

@@ -28,6 +28,7 @@ use crate::decompress::{
 };
 use crate::discovery::cloud_apps::CloudAppChange;
 use crate::discovery::cloud_monitored::MonitoredResources;
+use crate::discovery::probe_read::LeftOutData;
 use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
@@ -37,7 +38,9 @@ use crate::exception::{
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
-use crate::host_readings::{run_batch_host_enrichment, scan_host_infra_stats_from_metrics};
+use crate::host_readings::{
+    run_batch_host_enrichment, scan_host_infra_stats_from_metrics, HostHeartbeats,
+};
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
@@ -60,7 +63,8 @@ use crate::pipelines::{
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
     span_status_retention_bucket, NonServiceResourceKind, RequestFiling, ResolvedPrimaryEntity,
-    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
+    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, RUM_APPLICATION_ENTITY_TYPE,
+    SERVICE_ENTITY_TYPE,
 };
 use crate::span_repair::apply_span_repairs;
 use crate::special_logs::{apply_special_log_parsers, K8sSnapshotDedupCache};
@@ -263,6 +267,26 @@ pub struct IngestResultStats {
     pub exception_rows: usize,
 }
 
+/// Adds what a batch says of a metric to the catalogue: what was said of it first stays.
+fn catalogue(catalog: &mut HashMap<String, MetricTypeEntry>, said: MetricTypeEntry) {
+    let Some(kept) = catalog.get_mut(&said.name) else {
+        catalog.insert(said.name.clone(), said);
+        return;
+    };
+    kept.description = kept.description.take().or(said.description);
+    kept.unit = kept.unit.take().or(said.unit);
+    kept.is_monotonic = kept.is_monotonic.or(said.is_monotonic);
+    kept.aggregation_temporality = kept
+        .aggregation_temporality
+        .take()
+        .or(said.aggregation_temporality);
+    for service_id in said.service_ids {
+        if !kept.service_ids.contains(&service_id) {
+            kept.service_ids.push(service_id);
+        }
+    }
+}
+
 fn push_ndjson_batch<T: Serialize>(
     batches: &mut Vec<(String, Vec<u8>, usize)>,
     table: &str,
@@ -325,7 +349,7 @@ impl OtlpIngestService {
             .await?;
         let resource_stamps = self
             .service_resolver
-            .resolve_resource_stamps(project_id, attributes, &resolved)
+            .resolve_resource_stamps(attributes, &resolved)
             .await;
 
         if let Some(environment_id) = resolved
@@ -769,9 +793,19 @@ impl OtlpIngestService {
         // The vCenter objects whose swap rates are stored as metrics, with what their rows
         // are made with.
         let mut swap_rate_rows: HashMap<(String, String, String), SwapRateRows> = HashMap::new();
+        let mut heartbeats = HostHeartbeats::of(&req.resource_metrics);
+        let mut left_out = LeftOutData::default();
 
         for sent in &req.resource_metrics {
+            if self
+                .service_resolver
+                .leaves_out(project_id, sent, &mut left_out)
+                .await
+            {
+                continue;
+            }
             let mut rm = Cow::Borrowed(sent);
+            inventory::received_names::file_under_read_names(&mut rm);
             // Proxmox VE's own push is given the agent's series, and its cluster's name,
             // before anything reads it.
             let is_proxmox_push =
@@ -779,6 +813,8 @@ impl OtlpIngestService {
             if is_proxmox_push {
                 inventory::proxmox_native::normalize(rm.to_mut());
             }
+            let has_host_metrics =
+                scan_host_infra_stats_from_metrics(&rm.scope_metrics).has_infra_signal;
             let (mut ctx, resolved) = self
                 .row_context(
                     project_id,
@@ -786,8 +822,7 @@ impl OtlpIngestService {
                     &filing,
                     Batch {
                         signal: TelemetryPillar::Metrics,
-                        has_host_metrics: scan_host_infra_stats_from_metrics(&rm.scope_metrics)
-                            .has_infra_signal,
+                        has_host_metrics,
                     },
                     &cfg,
                     now,
@@ -889,22 +924,39 @@ impl OtlpIngestService {
                 && !ctx.primary_entity_id.is_empty())
             .then(|| ctx.primary_entity_id.clone());
 
+            // A database's collector is no host's, unless it reads the machine too.
+            let is_a_database_s = !has_host_metrics
+                && resolved
+                    .infra_ids
+                    .contains_key(&NonServiceResourceKind::DatabaseServer);
+            let heartbeat = (!is_a_database_s)
+                .then(|| heartbeats.beat(inventory::attributes_of(rm), now))
+                .flatten();
+            if let Some(heartbeat) = heartbeat {
+                metric_rows.extend(metric_to_rows(&heartbeat, rm.resource.as_ref(), None, &ctx));
+                catalogue(
+                    &mut catalog_map,
+                    MetricTypeEntry {
+                        name: heartbeat.name,
+                        description: Some(heartbeat.description),
+                        unit: Some(heartbeat.unit),
+                        is_monotonic: None,
+                        aggregation_temporality: None,
+                        service_ids: catalog_service_id.iter().cloned().collect(),
+                    },
+                );
+            }
+            // What a browser or a phone sends names no resource of a cloud's monitoring.
+            let may_name_cloud_resources =
+                resolved.entity.entity_type != RUM_APPLICATION_ENTITY_TYPE;
+
             for sm in &rm.scope_metrics {
                 for m in &sm.metrics {
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
                     if is_reserved_metric_name(&m.name) {
-                        let dropped = match &m.data {
-                            OtlpMetricData::Gauge(pts) => pts.len(),
-                            OtlpMetricData::Sum { data_points, .. } => data_points.len(),
-                            OtlpMetricData::Histogram { data_points, .. } => data_points.len(),
-                            OtlpMetricData::ExponentialHistogram { data_points, .. } => {
-                                data_points.len()
-                            }
-                            OtlpMetricData::Summary(pts) => pts.len(),
-                            OtlpMetricData::Empty => 0,
-                        };
-                        stats.dropped_rows = stats.dropped_rows.saturating_add(dropped.max(1));
+                        let dropped = m.data.point_count().max(1);
+                        stats.dropped_rows = stats.dropped_rows.saturating_add(dropped);
                         continue;
                     }
 
@@ -972,39 +1024,24 @@ impl OtlpIngestService {
                         }
                         db_keys.append_to_metric(&mut row);
                         msg_keys.append_to_metric(&mut row);
-                        monitored_resources.observe(&row);
+                        if may_name_cloud_resources {
+                            monitored_resources.observe(&row);
+                        }
 
                         if !row.name.is_empty() {
-                            let unit_opt = unit.filter(|unit| !unit.is_empty()).map(str::to_string);
-                            let desc_opt =
-                                (!m.description.is_empty()).then(|| m.description.clone());
-                            let entry = catalog_map.entry(row.name.clone()).or_insert_with(|| {
+                            let said =
+                                |text: &str| Some(text.to_string()).filter(|text| !text.is_empty());
+                            catalogue(
+                                &mut catalog_map,
                                 MetricTypeEntry {
                                     name: row.name.clone(),
-                                    description: desc_opt.clone(),
-                                    unit: unit_opt.clone(),
+                                    description: said(&m.description),
+                                    unit: unit.and_then(said),
                                     is_monotonic,
                                     aggregation_temporality: aggregation_temporality.clone(),
-                                    service_ids: Vec::new(),
-                                }
-                            });
-                            if entry.description.is_none() {
-                                entry.description = desc_opt;
-                            }
-                            if entry.unit.is_none() {
-                                entry.unit = unit_opt;
-                            }
-                            if entry.is_monotonic.is_none() {
-                                entry.is_monotonic = is_monotonic;
-                            }
-                            if entry.aggregation_temporality.is_none() {
-                                entry.aggregation_temporality = aggregation_temporality.clone();
-                            }
-                            if let Some(ref sid) = catalog_service_id {
-                                if !entry.service_ids.iter().any(|s| s == sid) {
-                                    entry.service_ids.push(sid.clone());
-                                }
-                            }
+                                    service_ids: catalog_service_id.iter().cloned().collect(),
+                                },
+                            );
                         }
 
                         metric_rows.push(row);
@@ -1039,6 +1076,9 @@ impl OtlpIngestService {
                     .await;
             }
         }
+        self.service_resolver
+            .note_left_out(project_id, left_out)
+            .await;
         if !monitored_resources.is_empty() {
             self.service_resolver
                 .keep_monitored_resources(project_id, monitored_resources)

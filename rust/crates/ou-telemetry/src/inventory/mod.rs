@@ -20,6 +20,7 @@ pub mod js;
 pub mod kubernetes;
 pub mod proxmox;
 pub mod proxmox_native;
+pub mod received_names;
 pub mod snapshot;
 pub mod snapshot_throttle;
 pub mod storage_array;

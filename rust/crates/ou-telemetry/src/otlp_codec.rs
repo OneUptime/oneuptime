@@ -621,6 +621,45 @@ pub enum OtlpMetricData {
     Summary(Vec<SummaryDataPoint>),
 }
 
+impl OtlpMetricData {
+    /// When each of its points was taken, in nanoseconds since the epoch; 0 for one that does
+    /// not say.
+    pub fn times_unix_nano(&self) -> Vec<u64> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Gauge(points)
+            | Self::Sum {
+                data_points: points,
+                ..
+            } => points.iter().map(|point| point.time_unix_nano).collect(),
+            Self::Histogram { data_points, .. } => data_points
+                .iter()
+                .map(|point| point.time_unix_nano)
+                .collect(),
+            Self::ExponentialHistogram { data_points, .. } => data_points
+                .iter()
+                .map(|point| point.time_unix_nano)
+                .collect(),
+            Self::Summary(points) => points.iter().map(|point| point.time_unix_nano).collect(),
+        }
+    }
+
+    /// How many points it holds.
+    pub fn point_count(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Gauge(points)
+            | Self::Sum {
+                data_points: points,
+                ..
+            } => points.len(),
+            Self::Histogram { data_points, .. } => data_points.len(),
+            Self::ExponentialHistogram { data_points, .. } => data_points.len(),
+            Self::Summary(points) => points.len(),
+        }
+    }
+}
+
 /// Numeric value in a `NumberDataPoint` or `Exemplar`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum NumberValue {
