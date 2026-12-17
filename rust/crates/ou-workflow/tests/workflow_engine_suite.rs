@@ -1327,6 +1327,55 @@ async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_runs_log_and_resume_state_are_held_to_the_limits_the_settings_give() -> TestResult {
+    let env = ou_config::EnvSource::from_pairs([
+        ("WORKFLOW_MAX_LOG_CHARS", "1024"),
+        ("WORKFLOW_MAX_RESUME_DATA_BYTES", "1024"),
+    ]);
+    let mut warnings = Vec::new();
+    let config = ou_workflow::engine::WorkflowEngineConfig::from_env(&env, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        (config.max_log_chars, config.max_resume_data_bytes),
+        (1024, 1024)
+    );
+
+    let long = "x".repeat(5_000);
+    let (mut engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "value": long })),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let uncapped = engine.execute(request("wf")).await?;
+    assert!(uncapped.logs.len() > 5_000, "512 KiB by default");
+    engine.config = config;
+    let capped = engine.execute(request("wf")).await?;
+    assert!(capped.logs.len() <= 1024, "{}", capped.logs.len());
+    assert!(capped.logs.contains("to fit workflow log size limit"));
+
+    // Below 1024, or not a whole number: Node's defaults, with a warning.
+    let small = ou_config::EnvSource::from_pairs([
+        ("WORKFLOW_MAX_LOG_CHARS", "100"),
+        ("WORKFLOW_MAX_RESUME_DATA_BYTES", "1MB"),
+    ]);
+    let config = ou_workflow::engine::WorkflowEngineConfig::from_env(&small, &mut warnings);
+    assert_eq!(
+        (config.max_log_chars, config.max_resume_data_bytes),
+        (512 * 1024, 1024 * 1024)
+    );
+    assert_eq!(warnings.len(), 2);
+    // Read from a lookup alike.
+    let looked_up = ou_workflow::engine::WorkflowEngineConfig::from_lookup(|key| {
+        (key == "WORKFLOW_MAX_RESUME_DATA_BYTES").then(|| "2048".to_string())
+    });
+    assert_eq!(looked_up.max_resume_data_bytes, 2048);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_in_memory_store_keeps_schedules_and_lists_runs_newest_first() -> TestResult {
     let store = InMemoryWorkflowStore::default();
     store.set_reconciled_schedule("wf", Some("*/5 * * * *".to_string()));

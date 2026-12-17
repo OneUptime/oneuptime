@@ -36,7 +36,6 @@ pub use plan::{
     active_monitor_limit_refusal_message, is_plan_gated_table_switch_off,
     plan_upgrade_required_message, ActiveMonitorLimitKind, ActiveMonitorPlanLimit,
     SubscriptionPlan, SubscriptionPlans, ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN,
-    ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN, ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN,
     PLAN_GATED_TABLE_SWITCH_COLUMN,
 };
 pub use provider::BillingProvider;

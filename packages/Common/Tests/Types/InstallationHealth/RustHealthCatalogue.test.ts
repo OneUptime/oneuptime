@@ -53,6 +53,14 @@ import {
   INSTALLATION_HEALTH_BREAKING_CHANGES,
   INSTALLATION_HEALTH_UPDATE_WORDS,
 } from "../../../Types/InstallationHealth/UpdateAvailableHealth";
+import {
+  PROCESS_LOG_FIXES,
+  PROCESS_MEMORY_FIXES,
+  PROCESS_MIXED_VERSIONS_FIXES,
+  PROCESS_RESTART_TIMES,
+  PROCESS_RESTARTING_WORDS,
+  PROCESS_SETTINGS_DIFFER_FIXES,
+} from "../../../Types/InstallationHealth/ProcessHealth";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
 import {
@@ -439,6 +447,16 @@ const catalogue: () => Record<string, unknown> = (): Record<
         ),
         // A newer release, by what lies in between (update_available.rs).
         update: INSTALLATION_HEALTH_UPDATE_WORDS,
+        // The server's processes (process_health.rs): how a host's last run ended, and each fix by install.
+        processRestarting: {
+          outOfMemory: PROCESS_RESTARTING_WORDS.outOfMemory,
+          crashed: PROCESS_RESTARTING_WORDS.crashed,
+          failedToStart: PROCESS_RESTARTING_WORDS.failedToStart,
+        },
+        processMemoryFix: PROCESS_MEMORY_FIXES,
+        processLogFix: PROCESS_LOG_FIXES,
+        processMixedVersionsFix: PROCESS_MIXED_VERSIONS_FIXES,
+        processSettingsDifferFix: PROCESS_SETTINGS_DIFFER_FIXES,
         postgresDisk: {
           usageWithSlot: INSTALLATION_HEALTH_POSTGRES_DISK_WORDS.usageWithSlot,
           chartFix: INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
@@ -627,6 +645,7 @@ const catalogue: () => Record<string, unknown> = (): Record<
         scheduledJobRuns: INSTALLATION_HEALTH_SCHEDULED_JOB_RUNS,
         severalScheduledJobs: INSTALLATION_HEALTH_SCHEDULED_JOB_COUNT,
         breakingChanges: INSTALLATION_HEALTH_BREAKING_CHANGES,
+        processRestarts: PROCESS_RESTART_TIMES,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

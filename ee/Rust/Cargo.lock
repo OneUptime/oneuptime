@@ -2062,6 +2062,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "ou-base-api",
  "ou-cache",
@@ -2116,6 +2117,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
  "ou-schema-ir",
@@ -2665,6 +2667,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-core",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-jobs",
@@ -2805,6 +2808,7 @@ dependencies = [
 name = "ou-i18n"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -2963,6 +2967,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-markdown",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-tz",
@@ -2974,6 +2979,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -2997,6 +3003,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "ou-tz",
@@ -3013,6 +3020,13 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-network-events"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3465,6 +3479,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",

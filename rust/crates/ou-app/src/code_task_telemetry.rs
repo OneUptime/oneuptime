@@ -1,0 +1,146 @@
+//! The traces and logs a person adds to a request in Code, read for them through the analytics
+//! API's own checks (`ou_analytics_api::reads`): the same rows their Traces and Logs pages show.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
+use ou_analytics_api::reads::{read_rows, RowsAsk};
+use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
+use ou_db_ch::SortOrder;
+use ou_db_pg::{DbError, InteractionProps};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+/// Telemetry read over the analytics API's state.
+#[derive(Debug, Clone)]
+pub struct AnalyticsTelemetryReads(Arc<AnalyticsApiState>);
+
+impl AnalyticsTelemetryReads {
+    /// Reads with `state`: its ClickHouse, and how it tells what a caller may read.
+    pub fn new(state: Arc<AnalyticsApiState>) -> Self {
+        Self(state)
+    }
+}
+
+/// A refusal of the person's as one; anything else as the server's own failure.
+fn database_error(error: AnalyticsApiError) -> DbError {
+    match error {
+        AnalyticsApiError::NotAuthorized(message)
+        | AnalyticsApiError::NotAuthenticated(message)
+        | AnalyticsApiError::Refused(_, message) => DbError::NotAuthorized(message),
+        AnalyticsApiError::BadData(message) => DbError::BadData(message),
+        other => DbError::Database(other.to_string()),
+    }
+}
+
+fn text(row: &Value, column: &str) -> String {
+    row.get(column)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn span_of(row: &Value) -> TraceSpan {
+    let number = |column: &str| row.get(column).and_then(Value::as_f64).unwrap_or(0.0);
+    TraceSpan {
+        span_id: text(row, "spanId"),
+        parent_span_id: text(row, "parentSpanId"),
+        name: text(row, "name"),
+        duration_unix_nano: number("durationUnixNano"),
+        // OpenTelemetry's `STATUS_CODE_ERROR`.
+        is_error: number("statusCode") == 2.0,
+    }
+}
+
+fn line_of(row: &Value) -> LogLine {
+    LogLine {
+        time: row
+            .pointer("/time/value")
+            .and_then(Value::as_str)
+            .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+            .map(|time| time.with_timezone(&Utc)),
+        severity: text(row, "severityText"),
+        body: text(row, "body"),
+        trace_id: text(row, "traceId"),
+        span_id: text(row, "spanId"),
+    }
+}
+
+#[async_trait]
+impl TelemetryReads for AnalyticsTelemetryReads {
+    async fn trace_spans(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        trace_id: &str,
+        limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        let rows = read_rows(
+            &self.0,
+            props,
+            RowsAsk {
+                table: "SpanItemV3",
+                query: Map::from_iter([
+                    ("projectId".to_string(), json!(project_id.to_string())),
+                    ("traceId".to_string(), json!(trace_id)),
+                ]),
+                select: &[
+                    "spanId",
+                    "parentSpanId",
+                    "name",
+                    "startTimeUnixNano",
+                    "durationUnixNano",
+                    "statusCode",
+                ],
+                sort: ("startTimeUnixNano", SortOrder::Asc),
+                limit,
+            },
+        )
+        .await
+        .map_err(database_error)?;
+        Ok(rows.iter().map(span_of).collect())
+    }
+
+    async fn log_lines(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        let at = |time: DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut query = Map::from_iter([
+            ("projectId".to_string(), json!(project_id.to_string())),
+            (
+                "time".to_string(),
+                json!({
+                    "_type": "InBetween",
+                    "startValue": at(search.since),
+                    "endValue": at(search.until),
+                }),
+            ),
+            (
+                "body".to_string(),
+                json!({ "_type": "Search", "value": search.text }),
+            ),
+        ]);
+        if let Some(service_id) = search.service_id {
+            query.insert("primaryEntityId".to_string(), json!(service_id.to_string()));
+        }
+        let rows = read_rows(
+            &self.0,
+            props,
+            RowsAsk {
+                table: "LogItemV3",
+                query,
+                select: &["time", "severityText", "body", "traceId", "spanId"],
+                sort: ("time", SortOrder::Desc),
+                limit: search.limit,
+            },
+        )
+        .await
+        .map_err(database_error)?;
+        Ok(rows.iter().map(line_of).collect())
+    }
+}
