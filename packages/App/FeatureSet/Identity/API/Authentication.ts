@@ -106,6 +106,7 @@ import {
   EmailAddressChangedBy,
 } from "Common/Types/Accounts/EmailAddressChangedEmail";
 import SsoRequiredSignIn from "Common/Server/Utils/SsoRequiredSignIn";
+import DisposableEmailDomain from "Common/Server/Utils/DisposableEmailDomain";
 import SsoManagedSignIn from "Common/Server/Utils/SsoManagedSignIn";
 import MasterAdminTwoFactorRequirement from "Common/Server/Utils/MasterAdminTwoFactorRequirement";
 import { SIGN_UP_TWO_FACTOR_REQUIRED_FIELD } from "Common/Types/Accounts/MasterAdminTwoFactorRequirement";
@@ -1007,6 +1008,14 @@ router.post(
       CredentialGuard.assertEmailPresent(partialUser.email, "Email");
 
       const email: Email = partialUser.email as Email;
+
+      /*
+       * OneUptime Cloud makes no account at a disposable email service
+       * (DisposableEmailDomain), an invitation's included: refused alike for
+       * every address at the domain, before the account the address has is
+       * looked up or an invitation's token is spent.
+       */
+      DisposableEmailDomain.assertAllowedForAccount(email);
 
       /*
        * ALERT: an isMasterAdmin smuggled into the request body must never

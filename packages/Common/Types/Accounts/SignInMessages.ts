@@ -79,3 +79,12 @@ export const getAccountAlreadyExistsMessage: (email: string) => string = (
  */
 export const SIGN_UP_TURNED_OFF_MESSAGE: string =
   "Sign up is turned off on this OneUptime server. If you were invited, use the link in your invitation email. Otherwise, ask your server's admin to turn it on.";
+
+/*
+ * What OneUptime Cloud tells an address at a disposable email service when
+ * it signs up, signs in with Google or Microsoft for the first time, or is
+ * given to an account (Common/Server/Utils/DisposableEmailDomain). The same
+ * for every address at the domain, whether one has an account or not.
+ */
+export const DISPOSABLE_EMAIL_SIGN_UP_MESSAGE: string =
+  "OneUptime does not accept email addresses from disposable or temporary email services. Use your work or personal email address instead.";

@@ -15,6 +15,8 @@ import AuthenticationEmail from "../../../../App/FeatureSet/Identity/Utils/Authe
 import GoogleSignInRouter from "../../../../App/FeatureSet/Identity/API/GoogleSignIn";
 import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "../../../Types/SSO/SignInMethods";
 import { getFirstAdminProviderSignInMessage } from "../../../Types/Accounts/FirstAdminSetup";
+import { DISPOSABLE_EMAIL_SIGN_UP_MESSAGE } from "../../../Types/Accounts/SignInMessages";
+import { setTestBillingEnabled } from "../../Server/Enterprise/TestBillingFlag";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import { SignInMethod } from "../../../Types/UserSession/SessionSignIn";
 import {
@@ -45,16 +47,23 @@ import {
 let mockGoogleClientId: string | null = "sign-in-client-id";
 
 jest.mock("../../../Server/EnvironmentConfig", () => {
-  const mockedConfig: Record<string, unknown> = {
-    __esModule: true,
-    ...jest.requireActual("../../../Server/EnvironmentConfig"),
+  const flag: typeof import("../../Server/Enterprise/TestBillingFlag") =
+    jest.requireActual(
+      "../../Server/Enterprise/TestBillingFlag",
+    ) as typeof import("../../Server/Enterprise/TestBillingFlag");
+
+  /*
+   * A self-hosted server, whose first account is its admin's (#12837),
+   * unless a test says it is OneUptime Cloud (setTestBillingEnabled): not
+   * whatever config.env says, which turns billing on in Common Test.
+   */
+  const mockedConfig: Record<string, unknown> = flag.withLiveBillingFlag({
+    ...(jest.requireActual("../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
     GoogleSignInClientSecret: "sign-in-client-secret",
-    /*
-     * A self-hosted server, whose first account is its admin's (#12837):
-     * not whatever config.env says, which turns billing on in Common Test.
-     */
-    IsBillingEnabled: false,
-  };
+  });
 
   // Read when a request asks for it, not when the module loads.
   Object.defineProperty(mockedConfig, "GoogleSignInClientId", {
@@ -364,10 +373,12 @@ describe("GET /google/callback", () => {
     mocked(DatabaseConfig.shouldDisableSignup).mockResolvedValue(false);
     mocked(UserService.isAwaitingFirstAccount).mockResolvedValue(false);
     mockIsSsoRequired.mockResolvedValue(false);
+    setTestBillingEnabled(false);
   });
 
   afterEach(() => {
     completeSignIn.mockRestore();
+    setTestBillingEnabled(false);
   });
 
   const runCallback: (
@@ -684,6 +695,59 @@ describe("GET /google/callback", () => {
       expect(UserService.updateOneById).not.toHaveBeenCalled();
       expect(redirect).toHaveBeenCalledWith("/dashboard");
     });
+  });
+
+  /*
+   * OneUptime Cloud makes no account at a disposable email service
+   * (Server/Utils/DisposableEmailDomain): a Google account can be made for
+   * any address, a disposable one too.
+   */
+  it("creates no one at a disposable email service on OneUptime Cloud, and says to use another address", async () => {
+    setTestBillingEnabled(true);
+    completeSignIn.mockResolvedValue({
+      ...IDENTITY,
+      email: new Email("p68349861beo8vx@euploading.com"),
+    });
+    mocked(UserService.findOneBy).mockResolvedValue(null);
+
+    await runCallback();
+
+    expect(renderedTitle()).toBe("Use a different email address.");
+    expect(renderedMessage()).toBe(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE);
+    expect(UserService.createByEmail).not.toHaveBeenCalled();
+    expect(UserSessionService.createSession).not.toHaveBeenCalled();
+  });
+
+  it("still signs in an account that already has such an address on OneUptime Cloud", async () => {
+    setTestBillingEnabled(true);
+    completeSignIn.mockResolvedValue({
+      ...IDENTITY,
+      email: new Email("someone@euploading.com"),
+    });
+    mocked(UserService.findOneBy).mockResolvedValue(existingUser());
+
+    const { redirect } = await runCallback();
+
+    expect(UserService.createByEmail).not.toHaveBeenCalled();
+    expect(UserSessionService.createSession).toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledWith("/dashboard");
+  });
+
+  it("creates an account at a disposable address on a self-hosted server, as any other", async () => {
+    const created: User = existingUser();
+
+    completeSignIn.mockResolvedValue({
+      ...IDENTITY,
+      email: new Email("someone@euploading.com"),
+    });
+    mocked(UserService.findOneBy).mockResolvedValue(null);
+    mocked(UserService.createByEmail).mockResolvedValue(created);
+    mocked(UserService.findOneById).mockResolvedValue(created);
+
+    await runCallback();
+
+    expect(UserService.createByEmail).toHaveBeenCalledTimes(1);
+    expect(UserSessionService.createSession).toHaveBeenCalled();
   });
 
   it("creates no one where sign-up is closed", async () => {

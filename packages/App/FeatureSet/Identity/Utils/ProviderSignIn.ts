@@ -32,6 +32,8 @@ import logger, {
 } from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import SsoRequiredSignIn from "Common/Server/Utils/SsoRequiredSignIn";
+import DisposableEmailDomain from "Common/Server/Utils/DisposableEmailDomain";
+import { DISPOSABLE_EMAIL_SIGN_UP_MESSAGE } from "Common/Types/Accounts/SignInMessages";
 import RequestOriginUtil from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
 import {
   SessionSignInAgain,
@@ -356,6 +358,22 @@ const findOrCreateUser: (
       res,
       "Create the admin account first.",
       getFirstAdminProviderSignInMessage(provider.name),
+      isMobile,
+    );
+    return null;
+  }
+
+  /*
+   * OneUptime Cloud makes no account at a disposable email service
+   * (DisposableEmailDomain): a Google or Microsoft account can be made for
+   * any address, a disposable one too.
+   */
+  if (DisposableEmailDomain.isRefusedForAccount(account.email)) {
+    renderMessage(
+      req,
+      res,
+      "Use a different email address.",
+      DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
       isMobile,
     );
     return null;
