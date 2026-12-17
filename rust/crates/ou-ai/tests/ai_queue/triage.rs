@@ -164,11 +164,13 @@ impl Fixture {
     /// An insight about a new exception, with a triage that ended as `status`.
     async fn insight(&self, status: &str) -> Result<(Uuid, Uuid, Uuid), Failure> {
         let exception: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "TelemetryException" (version, "projectId", fingerprint, message, "errorClass", "errorClassSource")
-               VALUES (1, $1, $2, 'Session expired', 'unknown', 'default') RETURNING "_id""#,
+            r#"INSERT INTO "TelemetryException" (version, "projectId", "primaryEntityId", fingerprint, message, "errorClass", "errorClassSource")
+               VALUES (1, $1, $3, $2, 'Session expired', 'unknown', 'default') RETURNING "_id""#,
         )
         .bind(self.project)
         .bind(Uuid::new_v4().simple().to_string())
+        // The service the exception was seen in.
+        .bind(Uuid::new_v4())
         .fetch_one(&self.pool)
         .await?;
         let run = self
