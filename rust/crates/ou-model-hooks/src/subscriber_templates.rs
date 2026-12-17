@@ -134,6 +134,36 @@ pub fn placeholder_names(texts: &[Option<&str>]) -> BTreeSet<String> {
     names
 }
 
+/// `template` with each placeholder [`placeholder_names`] reads replaced by what `render` answers
+/// for its name, and left as written when it answers none
+/// (`SubscriberNotificationTemplateCompiler.fillPlaceholders`). One pass, so a placeholder inside
+/// a value is not filled. The senders fill the templates with this, so a template sends only what
+/// [`assert_can_place`] was asked about when it was saved.
+pub fn fill_placeholders(template: &str, render: impl Fn(&str) -> Option<String>) -> String {
+    let mut filled = String::with_capacity(template.len());
+    let mut at = 0;
+    while let Some(found) = template[at..].find("{{") {
+        let start = at + found;
+        match placeholder_at(&template[start..]) {
+            Some((name, length)) => {
+                let end = start + length;
+                filled.push_str(&template[at..start]);
+                match render(name) {
+                    Some(value) => filled.push_str(&value),
+                    None => filled.push_str(&template[start..end]),
+                }
+                at = end;
+            }
+            None => {
+                filled.push_str(&template[at..=start]);
+                at = start + 1;
+            }
+        }
+    }
+    filled.push_str(&template[at..]);
+    filled
+}
+
 /// The placeholders the texts hold that read the team's incident records, each once, sorted
 /// (`SubscriberNotificationTemplateVariables.getIncidentRecordPlaceholders`).
 pub fn incident_record_placeholders(texts: &[Option<&str>]) -> Vec<String> {
@@ -524,5 +554,74 @@ impl ModelHooks for SubscriberTemplateStatusPageHooks {
             placeholders_held(ctx, &template_ids, update_by.props.normalized_tenant_id()).await?;
         assert_can_place(&held, &update_by.props)?;
         Ok(OnUpdate::new(update_by))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Texts as a template may hold them: what Node's compiler fills, and what it leaves as
+    /// written - names with a space, a hyphen or a letter of another script, nothing between the
+    /// braces, braces that do not close.
+    const TEXTS: [(&str, &str); 9] = [
+        ("Hi {{incidentTitle}}", "Hi <incidentTitle>"),
+        ("{{ incidentLabels\t}}!", "<incidentLabels>!"),
+        ("{{{incidentLabels}}}", "{<incidentLabels>}"),
+        (
+            "{{incident.customFields.on_call}} é",
+            "<incident.customFields.on_call> é",
+        ),
+        ("{{customFields.On Call}}", "{{customFields.On Call}}"),
+        ("{{customFields.on-call}}", "{{customFields.on-call}}"),
+        ("{{customFields.é}} {{note}}", "{{customFields.é}} <note>"),
+        ("{{}} {{ }} {{note}", "{{}} {{ }} {{note}"),
+        ("{{ {{note}} }}", "{{ <note> }}"),
+    ];
+
+    #[test]
+    fn a_template_is_filled_where_its_placeholders_are_read() {
+        for (text, filled) in TEXTS {
+            let asked = RefCell::new(BTreeSet::new());
+            assert_eq!(
+                fill_placeholders(text, |name| {
+                    asked.borrow_mut().insert(name.to_string());
+                    Some(format!("<{name}>"))
+                }),
+                filled
+            );
+            // What the check reads is what is filled, no more and no less.
+            assert_eq!(
+                placeholder_names(&[Some(text)]),
+                asked.into_inner(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_placeholder_is_left_as_written_without_a_value_and_values_are_not_filled() {
+        assert_eq!(
+            fill_placeholders("{{ a }} {{b}}", |name| (name == "b")
+                .then(|| "{{a}} $&".to_string())),
+            "{{ a }} {{a}} $&"
+        );
+    }
+
+    #[test]
+    fn the_two_names_of_a_custom_field_are_one_placeholder() {
+        assert_eq!(
+            incident_record_placeholders(&[
+                Some("{{customFields.impact}} {{incidentTitle}} {{incidentLabels}}"),
+                None,
+            ]),
+            ["customFields.impact", "incidentLabels"]
+        );
+        assert_eq!(
+            normalize_custom_field_variable("customFields.impact"),
+            "incident.customFields.impact"
+        );
+        assert!(!is_custom_field_variable("incident.customField.impact"));
     }
 }
