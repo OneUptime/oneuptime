@@ -167,6 +167,8 @@ async fn build_live_app(
                 UserPermission::allow("ReadNetworkDeviceDiscoveryScan"),
                 UserPermission::allow("ReadNetworkEndpoint"),
                 UserPermission::allow("ReadHost"),
+                // A host's cloud machine is read as its reader, as Node's `vmOfHost` reads it.
+                UserPermission::allow("ReadCloudResource"),
             ],
         ),
     ] {
