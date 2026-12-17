@@ -119,49 +119,52 @@ impl Counted {
     }
 }
 
-/// A point's row of `MetricItemV3`: a Delta Sum of what a minute counted, or
-/// a Gauge the application sent.
-fn row<'a, K: Into<String>>(
-    application: &Application,
-    metric: &str,
+/// A point of an application's metric: a Delta Sum of what a minute counted,
+/// or a Gauge the application sent.
+struct Point<'a> {
+    metric: &'a str,
     is_sum: bool,
     at: DateTime<Utc>,
-    attributes: impl IntoIterator<Item = (K, &'a String)>,
-    value: &Value,
-    retention_days: i64,
-    written_at: DateTime<Utc>,
-) -> Value {
-    let date_time = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S").to_string();
-    let unix_nano = (i128::from(at.timestamp_millis()) * 1_000_000).to_string();
-    let attributes: BTreeMap<String, &String> = attributes
-        .into_iter()
-        .map(|(key, value)| (key.into(), value))
-        .collect();
-    json!({
-        "_id": Uuid::now_v7().to_string(),
-        "createdAt": date_time(written_at),
-        "projectId": application.project_id,
-        "primaryEntityId": application.id,
-        "primaryEntityType": RUM_APPLICATION_ENTITY_TYPE,
-        "name": metric,
-        "aggregationTemporality": is_sum.then_some("Delta"),
-        "metricPointType": if is_sum { "Sum" } else { "Gauge" },
-        "time": date_time(at),
-        "startTime": is_sum.then(|| date_time(at)),
-        "timeUnixNano": unix_nano,
-        "startTimeUnixNano": is_sum.then_some(&unix_nano),
-        "attributeKeys": attributes.keys().collect::<Vec<_>>(),
-        "attributes": attributes,
-        "isMonotonic": is_sum.then_some(true),
-        "count": null,
-        "sum": null,
-        "min": null,
-        "max": null,
-        "bucketCounts": [],
-        "explicitBounds": [],
-        "value": value,
-        "retentionDate": date_time(at + ChronoDuration::days(retention_days)),
-    })
+    attributes: BTreeMap<&'a str, &'a str>,
+    value: Value,
+}
+
+impl Point<'_> {
+    /// Its row of `MetricItemV3`, kept `retention_days` from when it was.
+    fn row(
+        &self,
+        application: &Application,
+        retention_days: i64,
+        written_at: DateTime<Utc>,
+    ) -> Value {
+        let date_time = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S").to_string();
+        let unix_nano = (i128::from(self.at.timestamp_millis()) * 1_000_000).to_string();
+        json!({
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": date_time(written_at),
+            "projectId": application.project_id,
+            "primaryEntityId": application.id,
+            "primaryEntityType": RUM_APPLICATION_ENTITY_TYPE,
+            "name": self.metric,
+            "aggregationTemporality": self.is_sum.then_some("Delta"),
+            "metricPointType": if self.is_sum { "Sum" } else { "Gauge" },
+            "time": date_time(self.at),
+            "startTime": self.is_sum.then(|| date_time(self.at)),
+            "timeUnixNano": unix_nano,
+            "startTimeUnixNano": self.is_sum.then_some(&unix_nano),
+            "attributeKeys": self.attributes.keys().collect::<Vec<_>>(),
+            "attributes": self.attributes,
+            "isMonotonic": self.is_sum.then_some(true),
+            "count": null,
+            "sum": null,
+            "min": null,
+            "max": null,
+            "bucketCounts": [],
+            "explicitBounds": [],
+            "value": self.value,
+            "retentionDate": date_time(self.at + ChronoDuration::days(retention_days)),
+        })
+    }
 }
 
 /// Where the metrics are written, and what is known of their applications.
@@ -296,17 +299,19 @@ impl RumMetrics {
         let retention_days = self.store.retention_days(application).await;
         let rows: Vec<Value> = points
             .iter()
-            .map(|point| {
-                row(
-                    application,
-                    &point.name,
-                    false,
-                    point.time,
-                    &point.attributes,
-                    &json!(point.value),
-                    retention_days,
-                    received_at,
-                )
+            .map(|sent| {
+                let point = Point {
+                    metric: &sent.name,
+                    is_sum: false,
+                    at: sent.time,
+                    attributes: sent
+                        .attributes
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str()))
+                        .collect(),
+                    value: json!(sent.value),
+                };
+                point.row(application, retention_days, received_at)
             })
             .collect();
         self.store.write(&rows).await?;
@@ -370,17 +375,22 @@ impl RumMetrics {
         let rows: Vec<Value> = due
             .iter()
             .map(|(counted, count)| {
-                row(
+                let point = Point {
+                    metric: counted.metric,
+                    is_sum: true,
+                    at: DateTime::from_timestamp_millis(counted.minute_start_ms)
+                        .unwrap_or_default(),
+                    attributes: counted
+                        .attributes
+                        .iter()
+                        .map(|(key, value)| (*key, value.as_str()))
+                        .collect(),
+                    value: json!(count),
+                };
+                let kept = kept_for.get(&counted.application).copied();
+                point.row(
                     &counted.application,
-                    counted.metric,
-                    true,
-                    DateTime::from_timestamp_millis(counted.minute_start_ms).unwrap_or_default(),
-                    counted.attributes.iter().map(|(key, value)| (*key, value)),
-                    &json!(count),
-                    kept_for
-                        .get(&counted.application)
-                        .copied()
-                        .unwrap_or(DEFAULT_RETENTION_DAYS),
+                    kept.unwrap_or(DEFAULT_RETENTION_DAYS),
                     written_at,
                 )
             })
