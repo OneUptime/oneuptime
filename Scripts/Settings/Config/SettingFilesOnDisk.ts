@@ -11,6 +11,7 @@ import {
   renderChartSettingNames,
   renderChartSettingsNotRead,
   renderCloudTemplate,
+  renderReadByEnterprise,
   renderSettingRegistry,
   renderSettingsNotRead,
   renderSettingsRead,
@@ -182,6 +183,11 @@ export interface SettingsReadByCode {
   reads: CodeReads;
   // Every setting of the list, and of NoLongerRead.ts, that the Rust services read.
   read: Array<string>;
+  /*
+   * Every setting of the list, and every name Docker Compose gives one in a
+   * container, that the Enterprise Edition's own code reads.
+   */
+  readByEnterprise: Array<string>;
   // Every setting OneUptime knows that nothing reads.
   notRead: Array<SettingNotRead>;
 }
@@ -255,7 +261,25 @@ export const settingsReadByCode: (
     return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
   });
 
-  return { reads: reads, read: Array.from(read).sort(), notRead: notRead };
+  // The names asked of the code above: the list's, and those isReadByCode asks for them.
+  const asked: Set<string> = new Set(listed.keys());
+
+  for (const block of reads.compose.blocks) {
+    for (const entry of block.entries) {
+      asked.add(entry.target);
+    }
+  }
+
+  return {
+    reads: reads,
+    read: Array.from(read).sort(),
+    readByEnterprise: Array.from(asked)
+      .filter((name: string): boolean => {
+        return reads.enterprise.has(name);
+      })
+      .sort(),
+    notRead: notRead,
+  };
 };
 
 export const expectedSettingFiles: (
@@ -318,6 +342,12 @@ export const expectedSettingFiles: (
   files.push({
     path: SETTING_FILES.notRead,
     text: renderSettingsNotRead(byCode.notRead),
+  });
+
+  // What the Enterprise Edition's own code reads, for a checkout without ee/.
+  files.push({
+    path: SETTING_FILES.readByEnterprise,
+    text: renderReadByEnterprise(byCode.readByEnterprise),
   });
 
   // The reference, in every language it is written in: its opening is each language's own.
