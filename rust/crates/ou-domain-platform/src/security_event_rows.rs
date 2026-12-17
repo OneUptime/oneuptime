@@ -8,6 +8,8 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::Slug;
+use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
+use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -214,80 +216,8 @@ pub async fn insert_security_event_rows(
     Ok(())
 }
 
-/// The attribute a row keeps a log line's or span's cloud resource under
-/// (`SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE`).
-pub const SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE: &str = "oneuptime.log.cloud.resource_id";
-const AZURE_RESOURCE_ID_PREFIX: &str = "/subscriptions/";
-const MAX_RESOURCE_ID_LENGTH: usize = 2048;
 /// A trace, span or session id longer than this is no id (`MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH`).
 const MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH: usize = 128;
-
-/// Whether `value` reads as a cloud resource's id: an ARN, an Azure resource ID or a Google
-/// Cloud resource name (`isCloudResourceIdLike`).
-fn is_cloud_resource_id_like(value: &str) -> bool {
-    let text = value.trim();
-    if text.len() < 8 || text.len() > MAX_RESOURCE_ID_LENGTH {
-        return false;
-    }
-    if text.chars().any(|c| (c as u32) <= 32 || c as u32 == 127) {
-        return false;
-    }
-    let folded = text.to_lowercase();
-    if folded.starts_with("arn:") {
-        return folded.matches(':').count() >= 5 && !folded.ends_with(':');
-    }
-    if folded.starts_with(AZURE_RESOURCE_ID_PREFIX) {
-        return folded.len() > AZURE_RESOURCE_ID_PREFIX.len();
-    }
-    if folded.starts_with("//") {
-        if let Some(service) = folded.find(".googleapis.com/") {
-            return service > 2 && service + ".googleapis.com/".len() < folded.len();
-        }
-    }
-    false
-}
-
-/// An Azure resource ID by its key, in lower case and without trailing slashes; `None` for
-/// anything else (`getAzureResourceIdKey`).
-fn azure_resource_id_key(value: &str) -> Option<String> {
-    let text = value.trim();
-    if !text
-        .get(..AZURE_RESOURCE_ID_PREFIX.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(AZURE_RESOURCE_ID_PREFIX))
-    {
-        return None;
-    }
-    let mut end = text.len();
-    while end > AZURE_RESOURCE_ID_PREFIX.len() && text.as_bytes()[end - 1] == b'/' {
-        end -= 1;
-    }
-    let key = text[..end].to_lowercase();
-    is_cloud_resource_id_like(&key).then_some(key)
-}
-
-/// A resource ID as rows keep it: an Azure one by its key, anything else as written
-/// (`getResourceIdMatchKey`).
-pub fn resource_id_match_key(value: &str) -> String {
-    azure_resource_id_key(value).unwrap_or_else(|| value.trim().to_string())
-}
-
-/// The observables with each Azure resource ID once, by its key (`foldResourceIdObservables`).
-pub fn fold_resource_id_observables(observables: &[String]) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    let mut keys: Vec<String> = Vec::new();
-    for observable in observables {
-        match azure_resource_id_key(observable) {
-            None => kept.push(observable.clone()),
-            Some(key) => {
-                if !keys.contains(&key) {
-                    keys.push(key.clone());
-                    kept.push(key);
-                }
-            }
-        }
-    }
-    kept
-}
 
 fn telemetry_id(value: Option<&String>) -> String {
     let id = value.map(|v| v.trim()).unwrap_or("");
@@ -329,7 +259,7 @@ pub fn build_security_event_row(
         time = now;
     }
     if let Some(Value::String(resource)) = attributes.get(SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE) {
-        let key = resource_id_match_key(resource);
+        let key = get_resource_id_match_key(resource);
         attributes.insert(
             SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE.to_string(),
             Value::String(key),

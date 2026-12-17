@@ -2196,6 +2196,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-schema-ir",
+ "ou-security",
  "ou-testkit",
  "ou-tz",
  "ou-wire",

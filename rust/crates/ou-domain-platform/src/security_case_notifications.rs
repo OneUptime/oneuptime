@@ -277,6 +277,32 @@ pub fn case_assigned_job(
     Some(notification_job(Value::Object(data), Duration::ZERO))
 }
 
+/// The task `task_id` was handed to `user_id` by `actor`; None when they took it themselves, whom
+/// nobody has to tell (`taskAssigned`).
+pub fn task_assigned_job(
+    project_id: &str,
+    case_id: &str,
+    task_id: &str,
+    user_id: &str,
+    actor: Option<&str>,
+) -> Option<EnqueueJob> {
+    let actor = actor.filter(|actor| !actor.is_empty());
+    if actor.is_some_and(|actor| actor.eq_ignore_ascii_case(user_id)) {
+        return None;
+    }
+    let mut data = json!({
+        "kind": NotificationKind::TaskAssigned.as_str(),
+        "projectId": project_id,
+        "securityCaseId": case_id,
+        "taskId": task_id,
+        "userId": user_id,
+    });
+    if let Some(actor) = actor {
+        data["actorUserId"] = json!(actor);
+    }
+    Some(notification_job(data, Duration::ZERO))
+}
+
 /// A case is about to miss a response target, or missed it (`targetAlert`).
 pub fn target_alert_job(
     project_id: Uuid,

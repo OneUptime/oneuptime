@@ -2068,6 +2068,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-schema-ir",
+ "ou-security",
  "ou-tz",
  "ou-wire",
  "parking_lot",
