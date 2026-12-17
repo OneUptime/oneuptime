@@ -429,11 +429,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
-        "OnCallDutySchedule:RefreshHandoffTime",
-        14513,
-        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
-    ),
-    partial(
         "OpenStack:RefreshCapacity",
         14440,
         "Builds the capacity snapshot, but writes no capacity metrics and works out no forecasts.",
