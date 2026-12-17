@@ -1631,7 +1631,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     // Empty endpoint causes test_connection error -> returns 200 { ok: false }
     assert_eq!(
@@ -1721,7 +1721,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
 
     // Dashboard & VideoCall edge branches

@@ -472,6 +472,7 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await;
@@ -494,6 +495,7 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -523,6 +525,7 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -545,6 +548,7 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await
@@ -679,6 +683,7 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await;
@@ -697,6 +702,7 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -716,6 +722,7 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -737,6 +744,7 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await

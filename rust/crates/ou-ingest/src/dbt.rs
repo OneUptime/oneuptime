@@ -414,7 +414,10 @@ pub fn dbt_invocation_outcome(run_results: &DbtRunResults) -> DbtInvocationOutco
         .collect();
     let ended_at = run_results.generated_at;
     let elapsed_ms = (run_results.elapsed_time_in_seconds.unwrap_or(0.0) * 1000.0).round();
-    let started_at = earlier(ended_at, ChronoDuration::try_milliseconds(elapsed_ms as i64));
+    let started_at = earlier(
+        ended_at,
+        ChronoDuration::try_milliseconds(elapsed_ms as i64),
+    );
     if failed.is_empty() {
         return DbtInvocationOutcome {
             state: "COMPLETE",

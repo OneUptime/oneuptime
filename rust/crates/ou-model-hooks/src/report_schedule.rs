@@ -1670,7 +1670,10 @@ mod tests {
             for count in [2_147_483_647.0, 9_007_199_254_740_991.0] {
                 let recurring = every(unit, count);
                 for index in [1, 2_000, i64::MAX] {
-                    assert!(occurrence(start, &recurring, index, Tz::UTC) >= start, "{unit}");
+                    assert!(
+                        occurrence(start, &recurring, index, Tz::UTC) >= start,
+                        "{unit}"
+                    );
                 }
             }
             let kind = IntervalType::from_name(unit).unwrap_or(IntervalType::Day);

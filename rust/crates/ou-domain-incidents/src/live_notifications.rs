@@ -4802,7 +4802,12 @@ mod tests {
     #[test]
     fn a_calendar_with_any_numbers_is_read() -> Result<(), Box<dyn std::error::Error>> {
         let now = utc_date(2026, 12, 17)?;
-        for number in ["4294967295", "1000000", "99999999999999", "9223372036854775807"] {
+        for number in [
+            "4294967295",
+            "1000000",
+            "99999999999999",
+            "9223372036854775807",
+        ] {
             let mut ics = "BEGIN:VCALENDAR\r\n".to_string();
             for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
                 ics.push_str(&format!(
@@ -4811,7 +4816,11 @@ mod tests {
             }
             for unit in ["PREFIXD", "PREFIXW", "PTPREFIXH", "PTPREFIXS"] {
                 let length = unit.replace("PREFIX", number);
-                let length = if length.starts_with("PT") { length } else { format!("P{length}") };
+                let length = if length.starts_with("PT") {
+                    length
+                } else {
+                    format!("P{length}")
+                };
                 ics.push_str(&format!(
                     "BEGIN:VEVENT\r\nUID:{unit}\r\nDTSTART;VALUE=DATE:20261225\r\nDURATION:{length}\r\nSUMMARY:{unit}\r\nEND:VEVENT\r\n"
                 ));
@@ -4819,7 +4828,14 @@ mod tests {
             ics.push_str("END:VCALENDAR\r\n");
             let holidays = parse_ics_holidays_in_window(&ics, now)
                 .map_err(|err| format!("{number}: {err}"))?;
-            for name in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY", "PREFIXD", "PTPREFIXS"] {
+            for name in [
+                "DAILY",
+                "WEEKLY",
+                "MONTHLY",
+                "YEARLY",
+                "PREFIXD",
+                "PTPREFIXS",
+            ] {
                 assert!(
                     holidays.iter().any(|holiday| holiday.name == name),
                     "{number} {name}: {holidays:?}"

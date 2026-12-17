@@ -69,12 +69,10 @@ impl RecurringInterval {
         }
         let total = u64::from(index).saturating_mul(u64::from(self.count));
         match self.unit {
-            RecurrenceIntervalUnit::Hour => {
-                ou_tz::later(
-                    start,
-                    i64::try_from(total).ok().and_then(Duration::try_hours),
-                )
-            }
+            RecurrenceIntervalUnit::Hour => ou_tz::later(
+                start,
+                i64::try_from(total).ok().and_then(Duration::try_hours),
+            ),
             RecurrenceIntervalUnit::Day => {
                 let wall = start.with_timezone(&tz).naive_local();
                 let next_date = wall

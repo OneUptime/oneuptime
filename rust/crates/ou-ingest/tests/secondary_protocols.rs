@@ -3784,7 +3784,10 @@ async fn syslog_lines_in_any_language_are_logged() -> TestResult {
         "🔥🔥🔥🔥🔥🔥🔥",
         "Окт 11 22:14:15 mymachine su: failed",
     ];
-    let body: String = messages.iter().map(|text| format!("<14>{text}\n")).collect();
+    let body: String = messages
+        .iter()
+        .map(|text| format!("<14>{text}\n"))
+        .collect();
     let (status, _, _) = send(
         &app,
         Request::builder()

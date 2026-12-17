@@ -14,24 +14,20 @@
 //! - assembles `{ startTime, endTime, queues, services, flows, truncation }`.
 
 use crate::state::PlatformDomainState;
+use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{Check, Holding, Model, Unserved};
-use crate::RequestHeaders;
+use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
-use ou_analytics_api::scope::{CallerContext, OperationKind, TelemetryServiceFilter};
+use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::statement::{format_clickhouse_datetime, ParamOptions};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{
-    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
-};
-use ou_schema_ir::find_ch_table;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -319,43 +315,6 @@ pub fn resolve_topology_window(
         return Err(MAX_RANGE_REFUSED.to_string());
     }
     Ok((start_time, end_time))
-}
-
-fn caller_from_props(props: &InteractionProps) -> CallerContext {
-    let mut caller = CallerContext {
-        tenant_id: props.normalized_tenant_id(),
-        api_key: props.api_key_id.clone(),
-        is_multi_tenant_query: props.is_multi_tenant_request,
-        user_id: props.user_id.clone(),
-        is_root: props.is_root,
-        is_master_admin: props.is_master_admin,
-        can_write: !props.is_read_only_credential,
-        ..CallerContext::default()
-    };
-    let collect_grants = |rows: &[UserPermission]| -> (BTreeSet<String>, BTreeSet<String>) {
-        let mut granted = BTreeSet::new();
-        let mut blocked = BTreeSet::new();
-        for row in rows.iter().filter(|r| !r.permission.is_empty()) {
-            if !row.is_block_permission {
-                granted.insert(row.permission.clone());
-            } else if row.label_ids.is_empty() {
-                blocked.insert(row.permission.clone());
-            }
-        }
-        (granted, blocked)
-    };
-    if let Some(tenant) = caller.tenant_id.clone() {
-        let access: Option<&UserTenantAccessPermission> = props.tenant_access(&tenant);
-        if let Some(access) = access {
-            let (granted, blocked) = collect_grants(&access.permissions);
-            caller.permissions = granted;
-            caller.blocked_permissions = blocked;
-            caller
-                .permission_rows
-                .insert(tenant, access.permissions.clone());
-        }
-    }
-    caller
 }
 
 fn push_in_list_or_false(stmt: &mut Statement, column: &str, keys: &[String]) {
@@ -1029,21 +988,17 @@ pub async fn post_message_queue_topology(
 
     if !all_keys.is_empty() {
         if let Some(ch_cfg) = state.config.clickhouse.as_ref() {
-            let mut service_filter = TelemetryServiceFilter::default();
-            if let Some(span_table) = find_ch_table("SpanItemV3") {
-                let scopes = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())));
-                let caller = caller_from_props(props);
-                if let Ok(scoped) = scopes
-                    .scope_to_table(caller, span_table, OperationKind::Read)
-                    .await
-                {
-                    let read_scope = ou_analytics_api::scope::TelemetryReadScope {
-                        readable_ids: scoped.readable_resource_ids,
-                        blocked_ids: scoped.blocked_resource_ids,
-                    };
-                    service_filter = read_scope.to_service_filter(None, None);
-                }
-            }
+            let service_filter =
+                match service_filter_of(Some(&pool), props, "SpanItemV3", None).await {
+                    Ok(filter) => filter,
+                    Err(refused) => {
+                        return PlatformError::Thrown {
+                            code: refused.exception_code(),
+                            message: refused.to_string(),
+                        }
+                        .into_response()
+                    }
+                };
 
             let stmt = build_topology_statement(
                 &ch_cfg.database,

@@ -2,11 +2,11 @@
 //! monitor, incident, episode, scheduled maintenance, and announcement tables.
 
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore};
-use crate::status_page_content::MAX_HISTORY_IN_DAYS;
 use crate::state::{
     StatusPageContent, StatusPageMasterPageForm, StatusPageMasterPageImage,
     StatusPageMasterPageLink, StatusPageMasterPageRecord, StoreResult,
 };
+use crate::status_page_content::MAX_HISTORY_IN_DAYS;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::PlanType;
 use serde_json::{json, Value};

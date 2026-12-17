@@ -647,6 +647,7 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await;

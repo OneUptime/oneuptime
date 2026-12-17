@@ -3867,9 +3867,10 @@ pub fn format_ch_datetime(dt: DateTime<Utc>) -> String {
 /// retention may be set to.
 pub fn format_retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
     format_ch_datetime(
-        now + ChronoDuration::days(
-            retention_days.clamp(1, crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS),
-        ),
+        now + ChronoDuration::days(retention_days.clamp(
+            1,
+            crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS,
+        )),
     )
 }
 

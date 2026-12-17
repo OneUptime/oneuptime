@@ -841,6 +841,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: Some(60),
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -858,6 +859,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -884,6 +886,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: Some(60),
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -898,6 +901,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -924,6 +928,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -939,6 +944,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -964,6 +970,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await?;
@@ -982,6 +989,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             end_date: now,
             step_in_seconds: None,
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await;
@@ -1037,6 +1045,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await?;
@@ -1054,6 +1063,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await;
@@ -1087,6 +1097,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 end_date: now,
                 step_in_seconds: None,
                 service_ids: None,
+                excluded_service_ids: None,
                 series_labels: None,
             })
             .await?;

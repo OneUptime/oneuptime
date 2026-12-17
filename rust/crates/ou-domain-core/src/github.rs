@@ -4044,7 +4044,9 @@ mod live_client_tests {
             });
             let base = mock.serve().await?;
             let client = client_of(&base)?;
-            let offered = client.list_installations_for_oauth_code("oauth-code").await?;
+            let offered = client
+                .list_installations_for_oauth_code("oauth-code")
+                .await?;
             assert_eq!(!offered.is_empty(), may_connect, "{case}");
             assert_eq!(
                 client
@@ -4102,8 +4104,8 @@ mod live_client_tests {
     /// What GitHub does not say is no yes.
     #[tokio::test]
     async fn an_access_github_cannot_tell_is_refused() -> TestResult {
-        let unknown_person = MockGitHub::new(3, 1, None)
-            .with_access(|access| access.user_failure = Some(502));
+        let unknown_person =
+            MockGitHub::new(3, 1, None).with_access(|access| access.user_failure = Some(502));
         let unread_repositories = MockGitHub::new(150, 1, Some((2, 403)));
         for mock in [unknown_person, unread_repositories] {
             let base = mock.serve().await?;
@@ -4111,7 +4113,10 @@ mod live_client_tests {
             let verified = client
                 .verify_user_controls_installation("oauth-code", "5001")
                 .await;
-            assert!(matches!(verified, Err(DomainError::BadData(_))), "{verified:?}");
+            assert!(
+                matches!(verified, Err(DomainError::BadData(_))),
+                "{verified:?}"
+            );
             let listed = client.list_installations_for_oauth_code("oauth-code").await;
             assert!(matches!(listed, Err(DomainError::BadData(_))), "{listed:?}");
         }

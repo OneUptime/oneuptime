@@ -2009,7 +2009,10 @@ mod tests {
     fn a_range_longer_than_prometheus_holds_is_refused() {
         for range in ["300000y", "9223372036854775807w", "9999999999999999999y"] {
             assert_eq!(parse_promql_duration_secs(range), None, "{range}");
-            assert!(parse_whole(&format!("rate(up[{range}])")).is_err(), "{range}");
+            assert!(
+                parse_whole(&format!("rate(up[{range}])")).is_err(),
+                "{range}"
+            );
         }
         assert_eq!(parse_promql_duration_secs("290y"), Some(290 * 365 * 86_400));
     }
