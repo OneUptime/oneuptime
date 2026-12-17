@@ -550,7 +550,6 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     )
     .await?;
     assert_eq!(ah_status, StatusCode::OK);
-    assert_eq!(ah_body["status"], "healthy");
     assert_eq!(ah_body["postgres"]["reachable"], true);
     assert_eq!(ah_body["clickhouse"]["reachable"], true);
     assert_eq!(ah_body["valkey"]["reachable"], true);
@@ -558,8 +557,21 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert!(ah_body["system"]["cpuCount"].as_u64().unwrap_or(0) >= 1);
 
     // The answer is OneUptime Health's (`InstallationHealthAnswer`): every check
-    // is said as made or not, each by its catalogue id, and nothing is found.
-    assert_eq!(ah_body["findings"], json!([]));
+    // is said as made or not, each by its catalogue id, and nothing is found -
+    // but that nothing limits the memory of the Valkey every test shares,
+    // where that is so, which is worth a look.
+    let found: Vec<&str> = ah_body["findings"]
+        .as_array()
+        .ok_or("expected findings")?
+        .iter()
+        .filter_map(|finding| finding["id"].as_str())
+        .collect();
+    let is_unlimited = found == ["valkey-memory"];
+    assert!(is_unlimited || found.is_empty(), "{ah_body}");
+    assert_eq!(
+        ah_body["status"],
+        if is_unlimited { "degraded" } else { "healthy" }
+    );
     assert_eq!(ah_body["addressProof"], Value::Null);
     let checked: Vec<&str> = ah_body["checked"]
         .as_array()
@@ -578,6 +590,13 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         "queue-job-failures",
         "global-probes",
         "tls-certificates",
+        "postgres-health",
+        "clickhouse-health",
+        "valkey-health",
+        "receiving",
+        "own-checks",
+        "global-runners",
+        "clocks",
     ] {
         assert!(
             checked.contains(&check),
@@ -2054,7 +2073,21 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(sched["jobs"][0]["name"], "health-check-cron");
+    // A lease is no record of a run: a server whose worker does not run here
+    // says that it lists no job, as the page reads it.
+    assert_eq!(sched["isChecked"], false);
+    assert_eq!(sched["reason"], "no-jobs-here");
+    assert_eq!(sched["jobs"], json!([]));
+
+    // What this release does not count is said as not checked, never as none.
+    for (path, checked) in [
+        ("/api/admin/health/delivery", "isChecked"),
+        ("/api/admin/health/visitor-addresses", "checked"),
+    ] {
+        let (st, _, body) = send(&router, Method::GET, path, &auth_hdr, None).await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body[checked], false, "{path}: {body}");
+    }
 
     for path in [
         "/api/admin/health/capacity",
