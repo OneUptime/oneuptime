@@ -42,6 +42,7 @@ pub mod linear_pattern;
 pub mod llm_costs;
 pub mod metric_type;
 pub mod monitor_probe;
+pub mod monitor_rules;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
 pub mod off_hours;
@@ -410,6 +411,7 @@ pub fn register_model_hooks(
         "Label",
         Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
     )?;
+    monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
@@ -495,7 +497,15 @@ mod tests {
             "MetricSavedView",
             "RumProductAnalyticsSavedView",
             "TraceSavedView",
+            // Rules that fill status pages and SLOs, and what they match
+            "MonitorGroup",
+            "ServiceLevelObjectiveMonitorRule",
+            "StatusPageMonitorGroupRule",
+            "StatusPageMonitorRule",
             // Checks on what is written
+            "IncomingCallLogItem",
+            "IncomingCallPolicyPhoneNumber",
+            "TeamComplianceSetting",
             "LlmCostBudget",
             "LlmModelPrice",
             "RumSessionPin",

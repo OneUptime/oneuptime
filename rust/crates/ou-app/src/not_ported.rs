@@ -847,13 +847,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Required a valid kind, refused a second source of that kind per project, and read from now on create and on re-enable, clearing the last error.",
     },
     NotPortedHook {
-        table: "ServiceLevelObjectiveMonitorRule",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked criteria and patterns, adopted the SLO's legacy monitor labels, wrote SLO feed entries and synced matching monitors after every change.",
-    },
-    NotPortedHook {
         table: "ServiceLevelObjectiveOwnerTeam",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -866,20 +859,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Checked the SLO is the project's and the user a project member, and wrote SLO feed entries when owners were added or removed.",
-    },
-    NotPortedHook {
-        table: "StatusPageMonitorGroupRule",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked that the rule matches something and its name pattern, and added, removed or restored matching monitor groups on the page.",
-    },
-    NotPortedHook {
-        table: "StatusPageMonitorRule",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Checked the match criteria and patterns, published matching monitors on the page on save, and on delete handed them to the remaining rules.",
     },
     NotPortedHook {
         table: "StatusPagePrivateUserSession",
