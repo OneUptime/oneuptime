@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+use super::episode_roles;
 use super::feeds::{self, FeedRecordKind};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
@@ -18,7 +19,7 @@ use super::{
     now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
 };
 use crate::escalation::TriggeredRecordKind;
-use crate::grouping::group_record_in_postgres_with_options;
+use crate::grouping::{group_record_in_postgres_with_options, GroupingOutcome};
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change,
@@ -1195,11 +1196,25 @@ impl ModelHooks for RecordHooks {
                         rec_uuid,
                     )
                     .await;
-                    or_logged(
-                        grouped.map(|_| ()),
-                        (),
+                    let outcome = or_logged(
+                        grouped.map(|(outcome, _)| Some(outcome)),
+                        None,
                         "Episode grouping failed in IncidentService.onCreateSuccess",
                     );
+                    if let Some(GroupingOutcome::CreatedEpisode {
+                        episode_id,
+                        rule_id,
+                        ..
+                    }) = outcome
+                    {
+                        episode_roles::give_grouping_rule_roles(
+                            ctx,
+                            &project_id,
+                            &episode_id,
+                            &rule_id,
+                        )
+                        .await;
+                    }
                     or_logged(
                         apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
                             .await,

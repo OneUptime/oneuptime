@@ -300,3 +300,127 @@ async fn your_logs_is_one_source_a_project_and_reads_from_when_it_is_turned_on()
     assert!(row.get::<Option<String>, _>("lastError").is_none());
     Ok(())
 }
+
+/// `SecurityTelemetrySource` (`SecurityTelemetrySourceService`): one source of each kind a
+/// project, a kind the scan reads, reading from when it is turned on.
+#[tokio::test]
+async fn telemetry_is_one_source_of_each_kind_and_reads_from_when_it_is_turned_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, _rule) = seed_rule(&pool).await?;
+    let service = service(&pool)?;
+    let root = InteractionProps::root();
+    let table = ou_db_pg::metadata::find_table("SecurityTelemetrySource")
+        .ok_or("no SecurityTelemetrySource")?;
+    let unknown = service
+        .create(
+            table,
+            record(json!({ "projectId": project.to_string(), "kind": "metrics" })),
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        refusal(unknown),
+        "Say which telemetry to read: traces, network-flows, audit-log, rum-sessions or cloud-audit."
+    );
+    let before = Utc::now() - Duration::seconds(1);
+    let made = service
+        .create(
+            table,
+            record(json!({ "projectId": project.to_string(), "kind": "traces" })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(made.record.get("isEnabled"), Some(&json!(true)));
+    let cursor = made
+        .record
+        .get("cursor")
+        .and_then(Value::as_str)
+        .ok_or("no cursor")?;
+    assert!(chrono::DateTime::parse_from_rfc3339(cursor)?.with_timezone(&Utc) >= before);
+    let again = service
+        .create(
+            table,
+            record(json!({ "projectId": project.to_string(), "kind": "traces" })),
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        refusal(again),
+        "This telemetry is already a security source in this project. Turn the existing one on or off instead."
+    );
+    // Another kind is a source of its own.
+    service
+        .create(
+            table,
+            record(json!({ "projectId": project.to_string(), "kind": "network-flows" })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// `SecurityCaseNote` (`SecurityCaseNoteService`): a note is a line on its case's timeline,
+/// credited to its author.
+#[tokio::test]
+async fn a_note_on_a_case_is_a_line_on_its_timeline_credited_to_its_author() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, _rule) = seed_rule(&pool).await?;
+    let author = Uuid::new_v4();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt")
+           VALUES ('{author}', 1, 'ana-{a}@example.com', 'Ana', 'ana-{a}', NOW(), NOW());
+           INSERT INTO "SecurityCaseStatus" ("_id", "projectId", "name", "slug", "color", "order", "isNewStatus", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{project}', 'New', 'new-{a}', '#ef4444', 1, true, 1, 'System', NOW(), NOW());
+           INSERT INTO "SecurityCasePriority" ("_id", "projectId", "name", "slug", "color", "order", "isMediumPriority", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{project}', 'Medium', 'medium-{a}', '#eab308', 3, true, 1, 'System', NOW(), NOW());"#,
+        a = author.simple()
+    )))
+    .execute(&pool)
+    .await?;
+    let service = service(&pool)?;
+    let root = InteractionProps::root();
+    let case = service
+        .create(
+            ou_db_pg::metadata::find_table("SecurityCase").ok_or("no SecurityCase")?,
+            record(json!({ "projectId": project.to_string(), "title": "Odd sign-ins" })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let case_id = case
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no case id")?
+        .to_string();
+    service
+        .create(
+            ou_db_pg::metadata::find_table("SecurityCaseNote").ok_or("no SecurityCaseNote")?,
+            record(json!({
+                "projectId": project.to_string(),
+                "securityCaseId": case_id,
+                "note": "Watching **web-01** for now.",
+                "createdByUserId": author.to_string(),
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let line = sqlx::query(
+        r#"SELECT "feedInfoInMarkdown", "userId" FROM "SecurityCaseFeed"
+           WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = 'PrivateNote'"#,
+    )
+    .bind(Uuid::parse_str(&case_id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        line.get::<String, _>("feedInfoInMarkdown"),
+        "📝 Added a note:\n\nWatching **web-01** for now."
+    );
+    assert_eq!(line.get::<Option<Uuid>, _>("userId"), Some(author));
+    Ok(())
+}

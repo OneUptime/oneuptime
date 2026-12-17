@@ -1057,7 +1057,11 @@ impl EpisodeGroupingEngine {
 /// - DB-backed waiting buffer via `groupingWaitKey` when `minimumCount > 1`;
 /// - reopen window + member-rate flapping detection;
 /// - copying episode labels, owners, default assignees, on-call policies, status-page visibility,
-///   member roles, severity elevation, templates, and `suppressAlertNotifications`.
+///   severity elevation, templates, and `suppressAlertNotifications`.
+///
+/// The roles an incident rule gives on the episode it opens are its caller's to give, through the
+/// service, so that the episode's incidents are given them too (`IncidentEpisodeRoleMember`'s
+/// hooks).
 pub async fn group_record_in_postgres_with_options(
     pool: &PgPool,
     encryption_secret: &str,
@@ -1698,7 +1702,7 @@ pub async fn group_record_in_postgres_with_options(
         }
     }
 
-    // Copy rule episode labels, owners, on-call policies, and incident episode roles.
+    // Copy rule episode labels, owners and on-call policies.
     copy_rule_relations_to_episode_in_tx(&mut tx, kind, project_id, rule, new_episode_id, now)
         .await?;
 
@@ -1881,7 +1885,6 @@ struct PgGroupingRule {
     default_assign_to_team_id: Option<Uuid>,
     suppress_alert_notifications: bool,
     show_episode_on_status_page: bool,
-    episode_member_role_assignments: Option<Value>,
     episode_label_ids: Vec<Uuid>,
     episode_owner_user_ids: Vec<Uuid>,
     episode_owner_team_ids: Vec<Uuid>,
@@ -1964,8 +1967,7 @@ async fn load_pg_grouping_rules(
                       "episodeTitleTemplate", "episodeDescriptionTemplate",
                       "defaultAssignToUserId", "defaultAssignToTeamId",
                       FALSE AS "suppressAlertNotifications",
-                      COALESCE("showEpisodeOnStatusPage", FALSE) AS "showEpisodeOnStatusPage",
-                      "episodeMemberRoleAssignments"
+                      COALESCE("showEpisodeOnStatusPage", FALSE) AS "showEpisodeOnStatusPage"
                FROM "IncidentGroupingRule"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isEnabled", TRUE) = TRUE
                ORDER BY "priority" ASC, "_id" ASC"#,
@@ -2000,8 +2002,7 @@ async fn load_pg_grouping_rules(
                       "episodeTitleTemplate", "episodeDescriptionTemplate",
                       "defaultAssignToUserId", "defaultAssignToTeamId",
                       COALESCE("suppressAlertNotifications", FALSE) AS "suppressAlertNotifications",
-                      FALSE AS "showEpisodeOnStatusPage",
-                      NULL::jsonb AS "episodeMemberRoleAssignments"
+                      FALSE AS "showEpisodeOnStatusPage"
                FROM "AlertGroupingRule"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isEnabled", TRUE) = TRUE
                ORDER BY "priority" ASC, "_id" ASC"#,
@@ -2143,10 +2144,6 @@ async fn load_pg_grouping_rules(
                 .try_get("suppressAlertNotifications")
                 .unwrap_or(false),
             show_episode_on_status_page: row.try_get("showEpisodeOnStatusPage").unwrap_or(false),
-            episode_member_role_assignments: row
-                .try_get("episodeMemberRoleAssignments")
-                .ok()
-                .flatten(),
             episode_label_ids: ep_lbls.get(&id).cloned().unwrap_or_default(),
             episode_owner_user_ids: ep_users.get(&id).cloned().unwrap_or_default(),
             episode_owner_team_ids: ep_teams.get(&id).cloned().unwrap_or_default(),
@@ -2740,67 +2737,6 @@ async fn copy_rule_relations_to_episode_in_tx(
         .execute(&mut **tx)
         .await
         .map_err(pg_group_err)?;
-    }
-
-    // IncidentEpisode member role assignments from JSONB.
-    if kind == EpisodeKind::Incident {
-        if let Some(Value::Array(items)) = rule.episode_member_role_assignments.as_ref() {
-            for item in items {
-                let Some(obj) = item.as_object() else {
-                    continue;
-                };
-                let role_id = obj
-                    .get("roleId")
-                    .or_else(|| obj.get("incidentRoleId"))
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s.trim()).ok());
-                let Some(role_uuid) = role_id else {
-                    continue;
-                };
-                let mut user_uuids: Vec<Uuid> = Vec::new();
-                if let Some(uid) = obj
-                    .get("userId")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
-                {
-                    user_uuids.push(uid);
-                }
-                if let Some(Value::Array(arr)) = obj.get("userIds") {
-                    for u in arr {
-                        if let Some(uid) = u.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()) {
-                            if !user_uuids.contains(&uid) {
-                                user_uuids.push(uid);
-                            }
-                        }
-                    }
-                }
-                for uid in user_uuids {
-                    sqlx::query(
-                        r#"INSERT INTO "IncidentEpisodeRoleMember"
-                           ("_id", "version", "projectId", "incidentEpisodeId",
-                            "incidentRoleId", "userId", "createdByActorType",
-                            "createdAt", "updatedAt")
-                           SELECT $1, 1, $2, $3, $4, $5, 'System', $6, $6
-                           WHERE NOT EXISTS (
-                               SELECT 1 FROM "IncidentEpisodeRoleMember"
-                               WHERE "incidentEpisodeId" = $3
-                                 AND "incidentRoleId" = $4
-                                 AND "userId" = $5
-                                 AND "deletedAt" IS NULL
-                           )"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(episode_id)
-                    .bind(role_uuid)
-                    .bind(uid)
-                    .bind(now)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(pg_group_err)?;
-                }
-            }
-        }
     }
 
     Ok(())

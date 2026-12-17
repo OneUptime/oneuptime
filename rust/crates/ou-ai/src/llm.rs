@@ -2232,11 +2232,10 @@ impl LLMClient {
         // send_pinned_request checks the URL and these addresses against the
         // policy before it connects, and refuses them as HttpClientError::Ssrf.
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
-        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
-        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+        if let Err(err) = policy.validate_hostname(&host) {
             return Err(LlmError::SsrfBlocked(format_egress_refusal(
                 cfg.llm_type,
-                &SsrfError::Blocked(format!("forbidden host '{host}'")),
+                &err,
             )));
         }
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
@@ -2440,11 +2439,10 @@ impl LLMClient {
         let port = parsed_url.port_or_known_default().unwrap_or(443);
 
         let policy = build_llm_ssrf_policy(config.is_global_provider, self.extra_allowlist.clone());
-        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
-        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+        if let Err(err) = policy.validate_hostname(&host) {
             return Err(LlmError::SsrfBlocked(format_egress_refusal(
                 config.llm_type,
-                &SsrfError::Blocked(format!("forbidden host '{host}'")),
+                &err,
             )));
         }
         let timeout = Duration::from_secs(30);
