@@ -50,6 +50,7 @@ use crate::investigation::{
     release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
 };
 use crate::investigation_card;
+use crate::investigation_thread;
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmError, LlmType,
@@ -2053,15 +2054,15 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/conversation/send-message",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_send_message),
         )
         .route(
             "/ai-investigation/conversation/respond-to-approval",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_respond_to_approval),
         )
         .route(
             "/ai-investigation/conversation/cancel-run",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_cancel_run),
         )
         .route(
             "/ai-first-responder/page-now",
@@ -2359,15 +2360,15 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/ai-investigation/conversation/send-message",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_send_message),
         )
         .route(
             "/ai-investigation/conversation/respond-to-approval",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_respond_to_approval),
         )
         .route(
             "/ai-investigation/conversation/cancel-run",
-            post(investigation_card::investigation_conversation_not_served),
+            post(investigation_thread::investigation_conversation_cancel_run),
         )
         .route(
             "/ai-first-responder/page-now",

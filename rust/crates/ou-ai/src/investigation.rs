@@ -6,6 +6,11 @@
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
 };
+use crate::ai_context::AiContextActivity;
+use crate::ai_rules::{
+    ai_context_rules, investigation_rules, investigation_scope, InvestigationScope, RuleEntity,
+    RuleSubject,
+};
 use crate::governance::{
     AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
@@ -27,7 +32,6 @@ use crate::toolbox::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
-use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -254,6 +258,29 @@ pub async fn run_agentic_investigation(
     // Gather real subject context from PostgreSQL.
     let subject_context = load_subject_context(pool, project_id, subject_kind, subject_id).await?;
 
+    // What the project's team wrote for OneUptime AI, and the notes of the AI rules that
+    // investigate this incident or alert and match it: first in the prompt, and recorded in the
+    // run's activity word for word.
+    let rules = match RuleEntity::of_kind(subject_kind) {
+        Some(entity) => ai_context_rules(pool, project_id, entity, subject_id).await,
+        None => Vec::new(),
+    };
+    let ai_context = AiContextActivity::read(pool, project_id, &rules).await;
+    let mut seq = 1i32;
+    if let Some(ai_context) = &ai_context {
+        let _ = insert_ai_run_event(
+            pool,
+            project_id,
+            run_id,
+            seq,
+            "ProgressLog",
+            None,
+            Some(&ai_context.event_summary()),
+        )
+        .await;
+        seq += 1;
+    }
+
     // Spawn periodic 60s heartbeat updater while the investigation runs.
     let hb_pool = pool.clone();
     let hb_handle = tokio::spawn(async move {
@@ -303,7 +330,10 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
         project_id.to_string(),
         feature,
         vec![
-            LLMMessage::system(system_prompt.to_string()),
+            LLMMessage::system(ai_context.as_ref().map_or_else(
+                || system_prompt.to_string(),
+                |ai_context| ai_context.with_prompt(system_prompt),
+            )),
             LLMMessage::user(user_prompt),
         ],
         provider_config,
@@ -349,7 +379,6 @@ Use tools to inspect related incidents/alerts, monitors, logs, traces, metrics, 
     // the times the calls ran.
     let mut evidence: Vec<Value> = Vec::new();
     let mut citations: Vec<ReportCitation> = Vec::new();
-    let mut seq = 1i32;
     for exec in &result.tool_executions {
         let started_at = DateTime::<Utc>::from_timestamp_millis(exec.started_at_ms)
             .filter(|_| exec.started_at_ms > 0)
@@ -994,7 +1023,11 @@ pub async fn trigger_investigation_on_create(
     subject_id: Uuid,
 ) -> Result<InvestigationTriggerOutcome, String> {
     let is_incident = subject_kind.eq_ignore_ascii_case("incident");
-    let entity_type = if is_incident { "Incident" } else { "Alert" };
+    let entity = if is_incident {
+        RuleEntity::Incident
+    } else {
+        RuleEntity::Alert
+    };
     let now = Utc::now();
 
     let proj = sqlx::query(
@@ -1043,11 +1076,10 @@ pub async fn trigger_investigation_on_create(
         .await;
     }
 
-    // Load subject metadata (title, description, severity order, resolved flag, monitorId).
-    let (title, description, is_resolved, sev_order, monitor_id) = if is_incident {
+    // Load subject metadata (severity order, resolved flag, monitorId).
+    let (is_resolved, sev_order, monitor_id) = if is_incident {
         let r = sqlx::query(
-            r#"SELECT i."title", i."description",
-                      COALESCE(s."isResolvedState", FALSE) AS "isResolved",
+            r#"SELECT COALESCE(s."isResolvedState", FALSE) AS "isResolved",
                       sev."order" AS "sevOrder"
                FROM "Incident" i
                LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
@@ -1069,21 +1101,13 @@ pub async fn trigger_investigation_on_create(
         .ok()
         .flatten();
         (
-            r.try_get::<Option<String>, _>("title")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            r.try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
             r.try_get::<bool, _>("isResolved").unwrap_or(false),
             r.try_get::<Option<i32>, _>("sevOrder").ok().flatten(),
             mon,
         )
     } else {
         let r = sqlx::query(
-            r#"SELECT a."title", a."description", a."monitorId",
+            r#"SELECT a."monitorId",
                       COALESCE(s."isResolvedState", FALSE) AS "isResolved",
                       sev."order" AS "sevOrder"
                FROM "Alert" a
@@ -1098,14 +1122,6 @@ pub async fn trigger_investigation_on_create(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Alert not found.".to_string())?;
         (
-            r.try_get::<Option<String>, _>("title")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            r.try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
             r.try_get::<bool, _>("isResolved").unwrap_or(false),
             r.try_get::<Option<i32>, _>("sevOrder").ok().flatten(),
             r.try_get::<Option<Uuid>, _>("monitorId").ok().flatten(),
@@ -1163,66 +1179,35 @@ pub async fn trigger_investigation_on_create(
         }
     }
 
-    // Check AutoRemediationRule rows with investigates = TRUE (merged AIInvestigationRule).
-    let inv_rules = sqlx::query(
-        r#"SELECT "_id", "titlePattern", "descriptionPattern", "onlyIfOpenAfterMinutes", "llmProviderId"
-           FROM "AutoRemediationRule"
-           WHERE "projectId" = $1
-             AND "triggerEntityType" = $2
-             AND COALESCE("isEnabled", TRUE) = TRUE
-             AND COALESCE("investigates", FALSE) = TRUE
-             AND "deletedAt" IS NULL
-           ORDER BY "name" ASC"#,
-    )
-    .bind(project_id)
-    .bind(entity_type)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut chosen_provider_id: Option<Uuid> = None;
-    let mut shortest_wait_mins: Option<i32> = None;
-    if !inv_rules.is_empty() {
-        let mut any_matched = false;
-        for r in &inv_rules {
-            let t_pat: Option<String> = r.try_get("titlePattern").ok().flatten();
-            let d_pat: Option<String> = r.try_get("descriptionPattern").ok().flatten();
-            if let Some(p) = t_pat.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if !Regex::new(p).is_ok_and(|re| re.is_match(&title)) {
-                    continue;
-                }
+    // The project's AI rules that investigate say which incidents (or alerts) OneUptime AI
+    // works on, after how long, and with which provider. Investigating only reads, so rules
+    // that cannot be read leave the record in scope.
+    let scope = match investigation_rules(pool, project_id, entity).await {
+        Ok(rules) => match RuleSubject::load(pool, project_id, entity, subject_id).await {
+            Ok(Some(subject)) => investigation_scope(&rules, &subject),
+            Ok(None) => return Err(format!("{} not found.", entity.name())),
+            Err(error) => {
+                tracing::error!(%project_id, "AI: could not read what the AI rules match on; investigating as if there were none: {error}");
+                InvestigationScope::without_rules()
             }
-            if let Some(p) = d_pat.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if !Regex::new(p).is_ok_and(|re| re.is_match(&description)) {
-                    continue;
-                }
-            }
-            any_matched = true;
-            if chosen_provider_id.is_none() {
-                chosen_provider_id = r.try_get("llmProviderId").ok().flatten();
-            }
-            let wait_m = r
-                .try_get::<Option<i32>, _>("onlyIfOpenAfterMinutes")
-                .ok()
-                .flatten()
-                .unwrap_or(0);
-            shortest_wait_mins = Some(match shortest_wait_mins {
-                Some(prev) => prev.min(wait_m),
-                None => wait_m,
-            });
+        },
+        Err(error) => {
+            tracing::error!(%project_id, "AI: could not read the AI rules that investigate; investigating as if there were none: {error}");
+            InvestigationScope::without_rules()
         }
-        if !any_matched {
-            return skip_with_decision(
-                pool,
-                is_incident,
-                subject_id,
-                "no_investigation_rule_matched",
-                "Did not match any enabled AI investigation rule.",
-                now,
-            )
-            .await;
-        }
+    };
+    if !scope.is_in_scope {
+        return skip_with_decision(
+            pool,
+            is_incident,
+            subject_id,
+            "no_investigation_rule_matched",
+            "Did not match any enabled AI investigation rule.",
+            now,
+        )
+        .await;
     }
+    let chosen_provider_id = scope.llm_provider_id;
 
     // Check per-monitor cooldown.
     let dedupe_mins: i64 = if is_incident {
@@ -1269,8 +1254,8 @@ pub async fn trigger_investigation_on_create(
     }
 
     // Handle rule wait (`onlyIfOpenAfterMinutes > 0`).
-    if let Some(wait_m) = shortest_wait_mins.filter(|&m| m > 0) {
-        let wait_until = now + ChronoDuration::minutes(i64::from(wait_m));
+    if scope.wait_minutes > 0 {
+        let wait_until = now + ChronoDuration::minutes(i64::from(scope.wait_minutes));
         let table = if is_incident { "Incident" } else { "Alert" };
         let sql = format!(
             r#"UPDATE "{table}" SET "aiInvestigationWaitUntil" = $1, "updatedAt" = $2 WHERE "_id" = $3 AND "aiInvestigationWaitUntil" IS NULL AND "deletedAt" IS NULL"#

@@ -32,6 +32,7 @@
 
 pub mod agentic;
 pub mod ai_context;
+pub mod ai_rules;
 pub mod api;
 pub mod ask_ai;
 pub mod ask_ai_ratings;
@@ -52,6 +53,7 @@ pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
 pub mod investigation_report;
+pub mod investigation_thread;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;

@@ -24,6 +24,7 @@ use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, CancellationProbe, LlmCompletionBackend,
     ObservabilityToolExecutor, ToolExecutionOutcome, MAX_TOOL_RESULT_CHARS,
 };
+use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::llm::{
     is_js_white_space, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LlmError,
     StopReason, THINKING_ROOM_TOKENS,
@@ -37,16 +38,20 @@ use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::tokens::{count, AiTokenUsageSum};
 
 use super::history::{
-    apply_token_budget, replay, sanitize_generated_title, strip_fabricated_citation_markers,
-    ReplayedMessage, MAX_HISTORY_MESSAGES, MAX_HISTORY_TOKENS,
+    apply_token_budget, replay, replay_shared, sanitize_generated_title,
+    strip_fabricated_citation_markers, ReplayedMessage, MAX_HISTORY_MESSAGES, MAX_HISTORY_TOKENS,
+    MAX_SHARED_THREAD_HISTORY_MESSAGES,
 };
 use super::page_context::{utf16_prefix, PageContext, RequestedPageContext};
-use super::prompt::{build_system_prompt, AiContextActivity, PromptInputs};
+use super::prompt::{build_system_prompt, PromptInputs};
 use super::store::{AskAiStore, ProjectAiSettings, RunCounts, RunEvent};
 use super::tools::citation_label;
 
 /// The AI Log's label for a turn's model calls (`OBSERVABILITY_CHAT_FEATURE`).
 pub const OBSERVABILITY_CHAT_FEATURE: &str = "Observability Chat";
+/// The AI Log's label for the model calls of a turn asked under an investigation
+/// (`INVESTIGATION_THREAD_FEATURE`).
+pub const INVESTIGATION_THREAD_FEATURE: &str = "AI Investigation Conversation";
 /// The AI Log's label for naming a conversation (`CHAT_TITLE_FEATURE`).
 pub const CHAT_TITLE_FEATURE: &str = "Chat Title";
 /// The sequence a run's last event sorts at, after all its progress (`CANCEL_EVENT_SEQUENCE`).
@@ -97,6 +102,21 @@ pub struct TurnDeps {
     pub run_limits: Option<Arc<dyn AiRunLimitsSource>>,
 }
 
+/// What a turn asked in the shared thread of an incident's or alert's investigation reads
+/// besides the conversation (`InvestigationThreadTurnContext`). Everyone who may read the
+/// incident or alert asks in it, so the turn reads everyone's messages, each question with who
+/// asked it, and its conversation is named after the record, never by a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedThread {
+    /// What the thread is about - the record, its investigation and how to work in the
+    /// thread - after the system prompt; `None` when it could not be read, and the turn
+    /// answers without it.
+    pub instructions: Option<String>,
+    /// The notes of the AI rules that investigate the record and match it, read after the
+    /// project's.
+    pub ai_context_rules: Vec<AiContextRule>,
+}
+
 /// One turn: who asked, in which conversation, and the rows it fills in.
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
@@ -120,6 +140,19 @@ pub struct TurnRequest {
     pub timezone: Option<String>,
     /// The tools offered to the person.
     pub offered_tools: Vec<String>,
+    /// The shared thread it is asked in; `None` in a person's own conversation.
+    pub shared_thread: Option<SharedThread>,
+}
+
+impl TurnRequest {
+    /// The AI Log's label for the turn's model calls.
+    fn feature(&self) -> &'static str {
+        if self.shared_thread.is_some() {
+            INVESTIGATION_THREAD_FEATURE
+        } else {
+            OBSERVABILITY_CHAT_FEATURE
+        }
+    }
 }
 
 /// What a turn has done so far.
@@ -563,30 +596,45 @@ async fn initial_messages(
     ai_context: Option<&AiContextActivity>,
 ) -> Result<Vec<LLMMessage>, DbError> {
     let request = &turn.request;
+    let (reader, limit) = match &request.shared_thread {
+        Some(_) => (None, MAX_SHARED_THREAD_HISTORY_MESSAGES),
+        None => (Some(request.user_id), MAX_HISTORY_MESSAGES),
+    };
     let (history, total) = turn
         .deps
         .store
-        .history(
-            request.project_id,
-            request.conversation_id,
-            request.user_id,
-            MAX_HISTORY_MESSAGES,
-        )
+        .history(request.project_id, request.conversation_id, reader, limit)
         .await?;
     let fetched = history.len();
-    let replayable: Vec<ReplayedMessage> = history.iter().rev().filter_map(replay).collect();
+    let replayable: Vec<ReplayedMessage> = history
+        .iter()
+        .rev()
+        .filter_map(if request.shared_thread.is_some() {
+            replay_shared
+        } else {
+            replay
+        })
+        .collect();
     let (kept, budget_dropped) = apply_token_budget(replayable, MAX_HISTORY_TOKENS);
     let dropped = usize::try_from(total)
         .unwrap_or(0)
         .saturating_sub(fetched)
         .saturating_add(budget_dropped);
-    let prompt = build_system_prompt(&PromptInputs {
+    let mut prompt = build_system_prompt(&PromptInputs {
         now: Utc::now(),
         page_context,
         offered_tools: &request.offered_tools,
         language: request.language,
         timezone: request.timezone.as_deref(),
     });
+    if let Some(instructions) = request
+        .shared_thread
+        .as_ref()
+        .and_then(|thread| thread.instructions.as_deref())
+    {
+        prompt.push_str("\n\n");
+        prompt.push_str(instructions);
+    }
     let system = match ai_context {
         Some(activity) => activity.with_prompt(&prompt),
         None => prompt,
@@ -622,7 +670,11 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
             tracing::error!(project_id = %request.project_id, "AI: could not read the project's AI settings; running with the defaults: {error}");
             ProjectAiSettings::default()
         });
-    let ai_context = AiContextActivity::of_project(settings.ai_context.as_deref());
+    let rules = request
+        .shared_thread
+        .as_ref()
+        .map_or(&[][..], |thread| thread.ai_context_rules.as_slice());
+    let ai_context = AiContextActivity::compose(settings.ai_context.as_deref(), rules);
     if let Some(activity) = &ai_context {
         turn.emit(RunEvent {
             event_type: "ProgressLog",
@@ -638,7 +690,7 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
 
     let mut step = AgenticStepRunRequest::new(
         request.project_id.to_string(),
-        OBSERVABILITY_CHAT_FEATURE,
+        request.feature(),
         messages,
         ProjectLlmBackend::request_provider_config(),
     );
@@ -652,7 +704,7 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
     }));
     step.step_kind_label = Some("conversation".to_string());
 
-    let mut context = ProjectLlmCallContext::new(request.project_id, OBSERVABILITY_CHAT_FEATURE);
+    let mut context = ProjectLlmCallContext::new(request.project_id, request.feature());
     context.user_id = Some(request.user_id);
     context.ai_run_id = Some(request.ai_run_id);
     context.llm_provider_id = request.llm_provider_id;
@@ -895,6 +947,8 @@ pub async fn run_turn(deps: TurnDeps, request: TurnRequest) {
     let outcome = answer(&turn).await;
     heartbeat.abort();
     match outcome {
+        // A shared thread is named after its incident or alert, never by a model.
+        Ok(true) if turn.request.shared_thread.is_some() => {}
         Ok(true) => {
             if let Err(error) = generate_title(&turn).await {
                 tracing::error!(ai_run_id = %turn.request.ai_run_id, "AI chat title generation failed: {error}");

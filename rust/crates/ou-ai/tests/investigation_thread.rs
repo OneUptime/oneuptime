@@ -1,0 +1,768 @@
+//! Asking OneUptime AI under an incident's or alert's investigation (#14462), on PostgreSQL:
+//! each button's request with the body the Dashboard sends (`useInvestigationConversation.ts`),
+//! the keys it reads back, the rows the box is drawn from, what the model is told of the
+//! record, and Node's refusals.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt as _;
+use ou_ai::ask_ai::{CHAT_TITLE_FEATURE, INVESTIGATION_THREAD_FEATURE, STOPPED_BY_USER_TEXT};
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::store::memory::InMemoryAiStore;
+use ou_ai::store::{
+    AiPipelineStore, LlmLogRecord, LlmLogStatus, LlmProviderRecord, LlmProviderStore,
+    PgAiPipelinesStore,
+};
+use ou_ai::*;
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_db_pg::{
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Failure = Box<dyn std::error::Error>;
+
+const SEND: &str = "/api/ai-investigation/conversation/send-message";
+const DECIDE: &str = "/api/ai-investigation/conversation/respond-to-approval";
+const STOP: &str = "/api/ai-investigation/conversation/cancel-run";
+const VIEW: &str = "/api/ai-investigation/conversation";
+
+/// The project's AI service: records every call, calls a tool when the script says so, and
+/// answers the rest in turn; with a gate, each call waits for a permit first.
+#[derive(Debug, Default)]
+struct ScriptedProjectLlm {
+    seen: Mutex<Vec<AiLogRequest>>,
+    answers: Mutex<VecDeque<Option<&'static str>>>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+#[async_trait]
+impl ProjectLlm for ScriptedProjectLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.seen.lock().push(request.clone());
+        if let Some(gate) = &self.gate {
+            gate.acquire()
+                .await
+                .map_err(|error| DbError::Database(error.to_string()))?
+                .forget();
+        }
+        let next = self.answers.lock().pop_front();
+        let (content, tool_calls) = match next {
+            // A scripted `None` calls the tool.
+            Some(None) => (
+                "",
+                Some(vec![LLMToolCall {
+                    id: "call-1".to_string(),
+                    name: "query_monitors".to_string(),
+                    arguments: Map::new(),
+                    arguments_parse_error: None,
+                }]),
+            ),
+            Some(Some(answer)) => (answer, None),
+            None => ("Nothing more to add.", None),
+        };
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.total_tokens = 120;
+        log.completion_tokens = 20;
+        Ok(AiLogResponse {
+            content: content.to_string(),
+            stop_reason: Some(if tool_calls.is_some() {
+                StopReason::ToolUse
+            } else {
+                StopReason::Stop
+            }),
+            tool_calls,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: log,
+        })
+    }
+}
+
+/// The server's static provider, which no thread asks.
+#[derive(Debug)]
+struct Unasked;
+
+#[async_trait]
+impl LlmCompletionBackend for Unasked {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(LlmError::Unanswered(
+            "the static provider must not be asked".to_string(),
+        ))
+    }
+}
+
+/// A person, as their browser sends them.
+#[derive(Debug, Clone, Copy)]
+struct Person {
+    id: Uuid,
+    project: Uuid,
+}
+
+struct Fixture {
+    pool: PgPool,
+    app: Router,
+    resolver: Arc<InMemoryAuthResolver>,
+    llm: Arc<ScriptedProjectLlm>,
+    project: Uuid,
+    /// "Priya Nair", a Project Owner.
+    priya: Person,
+    /// "Sam", a Project Member: may read the incident, not OneUptime AI's runs.
+    sam: Person,
+    /// An owner of another project.
+    outsider: Person,
+    incident: Uuid,
+}
+
+async fn one(pool: &PgPool, sql: &'static str, project: Uuid, text: &str) -> Result<Uuid, Failure> {
+    Ok(sqlx::query_scalar(sql)
+        .bind(project)
+        .bind(text)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn seed_project(pool: &PgPool, name: &str, ai_context: &str) -> Result<Uuid, Failure> {
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug, "enableAi", "aiContext")
+           VALUES (1, $1, $2, TRUE, NULLIF($3, '')) RETURNING "_id""#,
+    )
+    .bind(name)
+    .bind(format!("thread-{}", Uuid::new_v4().simple()))
+    .bind(ai_context)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn fixture(
+    pool: PgPool,
+    answers: Vec<Option<&'static str>>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+    has_provider: bool,
+) -> Result<Fixture, Failure> {
+    let project = seed_project(&pool, "Shop", "Payments run on pg-main.").await?;
+    let other_project = seed_project(&pool, "Other", "").await?;
+    let resolver = Arc::new(InMemoryAuthResolver::new(
+        ["thread", "jwt", "secret"].join("-"),
+    ));
+    for id in [project, other_project] {
+        resolver.add_project(ProjectAuthState {
+            project_id: id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let mut people = Vec::new();
+    for (name, project, permission) in [
+        ("Priya Nair", project, "ProjectOwner"),
+        ("Sam", project, "ProjectMember"),
+        ("Otto", other_project, "ProjectOwner"),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", version, email, slug, name) VALUES ($1, 1, $2, $2, $3)"#,
+        )
+        .bind(id)
+        .bind(format!("thread-{id}@example.test"))
+        .bind(name)
+        .execute(&pool)
+        .await?;
+        resolver.set_user_tenant_permissions(
+            id.to_string(),
+            project.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow(permission)],
+            },
+            Vec::new(),
+        );
+        people.push(Person { id, project });
+    }
+
+    // The incident: numbered, with a severity, a state, a monitor and a label.
+    let state = one(
+        &pool,
+        r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState")
+           VALUES (1, $1, 'Investigating', $2, '#ef4444', 1, TRUE) RETURNING "_id""#,
+        project,
+        "investigating",
+    )
+    .await?;
+    let severity = one(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Sev1', $2, '#ef4444', 1) RETURNING "_id""#,
+        project,
+        "sev1",
+    )
+    .await?;
+    let incident: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident" (version, "projectId", title, slug, description, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix")
+           VALUES (1, $1, 'Checkout API down', $2, '5xx from eu-west-1', $3, $4, 42, 'INC-42') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("incident-{}", Uuid::new_v4().simple()))
+    .bind(state)
+    .bind(severity)
+    .fetch_one(&pool)
+    .await?;
+    let label = one(
+        &pool,
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color) VALUES (1, $1, 'prod', $2, '#000000') RETURNING "_id""#,
+        project,
+        "prod",
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+        .bind(incident)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+
+    let llm = Arc::new(ScriptedProjectLlm {
+        seen: Mutex::default(),
+        answers: Mutex::new(answers.into()),
+        gate,
+    });
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let providers = Arc::new(InMemoryAiStore::new());
+    if has_provider {
+        providers.put_provider(LlmProviderRecord {
+            id: Uuid::new_v4(),
+            project_id: None,
+            name: Some("Global provider".to_string()),
+            llm_type: Some("OpenAI".to_string()),
+            api_key: Some("sk-global".to_string()),
+            model_name: Some("gpt-5.1".to_string()),
+            is_global_llm: true,
+            ..LlmProviderRecord::default()
+        });
+    }
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let state = AiState::with_pipeline_store(
+        LLMProviderConfig {
+            llm_type: LlmType::OpenAI,
+            api_key: None,
+            base_url: None,
+            model_name: None,
+            is_global_provider: false,
+            request_timeout_in_seconds: None,
+            azure_api_version: None,
+        },
+        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
+        Arc::new(Unasked),
+        Arc::new(PgAiPipelinesStore::with_service(pool.clone(), service))
+            as Arc<dyn AiPipelineStore>,
+    )
+    .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
+    .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
+    .with_llm_provider_store(providers as Arc<dyn LlmProviderStore>);
+    Ok(Fixture {
+        pool,
+        app: build_app_pipelines_router(Arc::new(state)),
+        resolver,
+        llm,
+        project,
+        priya: people[0],
+        sam: people[1],
+        outsider: people[2],
+        incident,
+    })
+}
+
+impl Fixture {
+    /// A request about the incident, as the box sends it.
+    async fn post(
+        &self,
+        who: Person,
+        route: &str,
+        data: Value,
+    ) -> Result<(StatusCode, Value), Failure> {
+        let mut body = json!({ "subjectType": "incident", "subjectId": self.incident.to_string() });
+        if let (Some(body), Some(data)) = (body.as_object_mut(), data.as_object()) {
+            body.extend(data.clone());
+        }
+        let session = self.resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: who.id.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(route)
+            .header(header::AUTHORIZATION, format!("Bearer {session}"))
+            .header("tenantid", who.project.to_string())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// A question that is taken, and the ids it answers.
+    async fn ask(&self, who: Person, content: &str) -> Result<Value, Failure> {
+        let (status, reply) = self
+            .post(
+                who,
+                SEND,
+                json!({
+                    "content": content,
+                    "permissionMode": "AutoRun",
+                    "language": "de",
+                    "timezone": "Europe/Berlin",
+                }),
+            )
+            .await?;
+        if status != StatusCode::OK {
+            return Err(format!("{SEND} answered {status}: {reply}").into());
+        }
+        Ok(reply)
+    }
+
+    /// The thread, once nothing in it is being answered.
+    async fn settled(&self, who: Person) -> Result<Value, Failure> {
+        for _ in 0..400 {
+            let (status, view) = self.post(who, VIEW, json!({})).await?;
+            if status != StatusCode::OK {
+                return Err(format!("{VIEW} answered {status}: {view}").into());
+            }
+            if view["isBusy"] == json!(false) {
+                return Ok(view);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err("the thread is still busy".into())
+    }
+
+    /// Why a request was refused.
+    async fn refusal(
+        &self,
+        who: Person,
+        route: &str,
+        data: Value,
+    ) -> Result<(StatusCode, String), Failure> {
+        let (status, reply) = self.post(who, route, data).await?;
+        let words = reply["message"]
+            .as_str()
+            .ok_or_else(|| format!("{route} refused nothing: {status} {reply}"))?;
+        Ok((status, words.to_string()))
+    }
+}
+
+fn uuid_of(reply: &Value, key: &str) -> Result<Uuid, Failure> {
+    Ok(Uuid::parse_str(
+        reply[key].as_str().ok_or(format!("no {key} in {reply}"))?,
+    )?)
+}
+
+/// An AI rule that investigates incidents with `criteria`, and its notes.
+async fn seed_rule(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    criteria: Value,
+    ai_context: &str,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType", investigates, criteria, "aiContext")
+           VALUES (1, $1, $2, 'Incident', TRUE, $3, $4)"#,
+    )
+    .bind(project)
+    .bind(name)
+    .bind(criteria)
+    .bind(ai_context)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responders_ask_in_one_thread_about_what_was_investigated() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(
+        pool,
+        vec![
+            None,
+            Some("The checkout monitor is offline [C1]."),
+            Some("Yes: scale the pool."),
+        ],
+        None,
+        true,
+    )
+    .await?;
+    // Its investigation has run, and posted its report.
+    let investigation: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId", "startedAt", "completedAt")
+           VALUES (1, $1, 'Investigation', 'Completed', $2, now() - interval '2 minutes', now() - interval '1 minute') RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(f.incident)
+    .fetch_one(&f.pool)
+    .await?;
+    sqlx::query(
+        r##"INSERT INTO "IncidentFeed" (version, "projectId", "incidentId", "incidentFeedEventType", "feedInfoInMarkdown", "displayColor", "postedAt", "aiRunId")
+           VALUES (1, $1, $2, 'RootCause', 'The connection pool is exhausted [C1].', '#000000', now(), $3)"##,
+    )
+    .bind(f.project)
+    .bind(f.incident)
+    .bind(investigation)
+    .execute(&f.pool)
+    .await?;
+    // Two AI rules with notes: one for what this incident says, one for another's.
+    let says = |text: &str| {
+        json!({
+            "schemaVersion": 1,
+            "filterCondition": "All",
+            "filters": [{ "field": "titlePattern", "operator": "Contains", "value": text }],
+        })
+    };
+    seed_rule(
+        &f.pool,
+        f.project,
+        "Checkout",
+        says("checkout"),
+        "Checkout is three services.",
+    )
+    .await?;
+    seed_rule(
+        &f.pool,
+        f.project,
+        "Search",
+        says("search"),
+        "Search is one service.",
+    )
+    .await?;
+
+    let asked = f.ask(f.priya, "  Which monitors are down?  ").await?;
+    let conversation = uuid_of(&asked, "conversationId")?;
+    let run = uuid_of(&asked, "aiRunId")?;
+    let view = f.settled(f.priya).await?;
+    assert_eq!(view["conversationId"], asked["conversationId"]);
+    let messages = view["messages"].as_array().cloned().unwrap_or_default();
+    assert_eq!(messages.len(), 2, "{view}");
+    assert_eq!(messages[0]["_id"], asked["userMessageId"]);
+    assert_eq!(
+        messages[0]["contentInMarkdown"],
+        json!("Which monitors are down?")
+    );
+    assert_eq!(messages[0]["author"]["name"], json!("Priya Nair"));
+    assert_eq!(messages[1]["_id"], asked["assistantMessageId"]);
+    assert_eq!(messages[1]["status"], json!("Completed"));
+    assert_eq!(
+        messages[1]["contentInMarkdown"],
+        json!("The checkout monitor is offline [C1].")
+    );
+    assert_eq!(messages[1]["citations"][0]["id"], json!("C1"));
+
+    // The thread is the incident's, and of no one person: not in anyone's Ask AI history.
+    let thread = sqlx::query(
+        r#"SELECT title, "incidentId", "createdByUserId", "pageContext" FROM "AIConversation" WHERE "_id" = $1"#,
+    )
+    .bind(conversation)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        thread.try_get::<Option<String>, _>("title")?.as_deref(),
+        Some("Incident INC-42: Checkout API down")
+    );
+    assert_eq!(
+        thread.try_get::<Option<Uuid>, _>("incidentId")?,
+        Some(f.incident)
+    );
+    assert_eq!(thread.try_get::<Option<Uuid>, _>("createdByUserId")?, None);
+    let page: Option<Value> = thread.try_get("pageContext")?;
+    assert_eq!(
+        page.unwrap_or_default()["entityTitle"],
+        json!("INC-42 Checkout API down")
+    );
+
+    // What the model is told: the notes first, the record, its report without its markers.
+    let seen = f.llm.seen.lock().clone();
+    assert_eq!(seen.len(), 2);
+    for call in &seen {
+        assert_eq!(call.feature, INVESTIGATION_THREAD_FEATURE);
+        assert_eq!(call.user_id, Some(f.priya.id));
+        assert_eq!(call.ai_run_id, Some(run));
+        assert!(!call.store_content_previews);
+    }
+    let system = seen[0].messages[0].content.clone();
+    assert!(
+        system.contains("<project_ai_context source=\"project\">\nPayments run on pg-main.\n</project_ai_context>\n\n<project_ai_context source=\"ai_rule\" rule=\"Checkout\">\nCheckout is three services.\n</project_ai_context>"),
+        "{system}"
+    );
+    assert!(!system.contains("Search is one service."), "{system}");
+    for part in [
+        "working alongside the responders on Incident INC-42 \"Checkout API down\"",
+        "Description: 5xx from eu-west-1\nSeverity: Sev1\nCurrent state: Investigating",
+        "Labels: prod",
+        "<investigation_report>\nThe connection pool is exhausted.\n</investigation_report>",
+        "German",
+    ] {
+        assert!(system.contains(part), "no {part:?} in {system}");
+    }
+    assert_eq!(
+        seen[0]
+            .messages
+            .last()
+            .map(|message| message.content.as_str()),
+        Some("[Priya Nair asks]\nWhich monitors are down?")
+    );
+    let notes: Value = sqlx::query_scalar(
+        r#"SELECT "resultSummary" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'ProgressLog'"#,
+    )
+    .bind(run)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        notes["aiContext"]["parts"][1]["ruleName"],
+        json!("Checkout")
+    );
+
+    // A colleague asks next, in the same thread, and the model knows what was said.
+    let again = f.ask(f.sam, "Can we scale it?").await?;
+    assert_eq!(again["conversationId"], asked["conversationId"]);
+    let view = f.settled(f.sam).await?;
+    assert_eq!(view["messages"].as_array().map(Vec::len), Some(4));
+    assert_eq!(view["messages"][2]["author"]["name"], json!("Sam"));
+    let seen = f.llm.seen.lock().clone();
+    let last = seen.last().ok_or("no call")?;
+    let said: Vec<&str> = last.messages[1..]
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said[0], "[Priya Nair asks]\nWhich monitors are down?");
+    assert!(
+        said[1].starts_with("The checkout monitor is offline."),
+        "{said:?}"
+    );
+    assert_eq!(said[2], "[Sam asks]\nCan we scale it?");
+    // A thread is named after its record, never by a model.
+    assert!(seen.iter().all(|call| call.feature != CHAT_TITLE_FEATURE));
+    let threads: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIConversation""#)
+        .fetch_one(&f.pool)
+        .await?;
+    assert_eq!(threads, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_question_is_answered_at_a_time_and_anyone_in_the_thread_stops_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let f = fixture(
+        pool,
+        vec![Some("Too late."), Some("Two monitors are down.")],
+        Some(Arc::clone(&gate)),
+        true,
+    )
+    .await?;
+    assert_eq!(
+        f.refusal(f.sam, STOP, json!({})).await?,
+        (
+            StatusCode::BAD_REQUEST,
+            "OneUptime AI is not answering anything.".to_string()
+        )
+    );
+
+    let asked = f.ask(f.priya, "Which monitors are down?").await?;
+    let (_, view) = f.post(f.sam, VIEW, json!({})).await?;
+    assert_eq!(view["isBusy"], json!(true));
+    assert_eq!(view["activeRun"]["aiRunId"], asked["aiRunId"]);
+    assert_eq!(
+        f.refusal(f.sam, SEND, json!({ "content": "And now?" })).await?.1,
+        "OneUptime AI is still answering a question in this thread. Ask again as soon as it finishes, or stop it."
+    );
+
+    // Sam stops what Priya asked.
+    let (status, stopped) = f.post(f.sam, STOP, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert_eq!(
+        stopped,
+        json!({ "aiRunId": asked["aiRunId"], "cancelled": true })
+    );
+    // The model's answer, when it comes, changes nothing.
+    gate.add_permits(1);
+    let view = f.settled(f.priya).await?;
+    assert_eq!(view["messages"][1]["status"], json!("Cancelled"));
+    assert_eq!(
+        view["messages"][1]["contentInMarkdown"],
+        json!(STOPPED_BY_USER_TEXT)
+    );
+
+    gate.add_permits(1);
+    f.ask(f.sam, "Which monitors are down?").await?;
+    let view = f.settled(f.sam).await?;
+    assert_eq!(
+        view["messages"][3]["contentInMarkdown"],
+        json!("Two monitors are down.")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn questions_and_decisions_are_refused_in_nodes_words() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool.clone(), Vec::new(), None, true).await?;
+    let question = json!({ "content": "Why?" });
+
+    // Someone of another project is not told the incident exists.
+    for (route, data) in [
+        (SEND, question.clone()),
+        (STOP, json!({})),
+        (
+            DECIDE,
+            json!({ "assistantMessageId": Uuid::new_v4().to_string(), "approved": true }),
+        ),
+    ] {
+        let (status, words) = f.refusal(f.outsider, route, data).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {words}");
+        assert_eq!(
+            words, "Incident not found (or you do not have access to it).",
+            "{route}"
+        );
+    }
+    for (data, words) in [
+        (json!({}), "content is required."),
+        (json!({ "content": 5 }), "content is required."),
+        (
+            json!({ "content": "   " }),
+            "Please type a question or a request.",
+        ),
+        (
+            json!({ "content": "x".repeat(8_001) }),
+            "That message is too long. Keep it under 8000 characters.",
+        ),
+    ] {
+        assert_eq!(
+            f.refusal(f.priya, SEND, data).await?,
+            (StatusCode::BAD_REQUEST, words.to_string())
+        );
+    }
+    for (data, words) in [
+        (json!({}), "assistantMessageId is required."),
+        (
+            json!({ "assistantMessageId": Uuid::new_v4().to_string() }),
+            "This conversation has no messages yet.",
+        ),
+    ] {
+        assert_eq!(f.refusal(f.priya, DECIDE, data).await?.1, words);
+    }
+
+    // An answer Node left waiting for an approval: it is not decided here, and can be stopped.
+    let thread: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIConversation" (version, "projectId", "incidentId", title) VALUES (1, $1, $2, 'Incident INC-42') RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(f.incident)
+    .fetch_one(&pool)
+    .await?;
+    let run: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "conversationId", "userId")
+           VALUES (1, $1, 'Chat', 'WaitingForApproval', $2, $3) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(thread)
+    .bind(f.priya.id)
+    .fetch_one(&pool)
+    .await?;
+    let message: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIConversationMessage" (version, "projectId", "conversationId", "userId", role, status, "aiRunId", "toolActions")
+           VALUES (1, $1, $2, $3, 'Assistant', 'WaitingForApproval', $4, $5) RETURNING "_id""#,
+    )
+    .bind(f.project)
+    .bind(thread)
+    .bind(f.priya.id)
+    .bind(run)
+    .bind(json!([{ "id": "a1", "toolName": "acknowledge_incident", "status": "Pending", "requiresApproval": true }]))
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        f.refusal(f.sam, SEND, question.clone()).await?.1,
+        "OneUptime AI is waiting for someone to approve or deny an action in this thread. Decide on it (or stop it) before asking something new."
+    );
+    let decide = |id: Uuid, decided: bool| {
+        let mut data = json!({ "assistantMessageId": id.to_string() });
+        if decided {
+            data["decisions"] = json!([{ "toolCallId": "a1", "approved": true }]);
+        }
+        data
+    };
+    for (data, words) in [
+        (
+            decide(Uuid::new_v4(), true),
+            "Message not found in this conversation.",
+        ),
+        (
+            decide(message, false),
+            "Provide either a `decisions` array or an `approved` boolean.",
+        ),
+        (
+            decide(message, true),
+            "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
+        ),
+    ] {
+        assert_eq!(
+            f.refusal(f.sam, DECIDE, data).await?,
+            (StatusCode::BAD_REQUEST, words.to_string())
+        );
+    }
+    let (status, stopped) = f.post(f.sam, STOP, json!({})).await?;
+    assert_eq!(
+        (status, &stopped["cancelled"]),
+        (StatusCode::OK, &json!(true))
+    );
+    assert_eq!(
+        f.refusal(f.sam, DECIDE, decide(message, true)).await?.1,
+        "This answer is no longer waiting for approval."
+    );
+
+    // Nothing asks a model while AI is off for the project.
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(f.project)
+        .execute(&pool)
+        .await?;
+    let (status, words) = f.refusal(f.priya, SEND, question.clone()).await?;
+    assert_eq!(
+        (status, words.as_str()),
+        (StatusCode::BAD_REQUEST, AI_DISABLED_MESSAGE)
+    );
+    assert!(f.llm.seen.lock().is_empty());
+
+    // Nor without a model to ask.
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool, Vec::new(), None, false).await?;
+    assert_eq!(
+        f.refusal(f.priya, SEND, question).await?.1,
+        "No AI model is set up for this project yet. Add one in Project Settings → AI → LLM Providers, then ask again."
+    );
+    Ok(())
+}
