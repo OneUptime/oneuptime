@@ -17,6 +17,7 @@ use crate::catalog::{
 };
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::ai_agent_status;
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs;
 use crate::executors::retention;
@@ -36,7 +37,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const AGENT_OFFLINE_MINUTES: i64 = 3;
 const AI_AGENT_BRIDGE_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
@@ -118,7 +118,12 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 code_fix_queue::fail_orphaned_queued_runs(&self.deps, &ctx.deadline).await?
             }
             "AIAgent:UpdateConnectionStatus" => {
-                update_ai_agent_connection_status(&self.deps, &ctx.deadline).await?
+                let run =
+                    ai_agent_status::update_ai_agent_connection_status(&self.deps, &ctx.deadline)
+                        .await?;
+                // The Kubernetes and resource AI agents' bridges are swept offline here too.
+                let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
+                run.moved().saturating_add(swept)
             }
             // Revoking a token asks GitLab, through the repository's connection: it is
             // `ou_ai`'s (the minted tokens of `ou_code_host`), which the server registers over
@@ -299,7 +304,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::poll_telegram_updates(&self.deps, &ctx.deadline).await?
             }
             "WorkspaceUserGroup:SyncUserGroups" => {
-                platform_jobs::sync_workspace_user_groups(&self.deps, &ctx.deadline).await?
+                super::workspace_user_groups::sync_workspace_user_groups(&self.deps, &ctx.deadline)
+                    .await?
             }
             _ => {
                 return Err(HandlerError::Failed(format!(
@@ -368,67 +374,6 @@ async fn sweep_stale_bridge_ai_agents(
     Ok(k8s_res
         .rows_affected()
         .saturating_add(res_res.rows_affected()))
-}
-
-/// Marks `AIAgent` rows offline when `lastAlive` is older than 3 minutes (and back online
-/// when fresh), and sweeps stale `KubernetesAiAgent` & `ResourceAiAgent` rows offline.
-async fn update_ai_agent_connection_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(AGENT_OFFLINE_MINUTES);
-    let offline_res = sqlx::query(
-        r#"UPDATE "AIAgent"
-           SET "connectionStatus" = 'disconnected',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgent"
-               WHERE "deletedAt" IS NULL
-                 AND ("connectionStatus" IS NULL OR "connectionStatus" <> 'disconnected')
-                 AND ("lastAlive" IS NULL OR "lastAlive" <= $2)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let online_res = sqlx::query(
-        r#"UPDATE "AIAgent"
-           SET "connectionStatus" = 'connected',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgent"
-               WHERE "deletedAt" IS NULL
-                 AND ("connectionStatus" IS NULL OR "connectionStatus" <> 'connected')
-                 AND "lastAlive" > $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let bridge_res = sweep_stale_bridge_ai_agents(&deps.pool, now).await?;
-
-    Ok(offline_res
-        .rows_affected()
-        .saturating_add(online_res.rows_affected())
-        .saturating_add(bridge_res))
 }
 
 /// `AIAgent:FindPullRequestsToReviewInProduction`: inspects open PRs awaiting review scheduling.

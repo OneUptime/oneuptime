@@ -935,13 +935,42 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
         "escalation rule with neither user nor schedule must fail"
     );
 
-    // 4. WorkspaceUserGroupHooks refuses duplicate (projectId, workspaceType, workspaceGroupId)
+    // 4. WorkspaceUserGroupHooks: a group follows a schedule, and a project
+    // links a workspace's group once (`WorkspaceUserGroupService`).
+    let schedule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Primary', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(schedule_id)
+    .bind(project_id)
+    .bind(format!("primary-{schedule_id}"))
+    .execute(&pool)
+    .await?;
     let mut grp1 = PgRow::new();
     grp1.insert("projectId".to_owned(), json!(project_id.to_string()));
     grp1.insert("workspaceType".to_owned(), json!("Slack"));
-    grp1.insert("workspaceGroupId".to_owned(), json!("S12345"));
+    grp1.insert("workspaceGroupId".to_owned(), json!(" S12345 "));
     grp1.insert("name".to_owned(), json!("Oncallers"));
     grp1.insert("handle".to_owned(), json!("@oncallers"));
+    let mut no_schedule = grp1.clone();
+    no_schedule.insert("onCallDutyPolicySchedules".to_owned(), json!([]));
+    let no_schedule_err = service
+        .create(
+            table_desc(WORKSPACE_USER_GROUP_TABLE)?,
+            no_schedule,
+            &props,
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        no_schedule_err.err().map(|err| err.to_string()).as_deref(),
+        Some("A user group follows at least one on-call schedule. To stop OneUptime from updating it, delete it instead.")
+    );
+    grp1.insert(
+        "onCallDutyPolicySchedules".to_owned(),
+        json!([schedule_id.to_string()]),
+    );
     service
         .create(
             table_desc(WORKSPACE_USER_GROUP_TABLE)?,
@@ -958,9 +987,21 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
             vec![],
         )
         .await;
-    assert!(
-        dup_err.is_err(),
+    assert_eq!(
+        dup_err.err().map(|err| err.to_string()).as_deref(),
+        Some("This user group already follows on-call schedules in this project. Add the schedule to it instead."),
         "duplicate WorkspaceUserGroup must be refused"
+    );
+    let stored_group_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "workspaceGroupId" FROM "WorkspaceUserGroup" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(
+        stored_group_id.as_deref(),
+        Some("S12345"),
+        "the id is trimmed"
     );
 
     // 5. WorkspaceNotificationSummaryHooks validates numberOfDaysOfData 1..=365 and seeds nextSendAt
