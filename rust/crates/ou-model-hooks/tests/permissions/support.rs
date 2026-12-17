@@ -6,7 +6,7 @@ use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
-use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{ModelHooks, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -34,6 +34,7 @@ pub struct World {
 
 /// Somebody signed in, and the one team they are in.
 pub struct Member {
+    pub user: Uuid,
     pub team: Uuid,
     token: String,
 }
@@ -66,6 +67,12 @@ impl Answer {
 impl World {
     /// A project in a database of its own, or none where there is no test server.
     pub async fn new() -> TestResult<Option<Self>> {
+        Self::with_hooks(&[]).await
+    }
+
+    /// The same, with `more` hooks beside this crate's: what a crate this one does not build on
+    /// does to a table's writes, by table.
+    pub async fn with_hooks(more: &[(&str, Arc<dyn ModelHooks>)]) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -74,6 +81,9 @@ impl World {
             &mut hooks,
             &ModelHookDeps::new().with_postgres(pool.clone()),
         )?;
+        for (table, table_hooks) in more {
+            hooks.register(table, table_hooks.clone())?;
+        }
         let resolver = PgAuthResolver::with_signing_key(
             pool.clone(),
             PgAuthSettings {
@@ -188,7 +198,59 @@ impl World {
             now.timestamp() - 1,
             900,
         );
-        Ok(Member { team, token })
+        Ok(Member { user, team, token })
+    }
+
+    /// Links two records in the join table `table`: each by its column and its id.
+    pub async fn link(
+        &self,
+        table: &str,
+        (first, first_id): (&str, Uuid),
+        (second, second_id): (&str, Uuid),
+    ) -> TestResult {
+        let sql = format!(r#"INSERT INTO "{table}" ("{first}", "{second}") VALUES ($1, $2)"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(first_id)
+            .bind(second_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A label of the project.
+    pub async fn label(&self, name: &str) -> TestResult<Uuid> {
+        self.row(
+            "Label",
+            json!({ "projectId": self.project, "name": name, "slug": name, "color": "#000000" }),
+        )
+        .await
+    }
+
+    /// Gives `who`'s team `permission` on the records carrying `label` alone.
+    pub async fn grant_on_label(&self, who: &Member, permission: &str, label: Uuid) -> TestResult {
+        let row = self
+            .row(
+                "TeamPermission",
+                json!({
+                    "projectId": self.project, "teamId": who.team, "permission": permission,
+                    "isBlockPermission": false, "scope": "Labels",
+                }),
+            )
+            .await?;
+        self.link(
+            "TeamPermissionLabel",
+            ("teamPermissionId", row),
+            ("labelId", label),
+        )
+        .await
+    }
+
+    /// How many rows `table` holds.
+    pub async fn count(&self, table: &str) -> TestResult<i64> {
+        let sql = format!(r#"SELECT count(*) FROM "{table}" WHERE "deletedAt" IS NULL"#);
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// What the API answers `who`, asked in the project.
