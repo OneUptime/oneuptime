@@ -4460,8 +4460,7 @@ async fn security_events_ingest(
         })
         .collect();
 
-    let written =
-        write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await;
+    let written = write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await;
     // Counted at the rows it stored, as Security Events usage is; a batch that
     // could not be stored, and is sent again, counts nothing.
     if let (Some(gate), Some(charge)) = (

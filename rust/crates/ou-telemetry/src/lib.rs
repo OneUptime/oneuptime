@@ -44,12 +44,11 @@ pub use auth::{
     encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
     format_refusal_response, is_protobuf_request, resolve_telemetry_client_origin, AuthRefusal,
     AuthorizedIngest, BatchCount, BudgetCharge, BudgetLimits, BudgetRefusal, BudgetRefusalKind,
-    BudgetScope, BudgetSignal, ChargedScope,
-    FormattedRefusalResponse, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
-    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, KeyLookupOutcome, OriginAllowList,
-    QueueShedder, RefusalField, RpmDecision, RpmRateLimiter, TelemetryIngestSurface,
-    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
-    ValidateTokenResponse,
+    BudgetScope, BudgetSignal, ChargedScope, FormattedRefusalResponse, InMemoryBudgetGate,
+    InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup,
+    KeyLookupOutcome, OriginAllowList, QueueShedder, RefusalField, RpmDecision, RpmRateLimiter,
+    TelemetryIngestSurface, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    TelemetryIngestionSwitch, ValidateTokenResponse,
 };
 pub use billing_admission::{
     shared_generation_key, shared_verdict_key, PaymentAuthorization, PgBillingProjectAdmission,
@@ -59,8 +58,7 @@ pub use billing_admission::{
 };
 pub use budget_gate::{
     budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, AdmissionMode,
-    BudgetDay,
-    InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
+    BudgetDay, InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
     StoredSignalLimits, BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX, BUDGET_LUA_SCRIPT,
     BUDGET_RATE_KEY_PREFIX, BUDGET_RECONCILE_LUA_SCRIPT, BUDGET_SETTINGS_TTL,
     BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,

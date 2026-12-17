@@ -1453,9 +1453,7 @@ impl PgValkeyBudgetGate {
             Some(held) => held,
             None => {
                 let read = match self.connected() {
-                    Some(client) => {
-                        counter::read_used_bytes(client, day_id, signal, &scopes).await
-                    }
+                    Some(client) => counter::read_used_bytes(client, day_id, signal, &scopes).await,
                     None => return,
                 };
                 match read {
@@ -1555,7 +1553,11 @@ fn resolve_owner_budgets(
         .iter()
         .enumerate()
         .filter_map(|(project_index, budget)| {
-            let own = budget.daily_gb.get(&signal).copied().and_then(gb_to_bytes)?;
+            let own = budget
+                .daily_gb
+                .get(&signal)
+                .copied()
+                .and_then(gb_to_bytes)?;
             let daily_budget_bytes = ceiling.map_or(own, |ceiling| own.min(ceiling));
             Some(BatchBudget {
                 project_index,

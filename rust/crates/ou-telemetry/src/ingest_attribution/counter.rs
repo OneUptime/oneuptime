@@ -237,14 +237,7 @@ pub async fn settle(
     let mut keys: Vec<String> = settlement
         .scopes
         .iter()
-        .map(|scope| {
-            budget_day_key(
-                settlement.day_id,
-                scope.scope,
-                &scope.scope_id,
-                signal_slug,
-            )
-        })
+        .map(|scope| budget_day_key(settlement.day_id, scope.scope, &scope.scope_id, signal_slug))
         .collect();
     keys.push(budget_active_set_key(settlement.day_id));
     keys.push(usage_key(bucket_id, settlement.project_id));
@@ -365,10 +358,7 @@ pub async fn read_usage(
     let pipeline = client.pipeline();
     for project_id in project_ids {
         let _: () = pipeline
-            .custom(
-                command("HGETALL"),
-                vec![usage_key(bucket_id, project_id)],
-            )
+            .custom(command("HGETALL"), vec![usage_key(bucket_id, project_id)])
             .await?;
     }
     let hashes: Vec<HashMap<String, String>> = pipeline.all().await?;
@@ -430,10 +420,7 @@ mod tests {
                 .single()
                 .unwrap_or_default()
         );
-        assert_eq!(
-            usage_bucket_id(usage_bucket_start(bucket + 1)),
-            bucket + 1
-        );
+        assert_eq!(usage_bucket_id(usage_bucket_start(bucket + 1)), bucket + 1);
         assert_eq!(usage_key(7, "p1"), "telemetry:usage:bucket:7:p1");
         assert_eq!(usage_active_set_key(7), "telemetry:usage:active:7");
     }

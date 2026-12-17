@@ -24,6 +24,7 @@ pub mod pg_key_store;
 pub mod probe_heartbeat;
 pub mod probe_ingest;
 pub mod probe_scheduling;
+pub mod probe_syslog_budgets;
 pub mod probe_work;
 pub mod replay_artifacts;
 pub mod replay_liveness;

@@ -12,7 +12,7 @@
 //! Most projects have no budget and publish no usage: their rows are not
 //! measured at all.
 
-use crate::auth::{AuthorizedIngest, BudgetCharge, BudgetSignal, IngestionBudgetGate};
+use crate::auth::{BatchCount, BudgetCharge, BudgetSignal, IngestionBudgetGate};
 use crate::billable::{billable_row_bytes, is_billing_excluded_entity_type};
 use crate::ingest_attribution::{usage_resource_name, AdmittedResource, BatchAttribution};
 use crate::service_resolution::ResolvedPrimaryEntity;
@@ -22,7 +22,7 @@ use std::fmt;
 /// What the rows of a batch count, as they are written.
 pub struct BatchMeter<'a> {
     gate: &'a dyn IngestionBudgetGate,
-    charge: Option<&'a BudgetCharge>,
+    charge: Option<BudgetCharge>,
     attribution: Option<BatchAttribution>,
     stored_bytes: u64,
 }
@@ -45,42 +45,60 @@ pub struct MeteredResource {
 }
 
 impl<'a> BatchMeter<'a> {
-    /// The meter of the batch `authorized` sent of `signal`.
+    /// The meter of a batch of `project_id`'s `signal`, counted at `counted`
+    /// as it arrived.
     pub async fn for_batch(
         gate: &'a dyn IngestionBudgetGate,
-        authorized: &'a AuthorizedIngest,
+        project_id: &str,
         signal: BudgetSignal,
+        counted: &BatchCount,
     ) -> BatchMeter<'a> {
         Self {
             gate,
-            charge: authorized.counted.charge.as_ref(),
-            attribution: gate
-                .attribute(&authorized.policy.project_id, signal, &authorized.counted)
-                .await,
+            charge: counted.charge.clone(),
+            attribution: gate.attribute(project_id, signal, counted).await,
             stored_bytes: 0,
         }
     }
 
-    /// Offers the `records` a resource sent: what to count its rows on, or
-    /// none when they are dropped, as a budget of its team or label is used up.
+    /// Offers the `records` the resource a block of an export is filed under
+    /// sent ([`BatchMeter::admit`]).
     pub fn admit_resource(
         &mut self,
         resolved: &ResolvedPrimaryEntity,
         records: usize,
     ) -> Option<MeteredResource> {
         let entity = &resolved.entity;
+        // Named only where it is counted: most batches are not attributed.
+        let name = if self.attribution.is_some() {
+            usage_resource_name(resolved)
+        } else {
+            String::new()
+        };
+        self.admit(&entity.id, entity.entity_type, &name, records)
+    }
+
+    /// Offers the `records` a resource sent: what to count its rows on, or
+    /// none when they are dropped, as a budget of its team or label is used up.
+    pub fn admit(
+        &mut self,
+        id: &str,
+        kind: &str,
+        name: &str,
+        records: usize,
+    ) -> Option<MeteredResource> {
         let admitted = match self.attribution.as_mut() {
             None => None,
             Some(attribution) => Some(attribution.admit_resource(
-                &entity.id,
-                entity.entity_type,
-                &usage_resource_name(resolved),
+                id,
+                kind,
+                name,
                 u64::try_from(records).unwrap_or(u64::MAX),
             )?),
         };
         Some(MeteredResource {
             admitted,
-            is_billable: !is_billing_excluded_entity_type(Some(entity.entity_type)),
+            is_billable: !is_billing_excluded_entity_type(Some(kind)),
         })
     }
 
@@ -106,7 +124,7 @@ impl<'a> BatchMeter<'a> {
     /// Counts the batch, once its rows are stored. One that could not be
     /// counts nothing: its sender is told to send it again.
     pub async fn settle(self, is_stored: bool) {
-        if let Some(charge) = self.charge {
+        if let Some(charge) = &self.charge {
             let stored_bytes = if is_stored { self.stored_bytes } else { 0 };
             self.gate.settle_charge(charge, stored_bytes).await;
         }

@@ -418,7 +418,10 @@ async fn a_team_that_used_up_its_budget_has_its_services_dropped_and_no_one_else
         let both = [("checkout", "order placed"), ("payments", "charged")];
         assert_eq!(fixture.send_logs(&both).await?, StatusCode::OK);
         let first = fixture.stored().await?;
-        assert!(first.contains_key("checkout"), "the last batch with room is stored whole");
+        assert!(
+            first.contains_key("checkout"),
+            "the last batch with room is stored whole"
+        );
 
         // The sender is not told: it is answered as ever.
         assert_eq!(fixture.send_logs(&both).await?, StatusCode::OK);
@@ -482,8 +485,8 @@ async fn a_batch_that_could_not_be_stored_counts_nothing() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_sender_nobody_can_answer_is_dropped_over_a_used_up_day_and_never_for_its_rate() -> TestResult
-{
+async fn a_sender_nobody_can_answer_is_dropped_over_a_used_up_day_and_never_for_its_rate(
+) -> TestResult {
     let fixture = ou_testkit::or_skip!(Fixture::new(1024).await?);
     let outcome = async {
         // A KiB of metrics a day, at a byte a second.

@@ -385,6 +385,17 @@ impl OtlpIngestService {
         ))
     }
 
+    /// The meter of the batch `authorized` sent of `signal`.
+    async fn meter(&self, authorized: &AuthorizedIngest, signal: BudgetSignal) -> BatchMeter<'_> {
+        BatchMeter::for_batch(
+            self.budget_gate.as_ref(),
+            &authorized.policy.project_id,
+            signal,
+            &authorized.counted,
+        )
+        .await
+    }
+
     /// Processes and durably commits a typed [`OtlpLogsRequest`] through the full
     /// special-log parser -> drop filter -> fail-closed scrub -> pipeline -> exception
     /// -> WAL stack (shared by `/otlp/v1/logs`, gRPC, and secondary log protocols).
@@ -394,9 +405,7 @@ impl OtlpIngestService {
         req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let mut meter =
-            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Logs)
-                .await;
+        let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
         let stored = self
             .store_logs(authorized, req, service_name_header, &mut meter)
             .await;
@@ -578,9 +587,7 @@ impl OtlpIngestService {
         req: &OtlpTracesRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let mut meter =
-            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Traces)
-                .await;
+        let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
         let stored = self
             .store_traces(authorized, req, service_name_header, &mut meter)
             .await;
@@ -737,9 +744,7 @@ impl OtlpIngestService {
         req: &OtlpMetricsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let mut meter =
-            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Metrics)
-                .await;
+        let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
         let stored = self
             .store_metrics(authorized, req, service_name_header, &mut meter)
             .await;
@@ -922,9 +927,7 @@ impl OtlpIngestService {
         req: &OtlpProfilesRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let mut meter =
-            BatchMeter::for_batch(self.budget_gate.as_ref(), authorized, BudgetSignal::Profiles)
-                .await;
+        let mut meter = self.meter(authorized, BudgetSignal::Profiles).await;
         let stored = self
             .store_profiles(authorized, req, service_name_header, &mut meter)
             .await;

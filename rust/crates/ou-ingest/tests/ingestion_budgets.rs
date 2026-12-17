@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::probe_syslog_budgets::HeldBatch;
 use ou_ingest::{compatible, secondary};
 use ou_telemetry::auth::{
     BudgetCharge, BudgetLimits, BudgetRefusal, BudgetSignal, ChargedScope, InMemoryBudgetGate,
@@ -206,6 +207,67 @@ async fn security_events_count_against_their_own_budget_at_the_rows_they_store()
     assert_eq!(
         gate.settled.lock().map(|settled| settled.clone()).ok(),
         Some(vec![(arrived, stored)])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_probes_syslog_is_dropped_for_the_projects_over_their_budget_alone() -> TestResult {
+    let line = |project: &str, device: &str, body: &str| {
+        json!({
+            "projectId": project,
+            "primaryEntityId": device,
+            "primaryEntityType": "NetworkDevice",
+            "attributes": { "networkDevice.name": device },
+            "body": body,
+        })
+    };
+    let batch = vec![
+        line("p1", "switch-1", "link down"),
+        line("p2", "router-9", "bgp neighbor lost"),
+        line("p1", "switch-2", "link up"),
+    ];
+    let gate = InMemoryBudgetGate::new();
+    // Over its day, and far over its rate: only the day drops it.
+    gate.set_project_signal_limits(
+        "p2",
+        BudgetSignal::Logs,
+        BudgetLimits {
+            daily_bytes: Some(1),
+            rate_bytes_per_sec: None,
+        },
+    );
+    let held = HeldBatch::of(&gate, batch.clone()).await;
+    let projects: Vec<&Value> = held.rows.iter().map(|row| &row["projectId"]).collect();
+    assert_eq!(projects, ["p1", "p1"]);
+
+    // Each project's share is counted as it arrived, then at what it stored.
+    let noting = NotingGate::default();
+    let held = HeldBatch::of(&noting, batch.clone()).await;
+    assert_eq!(held.rows.len(), 3);
+    held.settle(true).await;
+    let stored = |rows: &[&Value]| -> u64 { rows.iter().map(|row| estimate_row_bytes(*row)).sum() };
+    let arrived = |rows: &[&Value]| -> u64 {
+        rows.iter()
+            .filter_map(|row| row["body"].as_str())
+            .map(|body| body.len() as u64)
+            .sum()
+    };
+    let (p1, p2) = ([&batch[0], &batch[2]], [&batch[1]]);
+    assert_eq!(
+        noting.settled.lock().map(|settled| settled.clone()).ok(),
+        Some(vec![
+            (arrived(&p1), stored(&p1)),
+            (arrived(&p2), stored(&p2)),
+        ])
+    );
+
+    // A batch that could not be stored counts nothing: the probe sends it again.
+    let noting = NotingGate::default();
+    HeldBatch::of(&noting, batch.clone()).await.settle(false).await;
+    assert_eq!(
+        noting.settled.lock().map(|settled| settled.clone()).ok(),
+        Some(vec![(arrived(&p1), 0), (arrived(&p2), 0)])
     );
     Ok(())
 }

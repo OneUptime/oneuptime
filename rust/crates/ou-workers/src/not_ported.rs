@@ -769,11 +769,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
-        "TelemetryUsage:PublishTelemetryUsageMetrics",
-        14517,
-        "Posts per-project estimates for logs, traces and metrics; Node posted usage per resource from the ingest counters.",
-    ),
-    partial(
         "ThreatIntel:MatchThreatIntelIndicators",
         14511,
         "Creates cases and detections only, ignoring the feed's flags; Node also created alerts, incidents, findings and risk as each feed asked.",

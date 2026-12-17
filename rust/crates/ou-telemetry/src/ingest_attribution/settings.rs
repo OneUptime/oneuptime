@@ -207,7 +207,8 @@ pub struct AttributionSettings {
 
 impl std::fmt::Debug for AttributionSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AttributionSettings").finish_non_exhaustive()
+        f.debug_struct("AttributionSettings")
+            .finish_non_exhaustive()
     }
 }
 
@@ -485,12 +486,7 @@ mod tests {
         // Nothing was ever read: nothing is known, and it is asked again soon.
         assert_eq!(*shared.get(&clock, "numbers", fails()).await, 0);
         manual.advance(FAILED_READ_TTL);
-        assert_eq!(
-            *shared
-                .get(&clock, "numbers", || async { Ok(7) })
-                .await,
-            0
-        );
+        assert_eq!(*shared.get(&clock, "numbers", || async { Ok(7) }).await, 0);
         settled(&shared).await;
         assert_eq!(*shared.get(&clock, "numbers", fails()).await, 7);
 
@@ -500,19 +496,20 @@ mod tests {
         assert_eq!(*shared.get(&clock, "numbers", fails()).await, 7);
 
         shared.forget();
-        assert_eq!(
-            *shared
-                .get(&clock, "numbers", || async { Ok(9) })
-                .await,
-            9
-        );
+        assert_eq!(*shared.get(&clock, "numbers", || async { Ok(9) }).await, 9);
     }
 
     #[test]
     fn every_kind_telemetry_is_filed_under_is_read_by_team_and_by_label() {
         let owned = owned_resources_sql();
         let labelled = labelled_resources_sql();
-        for kind in ["Service", "Host", "KubernetesCluster", "IoTFleet", "DatabaseServer"] {
+        for kind in [
+            "Service",
+            "Host",
+            "KubernetesCluster",
+            "IoTFleet",
+            "DatabaseServer",
+        ] {
             assert!(
                 owned.contains(&format!(r#"FROM "{kind}OwnerTeam""#)),
                 "{kind}: {owned}"

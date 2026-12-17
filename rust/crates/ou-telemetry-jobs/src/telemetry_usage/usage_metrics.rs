@@ -407,13 +407,14 @@ mod tests {
     fn a_point_is_keyed_to_its_resource_and_carries_whose_it_is() {
         let project = Uuid::from_u128(1);
         let service = Uuid::from_u128(2);
-        let entry = |resource_type: &str, resource_id: String, resource_name: &str, bytes| UsageEntry {
-            signal_slug: "traces".to_string(),
-            resource_type: resource_type.to_string(),
-            resource_id,
-            resource_name: resource_name.to_string(),
-            bytes,
-        };
+        let entry =
+            |resource_type: &str, resource_id: String, resource_name: &str, bytes| UsageEntry {
+                signal_slug: "traces".to_string(),
+                resource_type: resource_type.to_string(),
+                resource_id,
+                resource_name: resource_name.to_string(),
+                bytes,
+            };
         let rows = usage_rows(
             project,
             &[

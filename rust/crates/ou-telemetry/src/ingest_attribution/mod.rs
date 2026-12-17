@@ -383,10 +383,7 @@ pub fn usage_resource_name(resolved: &ResolvedPrimaryEntity) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map_or_else(
-            || unnamed.to_string(),
-            |name| format!("{prefix}/{name}"),
-        )
+        .map_or_else(|| unnamed.to_string(), |name| format!("{prefix}/{name}"))
 }
 
 #[cfg(test)]
