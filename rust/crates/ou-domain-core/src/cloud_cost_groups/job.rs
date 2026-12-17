@@ -9,11 +9,11 @@
 //! stop the others; the run then fails, naming it, and the next run tries it again.
 
 use super::sync::{is_tag_view_due, read_costs_read_at, read_made_views, GroupMaker};
-use crate::cloud_budgets::rotation::{order_for_rotation, read_cursor, RotationRun};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use std::collections::BTreeMap;

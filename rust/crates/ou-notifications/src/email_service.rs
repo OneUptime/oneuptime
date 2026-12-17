@@ -172,8 +172,8 @@ pub const AMAZON_SES_IAM_ROLE_REGION_MESSAGE: &str =
 pub const AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE: &str =
     "Amazon SES needs a Role ARN and a Region to sign in with an IAM role.";
 
-/// What an Amazon SES config that signs in with an IAM role is refused with here: Rust
-/// cannot assume a role yet.
+/// What an Amazon SES config that signs in with a project's IAM role is refused with when the
+/// server has no AWS credentials of its own to assume the role with.
 pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str =
     "Amazon SES cannot sign in with an IAM role on this server yet. Sign in with an access key instead.";
 
@@ -505,12 +505,15 @@ impl ProviderMailTransports {
             if region.is_empty() {
                 return refused(AMAZON_SES_IAM_ROLE_REGION_MESSAGE);
             }
+            // The chain's words say what is missing and where to give it.
             let creds = self
                 .aws_sts
                 .resolve_server_credentials(&region)
                 .await
-                .map_err(|_| {
-                    EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
+                .map_err(|problem| {
+                    EmailSendError::BadData(format!(
+                        "Amazon SES could not sign in with this server's IAM role. {problem}"
+                    ))
                 })?;
             return Ok(AmazonSesTransport {
                 region,
@@ -534,7 +537,7 @@ impl ProviderMailTransports {
                 .assume_role(&role_arn, Some(&external_id), &region)
                 .await
                 .map_err(|err| {
-                    if err.contains("No AWS credentials") {
+                    if err.starts_with(crate::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE) {
                         EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
                     } else {
                         EmailSendError::BadData(err)

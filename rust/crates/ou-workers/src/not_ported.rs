@@ -429,11 +429,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
-        "OnCallDutyPolicy:WeeklyReadinessDigest",
-        14513,
-        "Tells owners only about responders with no verified contact method; Node also reported partly ready responders, non-members and undelivered methods.",
-    ),
-    partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
         "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
@@ -551,12 +546,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security and Elastic Security only; a poll of AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub and Google Workspace only; a poll of Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security or Elastic Security connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub or Google Workspace connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -634,11 +629,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
     partial(
-        "UserOnCallLogTimeline:SettleStuckNotifications",
-        14513,
-        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
-    ),
-    partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",
         14510,
         "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",
@@ -647,11 +637,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "VideoCall:GetIncidentCallTranscripts",
         14510,
         "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
-    ),
-    partial(
-        "WorkspaceNotificationSummary:SendSummary",
-        14510,
-        "Posts a count of incidents and alerts; Node built the summary its type, items and filters asked for, on its schedule, to Slack and Teams channels.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",

@@ -855,4 +855,102 @@ mod tests {
             "Waiting for Valkey at valkey-a:26379: connection refused (ECONNREFUSED). Check that Valkey and its Sentinels are running, and VALKEY_SENTINELS and VALKEY_SENTINEL_NAME in config.env (Helm: externalValkey.sentinel). Trying again in 10 s."
         );
     }
+
+    /// `oneuptime doctor` reads the server's own lines as `npm run doctor`
+    /// does (#14924): which datastore it waits for, what to check, and which
+    /// migration it applies, whatever the logger put before or after them.
+    #[test]
+    fn oneuptime_doctor_reads_the_server_s_wait_and_migration_lines() {
+        use ou_db_pg::migration_progress::{
+            applied_line, applying_line, place_of, still_applying_line, SCHEMA_MIGRATION,
+        };
+        use ou_ops::doctor::services::{
+            compose_check_of, datastore_wait_of, lines_since_datastore_wait,
+            migration_in_progress_of,
+        };
+
+        let wrong_password = DatastoreFailure::of_message(Datastore::Valkey, "WRONGPASS no");
+        let waiting = waiting_line(
+            Datastore::Valkey,
+            "valkey:6379",
+            &wrong_password,
+            Duration::from_secs(20),
+            HintOptions::default(),
+        );
+        let logged = |line: &str| {
+            format!(
+                "2026-12-17T10:00:00.000000Z  WARN ou_app::startup: {line} operator_notice=true"
+            )
+        };
+        let wait = datastore_wait_of(&[
+            logged(&waiting),
+            "Postgres pool: 50 connections.".to_string(),
+        ]);
+        assert_eq!(
+            wait.as_ref().map(|wait| (
+                wait.datastore.as_str(),
+                wait.address.as_str(),
+                wait.cause.as_str(),
+                wait.retry_seconds
+            )),
+            Some((
+                "Valkey",
+                "valkey:6379",
+                "authentication failed (WRONGPASS)",
+                20
+            ))
+        );
+        assert_eq!(
+            wait.map(|wait| compose_check_of(&wait.check)),
+            Some("Check VALKEY_PASSWORD in config.env.".to_string())
+        );
+        let starting =
+            DatastoreFailure::of_message(Datastore::Postgres, "the database system is starting up");
+        let postgres_starting = waiting_line(
+            Datastore::Postgres,
+            "postgres:5432",
+            &starting,
+            Duration::from_secs(5),
+            HintOptions::default(),
+        );
+        assert_eq!(
+            datastore_wait_of(&[logged(&postgres_starting)]).map(|wait| wait.check),
+            Some(String::new())
+        );
+
+        let place = place_of(3, 12);
+        let name = "AddFooIndex1809230000000";
+        let started = logged(&applying_line(SCHEMA_MIGRATION, name, &place));
+        let still = logged(&still_applying_line(
+            SCHEMA_MIGRATION,
+            name,
+            &place,
+            Duration::from_secs(270),
+        ));
+        let done = logged(&applied_line(
+            SCHEMA_MIGRATION,
+            name,
+            &place,
+            Duration::from_secs(282),
+        ));
+        let progress = migration_in_progress_of(&[started.clone(), still.clone()]);
+        assert_eq!(
+            progress.map(|found| (found.kind, found.name, found.place)),
+            Some((
+                "schema".to_string(),
+                name.to_string(),
+                " (3 of 12)".to_string()
+            ))
+        );
+        assert_eq!(
+            migration_in_progress_of(&[started.clone(), still, done]),
+            None
+        );
+        // Cut short by a wait for PostgreSQL: the wait is what it does now.
+        let log = [started, logged(&postgres_starting)];
+        assert_eq!(
+            migration_in_progress_of(lines_since_datastore_wait(&log)),
+            None
+        );
+    }
 }

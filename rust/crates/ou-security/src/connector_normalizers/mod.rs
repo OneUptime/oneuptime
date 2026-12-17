@@ -8,8 +8,10 @@
 //! (`SecurityEventConnectorCatalog`): they are what the check for records stored before asks for,
 //! so a test there holds each module's to the catalog's.
 
+pub mod aws_security_hub;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
+pub mod google_workspace;
 pub mod microsoft_365_audit;
 pub mod microsoft_defender_xdr;
 pub mod microsoft_entra_id;
