@@ -3164,16 +3164,10 @@ impl PgGovernanceStore {
             env,
             run.started_at,
         ));
-        let cancelled = async {
-            let nobody_can_ask = cancel.wait_for(|requested| *requested).await.is_err();
-            match nobody_can_ask {
-                true => std::future::pending().await,
-                false => (),
-            }
-        };
         let outcome = tokio::select! {
             outcome = work => Some(outcome),
-            () = cancelled => None,
+            // When nobody can ask any more, the run goes on to its end.
+            Ok(_) = cancel.wait_for(|requested| *requested) => None,
         };
         match outcome {
             Some(Ok((location, pg_size, ch_size, manifest))) => {
