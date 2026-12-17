@@ -81,6 +81,15 @@ impl Scene {
 
     /// A team of the project that gives its members `permission`.
     async fn team(&self, permission: &str) -> TestResult<Uuid> {
+        self.team_with(permission, false).await
+    }
+
+    /// A team of the project that keeps `permission` from its members (a block).
+    async fn blocking_team(&self, permission: &str) -> TestResult<Uuid> {
+        self.team_with(permission, true).await
+    }
+
+    async fn team_with(&self, permission: &str, is_block: bool) -> TestResult<Uuid> {
         let team = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
@@ -95,12 +104,13 @@ impl Scene {
         sqlx::query(
             r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission",
                    "isBlockPermission", "scope")
-               VALUES ($1, 1, $2, $3, $4, false, 'All')"#,
+               VALUES ($1, 1, $2, $3, $4, $5, 'All')"#,
         )
         .bind(Uuid::new_v4())
         .bind(self.project)
         .bind(team)
         .bind(permission)
+        .bind(is_block)
         .execute(&self.pool)
         .await?;
         Ok(team)
@@ -200,6 +210,17 @@ impl Scene {
         ))
     }
 
+    /// How many memberships of the project `person` has.
+    async fn memberships_of(&self, person: &Person) -> TestResult<i64> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2"#,
+        )
+        .bind(self.project)
+        .bind(person.id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Whether `person` may still read something of the project, as every member may: its
     /// numbering.
     async fn may_read(&self, person: &Person) -> TestResult<bool> {
@@ -290,5 +311,63 @@ async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_re
 
     // Nobody else's access changed.
     assert!(scene.may_read(&owner).await?);
+    Ok(())
+}
+
+/// Leaving a team is held to what Node's leave route held it to. Leaving a team whose block keeps
+/// something from the person, while another team keeps them in the project, lifts that block, so
+/// it needs the permission the block takes away (`assertRemoverMayLiftBlocks`); leaving a team
+/// that blocks nothing does not. While SCIM Push Groups manages the project's teams nobody leaves
+/// one by hand. What is refused removes nothing.
+#[tokio::test]
+async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start(pool).await?;
+    let members = scene.team("ProjectMember").await?;
+    let kept_from_billing = scene.blocking_team("ManageProjectBilling").await?;
+    let (person, memberships) = scene.person(false, &[members, kept_from_billing]).await?;
+    let leave = |membership: Uuid| format!("/api/team-member/{membership}/leave");
+
+    let (status, body) = scene
+        .ask(&person, Method::POST, &leave(memberships[1]), None)
+        .await?;
+    assert!(status.is_client_error(), "{status} {body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("You cannot leave")),
+        "{body}"
+    );
+    assert_eq!(scene.memberships_of(&person).await?, 2);
+
+    // Leaving the team that blocks nothing lifts nothing.
+    let (status, body) = scene
+        .ask(&person, Method::POST, &leave(memberships[0]), None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(scene.memberships_of(&person).await?, 1);
+
+    // The identity provider owns the teams: nobody leaves one by hand.
+    let viewers = scene.team("Viewer").await?;
+    let (someone, theirs) = scene.person(false, &[viewers]).await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "bearerToken", "enablePushGroups")
+           VALUES ($1, 1, $2, 'scim-bearer-token', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .execute(&scene.pool)
+    .await?;
+    let (status, body) = scene
+        .ask(&someone, Method::POST, &leave(theirs[0]), None)
+        .await?;
+    assert_eq!(
+        (status, body["message"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!(ou_domain_core::projects::LEAVE_MANAGED_BY_SCIM_MESSAGE)
+        )
+    );
+    assert_eq!(scene.memberships_of(&someone).await?, 1);
     Ok(())
 }
