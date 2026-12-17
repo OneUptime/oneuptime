@@ -7,8 +7,8 @@ use ou_databases::endpoint::{
     canonicalize, cluster_host, identifier, is_cluster_scoped, is_ephemeral_caller,
     is_host_relative, is_ip_literal, is_kubernetes_service_dns, is_link_local_ip, is_loopback,
     is_private_ip, kubernetes_aliases, parse_endpoint, parse_host_and_port, server_display_name,
-    workload_identifier, Address, CallerContext, DatabaseEndpoint, KubernetesNames, Named,
-    Purpose, Scope, Workload,
+    workload_identifier, Address, CallerContext, DatabaseEndpoint, KubernetesNames, Named, Purpose,
+    Scope, Workload,
 };
 use ou_databases::resolver::{call_target, resolve_resource};
 use ou_databases::system::{
@@ -62,8 +62,7 @@ fn attributes(value: &Value) -> Attributes {
 fn caller(value: &Value) -> CallerContext {
     CallerContext {
         kubernetes_namespace: optional_text(&value["kubernetesNamespace"]).map(str::to_string),
-        kubernetes_cluster_name: optional_text(&value["kubernetesClusterName"])
-            .map(str::to_string),
+        kubernetes_cluster_name: optional_text(&value["kubernetesClusterName"]).map(str::to_string),
         host_name: optional_text(&value["hostName"]).map(str::to_string),
         is_ephemeral: value["isEphemeral"].as_bool().unwrap_or(false),
         runs_in_kubernetes: value["runsInKubernetes"].as_bool().unwrap_or(false),

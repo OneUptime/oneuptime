@@ -296,9 +296,9 @@ fn canonical_instance(instance: &str) -> Result<Option<String>, ()> {
         return Ok(None);
     }
     let is_instance = instance.len() <= 16
-        && instance.bytes().all(
-            |byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'$' | b'-'),
-        );
+        && instance
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'$' | b'-'));
     if !is_instance {
         return Err(());
     }
@@ -367,7 +367,11 @@ fn address_text(raw: &str) -> Option<&str> {
 }
 
 /// `parseSingleHost`.
-fn parse_single_host(text: &str, port_text: Option<&str>, strict_port: bool) -> Option<HostAndPort> {
+fn parse_single_host(
+    text: &str,
+    port_text: Option<&str>,
+    strict_port: bool,
+) -> Option<HostAndPort> {
     let mut value = trim(text);
     let mut port_text = port_text;
     let mut instance = None;
@@ -858,9 +862,7 @@ fn looks_like_user_info(before: &str, after: &str) -> bool {
         return false;
     }
     let is_a_server = parse_host_and_port(after).is_some_and(|server| {
-        server.port.is_some()
-            || server.host.contains(['.', ':'])
-            || is_ip_literal(&server.host)
+        server.port.is_some() || server.host.contains(['.', ':']) || is_ip_literal(&server.host)
     });
     if !is_a_server {
         return false;
@@ -908,9 +910,8 @@ pub fn parse_endpoint(
         default_port(system)
     });
     let row_cluster = canonical_cluster(kubernetes_cluster_name);
-    let runs_in_kubernetes = !explicit_cluster.is_empty()
-        || !row_cluster.is_empty()
-        || !is_blank(kubernetes_namespace);
+    let runs_in_kubernetes =
+        !explicit_cluster.is_empty() || !row_cluster.is_empty() || !is_blank(kubernetes_namespace);
     let host = kubernetes_full_name(parsed.host, kubernetes_namespace, runs_in_kubernetes);
     let is_scoped = is_cluster_scoped(&host);
     if !explicit_cluster.is_empty() && !is_scoped {

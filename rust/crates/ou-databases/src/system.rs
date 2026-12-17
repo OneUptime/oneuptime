@@ -136,8 +136,8 @@ pub fn refine_from_version(system: &str, version: &str) -> Option<String> {
         return Some(known.system.to_string());
     }
     if let Some(major) = version_major(sample) {
-        if let Some(known) = of_the_family()
-            .find(|known| known.version_major_from.is_some_and(|from| major >= from))
+        if let Some(known) =
+            of_the_family().find(|known| known.version_major_from.is_some_and(|from| major >= from))
         {
             return Some(known.system.to_string());
         }

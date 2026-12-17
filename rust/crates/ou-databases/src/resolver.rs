@@ -204,10 +204,7 @@ pub fn resolve_resource(
     let said = |key: &str| read(attributes, key);
     let candidates = [
         (address, said("server.port")),
-        (
-            said("service.instance.id").filter(|id| !is_uuid(id)),
-            None,
-        ),
+        (said("service.instance.id").filter(|id| !is_uuid(id)), None),
         (said("mysql.instance.endpoint"), None),
         (
             said("mongodb_atlas.host.name"),

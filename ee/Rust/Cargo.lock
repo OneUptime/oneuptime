@@ -2154,6 +2154,7 @@ dependencies = [
  "ou-ai",
  "ou-base-api",
  "ou-cache",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-model-hooks",
@@ -2426,6 +2427,14 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "ou-databases"
+version = "18.8.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3396,6 +3405,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
  "ou-kubernetes",
