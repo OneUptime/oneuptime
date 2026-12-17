@@ -56,7 +56,7 @@ use crate::tool_import::types::{
     TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_RECORDS_PER_KIND,
 };
 use chrono::{DateTime, Datelike, Months, NaiveDate, NaiveDateTime, TimeDelta, Timelike, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -729,7 +729,7 @@ pub fn to_rotations(
             clippy::cast_sign_loss
         )]
         let first = (start_index % raw_groups.len() as f64) as usize;
-        raw_groups.rotate_left(first.min(raw_groups.len()));
+        raw_groups.rotate_left(first);
     }
     let mut has_gaps = false;
     let mut groups: Vec<Vec<String>> = Vec::new();

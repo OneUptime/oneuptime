@@ -407,14 +407,15 @@ mod tests {
         let Some(address) = own_network_address() else {
             return Ok(());
         };
-        let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+        // Each request's path and query, and the key it carried.
+        let seen: Arc<Mutex<Vec<[Option<String>; 2]>>> = Arc::default();
         let requests = Arc::clone(&seen);
         let answer = move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
             let token = headers
                 .get("authorization")
                 .and_then(|value| value.to_str().ok())
                 .map(ToString::to_string);
-            requests.lock().push((uri.to_string(), token));
+            requests.lock().push([Some(uri.to_string()), token]);
             let is_moved = uri.path() == "/moved/";
             async move {
                 if is_moved {
@@ -451,8 +452,8 @@ mod tests {
         assert_eq!(
             *seen.lock(),
             vec![
-                ("/api/v1/users/?page=1".to_string(), token.clone()),
-                ("/moved/".to_string(), token)
+                [Some("/api/v1/users/?page=1".to_string()), token.clone()],
+                [Some("/moved/".to_string()), token]
             ]
         );
         Ok(())
