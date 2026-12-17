@@ -451,7 +451,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "MicrosoftTeams:SyncReactionNotes",
         14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
+        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
