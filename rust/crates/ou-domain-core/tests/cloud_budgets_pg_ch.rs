@@ -7,9 +7,9 @@
 //!   100% with people who may read the budget, a notice told to them;
 //! - an alert of a window that is over is resolved;
 //! - a filter naming an App Platforms environment or app counts that environment's or app's
-//!   costs (#14582);
-//! - a cost that cannot be read fails the run and writes nothing; a cost group's budget is not
-//!   written either, named as not counted yet (#14581), and never fails the run;
+//!   costs (#14582), and a cost group's budget what the group is charged, its share of a
+//!   shared group included (#14581);
+//! - a cost that cannot be read fails the run and writes nothing;
 //! - a commitment alerts as its end nears, at low use and at low coverage, and resolves
 //!   them when they recover.
 
@@ -731,18 +731,13 @@ async fn a_cost_that_cannot_be_read_fails_the_run_and_its_budget_is_not_written(
     };
     assert!(message.contains("#14468"), "{message}");
     assert!(
-        message.contains(&format!(
-            "{quarter}: The budget's costs could not be read from ClickHouse"
-        )),
+        message.contains(&format!("{quarter}: The budget's costs could not be read")),
         "{message}"
     );
     assert!(
-        message.contains(&format!(
-            "{group}: A budget of a cost group is not counted by this OneUptime server yet"
-        )),
+        message.contains(&format!("{group}: The budget's costs could not be read")),
         "{message}"
     );
-    assert!(message.contains("#14581"), "{message}");
 
     for budget in [quarter, group] {
         let left = written(&pool, budget).await?;
@@ -922,7 +917,8 @@ async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestRe
         },
     )
     .await?;
-    // A cost group's budget is not counted yet: named in the run's summary, never its failure.
+    // Payments takes App Runner, and - the view's only group that is not shared - all of the
+    // shared machines' costs.
     let view_id = Uuid::new_v4();
     sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
         .bind(view_id)
@@ -930,15 +926,26 @@ async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestRe
         .execute(&pool)
         .await?;
     let group_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
-           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
-    )
-    .bind(group_id)
-    .bind(project.id)
-    .bind(view_id)
-    .execute(&pool)
-    .await?;
+    for (id, name, order, service, is_shared) in [
+        (group_id, "Payments", 1, "AWS App Runner", false),
+        (Uuid::new_v4(), "Machines", 2, "Amazon EC2", true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order", "rules", "isShared")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(project.id)
+        .bind(view_id)
+        .bind(name)
+        .bind(order)
+        .bind(json!([{"conditions": [
+            {"field": "service", "operator": "is", "values": [service]}
+        ]}]))
+        .bind(is_shared)
+        .execute(&pool)
+        .await?;
+    }
     let group = seed_budget(
         &pool,
         project.id,
@@ -952,15 +959,8 @@ async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestRe
     let deps = deps_for(&pool, Some(clickhouse.clone())).await?;
     let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
         .await?
-        .map_err(|err| format!("a cost group's budget failed the run: {err:?}"))?;
-    assert_eq!(result.records_processed, 4, "{}", result.summary);
-    assert!(
-        result.summary.contains(&format!(
-            "{group}: A budget of a cost group is not counted by this OneUptime server yet"
-        )),
-        "{}",
-        result.summary
-    );
+        .map_err(|err| format!("the run failed: {err:?}"))?;
+    assert_eq!(result.records_processed, 5, "{}", result.summary);
 
     let runner_written = written(&pool, runner_budget).await?;
     assert!(
@@ -983,9 +983,22 @@ async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestRe
         close(not_app_written.spent_this_month, 34.0),
         "{not_app_written:?}"
     );
-    let group_left = written(&pool, group).await?;
-    assert!(!group_left.last_checked, "{group_left:?}");
-    assert_eq!(group_left.version, 1);
+    // 40, 25 and 9 of App Runner, and the machines' 1000: past 100%, its alert says whose it is
+    // and what cost the most of the group's own costs.
+    let group_written = written(&pool, group).await?;
+    assert!(
+        close(group_written.spent_this_month, 1074.0),
+        "{group_written:?}"
+    );
+    let alerts = alerts_of(&pool, project.id, &format!("cloud-budget:{group}:")).await?;
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    let (said, cause): (String, String) =
+        sqlx::query_as(r#"SELECT "description", "rootCause" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alerts[0].0)
+            .fetch_one(&pool)
+            .await?;
+    assert!(said.contains("the Payments cost group"), "{said}");
+    assert!(cause.contains("AWS App Runner ($74.00)"), "{cause}");
     Ok(())
 }
 

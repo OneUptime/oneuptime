@@ -130,8 +130,8 @@ async fn notify_project_members(
 // `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments` run in
 // `ou-domain-core` (`cloud_budgets`), the `CloudSavings` jobs in
 // `ou-domain-core` (`cloud_savings`), `Cloud:WatchCloudTags` in
-// `ou-domain-core` (`cloud_tags`); `Cloud:MakeCloudCostGroups` is not
-// ported (#14468).
+// `ou-domain-core` (`cloud_tags`) and `Cloud:MakeCloudCostGroups` in
+// `ou-domain-core` (`cloud_cost_groups`).
 // ============================================================================
 
 /// `Cloud:MoveOffRetiredCloudMetrics`: paginates `Metrics` monitors in bounded

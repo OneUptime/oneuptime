@@ -253,6 +253,7 @@ impl ReportReader {
         project_name: &str,
         props: &InteractionProps,
         at: DateTime<Utc>,
+        group_id: Option<&str>,
     ) -> Result<ReportContent, AnalyticsApiError> {
         build(
             Sources {
@@ -264,6 +265,7 @@ impl ReportReader {
                 project_name,
                 props,
                 at,
+                group_id,
                 dashboard_url: &self.dashboard_url,
             },
         )
@@ -292,7 +294,7 @@ impl ReportReader {
             .project_name(project_id)
             .await
             .map_err(|error| AnalyticsApiError::Internal(error.to_string()))?;
-        self.build(&report, &project_name, props, at).await
+        self.build(&report, &project_name, props, at, None).await
     }
 }
 
@@ -686,7 +688,7 @@ impl ReportSender {
         }
         let content = self
             .reader
-            .build(report, project_name, props, at)
+            .build(report, project_name, props, at, group_id)
             .await
             .map(Arc::new)
             .map_err(|error| error.to_string());

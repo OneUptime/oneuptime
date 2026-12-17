@@ -9,8 +9,9 @@
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
 //! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
-//! `Cloud:EvaluateCloudCommitments`, `Cloud:SendCloudCostReports`) cleanly
-//! override their specific jobs when composed in `ou-app`.
+//! `Cloud:EvaluateCloudCommitments`, `Cloud:MakeCloudCostGroups`,
+//! `Cloud:SendCloudCostReports`) cleanly override their specific jobs when
+//! composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -104,10 +105,11 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // Not ported: what it would write is not true yet, so it writes nothing.
+            // The groups of a cost view come from the values of a tag in ClickHouse's costs: it is
+            // `ou_domain_core::cloud_cost_groups`'s, which the server registers over this one.
             "Cloud:MakeCloudCostGroups" => {
                 return Err(HandlerError::Failed(format!(
-                    "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    "{} is run by the cloud cost group executor (ou_domain_core::cloud_cost_groups), which this process did not register.",
                     spec.name
                 )));
             }
@@ -943,32 +945,41 @@ async fn cleanup_stale_kubernetes_resources(
             .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
             .collect();
 
-        let res = sqlx::query(
-            r#"DELETE FROM "KubernetesResource" AS r
-               USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
-               WHERE r."kubernetesClusterId" = p.cluster_id
-                 AND r."lastSeenAt" < p.cutoff
-                 AND (
-                     r."refreshIntervalMinutes" IS NULL
-                     OR r."lastSeenAt" < p.cutoff - make_interval(
-                         mins => GREATEST(0, $3::int * r."refreshIntervalMinutes" - $4::int)
-                     )
-                 )
-                 AND EXISTS (
-                     SELECT 1 FROM "KubernetesResource" AS fresh
-                     WHERE fresh."kubernetesClusterId" = p.cluster_id
-                       AND fresh."lastSeenAt" >= p.cutoff
-                       AND fresh."deletedAt" IS NULL
-                 )"#,
+        // Each cluster's objects that went, so its inventory is marked changed.
+        let gone: Vec<(Uuid, i64)> = sqlx::query_as(
+            r#"WITH gone AS (
+                 DELETE FROM "KubernetesResource" AS r
+                 USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(cluster_id, cutoff)
+                 WHERE r."kubernetesClusterId" = p.cluster_id
+                   AND r."lastSeenAt" < p.cutoff
+                   AND (
+                       r."refreshIntervalMinutes" IS NULL
+                       OR r."lastSeenAt" < p.cutoff - make_interval(
+                           mins => GREATEST(0, $3::int * r."refreshIntervalMinutes" - $4::int)
+                       )
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM "KubernetesResource" AS fresh
+                       WHERE fresh."kubernetesClusterId" = p.cluster_id
+                         AND fresh."lastSeenAt" >= p.cutoff
+                         AND fresh."deletedAt" IS NULL
+                   )
+                 RETURNING r."kubernetesClusterId"
+               )
+               SELECT "kubernetesClusterId", COUNT(*)::bigint FROM gone GROUP BY 1"#,
         )
         .bind(&cluster_ids)
         .bind(&cutoffs)
         .bind(KUBERNETES_REFRESH_INTERVALS_KEPT)
         .bind(stale_minutes_i32)
-        .execute(&deps.pool)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
-        total_deleted = total_deleted.saturating_add(res.rows_affected());
+        let changed: Vec<Uuid> = gone.iter().map(|(cluster, _)| *cluster).collect();
+        for (_, count) in &gone {
+            total_deleted = total_deleted.saturating_add(u64::try_from(*count).unwrap_or(0));
+        }
+        mark_kubernetes_inventory_changed(&deps.pool, &changed).await?;
 
         let containers = sqlx::query(
             r#"DELETE FROM "KubernetesContainer" AS c
@@ -994,6 +1005,41 @@ async fn cleanup_stale_kubernetes_resources(
         }
     }
     Ok(total_deleted)
+}
+
+/// `KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES`: the soonest a cluster's compliance
+/// is scored again after its last scoring.
+const KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES: i32 = 15;
+
+/// `markInventoryChanged`, for the clusters whose objects the prune took (Node's
+/// `deleteStaleForCluster`): their inventory changed, so their compliance is due
+/// again - no sooner than the refresh interval after its last scoring, never later
+/// than it was due already.
+async fn mark_kubernetes_inventory_changed(
+    pool: &sqlx::PgPool,
+    cluster_ids: &[Uuid],
+) -> Result<(), HandlerError> {
+    if cluster_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster"
+              SET "inventoryChangedAt" = now(),
+                  "complianceSummaryDueAt" = LEAST(
+                    "complianceSummaryDueAt",
+                    GREATEST(
+                      now(),
+                      "complianceSummaryRefreshedAt" + make_interval(mins => $2::int)
+                    )
+                  )
+            WHERE "_id" = ANY($1::uuid[])"#,
+    )
+    .bind(cluster_ids)
+    .bind(KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 /// `Proxmox:CleanupStaleResources` (`ProxmoxResourceService.ts` parity, `#7439`):
