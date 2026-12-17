@@ -1193,7 +1193,8 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
         }
         let made = svc
             .create(rule_table, row(json!({})), &props, Vec::new())
-            .await?;
+            .await?
+            .record;
         let expected = match index {
             0 => "error_rate".to_string(),
             other => format!("error_rate_{}", other + 1),

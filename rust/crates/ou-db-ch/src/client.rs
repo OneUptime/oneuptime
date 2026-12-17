@@ -1391,7 +1391,7 @@ impl ClickHouseClient {
         text.lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
-            .map(|line| deserialize_clickhouse_json_row(line).map_err(ClickHouseError::from))
+            .map(deserialize_clickhouse_json_row)
             .collect()
     }
 
