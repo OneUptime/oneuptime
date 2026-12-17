@@ -31,9 +31,17 @@ use uuid::Uuid;
 const BATCH_LIMIT: i64 = 500;
 const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
 const SERVER_MONITOR_STALE_MINUTES: i64 = 5;
-const TEMPLATE_CHANGE_STALE_MINUTES: i64 = 30;
-const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 1;
-const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 24;
+/// A change Running that has not written anything for this long was left by a worker that
+/// stopped (`MONITOR_TEMPLATE_CHANGE_STALE_RUNNING_MS`).
+const TEMPLATE_CHANGE_STALE_RUNNING_MINUTES: i64 = 5;
+/// A change that has gone quiet this long is looked at (`MONITOR_TEMPLATE_CHANGE_STALE_QUEUED_MS`).
+const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 2;
+/// A change Queued this long fails (`MONITOR_TEMPLATE_CHANGE_MAX_QUEUED_MS`).
+const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 6;
+/// How often a change left behind is picked up again (`MAX_MONITOR_TEMPLATE_CHANGE_RESUMES`).
+const MAX_TEMPLATE_CHANGE_RESUMES: i32 = 3;
+/// Why a monitor was not reached when the change failed (`MONITOR_NOT_REACHED_FAILED`).
+const MONITOR_NOT_REACHED_FAILED: &str = "The change stopped before it finished.";
 const RUN_TEMPLATE_CHANGES_JOB_NAME: &str = "MonitorTemplate:RunTemplateChanges";
 const CHECK_PROBE_STATUS_JOB_NAME: &str = "ProbeStatusMonitor:CheckProbeStatus";
 const EVENT_PROBE_STATUS_CHANGED_OWNER: &str =
@@ -153,11 +161,11 @@ impl DomainJobExecutor for MonitorsExecutor {
     }
 }
 
-/// Sweeps stale `MonitorTemplateChange` runs:
-/// 1. Fails `'Running'` rows stuck beyond `TEMPLATE_CHANGE_STALE_MINUTES`.
-/// 2. Fails `'Queued'` rows older than 24 hours.
-/// 3. Re-enqueues `'Queued'` rows older than 1 minute onto `MonitorTemplate:RunTemplateChanges`
-///    (`#14423` Finding 3, matching `MonitorTemplateChangeRunner.sweep`).
+/// `MonitorTemplate:SweepTemplateChanges` (`MonitorTemplateChangeRunner.sweep`), every minute:
+/// the backstop of changes of monitors' template. A change that has gone quiet is picked up
+/// where it stopped (a Running change resumes past the monitors it dealt with, which are
+/// never touched again), up to three times, and one that cannot go on fails with a sentence
+/// saying what was kept and how to try the rest again.
 async fn sweep_template_changes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -166,102 +174,165 @@ async fn sweep_template_changes(
         return Ok(0);
     }
     let now = Utc::now();
-    let running_cutoff = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_MINUTES);
-    let failed_running = sqlx::query(
-        r#"UPDATE "MonitorTemplateChange"
-           SET "status" = 'Failed',
-               "error" = 'Template change timed out while running.',
-               "completedAt" = NOW(),
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "MonitorTemplateChange"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND COALESCE("startedAt", "createdAt") < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(running_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?
-    .rows_affected();
-
-    let max_queued_cutoff = now - ChronoDuration::hours(TEMPLATE_CHANGE_MAX_QUEUED_HOURS);
-    let failed_queued = sqlx::query(
-        r#"UPDATE "MonitorTemplateChange"
-           SET "status" = 'Failed',
-               "error" = 'The change waited too long to start. Nothing was changed: start it again.',
-               "completedAt" = NOW(),
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "MonitorTemplateChange"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Queued'
-                 AND "createdAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(max_queued_cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?
-    .rows_affected();
-
-    let requeue_cutoff = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_QUEUED_MINUTES);
-    let queued_rows = sqlx::query(
-        r#"SELECT "_id", "projectId"
+    let quiet_before = now - ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_QUEUED_MINUTES);
+    let stale = sqlx::query(
+        r#"SELECT "_id", "projectId", "status", "resumeCount", "createdAt", "updatedAt",
+                  "monitorIds", "results", "progress"
            FROM "MonitorTemplateChange"
            WHERE "deletedAt" IS NULL
-             AND "status" = 'Queued'
+             AND "status" IN ('Queued', 'Running')
              AND "updatedAt" < $1
-             AND "createdAt" >= $2
            ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $3"#,
+           LIMIT 10000"#,
     )
-    .bind(requeue_cutoff)
-    .bind(max_queued_cutoff)
-    .bind(BATCH_LIMIT)
+    .bind(quiet_before)
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
 
-    let mut requeued = 0u64;
-    if !queued_rows.is_empty() {
-        let queue = PgJobQueue::new(deps.pool.clone());
-        let _ = queue.ensure_schema().await;
-        for row in queued_rows {
-            if deadline.has_passed() {
-                break;
+    let mut picked_up = 0_u64;
+    let queue = PgJobQueue::new(deps.pool.clone());
+    let _ = queue.ensure_schema().await;
+    for row in stale {
+        if deadline.has_passed() {
+            break;
+        }
+        let change_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let status: String = row.try_get("status").map_err(failed)?;
+        let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
+        let updated_at: DateTime<Utc> = row.try_get("updatedAt").map_err(failed)?;
+        if status == "Running" {
+            if now - updated_at < ChronoDuration::minutes(TEMPLATE_CHANGE_STALE_RUNNING_MINUTES) {
+                continue;
             }
-            let change_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let mut job = EnqueueJob::new(
-                QueueName::Worker.as_str(),
-                json!({
-                    "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
-                    "data": {
-                        "projectId": project_id.to_string(),
-                        "monitorTemplateChangeId": change_id.to_string(),
-                    }
-                }),
-            );
-            job.idempotency_key = Some(format!("monitor-template-change:sweep:{change_id}"));
-            if queue.enqueue(&job).await.is_ok() {
-                requeued = requeued.saturating_add(1);
+            let resume_count: i32 = row.try_get("resumeCount").map_err(failed)?;
+            if resume_count >= MAX_TEMPLATE_CHANGE_RESUMES {
+                fail_template_change(
+                    &deps.pool,
+                    &row,
+                    "The change stopped before it finished, more often than it is picked up again. What it changed is kept: retry the monitors it did not reach.",
+                )
+                .await;
+                continue;
             }
+            sqlx::query(
+                r#"UPDATE "MonitorTemplateChange"
+                   SET "resumeCount" = "resumeCount" + 1,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "status" = 'Running'"#,
+            )
+            .bind(change_id)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+        } else if now - created_at > ChronoDuration::hours(TEMPLATE_CHANGE_MAX_QUEUED_HOURS) {
+            fail_template_change(
+                &deps.pool,
+                &row,
+                "The change waited too long to start. Nothing was changed: start it again.",
+            )
+            .await;
+            continue;
+        }
+        // Run it again, under the key a change is queued with, so a change whose job is
+        // still queued or running is not queued twice.
+        let mut job = EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({
+                "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
+                "data": {
+                    "projectId": project_id.to_string(),
+                    "monitorTemplateChangeId": change_id.to_string(),
+                }
+            }),
+        );
+        job.idempotency_key = Some(format!("monitor-template-change:{change_id}"));
+        match queue.enqueue(&job).await {
+            Ok(_) => picked_up += 1,
+            Err(error) => tracing::error!(
+                error = %error,
+                "Monitor template change: could not queue change {change_id} again; the next sweep tries again."
+            ),
         }
     }
+    Ok(picked_up)
+}
 
-    Ok(failed_running
-        .saturating_add(failed_queued)
-        .saturating_add(requeued))
+/// Fails a change that cannot go on (`failChange`): every monitor it did not reach is listed
+/// as not reached, because the change stopped before it finished, and the change says why.
+/// What it changed is kept. A failure to record it is logged; the next sweep tries again.
+async fn fail_template_change(pool: &PgPool, row: &sqlx::postgres::PgRow, message: &str) {
+    let change_id: Option<Uuid> = row.try_get("_id").ok();
+    let monitor_ids: Vec<String> = row
+        .try_get::<Option<Value>, _>("monitorIds")
+        .ok()
+        .flatten()
+        .and_then(|ids| ids.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.as_str().map(ToString::to_string))
+        .collect();
+    let mut results = row
+        .try_get::<Option<Value>, _>("results")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "lines": [], "processedCount": 0 }));
+    let mut progress = row
+        .try_get::<Option<Value>, _>("progress")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let processed = results
+        .get("processedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let mut not_reached = progress
+        .get("notReached")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut lines = results
+        .get("lines")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for monitor_id in monitor_ids.iter().skip(processed) {
+        lines.push(json!({
+            "monitorId": monitor_id,
+            "outcome": "notReached",
+            "reason": MONITOR_NOT_REACHED_FAILED,
+        }));
+        not_reached += 1;
+    }
+    results["lines"] = Value::Array(lines);
+    results["processedCount"] = json!(monitor_ids.len());
+    progress["total"] = json!(monitor_ids.len());
+    progress["processed"] = json!(monitor_ids.len());
+    progress["notReached"] = json!(not_reached);
+    let written = sqlx::query(
+        r#"UPDATE "MonitorTemplateChange"
+           SET "status" = 'Failed',
+               "error" = $2,
+               "results" = $3,
+               "progress" = $4,
+               "completedAt" = NOW(),
+               "updatedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(change_id)
+    .bind(message)
+    .bind(&results)
+    .bind(&progress)
+    .execute(pool)
+    .await;
+    if let Err(error) = written {
+        tracing::error!(
+            error = %error,
+            "Monitor template change {change_id:?}: could not record that it failed."
+        );
+    }
 }
 
 #[derive(Debug, Clone)]

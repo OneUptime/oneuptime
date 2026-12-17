@@ -646,11 +646,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Bridges network sites and writes the feed item, under a type Node does not have, and posts to no Slack, Teams or Mattermost channel.",
     ),
     partial(
-        "MonitorTemplate:SweepTemplateChanges",
-        14514,
-        "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
-    ),
-    partial(
         "NetworkAlertPolicy:ReconcilePolicies",
         14515,
         "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
