@@ -2578,14 +2578,15 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
     Ok(())
 }
 
-/// A host's cloud machine is the cloud resource it is, if any; a host of
-/// another project is not found.
+/// A host's cloud machine is the cloud resource it is, if any, under the key
+/// the Dashboard reads (`CloudHostMachineJSON`; Postgres links them as Node
+/// did, `cloud_host_links`); a host of another project is not found.
 #[tokio::test]
 async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
     for (id, machine) in [
-        (HOST_WEB, json!({ "_id": VM, "cloudResourceId": VM })),
+        (HOST_WEB, json!({ "cloudResourceId": VM })),
         (HOST_DB, Value::Null),
     ] {
         let reply = fx
@@ -2621,7 +2622,8 @@ async fn a_hosts_collection_is_not_said_tried_again_without_its_row() -> TestRes
     Ok(())
 }
 
-/// The host a cloud resource is: the project's host naming it, or none.
+/// The host a cloud resource is: the project's host naming it, under the keys
+/// the Dashboard reads (`CloudVmHostJSON`), or none.
 #[tokio::test]
 async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     let fx = Fixture::new()?;
@@ -2638,9 +2640,9 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     assert_eq!(
         reply.json,
         json!({ "host": {
-            "id": HOST_WEB,
-            "hostname": "web-1",
-            "cloudResourceId": VM,
+            "hostId": HOST_WEB,
+            "name": "web-1",
+            "hostIdentifier": "web-1",
         } })
     );
     let none = fx

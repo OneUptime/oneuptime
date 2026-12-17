@@ -3,7 +3,8 @@
 //! inventory with the keys the Dashboard reads, only for a record of the
 //! caller's project that they may read; a Proxmox node that stopped reporting
 //! is removed and no other; a host's collection is tried again by writing
-//! what Node wrote, for whoever may change the host.
+//! what Node wrote, for whoever may change the host; a host and the cloud VM
+//! it is are linked as Node linked them.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -26,9 +27,9 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// A project with an owner, a viewer (who may read but not change) and a
-/// member whose one permission reads none of these records, and another
-/// project.
+/// A project with an owner, a viewer (who may read but not change), a
+/// member whose one permission reads none of these records and members who
+/// may read only hosts or only cloud resources, and another project.
 struct Harness {
     pool: PgPool,
     app: Router,
@@ -37,6 +38,8 @@ struct Harness {
     owner: String,
     viewer: String,
     stranger: String,
+    host_reader: String,
+    cloud_reader: String,
 }
 
 impl Harness {
@@ -64,7 +67,13 @@ impl Harness {
             });
         }
         let mut tokens = Vec::new();
-        for permission in ["ProjectOwner", "Viewer", "ReadIncident"] {
+        for permission in [
+            "ProjectOwner",
+            "Viewer",
+            "ReadIncident",
+            "ReadHost",
+            "ReadCloudResource",
+        ] {
             let user = Uuid::new_v4();
             sqlx::query(
                 r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#,
@@ -98,6 +107,8 @@ impl Harness {
                 exp: None,
             })?);
         }
+        let cloud_reader = tokens.pop().ok_or("no cloud reader")?;
+        let host_reader = tokens.pop().ok_or("no host reader")?;
         let stranger = tokens.pop().ok_or("no stranger")?;
         let viewer = tokens.pop().ok_or("no viewer")?;
         let owner = tokens.pop().ok_or("no owner")?;
@@ -117,6 +128,8 @@ impl Harness {
             owner,
             viewer,
             stranger,
+            host_reader,
+            cloud_reader,
         })
     }
 
@@ -1912,5 +1925,210 @@ async fn a_cronjobs_page_lists_its_jobs_and_their_pods() -> TestResult {
         pods,
         vec!["nightly-29000000-abcde", "nightly-29001440-abcde"]
     );
+    Ok(())
+}
+
+/// A host and the cloud VM it is are linked as Node's `CloudHostLinks` linked
+/// them, under the keys the Dashboard reads (`CloudHostMachineJSON`,
+/// `CloudVmHostJSON`): only where provider, account, Region and instance ID
+/// agree, and nothing else claims them. Each side is read as the caller, the
+/// other side's table asked for only once a link is found (#15071).
+#[tokio::test]
+async fn a_host_and_the_cloud_vm_it_is_are_linked_as_node_linked_them() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let h = Harness::new(pool).await?;
+    let arn = "'arn:aws:ec2:us-east-1:123456789012:instance/i-0abc123456def7890'";
+    let ec2 = [
+        ("hostId", "'i-0abc123456def7890'"),
+        ("cloudProvider", "'aws'"),
+        ("cloudAccountId", "'123456789012'"),
+        ("cloudRegion", "'us-east-1'"),
+    ];
+    let host = h
+        .record(
+            "Host",
+            h.project,
+            &[&[("hostIdentifier", "'web-1.internal'")][..], &ec2[..]].concat(),
+        )
+        .await?;
+    let vm = h
+        .record(
+            "CloudResource",
+            h.project,
+            &[
+                ("resourceIdentifier", arn),
+                ("providerResourceId", arn),
+                ("cloudProvider", "'AWS'"),
+                ("cloudResourceType", "'AWS::EC2::Instance'"),
+                ("cloudAccountId", "'123456789012'"),
+                ("cloudRegion", "'us-east-1'"),
+            ],
+        )
+        .await?;
+    let gce_host = h
+        .record(
+            "Host",
+            h.project,
+            &[
+                ("hostIdentifier", "'batch-1'"),
+                ("hostId", "'4567890123456789012'"),
+                ("cloudProvider", "'gcp'"),
+                ("cloudAccountId", "'My-Project'"),
+                ("cloudRegion", "'europe-west1'"),
+            ],
+        )
+        .await?;
+    let gce_vm = h
+        .record(
+            "CloudResource",
+            h.project,
+            &[
+                ("resourceIdentifier", "'batch-1'"),
+                ("cloudProvider", "'gcp'"),
+                ("cloudResourceType", "'gce_instance'"),
+                ("cloudAccountId", "'my-project'"),
+                ("cloudRegion", "'europe-west1'"),
+                (
+                    "telemetryAttributes",
+                    r#"'{"resource.instance_id": "4567890123456789012"}'::jsonb"#,
+                ),
+            ],
+        )
+        .await?;
+    let azure_host = h
+        .record(
+            "Host",
+            h.project,
+            &[
+                ("hostIdentifier", "'vm-1'"),
+                ("hostId", "'0f8fad5b-d9cb-469f-a165-70867728950e'"),
+                ("cloudProvider", "'azure'"),
+                ("cloudAccountId", "'SUB-1'"),
+                ("cloudRegion", "'East US'"),
+            ],
+        )
+        .await?;
+    let azure_vm = h
+        .record(
+            "CloudResource",
+            h.project,
+            &[
+                ("resourceIdentifier", "'vm-1'"),
+                ("cloudProvider", "'azure'"),
+                ("cloudResourceType", "'Microsoft.Compute/virtualMachines'"),
+                ("cloudAccountId", "'sub-1'"),
+                ("cloudRegion", "'eastus'"),
+                (
+                    "cloudProperties",
+                    r#"'{"vmId": "0F8FAD5B-D9CB-469F-A165-70867728950E"}'::jsonb"#,
+                ),
+            ],
+        )
+        .await?;
+    let plain = h
+        .record("Host", h.project, &[("hostIdentifier", "'db-1.internal'")])
+        .await?;
+    let volume = h
+        .record(
+            "CloudResource",
+            h.project,
+            &[
+                ("resourceIdentifier", "'vol-1'"),
+                (
+                    "providerResourceId",
+                    "'arn:aws:ec2:us-east-1:123456789012:volume/vol-0abc123456def7890'",
+                ),
+                ("cloudProvider", "'aws'"),
+                ("cloudResourceType", "'AWS::EC2::Volume'"),
+                ("cloudAccountId", "'123456789012'"),
+                ("cloudRegion", "'us-east-1'"),
+            ],
+        )
+        .await?;
+    let name = |table: &str, id: Uuid| format!("{table} {}", &id.to_string()[..8]);
+    let machine_of = |id: Uuid| format!("/api/host/{id}/cloud-machine");
+    let host_of = |id: Uuid| format!("/api/host/of-cloud-resource/{id}");
+
+    let (status, body) = h.post(&machine_of(host), &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "machine": {
+            "cloudResourceId": vm.to_string(),
+            "name": name("CloudResource", vm),
+            "provider": "aws",
+            "type": "AWS::EC2::Instance",
+            "accountId": "123456789012",
+            "region": "us-east-1",
+            "instanceId": "i-0abc123456def7890",
+        } })
+    );
+    let (status, body) = h.post(&host_of(vm), &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "host": {
+            "hostId": host.to_string(),
+            "name": name("Host", host),
+            "hostIdentifier": "web-1.internal",
+        } })
+    );
+    // Compute Engine keeps the ID in the instance's telemetry, Azure in its
+    // inventory, written either way.
+    for (host, vm, instance) in [
+        (gce_host, gce_vm, "4567890123456789012"),
+        (azure_host, azure_vm, "0f8fad5b-d9cb-469f-a165-70867728950e"),
+    ] {
+        let (status, body) = h.post(&machine_of(host), &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["machine"]["cloudResourceId"], vm.to_string(), "{body}");
+        assert_eq!(body["machine"]["instanceId"], instance, "{body}");
+        let (status, body) = h.post(&host_of(vm), &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["host"]["hostId"], host.to_string(), "{body}");
+    }
+    // A host on no cloud, and a resource no host can be, are linked to nothing.
+    let reply = h.post(&machine_of(plain), &h.owner, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "machine": null })));
+    let reply = h.post(&host_of(volume), &h.owner, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "host": null })));
+
+    // Read as the caller: who may read hosts and no cloud resources is told a
+    // host on no cloud is none, and refused the VM a host is; who may read
+    // cloud resources and no hosts is told a resource no host can be has
+    // none, and refused the host a VM is.
+    let reply = h
+        .post(&machine_of(plain), &h.host_reader, json!({}))
+        .await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "machine": null })));
+    let (status, body) = h.post(&machine_of(host), &h.host_reader, json!({})).await?;
+    assert_refused_reading(status, &body);
+    let (status, body) = h.post(&host_of(vm), &h.host_reader, json!({})).await?;
+    assert_refused_reading(status, &body);
+    let reply = h.post(&host_of(volume), &h.cloud_reader, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "host": null })));
+    let (status, body) = h.post(&host_of(vm), &h.cloud_reader, json!({})).await?;
+    assert_refused_reading(status, &body);
+    let (status, body) = h
+        .post(&machine_of(host), &h.cloud_reader, json!({}))
+        .await?;
+    assert_refused_reading(status, &body);
+
+    // A second host claiming the same machine (a cloned image) links nothing,
+    // either way.
+    h.record(
+        "Host",
+        h.project,
+        &[
+            &[("hostIdentifier", "'web-1-clone.internal'")][..],
+            &ec2[..],
+        ]
+        .concat(),
+    )
+    .await?;
+    let reply = h.post(&machine_of(host), &h.owner, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "machine": null })));
+    let reply = h.post(&host_of(vm), &h.owner, json!({})).await?;
+    assert_eq!(reply, (StatusCode::OK, json!({ "host": null })));
     Ok(())
 }

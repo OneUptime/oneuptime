@@ -714,8 +714,7 @@ fn assert_can_read(table_name: &str, props: &InteractionProps) -> Result<(), Dom
 }
 
 /// Refuses a caller who may not see the record `id` of `table_name`: `not_found`, as Node's
-/// read of it with the caller's props has it, its labels and owners narrowing who may. A store
-/// with no Postgres asks for the table alone.
+/// read of it with the caller's props has it (`caller_sees`).
 async fn assert_can_see(
     state: &CoreDomainState,
     table_name: &str,
@@ -724,9 +723,26 @@ async fn assert_can_see(
     props: &InteractionProps,
     not_found: &str,
 ) -> Result<(), DomainError> {
+    if caller_sees(state, table_name, id, project_id, props).await? {
+        Ok(())
+    } else {
+        Err(DomainError::NotFound(not_found.to_string()))
+    }
+}
+
+/// Whether the caller sees the record `id` of `table_name`, as Node's read of it with the
+/// caller's props finds it: refused without permission to read the table, and not found where
+/// its labels and owners keep it from them. A store with no Postgres asks for the table alone.
+async fn caller_sees(
+    state: &CoreDomainState,
+    table_name: &str,
+    id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<bool, DomainError> {
     assert_can_read(table_name, props)?;
     let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(table_name)) else {
-        return Ok(());
+        return Ok(true);
     };
     let enriched = enrich_props_for_project(pool, props, project_id).await?;
     let config = &state.config;
@@ -744,10 +760,7 @@ async fn assert_can_see(
     let found = service
         .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
         .await?;
-    if found.rows.is_empty() {
-        return Err(DomainError::NotFound(not_found.to_string()));
-    }
-    Ok(())
+    Ok(!found.rows.is_empty())
 }
 
 /// The kinds of resource an AI agent runs for (`AiResourceType`), each with its table.
@@ -3658,7 +3671,6 @@ async fn host_cloud_machine(
     let hid = parse_uuid(&id, "Invalid host ID.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
     assert_can_see(&state, "Host", &hid, &project_id, &props, "Host not found.").await?;
-    assert_can_read("CloudResource", &props)?;
     let _host = state
         .store
         .get_host(&project_id, &hid)
@@ -3668,6 +3680,25 @@ async fn host_cloud_machine(
         .store
         .get_host_cloud_machine(&project_id, &hid)
         .await?;
+    // As Node's `CloudHostLinks.vmOfHost`, the VM is read as the caller once the host is found
+    // to be it: refused without permission to read cloud resources, none where its labels or
+    // owners keep it from them.
+    let vm = machine
+        .as_ref()
+        .and_then(|machine| machine.get("cloudResourceId"))
+        .and_then(Value::as_str)
+        .filter(|vm| !vm.is_empty())
+        .map(str::to_string);
+    let machine = match vm {
+        Some(vm) => {
+            if caller_sees(&state, "CloudResource", &vm, &project_id, &props).await? {
+                machine
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     Ok(Json(json!({ "machine": machine })))
 }
 
@@ -3706,12 +3737,31 @@ async fn host_of_cloud_resource(
 ) -> Result<Json<Value>, DomainError> {
     let crid = parse_uuid(&cloud_resource_id, "Invalid cloudResourceId.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("CloudResource", &props)?;
-    assert_can_read("Host", &props)?;
+    // As Node's `CloudHostLinks.hostOfVm`: the VM is read as the caller, then the host it is,
+    // once found, as the caller too.
+    if !caller_sees(&state, "CloudResource", &crid, &project_id, &props).await? {
+        return Ok(Json(json!({ "host": null })));
+    }
     let host = state
         .store
         .get_host_of_cloud_resource(&project_id, &crid)
         .await?;
+    let host_id = host
+        .as_ref()
+        .and_then(|host| host.get("hostId"))
+        .and_then(Value::as_str)
+        .filter(|host_id| !host_id.is_empty())
+        .map(str::to_string);
+    let host = match host_id {
+        Some(host_id) => {
+            if caller_sees(&state, "Host", &host_id, &project_id, &props).await? {
+                host
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     Ok(Json(json!({ "host": host })))
 }
 
