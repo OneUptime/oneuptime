@@ -39,8 +39,8 @@ use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{
-    decrypt_with_rotation, encrypt as encrypt_secret_value, generate_password_salt, hash_password,
-    timing_safe_equal, verify_hs256_jwt, ENCRYPTED_VALUE_PREFIX,
+    encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
+    verify_hs256_jwt,
 };
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -781,23 +781,6 @@ fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> Chan
         dispatcher = dispatcher.with_cache(cache);
     }
     dispatcher
-}
-
-fn decrypt_config_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
-        decrypt_with_rotation(
-            trimmed,
-            &state.config.encryption_secret,
-            state.config.previous_encryption_secret.as_deref(),
-        )
-        .ok()
-    } else {
-        Some(trimmed.to_string())
-    }
 }
 
 /// Dispatches the freshly issued 6-digit verification code for `channel` through
@@ -3524,15 +3507,18 @@ fn custom_channel_config_from_row(
         .ok()
         .flatten()
         .unwrap_or_else(|| "http".to_string());
-    let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
-    let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
-    let secret = secret_raw
-        .as_deref()
-        .and_then(|s| decrypt_config_secret(state, s));
+    // The address, the secrets and the certificates are kept encrypted at rest.
+    let read = |column: &str| {
+        row.try_get::<Option<String>, _>(column)
+            .ok()
+            .flatten()
+            .and_then(|stored| state.config.read_stored_value(&stored))
+    };
+    let webhook_url = read("webhookUrl");
+    let secret = read("secret");
     let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
     let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
-        let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
-        broker_url
+        read("mqttBrokerUrl")
             .filter(|u| !u.trim().is_empty())
             .map(|broker_url| {
                 let topic_template = row
@@ -3558,29 +3544,17 @@ fn custom_channel_config_from_row(
                     .flatten()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
-                let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
-                let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
-                let password = password_raw
-                    .as_deref()
-                    .and_then(|s| decrypt_config_secret(state, s));
-                let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
-                let client_cert_pem: Option<String> =
-                    row.try_get("mqttClientCertPem").ok().flatten();
-                let client_key_raw: Option<String> = row.try_get("mqttClientKeyPem").ok().flatten();
-                let client_key_pem = client_key_raw
-                    .as_deref()
-                    .and_then(|s| decrypt_config_secret(state, s));
                 MqttChannelConfig {
                     broker_url,
                     topic_template,
                     qos,
                     retain,
                     client_id_prefix,
-                    username,
-                    password,
-                    ca_cert_pem,
-                    client_cert_pem,
-                    client_key_pem,
+                    username: row.try_get("mqttUsername").ok().flatten(),
+                    password: read("mqttPassword"),
+                    ca_cert_pem: read("mqttCaCertPem"),
+                    client_cert_pem: read("mqttClientCertPem"),
+                    client_key_pem: read("mqttClientKeyPem"),
                 }
             })
     } else {
@@ -4195,7 +4169,7 @@ async fn telegram_verification_info(
     let bot_username = if let Some(pool) = state.store.pg_pool() {
         let server_cfg =
             load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| decrypt_config_secret(&state, &s))
+                raw.and_then(|s| state.config.read_stored_value(&s))
             })
             .await;
         server_cfg.telegram.bot_username
@@ -4357,7 +4331,7 @@ async fn handle_testable_channel(
                     .ok()
                     .flatten()
                     .flatten()
-                    .and_then(|s| decrypt_config_secret(&state, &s))
+                    .and_then(|s| state.config.read_stored_value(&s))
                 } else {
                     None
                 };
@@ -4804,7 +4778,9 @@ async fn push_test_notification(
                 }
             },
             |raw| {
-                decrypt_config_secret(&state, raw)
+                state
+                    .config
+                    .read_stored_value(raw)
                     .ok_or_else(|| "Unable to decrypt VAPID private key".to_string())
             },
         )
