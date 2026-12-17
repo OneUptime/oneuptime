@@ -19,7 +19,7 @@ use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
     WorkspaceUpdateKind,
 };
@@ -171,7 +171,7 @@ impl WorkspaceMessaging for Channels {
         vec![posted]
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
 
     async fn invite_users(
         &self,
