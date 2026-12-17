@@ -3,7 +3,7 @@
 use crate::harness::{harness, says, text, TestResult};
 use serde_json::json;
 
-const ROWS: &str = r#"SELECT "name", "resourceIdentifier", "cloudResourceKind", "cloudProvider",
+const ROWS: &str = r#"SELECT "_id", "name", "resourceIdentifier", "cloudResourceKind", "cloudProvider",
       "cloudResourceType", "providerResourceId", "cloudRegion", "cloudAccountId",
       "cloudResourceGroup", "telemetryAttributes", "otelCollectorStatus", "isArchived"
     FROM "CloudResource" WHERE "projectId" = $1 ORDER BY "createdAt", "name""#;
@@ -81,6 +81,8 @@ async fn cloudwatch_s_and_azure_monitor_s_resources_are_listed_once() -> TestRes
         .execute(&h.pool)
         .await?;
     h.restart()?;
+    h.open_gates("cloud-monitored-resource-sighting", text(&rows[0], "_id"))
+        .await;
     h.scrape(&stream, &[(cpu, 14.0, &database("orders"))])
         .await?;
     let rows = h.rows(ROWS).await?;

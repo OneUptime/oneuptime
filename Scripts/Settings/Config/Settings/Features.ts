@@ -542,6 +542,10 @@ const FeaturesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
+      type: SettingType.String,
+    },
+    {
       name: "DOCKER_INVENTORY_STALE_MINUTES",
       type: SettingType.String,
     },
