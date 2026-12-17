@@ -15,14 +15,15 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{DbError, PgHookRegistry, PgRow, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::account_emails::AccountEmailHooks;
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
-use ou_notifications::email_service::{EmailSendError, EmailStore, MailService, MailTransports};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
     EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
 };
+use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::email_transport::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::records::NotificationRecords;
+use ou_notifications::notification_records::NotificationRecords;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
