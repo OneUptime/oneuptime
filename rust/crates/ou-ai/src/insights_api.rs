@@ -535,7 +535,7 @@ fn without_citations(text: &str) -> String {
 /// (headings, quote and list markers, links, emphasis, code marks), white space collapsed, a
 /// leading "Summary:" / "TL;DR:" label removed; `None` under [`MIN_SUMMARY_CHARS`]; cut on a
 /// word boundary with an ellipsis past [`MAX_SUMMARY_CHARS`].
-fn flatten_summary(text: &str) -> Option<String> {
+pub(crate) fn flatten_summary(text: &str) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let mut line = line.trim().to_string();

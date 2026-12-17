@@ -2,6 +2,7 @@
 //! zero-LLM & AI-assisted rule engine (`AutoRemediationRuleEngineService.ts`),
 //! and adaptive autonomy policy (`#14463` Findings 2, 3, 5, 7).
 
+use crate::ai_rules::{RuleConditions, RuleEntity, RuleSubject};
 use crate::pipelines::GitOpsInspector;
 use crate::toolbox::{
     enqueue_kubectl_job, enqueue_resource_command_job, EnqueueKubectlJobRequest,
@@ -9,7 +10,6 @@ use crate::toolbox::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_telemetry::exception::sha256_hex;
-use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1002,57 +1002,9 @@ pub async fn evaluate_rules_for_incident(
     project_id: Uuid,
     incident_id: Uuid,
 ) -> Result<RuleEvaluationOutcome, String> {
-    let subject = sqlx::query(
-        r#"SELECT i."title", i."description", i."incidentSeverityId"
-           FROM "Incident" i
-           WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load incident for rule evaluation: {e}"))?
-    .ok_or_else(|| format!("Incident '{incident_id}' not found in project."))?;
-
-    let title: String = subject
-        .try_get::<Option<String>, _>("title")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let description: String = subject
-        .try_get::<Option<String>, _>("description")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let severity_id: Option<Uuid> = subject.try_get("incidentSeverityId").ok().flatten();
-    let monitor_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1"#)
-            .bind(incident_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-    let label_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "labelId" FROM "IncidentLabel" WHERE "incidentId" = $1"#)
-            .bind(incident_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-
-    evaluate_rules_for_subject(
-        pool,
-        project_id,
-        SubjectForRules {
-            entity_type: "Incident",
-            incident_id: Some(incident_id),
-            alert_id: None,
-            title,
-            description,
-            severity_id,
-            monitor_ids,
-            label_ids,
-        },
-    )
-    .await
+    let subject =
+        SubjectForRules::load(pool, project_id, RuleEntity::Incident, incident_id).await?;
+    evaluate_rules_for_subject(pool, project_id, subject).await
 }
 
 /// Evaluates enabled `"AutoRemediationRule"` rows for an Alert (including zero-LLM
@@ -1062,68 +1014,37 @@ pub async fn evaluate_rules_for_alert(
     project_id: Uuid,
     alert_id: Uuid,
 ) -> Result<RuleEvaluationOutcome, String> {
-    let subject = sqlx::query(
-        r#"SELECT a."title", a."description", a."alertSeverityId", a."monitorId"
-           FROM "Alert" a
-           WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-    )
-    .bind(alert_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load alert for rule evaluation: {e}"))?
-    .ok_or_else(|| format!("Alert '{alert_id}' not found in project."))?;
-
-    let title: String = subject
-        .try_get::<Option<String>, _>("title")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let description: String = subject
-        .try_get::<Option<String>, _>("description")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let severity_id: Option<Uuid> = subject.try_get("alertSeverityId").ok().flatten();
-    let monitor_ids: Vec<Uuid> = subject
-        .try_get::<Option<Uuid>, _>("monitorId")
-        .ok()
-        .flatten()
-        .into_iter()
-        .collect();
-    let label_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "labelId" FROM "AlertLabel" WHERE "alertId" = $1"#)
-            .bind(alert_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-
-    evaluate_rules_for_subject(
-        pool,
-        project_id,
-        SubjectForRules {
-            entity_type: "Alert",
-            incident_id: None,
-            alert_id: Some(alert_id),
-            title,
-            description,
-            severity_id,
-            monitor_ids,
-            label_ids,
-        },
-    )
-    .await
+    let subject = SubjectForRules::load(pool, project_id, RuleEntity::Alert, alert_id).await?;
+    evaluate_rules_for_subject(pool, project_id, subject).await
 }
 
+/// The incident or alert the rules are evaluated for.
 struct SubjectForRules {
     entity_type: &'static str,
     incident_id: Option<Uuid>,
     alert_id: Option<Uuid>,
-    title: String,
-    description: String,
-    severity_id: Option<Uuid>,
-    monitor_ids: Vec<Uuid>,
-    label_ids: Vec<Uuid>,
+    /// What a rule's conditions are read against.
+    matched_on: RuleSubject,
+}
+
+impl SubjectForRules {
+    async fn load(
+        pool: &PgPool,
+        project_id: Uuid,
+        entity: RuleEntity,
+        id: Uuid,
+    ) -> Result<Self, String> {
+        let matched_on = RuleSubject::load(pool, project_id, entity, id)
+            .await
+            .map_err(|e| format!("failed to load {} for rule evaluation: {e}", entity.name()))?
+            .ok_or_else(|| format!("{} '{id}' not found in project.", entity.name()))?;
+        Ok(Self {
+            entity_type: entity.name(),
+            incident_id: (entity == RuleEntity::Incident).then_some(id),
+            alert_id: (entity == RuleEntity::Alert).then_some(id),
+            matched_on,
+        })
+    }
 }
 
 async fn evaluate_rules_for_subject(
@@ -1244,7 +1165,6 @@ async fn evaluate_rules_for_subject(
         r#"SELECT "_id", "name", COALESCE("fixes", TRUE) AS "fixes",
                   COALESCE("executionMode", 'Suggest') AS "executionMode",
                   COALESCE("remediationAction", 'OneUptimeAI') AS "remediationAction",
-                  "titlePattern", "descriptionPattern",
                   "verificationWindowMinutes",
                   COALESCE("autoResolveOnVerifiedRecovery", FALSE) AS "autoResolve"
            FROM "AutoRemediationRule"
@@ -1288,8 +1208,6 @@ async fn evaluate_rules_for_subject(
             .ok()
             .flatten()
             .unwrap_or_else(|| "OneUptimeAI".to_string());
-        let title_pat: Option<String> = rule.try_get("titlePattern").ok().flatten();
-        let desc_pat: Option<String> = rule.try_get("descriptionPattern").ok().flatten();
         let window_mins: i64 = rule
             .try_get::<Option<i32>, _>("verificationWindowMinutes")
             .ok()
@@ -1299,15 +1217,7 @@ async fn evaluate_rules_for_subject(
             .max(1);
         let auto_resolve: bool = rule.try_get("autoResolve").unwrap_or(false);
 
-        if !rule_matches_subject(
-            pool,
-            rule_id,
-            &subject,
-            title_pat.as_deref(),
-            desc_pat.as_deref(),
-        )
-        .await
-        {
+        if !rule_matches_subject(pool, rule_id, &subject.matched_on).await {
             continue;
         }
         matched_any = true;
@@ -1606,71 +1516,16 @@ async fn evaluate_rules_for_subject(
     })
 }
 
-async fn rule_matches_subject(
-    pool: &PgPool,
-    rule_id: Uuid,
-    subject: &SubjectForRules,
-    title_pattern: Option<&str>,
-    description_pattern: Option<&str>,
-) -> bool {
-    if let Some(pat) = title_pattern.map(str::trim).filter(|s| !s.is_empty()) {
-        match Regex::new(pat) {
-            Ok(re) if re.is_match(&subject.title) => {}
-            _ => return false,
+/// Whether the rule's conditions match what it would fix. A rule whose conditions cannot be
+/// read fixes nothing: what it was meant for is not known.
+async fn rule_matches_subject(pool: &PgPool, rule_id: Uuid, subject: &RuleSubject) -> bool {
+    match RuleConditions::load(pool, subject.entity, rule_id).await {
+        Ok(conditions) => conditions.is_some_and(|conditions| conditions.matches(subject)),
+        Err(error) => {
+            tracing::error!(%rule_id, "AI: could not read what an AI rule matches on; it fixes nothing this time: {error}");
+            false
         }
     }
-    if let Some(pat) = description_pattern.map(str::trim).filter(|s| !s.is_empty()) {
-        match Regex::new(pat) {
-            Ok(re) if re.is_match(&subject.description) => {}
-            _ => return false,
-        }
-    }
-
-    // Monitor filter (empty = wildcard).
-    let rule_monitors: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "monitorId" FROM "AutoRemediationRuleMonitor" WHERE "autoRemediationRuleId" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    if !rule_monitors.is_empty()
-        && !subject
-            .monitor_ids
-            .iter()
-            .any(|m| rule_monitors.contains(m))
-    {
-        return false;
-    }
-
-    // Severity filter (empty = wildcard).
-    let sev_table = if subject.entity_type == "Incident" {
-        ("AutoRemediationRuleIncidentSeverity", "incidentSeverityId")
-    } else {
-        ("AutoRemediationRuleAlertSeverity", "alertSeverityId")
-    };
-    let sev_sql = format!(
-        r#"SELECT "{}" FROM "{}" WHERE "autoRemediationRuleId" = $1"#,
-        sev_table.1, sev_table.0
-    );
-    let rule_sevs: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sev_sql.as_str()))
-        .bind(rule_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-    if !rule_sevs.is_empty() && !subject.severity_id.is_some_and(|s| rule_sevs.contains(&s)) {
-        return false;
-    }
-
-    // Label filter (empty = wildcard).
-    let rule_labels: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "labelId" FROM "AutoRemediationRuleLabel" WHERE "autoRemediationRuleId" = $1"#,
-    )
-    .bind(rule_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    rule_labels.is_empty() || subject.label_ids.iter().any(|l| rule_labels.contains(l))
 }
 
 async fn record_remediation_decision(
