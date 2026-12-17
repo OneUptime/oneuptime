@@ -499,20 +499,18 @@ fn the_windows_are_nodes() {
 }
 
 /// Every table the purges take is one the schema describes, by the columns its window and its
-/// kind of log name - but the two the schema names otherwise (#14704), which the purges delete
-/// from in one statement - and every state timeline names its record and its span.
+/// kind of log name, and every state timeline names its record and its span.
 #[test]
 fn every_table_the_purges_take_is_described_by_the_schema() {
-    const NAMED_OTHERWISE: [&str; 2] = ["DataMigrations", "ResellerPlan"];
     for table in SERVICE_TABLES {
-        let Some(descriptor) = find_table(table) else {
-            assert!(
-                NAMED_OTHERWISE.contains(&table),
-                "{table} is not in the schema"
-            );
-            continue;
-        };
-        assert!(find_column(descriptor, "deletedAt").is_some(), "{table}");
+        let descriptor = find_table(table);
+        assert!(descriptor.is_some(), "{table} is not in the schema");
+        assert!(
+            descriptor
+                .and_then(|descriptor| find_column(descriptor, "deletedAt"))
+                .is_some(),
+            "{table}"
+        );
     }
     let columns = OWN_WINDOWS
         .iter()

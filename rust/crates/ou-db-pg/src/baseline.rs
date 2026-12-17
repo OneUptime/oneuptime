@@ -823,6 +823,39 @@ mod tests {
         Ok(())
     }
 
+    /// Every table the schema describes is one `oneuptime migrate` makes - the baseline's, or one
+    /// a migration adds - so whatever names a table by its descriptor names one PostgreSQL holds
+    /// (#14704).
+    #[test]
+    fn the_schema_s_tables_are_those_the_migrations_make() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut scripts = vec![SCHEMA_SQL.to_string()];
+        let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        for file in std::fs::read_dir(migrations)? {
+            scripts.push(std::fs::read_to_string(file?.path())?);
+        }
+        let mut made = BTreeSet::new();
+        for created in scripts
+            .iter()
+            .flat_map(|sql| sql.split("CREATE TABLE ").skip(1))
+        {
+            let name = created.strip_prefix("IF NOT EXISTS ").unwrap_or(created);
+            let name = name.strip_prefix("public.").unwrap_or(name);
+            let name = match name.strip_prefix('"') {
+                Some(quoted) => quoted.split('"').next(),
+                None => name.split([' ', '(']).next(),
+            };
+            made.extend(name);
+        }
+        let missing: Vec<&str> = ou_schema_ir::pg_tables()
+            .iter()
+            .map(|table| table.table_name)
+            .filter(|table| !made.contains(table))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new());
+        Ok(())
+    }
+
     #[test]
     fn a_baseline_reads_its_four_files() -> Result<(), PgError> {
         let parsed = Baseline::parse(

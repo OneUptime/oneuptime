@@ -512,18 +512,8 @@ async fn purge_batch(
     if ids.is_empty() {
         return Ok(0);
     }
-    let Some(table) = find_table(purge.table) else {
-        // A table the schema names otherwise (#14704) has no service to delete through: its
-        // rows go in one statement, as Node's fast path for a table with nothing to let go of
-        // took them.
-        let sql = format!(r#"DELETE FROM "{}" WHERE "_id" = ANY($1)"#, purge.table);
-        return sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&ids)
-            .execute(pool)
-            .await
-            .map(|done| done.rows_affected())
-            .map_err(|err| err.to_string());
-    };
+    let table = find_table(purge.table)
+        .ok_or_else(|| format!("{} is no table of the schema", purge.table))?;
     let mut rows = Map::new();
     rows.insert(
         "_id".to_string(),
