@@ -409,6 +409,29 @@ pub async fn start_with_auth(
             ),
         }),
     );
+    // The short-lived GitLab tokens code fixes push with are revoked on GitLab once their
+    // run no longer needs them, through the repository's connection and the egress guard,
+    // as the server reaches GitLab (private addresses kept out where it keeps them out).
+    let mut egress_warnings = Vec::new();
+    let block_private = crate::billing_enabled(env)
+        || env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut egress_warnings,
+        );
+    for warning in &egress_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    executors.register_job(
+        ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
+        Arc::new(RevokeMintedTokensExecutor {
+            code_hosts: ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+                composition.database.service(),
+                block_private,
+            ),
+        }),
+    );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
     register_probe_behind_executor(
@@ -961,6 +984,40 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
         Ok(JobExecutionResult {
             records_processed: report.handled(),
             summary: format!("{}: {}", spec.name, report.summary()),
+        })
+    }
+}
+
+/// `AIAgent:RevokeMintedRepositoryTokens`: every token GitLab made for a code fix's run
+/// that the run no longer needs - it ended, went back to the queue, passed to another
+/// worker, or is gone - revoked on GitLab, and marked revoked only when GitLab confirmed
+/// (`ou_code_host::minted_tokens`). A token GitLab did not revoke is asked about again a
+/// few minutes later.
+#[derive(Debug)]
+struct RevokeMintedTokensExecutor {
+    code_hosts: ou_ai::code_fix::pull_request_opener::CodeHosts,
+}
+
+#[async_trait]
+impl DomainJobExecutor for RevokeMintedTokensExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let revoked = self
+            .code_hosts
+            .minted_tokens()
+            .try_revoke_ended(Utc::now())
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The tokens code fixes were handed could not be read: {error}"
+                ))
+            })?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
+            summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
         })
     }
 }

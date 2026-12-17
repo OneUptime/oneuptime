@@ -2249,21 +2249,141 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, _) = send_json(
+    // A pull (or merge) request the worker opened itself is recorded on the run, in a
+    // repository of the run's project, with what the worker said of its build and tests -
+    // once, however often the worker asks (Node's `CodeFixPullRequestRecord`).
+    let repository_id = seed_repository(&pool, project_id, None, "GitLab").await?;
+    let record = json!({
+        "taskId": task_id,
+        "codeRepositoryId": repository_id.to_string(),
+        "pullRequestUrl": "https://gitlab.example.com/acme/web/-/merge_requests/10",
+        "title": "Fix nil pointer",
+        "description": "Guards the nil.",
+        "pullRequestNumber": 10,
+        "pullRequestId": 7000000001_i64,
+        "headRefName": "oneuptime/fix-0f8fad5b",
+        "baseRefName": "main",
+        "runnerVerificationStatus": "Passed",
+        "runnerVerificationSummary": "Setup, build and test all passed."
+    });
+    let (st, first) = send_json(
         &app,
         Method::POST,
         "/api/ai-agent-data/record-pull-request",
+        Some(record.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{first}");
+    assert_eq!(first["success"], json!(true));
+    let (st, again) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(record.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["pullRequestId"], first["pullRequestId"]);
+    let row: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                  'pullRequestUrl', "pullRequestUrl",
+                  'pullRequestNumber', "pullRequestNumber",
+                  'pullRequestId', "pullRequestId",
+                  'pullRequestState', "pullRequestState",
+                  'repoOrganizationName', "repoOrganizationName",
+                  'repoName', "repoName",
+                  'headRefName', "headRefName",
+                  'baseRefName', "baseRefName",
+                  'runnerVerificationStatus', "runnerVerificationStatus",
+                  'runnerVerificationSummary', "runnerVerificationSummary",
+                  'title', "title")
+           FROM "AIAgentTaskPullRequest"
+           WHERE "projectId" = $1 AND "codeRepositoryId" = $2 AND "aiRunId" = $3"#,
+    )
+    .bind(project_id)
+    .bind(repository_id)
+    .bind(Uuid::parse_str(&task_id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        row,
+        json!({
+            "pullRequestUrl": "https://gitlab.example.com/acme/web/-/merge_requests/10",
+            "pullRequestNumber": 10,
+            "pullRequestId": 7000000001_i64,
+            "pullRequestState": "open",
+            "repoOrganizationName": "acme",
+            "repoName": "web",
+            "headRefName": "oneuptime/fix-0f8fad5b",
+            "baseRefName": "main",
+            "runnerVerificationStatus": "Passed",
+            "runnerVerificationSummary": "Setup, build and test all passed.",
+            "title": "Fix nil pointer",
+        })
+    );
+    // A repository of another project, and a run that is not there, record nothing.
+    let other_project = seed_project(&pool).await?;
+    let foreign_repository = seed_repository(&pool, other_project, None, "GitLab").await?;
+    let mut foreign = record.clone();
+    foreign["codeRepositoryId"] = json!(foreign_repository.to_string());
+    foreign["pullRequestNumber"] = json!(11);
+    let (st, refused) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(foreign),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["message"], json!("Code repository not found"));
+    let mut no_run = record.clone();
+    no_run["taskId"] = json!(Uuid::new_v4().to_string());
+    let (st, refused) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(no_run),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["message"], json!("Task not found"));
+    // One the worker could not record goes with its Completed status, and is recorded then;
+    // one without its number, which cannot be told from one recorded already, is not.
+    let mut unrecorded = record.clone();
+    unrecorded["pullRequestUrl"] = json!("https://gitlab.example.com/acme/web/-/merge_requests/12");
+    unrecorded["pullRequestNumber"] = json!(12);
+    let mut numberless = record.clone();
+    numberless["pullRequestUrl"] = json!("https://gitlab.example.com/acme/web/-/merge_requests/13");
+    numberless
+        .as_object_mut()
+        .ok_or("record is an object")?
+        .remove("pullRequestNumber");
+    let (st, reported) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-task/update-task-status",
         Some(json!({
             "taskId": task_id,
-            "pullRequestUrl": "https://github.com/org/svc/pull/10",
-            "repository": "org/svc",
-            "title": "Fix nil pointer",
-            "pullRequestNumber": 10,
-            "pullRequestId": 7000000001_i64
+            "status": "Completed",
+            "unrecordedPullRequests": [unrecorded, numberless, "not a pull request"]
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{reported}");
+    let recorded_urls: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "pullRequestUrl" FROM "AIAgentTaskPullRequest"
+           WHERE "projectId" = $1 ORDER BY "pullRequestNumber""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        recorded_urls,
+        vec![
+            "https://gitlab.example.com/acme/web/-/merge_requests/10".to_string(),
+            "https://gitlab.example.com/acme/web/-/merge_requests/12".to_string(),
+        ]
+    );
 
     // No pull request is made up: an ask that names no run's branch, repository and title
     // opens none on any host and records none.
@@ -2306,8 +2426,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        recorded, 1,
-        "only the pull request the worker reported is recorded"
+        recorded, 2,
+        "only the pull requests the worker reported are recorded"
     );
 
     // 6. Security Case AI routes persisted to SecurityCase / SecurityCaseAiAction / SecurityCaseEvidence.
