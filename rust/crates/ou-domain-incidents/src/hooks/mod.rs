@@ -8,6 +8,7 @@
 //! its hooks in its own module.
 
 mod calendar_feeds;
+mod episode_roles;
 mod feeds;
 mod incident_templates;
 mod incidents;
@@ -22,6 +23,11 @@ mod shift_reminder_logs;
 mod state_lists;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
+pub use episode_roles::{
+    ALREADY_HOLDS_EPISODE_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
+    EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE, EPISODE_ROLE_REQUIRED_MESSAGE,
+    MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+};
 pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
 pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
@@ -44,6 +50,7 @@ pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::js;
 use ou_model_hooks::DashboardUrl;
@@ -88,6 +95,10 @@ pub struct IncidentsHookDeps {
     pub dashboard_url: DashboardUrl,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
+    /// What the hooks invite people to a record's channels and set their topic through (Node's
+    /// `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills it with the
+    /// workspace engine; until then it does nothing, and says so.
+    pub workspace_messaging: WorkspaceMessagingRelay,
     /// The project's AI service, once the server hands it over. A new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub project_llm: ou_ai::ProjectLlmRelay,
@@ -116,8 +127,19 @@ impl IncidentsHookDeps {
             previous_encryption_secret: None,
             dashboard_url: DashboardUrl::default(),
             postmortem_markdown_reader: None,
+            workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
         }
+    }
+
+    /// These deps, inviting and setting topics through `workspace_messaging`.
+    #[must_use]
+    pub fn with_workspace_messaging(
+        mut self,
+        workspace_messaging: WorkspaceMessagingRelay,
+    ) -> Self {
+        self.workspace_messaging = workspace_messaging;
+        self
     }
 
     /// These deps, with `pool` as the database the services' own statements run in: the
@@ -184,6 +206,7 @@ pub fn register_model_hooks(
     monitor_holds::register(registry, deps)?;
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
+    episode_roles::register(registry, &deps.workspace_messaging)?;
     Ok(())
 }
 

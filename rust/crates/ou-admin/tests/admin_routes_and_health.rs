@@ -685,10 +685,15 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         .and_then(|arr| arr.iter().find(|f| f["id"] == "clickhouse"))
         .ok_or("expected clickhouse finding")?;
     assert_eq!(ch_finding["level"], "fix");
-    assert_eq!(
-        ch_finding["sentence"],
-        "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved."
+    // It says why, with the error's first line, as Node's doctor said it.
+    let sentence = ch_finding["sentence"].as_str().unwrap_or_default();
+    assert!(
+        sentence.starts_with(
+            "ClickHouse refused the connection: nothing listens at the address OneUptime connects to ("
+        ),
+        "{sentence}"
     );
+    assert!(sentence.contains("Connection refused"), "{sentence}");
     assert_eq!(ch_finding["adminPath"], "/admin/health/clickhouse");
     // ClickHouse's disks are not read while it does not answer.
     assert!(bad_ch_body["unchecked"]

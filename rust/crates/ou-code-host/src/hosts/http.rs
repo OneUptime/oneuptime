@@ -264,6 +264,7 @@ impl HostLookup for SystemLookup {
 pub struct GuardedTransport {
     block_private_addresses: bool,
     allow_http: bool,
+    private_network_hint: &'static str,
     lookup: Arc<dyn HostLookup>,
 }
 
@@ -275,8 +276,16 @@ impl GuardedTransport {
         Self {
             block_private_addresses,
             allow_http: !block_private_addresses,
+            private_network_hint: GIT_SERVER_PRIVATE_NETWORK_HINT,
             lookup: Arc::new(SystemLookup),
         }
+    }
+
+    /// The transport, whose refusal of a private address ends with `hint`
+    /// (`privateNetworkHint`) rather than the server's own.
+    pub fn with_private_network_hint(mut self, hint: &'static str) -> Self {
+        self.private_network_hint = hint;
+        self
     }
 
     /// The transport, looking host names up with `lookup`.
@@ -291,8 +300,9 @@ impl GuardedTransport {
     }
 
     /// The addresses `url`'s host may be reached at, or why it may not be, in the egress
-    /// guard's words (`assertUrlAllowedAndPin` with the Git server's label and hint).
-    async fn allowed_addresses(&self, url: &Url) -> Result<Vec<IpAddr>, String> {
+    /// guard's words (`assertUrlAllowedAndPin` with the Git server's label and hint): what
+    /// every request is held to, and what a Runner holds git itself to.
+    pub async fn allowed_addresses(&self, url: &Url) -> Result<Vec<IpAddr>, String> {
         let label = GIT_SERVER_LABEL;
         let raw = url.host_str().unwrap_or_default();
         if raw.is_empty() {
@@ -303,7 +313,7 @@ impl GuardedTransport {
         let block = self.block_private_addresses;
         let hint = |is_private_network: bool| {
             if is_private_network {
-                GIT_SERVER_PRIVATE_NETWORK_HINT
+                self.private_network_hint
             } else {
                 ""
             }
