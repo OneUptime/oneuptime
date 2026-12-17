@@ -279,11 +279,22 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
             }),
         )
         .await?;
+    // The step of the run that paged Fi, as the run writes one for each.
+    let step = project
+        .row(
+            "OnCallDutyPolicyExecutionLogTimeline",
+            json!({
+                "onCallDutyPolicyExecutionLogId": run, "status": "Executing",
+                "statusMessage": "Paging", "userNotificationEventType": "Incident Created",
+            }),
+        )
+        .await?;
     let page = project
         .row(
             "UserOnCallLog",
             json!({
-                "userId": fi, "onCallDutyPolicyExecutionLogId": run, "status": "Completed",
+                "userId": fi, "onCallDutyPolicyExecutionLogId": run,
+                "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Completed",
                 "statusMessage": "Done", "userNotificationEventType": "Incident Created",
             }),
         )
@@ -292,7 +303,8 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
     for _ in 0..3 {
         let notification = json!({
             "userId": fi, "userNotificationLogId": page, "userEmailId": address,
-            "onCallDutyPolicyExecutionLogId": run, "status": "Error",
+            "onCallDutyPolicyExecutionLogId": run,
+            "onCallDutyPolicyExecutionLogTimelineId": step, "status": "Error",
             "statusMessage": "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550 5.1.1 No such user.",
             "userNotificationEventType": "Incident Created",
         });
@@ -367,6 +379,22 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
         .await?
         .is_some_and(|gus| gus.status == Status::NotReachable && gus.reached_via.is_empty()));
 
+    // The server's email server, which the digest goes out through.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
     let mailbox = Mailbox::default();
     let deps = deps(&pool, &mailbox);
     let mut registry = DomainExecutorRegistry::ported_only();
