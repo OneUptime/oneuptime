@@ -16,7 +16,7 @@ use chrono::{Duration, Utc};
 use ou_app::workers;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, RbacEngine};
-use ou_domain_platform::tool_import::http::{LocalTransport, RealPacer};
+use ou_domain_platform::tool_import::http::{LocalTransport, Pacer, RealPacer};
 use ou_domain_platform::tool_import::runs::{self, ExecuteDeps, ExecuteOutcome, RunSettings};
 use ou_domain_platform::tool_import::worker::run_settings;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -29,9 +29,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod atlassian_statuspage;
+mod better_stack;
 mod grafana_on_call;
 mod incident_io;
+mod pingdom;
 mod splunk_on_call;
+mod status_cake;
+mod uptime_kuma;
+mod uptime_robot;
 
 type Answer = (u16, Value);
 type Fixture = fn(&str, &HashMap<String, String>) -> Answer;
@@ -398,8 +404,36 @@ impl Project {
         )
     }
 
+    /// The project's own probe, which every new monitor a probe checks is
+    /// checked from; answers its id.
+    async fn add_probe(&self) -> TestResult<String> {
+        let probe_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion",
+                                    "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
+               VALUES ($1, 1, $2::uuid, 'probe-key', 'Import probe', $3, '1.0.0', FALSE, TRUE)"#,
+        )
+        .bind(probe_id)
+        .bind(&self.project_id)
+        .bind(format!("probe-{}", probe_id.simple()))
+        .execute(&self.pool)
+        .await?;
+        Ok(probe_id.to_string())
+    }
+
     /// Reads with `body`, on a worker, and answers the preview.
     async fn read(&self, transport: LocalTransport, body: Value) -> TestResult<(String, Value)> {
+        let (run_id, preview, _) = self.read_with_waits(transport, body).await?;
+        Ok((run_id, preview))
+    }
+
+    /// [`Self::read`], answering every wait the read asked for too: a tool is
+    /// asked at its own pace, on a clock that moves without waiting.
+    async fn read_with_waits(
+        &self,
+        transport: LocalTransport,
+        body: Value,
+    ) -> TestResult<(String, Value, Vec<u64>)> {
         let run_id = runs::start_read(
             &self.pool,
             &self.settings,
@@ -409,16 +443,23 @@ impl Project {
             Utc::now(),
         )
         .await?;
-        let job = self.queued_job(&run_id, "read").await?;
-        assert_eq!(job["jobName"], "ToolImport:RunToolImport");
-        assert_eq!(job["data"]["runId"], json!(run_id));
+        assert_eq!(
+            self.queued_job(&run_id, "read").await?,
+            json!({ "jobName": "ToolImport:RunToolImport", "data": { "runId": run_id } }),
+            "the job carries the run's id, never the key"
+        );
         let stored: Option<String> = self.run(&run_id).await?.try_get("apiKey")?;
         let stored = stored.ok_or("the key is kept while the tool is read")?;
         assert!(
             stored.starts_with("U2FsdGVkX1"),
             "the key is kept encrypted"
         );
-        let outcome = runs::execute_run(&self.executor(transport), &run_id).await?;
+        let clock = WaitlessClock::starting_now();
+        let deps = ExecuteDeps {
+            pacer: Arc::clone(&clock) as Arc<dyn Pacer>,
+            ..self.executor(transport)
+        };
+        let outcome = runs::execute_run(&deps, &run_id).await?;
         let run = self.run(&run_id).await?;
         let error: Option<String> = run.try_get("error")?;
         assert_eq!(outcome, ExecuteOutcome::Read, "{error:?}");
@@ -428,7 +469,8 @@ impl Project {
             None,
             "the key is dropped once read"
         );
-        Ok((run_id.clone(), self.plan(&run_id).await?))
+        let preview = self.plan(&run_id).await?;
+        Ok((run_id, preview, clock.waits()))
     }
 
     /// Imports what the preview ticks, on a worker, and answers the report.
@@ -539,6 +581,77 @@ impl Project {
             .fetch_all(&self.pool)
             .await?)
     }
+}
+
+/// A clock that moves by every wait it is asked for, at once, and remembers
+/// them: a tool asked at a slow pace is read without really waiting.
+#[derive(Debug)]
+struct WaitlessClock {
+    now_ms: Mutex<i64>,
+    waits: Mutex<Vec<u64>>,
+}
+
+impl WaitlessClock {
+    fn starting_now() -> Arc<Self> {
+        Arc::new(Self {
+            now_ms: Mutex::new(Utc::now().timestamp_millis()),
+            waits: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn waits(&self) -> Vec<u64> {
+        self.waits
+            .lock()
+            .map(|waits| waits.to_vec())
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait::async_trait]
+impl Pacer for WaitlessClock {
+    fn now_ms(&self) -> i64 {
+        self.now_ms.lock().map(|now| *now).unwrap_or_default()
+    }
+
+    async fn sleep(&self, ms: u64) {
+        if let Ok(mut waits) = self.waits.lock() {
+            waits.push(ms);
+        }
+        if let Ok(mut now) = self.now_ms.lock() {
+            *now += i64::try_from(ms).unwrap_or(0);
+        }
+    }
+}
+
+/// The first step of a monitor row's steps.
+fn step_of(monitor: &Value) -> &Value {
+    &monitor["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"]
+}
+
+/// Every filter of the criteria of a monitor row's first step.
+fn filters_of(monitor: &Value) -> Vec<&Value> {
+    step_of(monitor)["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|instance| instance["value"]["filters"].as_array())
+        .flatten()
+        .collect()
+}
+
+/// Whether `filter` checks `check_on` with `filter_type` against `value`.
+fn is_filter(filter: &Value, check_on: &str, filter_type: &str, value: &Value) -> bool {
+    filter["checkOn"] == check_on
+        && filter["filterType"] == filter_type
+        && filter["value"] == *value
+}
+
+/// Whether one of a monitor row's criteria checks `check_on` with
+/// `filter_type` against `value`.
+fn has_filter(monitor: &Value, check_on: &str, filter_type: &str, value: &Value) -> bool {
+    filters_of(monitor)
+        .into_iter()
+        .any(|filter| is_filter(filter, check_on, filter_type, value))
 }
 
 /// What a status page tool's account reads as: four monitors (one paused),
@@ -1056,19 +1169,22 @@ async fn runs_are_stopped_swept_and_never_block_a_later_import() -> TestResult {
         return Ok(());
     };
     let pool = &project.pool;
-    // A tool no reader is ported for is refused before anything is kept.
+    // A tool read from a file is not read with a key: refused before anything is kept.
     let refused = runs::start_read(
         pool,
         &project.settings,
         &project.project_id,
         &project.owner_id,
-        &json!({ "source": "Pingdom", "apiKey": "k" }),
+        &json!({ "source": "UptimeKuma", "apiKey": "k" }),
         Utc::now(),
     )
     .await
     .err()
-    .ok_or("Pingdom is refused")?;
-    assert!(refused.to_string().contains("issues/14473"), "{refused}");
+    .ok_or("Uptime Kuma's read is refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "Uptime Kuma is read from a file. Choose the file to read."
+    );
 
     // A read that went quiet 2 hours ago does not block the next one: it is failed.
     let stale = Uuid::new_v4();
@@ -1243,18 +1359,7 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     let Some(project) = project().await? else {
         return Ok(());
     };
-    // The project's own probe, which every new monitor is checked from.
-    let probe_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion",
-                                "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
-           VALUES ($1, 1, $2::uuid, 'probe-key', 'Import probe', $3, '1.0.0', FALSE, TRUE)"#,
-    )
-    .bind(probe_id)
-    .bind(&project.project_id)
-    .bind(format!("probe-{}", probe_id.simple()))
-    .execute(&project.pool)
-    .await?;
+    let probe_id = project.add_probe().await?;
     let pages = status_page_snapshot();
     let (run_id, preview) = project.ready(&pages).await?;
     let items = &preview["plan"]["items"];
@@ -1343,7 +1448,7 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
             .count(
                 r#"SELECT COUNT(*) FROM "MonitorProbe"
                     WHERE "monitorId" = $1::uuid AND "probeId" = $2::uuid AND "deletedAt" IS NULL"#,
-                &[probes_of(monitor)?.as_str(), probe_id.to_string().as_str()],
+                &[probes_of(monitor)?.as_str(), probe_id.as_str()],
             )
             .await?;
         assert_eq!(count, probes, "{}", monitor["name"]);
