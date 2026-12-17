@@ -119,6 +119,16 @@ async fn a_channel_hears_once_of_every_record_it_would_have_heard_of() -> TestRe
         .await?;
     rule(&pool, project, "C_ALL", None).await?;
     rule(&pool, project, "C_API", Some("API")).await?;
+    // Every monitor has a status.
+    let operational: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus"
+             ("version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES (1, $1, 'Operational', $2, '#2ab57d', 1, TRUE) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(format!("operational-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
 
     let mut said = Vec::new();
     for (name, state) in [
@@ -127,12 +137,14 @@ async fn a_channel_hears_once_of_every_record_it_would_have_heard_of() -> TestRe
         ("Search", "Degraded"),
     ] {
         let monitor: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType")
-               VALUES (1, $1, $2, $3, 'Manual') RETURNING "_id""#,
+            r#"INSERT INTO "Monitor"
+                 ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES (1, $1, $2, $3, 'Manual', $4) RETURNING "_id""#,
         )
         .bind(project)
         .bind(name)
         .bind(format!("m-{}", Uuid::new_v4().simple()))
+        .bind(operational)
         .fetch_one(&pool)
         .await?;
         let record = WorkspaceRecord::new(

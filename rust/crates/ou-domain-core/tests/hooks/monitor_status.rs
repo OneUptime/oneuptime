@@ -345,7 +345,9 @@ async fn monitoring_turned_off_and_on_is_marked_on_the_timeline() -> Res<()> {
     Ok(())
 }
 
-/// A monitor's status written with the monitor is a status event too.
+/// A monitor's status written with the monitor is a status event too. A project member's
+/// update may not write it here (OneUptime moves it on once the monitor exists), so it is a
+/// master admin's that does, and the refused one moves nothing.
 #[tokio::test]
 async fn a_status_written_on_the_monitor_is_a_status_event() -> Res<()> {
     let Some(seeded) = Seeded::start().await? else {
@@ -358,13 +360,17 @@ async fn a_status_written_on_the_monitor_is_a_status_event() -> Res<()> {
             None,
         )
         .await?;
+    let degraded = json!({ "currentMonitorStatusId": seeded.degraded.to_string() });
     let (status, answer) = seeded
         .api
-        .update(
-            "monitor",
-            &seeded.monitor.to_string(),
-            json!({ "currentMonitorStatusId": seeded.degraded.to_string() }),
-        )
+        .update("monitor", &seeded.monitor.to_string(), degraded.clone())
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(seeded.events().await?.len(), 1);
+    assert_eq!(seeded.current_status().await?, seeded.operational);
+    let (status, answer) = seeded
+        .api
+        .update_as_master_admin("monitor", &seeded.monitor.to_string(), degraded)
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let events = seeded.events().await?;
