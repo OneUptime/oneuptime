@@ -123,6 +123,8 @@ pub fn router(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     state.set_server_products(server_products);
+    // What a record's page offers is asked of the checks the app's own writes run.
+    state.set_record_service(context.database.service());
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(context.env),
         issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(context.env),

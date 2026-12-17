@@ -735,16 +735,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
-    not_run(
-        "Probe:UpdateBehind",
-        14514,
-        "Wrote how late each connected probe is and re-checked Probe Status monitors when one fell behind or caught up; the job here only cleared the columns.",
-    ),
-    partial(
-        "ProbeStatusMonitor:CheckProbeStatus",
-        14514,
-        "Judges the first criteria step only, never sees a probe behind, and judges a step naming no probes on all of them; Node judged each step on its own probes.",
-    ),
     partial(
         "Rum:FinalizeEndedSessions",
         14517,
@@ -769,11 +759,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rum:SweepNeverFinalizedSessions",
         14517,
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
-    ),
-    partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
