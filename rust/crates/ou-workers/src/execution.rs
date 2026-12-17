@@ -1101,7 +1101,11 @@ pub async fn execute_scheduled_job(
     );
     // Node records a run that timed out without failing as still running.
     let error_msg = match &final_result {
-        Err(HandlerError::Timeout(msg) | HandlerError::Failed(msg)) => Some(msg.clone()),
+        Err(
+            HandlerError::Timeout(msg)
+            | HandlerError::Failed(msg)
+            | HandlerError::NotItsTurn { reason: msg, .. },
+        ) => Some(msg.clone()),
         Ok(()) if outcome == ScheduledJobOutcome::TimedOut => Some(format!(
             "{} was still running past its time limit.",
             params.job_name

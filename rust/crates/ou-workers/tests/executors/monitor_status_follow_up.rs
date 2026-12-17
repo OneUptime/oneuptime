@@ -1,10 +1,12 @@
 //! `MonitorStatusTimeline:FollowUpStatusChanges`: a monitor's status change is filed in its
 //! feed as Node files it, and posted to the monitor's Slack, Microsoft Teams and Mattermost
-//! channels led by whoever made it.
+//! channels led by whoever made it, a monitor's status changes one at a time, in the order
+//! they were made.
 
 use crate::fixtures::{deps, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SubsecRound, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
@@ -12,9 +14,18 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
-use ou_workers::cron::WorkerJobContext;
-use ou_workers::execution::JobDeadline;
-use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
+use ou_workers::cron::{FnJobHandler, WorkerJobContext};
+use ou_workers::execution::{
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
+    NoopBootMigrationHooks,
+};
+use ou_workers::executors::monitor_status_follow_up::{follow_up_job, queue_key, LOOK_AGAIN_AFTER};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::queues::QueueName;
+use ou_workers::{
+    register_executors, ExecutorDeps, JobProcessOutcome, PgQueueBackend, WorkerConfig,
+    WorkerQueueBackend, WorkerRuntime,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -91,6 +102,7 @@ struct Seeded {
     monitor: Uuid,
     user: Uuid,
     offline: Uuid,
+    online: Uuid,
 }
 
 async fn seed(pool: &PgPool) -> Result<Seeded, sqlx::Error> {
@@ -117,28 +129,61 @@ async fn seed(pool: &PgPool) -> Result<Seeded, sqlx::Error> {
     .bind(format!("offline-{}", Uuid::new_v4().simple()))
     .fetch_one(pool)
     .await?;
-    let monitor: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Monitor"
-             (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
-           VALUES (1, $1, 'API *prod*', $2, 'Website', $3) RETURNING _id"#,
+    let online: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus"
+             (version, "projectId", name, slug, color, priority,
+              "isOperationalState", "isOfflineState")
+           VALUES (1, $1, 'Operational', $2, '#2ab57d', 1, TRUE, FALSE) RETURNING _id"#,
     )
     .bind(project)
-    .bind(format!("api-{}", Uuid::new_v4().simple()))
-    .bind(offline)
+    .bind(format!("operational-{}", Uuid::new_v4().simple()))
     .fetch_one(pool)
     .await?;
+    let monitor = seed_monitor(pool, project, "API *prod*", offline).await?;
     Ok(Seeded {
         project,
         monitor,
         user,
         offline,
+        online,
     })
+}
+
+async fn seed_monitor(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    status: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"INSERT INTO "Monitor"
+             (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, $2, $3, 'Website', $4) RETURNING _id"#,
+    )
+    .bind(project)
+    .bind(name)
+    .bind(format!("monitor-{}", Uuid::new_v4().simple()))
+    .bind(status)
+    .fetch_one(pool)
+    .await
 }
 
 /// A status change of the seeded monitor to Offline, made by `user` at `at`.
 async fn status_change(
     pool: &PgPool,
     seeded: &Seeded,
+    user: Option<Uuid>,
+    at: DateTime<Utc>,
+) -> Result<Uuid, sqlx::Error> {
+    status_change_of(pool, seeded, seeded.monitor, seeded.offline, user, at).await
+}
+
+/// A status change of `monitor` to `status`, made by `user` at `at`.
+async fn status_change_of(
+    pool: &PgPool,
+    seeded: &Seeded,
+    monitor: Uuid,
+    status: Uuid,
     user: Option<Uuid>,
     at: DateTime<Utc>,
 ) -> Result<Uuid, sqlx::Error> {
@@ -149,8 +194,8 @@ async fn status_change(
            VALUES (1, $1, $2, $3, 'Ping timed out.', $4, $5, $5, $5) RETURNING _id"#,
     )
     .bind(seeded.project)
-    .bind(seeded.monitor)
-    .bind(seeded.offline)
+    .bind(monitor)
+    .bind(status)
     .bind(user)
     .bind(at)
     .fetch_one(pool)
@@ -168,11 +213,75 @@ fn deps_posting_to(pool: &PgPool, channels: &Arc<Channels>) -> ExecutorDeps {
         .with_workspace_messaging(workspace)
 }
 
+/// A worker that runs this job off `pool`'s queue, as a server does.
+async fn worker_on(
+    pool: &PgPool,
+    deps: &ExecutorDeps,
+) -> Result<WorkerRuntime, Box<dyn std::error::Error>> {
+    let queue = PgQueueBackend::new(pool.clone());
+    queue.ensure_schema().await?;
+    let runtime = WorkerRuntime::new(
+        WorkerConfig::from_env(&EnvSource::from_pairs([
+            ("APP_VERSION", "18.8.0"),
+            ("WORKER_QUEUES", "all"),
+        ])),
+        Arc::new(queue),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    let (_stub, mut registry) = WorkerRuntime::default_in_memory_executors();
+    register_executors(&mut registry, deps);
+    let spec = find_job_spec(JOB, false).ok_or("the catalog has the job")?;
+    let executor = registry.resolve(spec);
+    runtime.dictionary().register_handler(
+        JOB,
+        None,
+        FnJobHandler::new(JOB, move |ctx: WorkerJobContext| {
+            let executor = Arc::clone(&executor);
+            async move { executor.execute(spec, &ctx).await.map(|_| ()) }
+        }),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    Ok(runtime)
+}
+
+/// Makes status change `change`'s job the next one its queue hands out, `at` seconds from
+/// now (before now: at once).
+async fn due_in(pool: &PgPool, change: Uuid, seconds: i32) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "ou_jobs" SET "available_at" = NOW() + make_interval(secs => $2)
+           WHERE "idempotency_key" = $1 AND "status" = 'queued'"#,
+    )
+    .bind(queue_key(change))
+    .bind(f64::from(seconds))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn attempts_of(pool: &PgPool, change: Uuid) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "attempts" FROM "ou_jobs" WHERE "idempotency_key" = $1"#)
+        .bind(queue_key(change))
+        .fetch_one(pool)
+        .await
+}
+
 /// Runs the job as the worker does, for the job data `data`.
 async fn run(
     deps: &ExecutorDeps,
     data: Value,
 ) -> Result<JobExecutionResult, Box<dyn std::error::Error>> {
+    // The job reads its queue: whether earlier status changes of the monitor still wait.
+    PgQueueBackend::new(deps.pool.clone())
+        .ensure_schema()
+        .await?;
     let (stub, mut registry) = WorkerRuntime::default_in_memory_executors();
     register_executors(&mut registry, deps);
     let spec = find_job_spec(JOB, false).ok_or("the catalog has the job")?;
@@ -314,5 +423,124 @@ async fn a_status_change_gone_or_made_by_nobody_is_followed_up_as_node_does() ->
             .await?;
     assert_eq!(filed, 1);
     assert_eq!(channels.posted.lock().len(), 1);
+    Ok(())
+}
+
+/// A monitor's status changes reach its channels in the order they were made, whichever
+/// job the queue hands out first: one whose earlier ones are still queued, being tried
+/// again, waits for its turn, none of its tries used, and holds back no other monitor's.
+/// One left out after its last try holds up nothing.
+#[tokio::test]
+async fn a_monitors_status_changes_are_followed_up_in_the_order_they_were_made() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seeded = seed(&pool).await?;
+    let other = seed_monitor(&pool, seeded.project, "Checkout", seeded.offline).await?;
+    let channels = Arc::new(Channels::default());
+    let deps = deps_posting_to(&pool, &channels);
+    let worker = worker_on(&pool, &deps).await?;
+    let queue = PgQueueBackend::new(pool.clone());
+    let at = (Utc::now() - ChronoDuration::minutes(3)).trunc_subsecs(3);
+    let (monitor, online) = (seeded.monitor, seeded.online);
+
+    let down = status_change(&pool, &seeded, None, at).await?;
+    let up = status_change_of(
+        &pool,
+        &seeded,
+        monitor,
+        online,
+        None,
+        at + ChronoDuration::seconds(20),
+    )
+    .await?;
+    let others = status_change_of(
+        &pool,
+        &seeded,
+        other,
+        online,
+        None,
+        at + ChronoDuration::seconds(30),
+    )
+    .await?;
+    for (of, change) in [(monitor, down), (monitor, up), (other, others)] {
+        queue
+            .enqueue(&follow_up_job(seeded.project, of, change))
+            .await?
+            .ok_or("each status change has a job of its own")?;
+    }
+    let said = || -> Vec<String> {
+        channels
+            .posted
+            .lock()
+            .iter()
+            .map(|message| {
+                let monitor = if message.record.id == other.to_string() {
+                    "Checkout"
+                } else {
+                    "API"
+                };
+                let up = message.markdown.contains("**Operational**");
+                format!("{monitor} {}", if up { "up" } else { "down" })
+            })
+            .collect()
+    };
+
+    // "down" is tried again later: "up", handed out first, waits behind it.
+    due_in(&pool, down, 3600).await?;
+    due_in(&pool, up, -60).await?;
+    due_in(&pool, others, -30).await?;
+    let first = worker.process_next_job(QueueName::Worker).await?;
+    assert!(
+        matches!(
+            first,
+            Some(JobProcessOutcome::WaitsItsTurn { wait, .. }) if wait == LOOK_AGAIN_AFTER
+        ),
+        "{first:?}"
+    );
+    assert_eq!(attempts_of(&pool, up).await?, 0);
+    assert!(said().is_empty());
+    let second = worker.process_next_job(QueueName::Worker).await?;
+    assert!(
+        matches!(
+            second,
+            Some(JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            })
+        ),
+        "{second:?}"
+    );
+    assert_eq!(said(), ["Checkout up"]);
+
+    // "down" is followed up, then "up".
+    due_in(&pool, down, -60).await?;
+    for _ in 0..2 {
+        due_in(&pool, up, -1).await?;
+        worker.process_next_job(QueueName::Worker).await?;
+    }
+    assert_eq!(said(), ["Checkout up", "API down", "API up"]);
+
+    // One left out after its last try holds up nothing.
+    let left_out = status_change(&pool, &seeded, None, at + ChronoDuration::seconds(60)).await?;
+    let last = status_change_of(
+        &pool,
+        &seeded,
+        monitor,
+        online,
+        None,
+        at + ChronoDuration::seconds(80),
+    )
+    .await?;
+    for change in [left_out, last] {
+        queue
+            .enqueue(&follow_up_job(seeded.project, monitor, change))
+            .await?;
+    }
+    sqlx::query(r#"UPDATE "ou_jobs" SET "status" = 'dead_letter' WHERE "idempotency_key" = $1"#)
+        .bind(queue_key(left_out))
+        .execute(&pool)
+        .await?;
+    worker.process_next_job(QueueName::Worker).await?;
+    assert_eq!(said(), ["Checkout up", "API down", "API up", "API up"]);
     Ok(())
 }

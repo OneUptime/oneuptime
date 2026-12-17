@@ -583,9 +583,15 @@ impl MonitorStatusTimelineEngine {
     ) -> Result<MonitorStatusTimelineRow, DomainError> {
         let guard = lock_monitor(state, &input.monitor_id).await?;
         let recorded = Self::record_status_change_locked(state, input).await;
+        // Its follow-up is queued under the lock, so the monitor's status changes are
+        // queued, and followed up, in the order they were made.
+        let follow_up = match &recorded {
+            Ok((row, true)) => queue_status_change_follow_up(state, row).await,
+            Ok((_, false)) | Err(_) => StatusChangeFollowUp::NotNeeded,
+        };
         unlock_monitor(guard).await;
         let (row, status_changed) = recorded?;
-        run_monitor_status_change_side_effects(state, &row, status_changed).await;
+        run_monitor_status_change_side_effects(state, &row, status_changed, follow_up).await;
         Ok(row)
     }
 
@@ -855,15 +861,73 @@ impl MonitorStatusTimelineEngine {
     }
 }
 
-/// Runs what follows a committed `MonitorStatusTimeline` row (`#14433`):
+/// The ids of a status change in PostgreSQL: none for a row whose ids are not UUIDs.
+struct StatusChangeIds {
+    project_id: Uuid,
+    monitor_id: Uuid,
+    status_id: Uuid,
+    timeline_id: Uuid,
+}
+
+impl StatusChangeIds {
+    fn of(row: &MonitorStatusTimelineRow) -> Option<Self> {
+        Some(Self {
+            project_id: Uuid::parse_str(&row.project_id).ok()?,
+            monitor_id: Uuid::parse_str(&row.monitor_id).ok()?,
+            status_id: Uuid::parse_str(&row.monitor_status_id).ok()?,
+            timeline_id: Uuid::parse_str(&row.id).ok()?,
+        })
+    }
+}
+
+/// What became of a status change's follow-up job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusChangeFollowUp {
+    /// The status did not change, or no PostgreSQL keeps the monitor.
+    NotNeeded,
+    /// Its job is queued.
+    Queued,
+    /// Its job could not be queued: it is followed up where it was made.
+    NotQueued,
+}
+
+/// Queues status change `row`'s follow-up job, `MonitorStatusTimeline:FollowUpStatusChanges`:
+/// it files the status change's feed item, posted to the monitor's Slack, Microsoft Teams
+/// and Mattermost channels, once those made to the monitor before it were followed up
+/// (`ou_workers::executors::monitor_status_follow_up`).
+async fn queue_status_change_follow_up(
+    state: &CoreDomainState,
+    row: &MonitorStatusTimelineRow,
+) -> StatusChangeFollowUp {
+    let (Some(pool), Some(ids)) = (state.store.pg_pool(), StatusChangeIds::of(row)) else {
+        return StatusChangeFollowUp::NotNeeded;
+    };
+    let job =
+        monitor_status_follow_up::follow_up_job(ids.project_id, ids.monitor_id, ids.timeline_id);
+    match PgJobQueue::new(pool.clone()).enqueue(&job).await {
+        Ok(_) => StatusChangeFollowUp::Queued,
+        Err(err) => {
+            tracing::warn!(
+                monitor_id = %ids.monitor_id,
+                timeline_id = %ids.timeline_id,
+                error = %err,
+                "Could not queue the follow-up job of monitor {}; status change {} is followed up now instead",
+                ids.monitor_id,
+                ids.timeline_id
+            );
+            StatusChangeFollowUp::NotQueued
+        }
+    }
+}
+
+/// Runs what follows a committed `MonitorStatusTimeline` row (`#14433`), once the monitor's
+/// status lock is given back:
 /// 1. For a status change (not a row that only switches monitoring off or back on, Node's
 ///    `monitoringSwitchCreates`): the network devices bound to the monitor take its status
-///    and their sites are rolled up (`bridgeIfCurrent`), and its follow-up job,
-///    `MonitorStatusTimeline:FollowUpStatusChanges`, is queued: it files the status
-///    change's feed item, posted to the monitor's Slack, Microsoft Teams and Mattermost
-///    channels (`ou_workers::executors::monitor_status_follow_up`). When the job cannot be
-///    queued, the feed item is filed here, as Node follows a status change up where it is
-///    made without its queue; its message is then not posted.
+///    and their sites are rolled up (`bridgeIfCurrent`). When its follow-up job could not be
+///    queued ([`queue_status_change_follow_up`]), its feed item is filed here, as Node
+///    follows a status change up where it is made without its queue; its message is then not
+///    posted.
 /// 2. Triggers enabled, non-archived `Workflow` rows listening on `MonitorStatusTimeline`
 ///    create or `Monitor` update (`currentMonitorStatusId`) by writing `WorkflowLog`
 ///    and enqueuing `Workflow:Run` on `QueueName::Workflow`.
@@ -873,52 +937,38 @@ async fn run_monitor_status_change_side_effects(
     state: &CoreDomainState,
     row: &MonitorStatusTimelineRow,
     status_changed: bool,
+    follow_up: StatusChangeFollowUp,
 ) {
-    let Some(pool) = state.store.pg_pool() else {
+    let (Some(pool), Some(ids)) = (state.store.pg_pool(), StatusChangeIds::of(row)) else {
         return;
     };
-    let (Ok(project_id), Ok(monitor_id), Ok(status_id), Ok(timeline_id)) = (
-        Uuid::parse_str(&row.project_id),
-        Uuid::parse_str(&row.monitor_id),
-        Uuid::parse_str(&row.monitor_status_id),
-        Uuid::parse_str(&row.id),
-    ) else {
-        return;
-    };
-
     if status_changed {
         crate::network_parity::on_monitor_status_changed_for_network(
-            pool, project_id, monitor_id, status_id,
+            pool,
+            ids.project_id,
+            ids.monitor_id,
+            ids.status_id,
         )
         .await;
-        let queue = PgJobQueue::new(pool.clone());
-        let mut job = EnqueueJob::new(
-            QueueName::Worker.as_str(),
-            json!({
-                "jobName": monitor_status_follow_up::MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB,
-                "isScheduledRun": false,
-                "dueAt": Utc::now().to_rfc3339(),
-                "data": {
-                    "monitorId": monitor_id.to_string(),
-                    "monitorStatusTimelineId": timeline_id.to_string(),
-                    "projectId": project_id.to_string(),
-                },
-            }),
-        );
-        job.idempotency_key = Some(monitor_status_follow_up::queue_key(timeline_id));
-        if let Err(err) = queue.enqueue(&job).await {
-            tracing::warn!(
-                monitor_id = %monitor_id,
-                timeline_id = %timeline_id,
-                error = %err,
-                "Could not queue the follow-up job of monitor {monitor_id}; status change {timeline_id} is followed up now instead"
-            );
-            file_status_change_feed_item_here(state, pool, project_id, monitor_id, timeline_id)
-                .await;
+        if follow_up == StatusChangeFollowUp::NotQueued {
+            file_status_change_feed_item_here(
+                state,
+                pool,
+                ids.project_id,
+                ids.monitor_id,
+                ids.timeline_id,
+            )
+            .await;
         }
     }
 
-    trigger_workflows_for_monitor_status_change(pool, project_id, monitor_id, timeline_id).await;
+    trigger_workflows_for_monitor_status_change(
+        pool,
+        ids.project_id,
+        ids.monitor_id,
+        ids.timeline_id,
+    )
+    .await;
 }
 
 /// Files a status change's feed item where it was made, when its job could not be queued.

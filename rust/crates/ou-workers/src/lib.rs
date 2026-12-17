@@ -1275,6 +1275,16 @@ pub enum JobProcessOutcome {
         /// Retry/DLQ outcome when failed.
         nack: Option<NackOutcome>,
     },
+    /// Known one-off job whose turn has not come ([`cron::HandlerError::NotItsTurn`]): back on
+    /// its queue, none of its attempts used.
+    WaitsItsTurn {
+        /// Queue job ID.
+        job_id: i64,
+        /// Job name.
+        job_name: String,
+        /// How long until it is run again.
+        wait: Duration,
+    },
     /// Unknown job handled via the rolling-upgrade [`UnknownJobAction`] policy.
     Unknown {
         /// Queue job ID.
@@ -2001,6 +2011,22 @@ impl WorkerRuntime {
                     job_name,
                     succeeded: true,
                     nack: None,
+                })
+            }
+            Err(HandlerError::NotItsTurn { wait, reason }) => {
+                tracing::debug!(
+                    "Queue job {}/{job_name} (job {}) waits for its turn: {reason}",
+                    queue.as_str(),
+                    claimed.id
+                );
+                let _ = self
+                    .queue_backend
+                    .move_to_delayed(claimed.id, &self.config.worker_id, wait)
+                    .await?;
+                Ok(JobProcessOutcome::WaitsItsTurn {
+                    job_id: claimed.id,
+                    job_name,
+                    wait,
                 })
             }
             Err(err) => {

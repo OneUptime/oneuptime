@@ -966,6 +966,16 @@ pub enum HandlerError {
     /// General job failure.
     #[error("job failed: {0}")]
     Failed(String),
+    /// A one-off job whose turn has not come, as what it must come after is still being
+    /// done: its queue runs it again after `wait`, and the run is not one of its attempts.
+    /// A scheduled job has no turn to wait for: its run fails.
+    #[error("job waits for its turn: {reason}")]
+    NotItsTurn {
+        /// How long until it looks again.
+        wait: Duration,
+        /// What it waits for.
+        reason: String,
+    },
 }
 
 /// Asynchronous handler trait stored inside [`JobDictionary`].

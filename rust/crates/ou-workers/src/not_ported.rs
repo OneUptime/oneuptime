@@ -631,11 +631,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE,
     ),
     partial(
-        "MonitorStatusTimeline:FollowUpStatusChanges",
-        14514,
-        "Followed up a monitor's status changes one at a time, in the order they were made; here two made moments apart can be posted to a channel in either order.",
-    ),
-    partial(
         "NetworkAlertPolicy:ReconcilePolicies",
         14515,
         "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
