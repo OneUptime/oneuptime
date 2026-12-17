@@ -296,6 +296,10 @@ pub struct TaggedResource {
     pub tags: BTreeMap<String, String>,
     /// Its Region, as OneUptime holds it: an Azure cost's own Region.
     pub region: String,
+    /// The account it is in, as OneUptime holds it.
+    pub account_id: String,
+    /// Whether it is there still, not archived.
+    pub is_live: bool,
 }
 
 fn read_tags(value: Option<Value>) -> BTreeMap<String, String> {
@@ -323,7 +327,8 @@ pub async fn load_tagged_resources(
     connection_id: Uuid,
 ) -> Result<Vec<TaggedResource>, sqlx::Error> {
     let archived = sqlx::query(
-        r#"SELECT "providerResourceId", "cloudTags", "cloudRegion" FROM "CloudResource"
+        r#"SELECT "providerResourceId", "cloudTags", "cloudRegion", "cloudAccountId", "isArchived"
+           FROM "CloudResource"
            WHERE "projectId" = $1 AND "cloudConnectionId" = $2
              AND "cloudResourceKind" = 'resource' AND "isArchived" = TRUE
              AND "deletedAt" IS NULL
@@ -336,7 +341,8 @@ pub async fn load_tagged_resources(
     .fetch_all(pool)
     .await?;
     let live = sqlx::query(
-        r#"SELECT "providerResourceId", "cloudTags", "cloudRegion" FROM "CloudResource"
+        r#"SELECT "providerResourceId", "cloudTags", "cloudRegion", "cloudAccountId", "isArchived"
+           FROM "CloudResource"
            WHERE "projectId" = $1 AND "cloudConnectionId" = $2
              AND "cloudResourceKind" = 'resource' AND "isArchived" = FALSE
              AND "deletedAt" IS NULL
@@ -358,6 +364,10 @@ pub async fn load_tagged_resources(
                 region: row
                     .try_get::<Option<String>, _>("cloudRegion")?
                     .unwrap_or_default(),
+                account_id: row
+                    .try_get::<Option<String>, _>("cloudAccountId")?
+                    .unwrap_or_default(),
+                is_live: !row.try_get::<bool, _>("isArchived")?,
             })
         })
         .collect()

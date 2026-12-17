@@ -14,7 +14,12 @@
 //!
 //! GovCloud accounts are billed through a standard account, whose Cost Explorer reads them:
 //! there is nothing to read in the GovCloud partition.
+//!
+//! A connection whose Costs per resource setting is on has the costs of each resource laid over
+//! those figures, read once a day ([`super::aws_resources`]).
 
+use super::accounts::TaggedResource;
+use super::aws_resources::{self, Places, ResourceCostAsk};
 use super::records::{
     AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
     BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY,
@@ -26,7 +31,7 @@ use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const PROVIDER_TITLE: &str = "AWS";
 const COST_TARGET: &str = "AWSInsightsIndexService.GetCostAndUsage";
@@ -48,10 +53,6 @@ pub const AWS_NET_METRIC: &str = "NetAmortizedCost";
 
 /// The setting that reads what each resource costs (`RESOURCE_COSTS_FIELD_KEY`).
 pub const RESOURCE_COSTS_FIELD_KEY: &str = "resourceCosts";
-
-/// What an account whose Costs per resource setting is on is told: this server reads its
-/// costs by service and Region, and keeps what each resource was split into before.
-pub const RESOURCE_COSTS_NOT_READ: &str = "This OneUptime server does not read the costs of each resource from Cost Explorer yet (https://github.com/OneUptime/oneuptime/issues/14468): the account's costs are read by service and Region, and what each resource cost before is kept.";
 
 /// The error codes that mean the credential or its signature was refused (the same as the
 /// savings changes').
@@ -195,16 +196,16 @@ fn classify(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError
 
 /// Which AWS JSON 1.1 operation is called, where, and what the person reads if it fails.
 #[derive(Debug, Clone, Copy)]
-struct JsonCall<'a> {
-    service: &'a str,
-    region: &'a str,
-    target: &'a str,
-    step: &'a str,
+pub(super) struct JsonCall<'a> {
+    pub(super) service: &'a str,
+    pub(super) region: &'a str,
+    pub(super) target: &'a str,
+    pub(super) step: &'a str,
 }
 
 /// A call of an AWS JSON 1.1 API (`sendAwsRequest`): signed when it is sent, every try a
 /// request of the read's budget, sent again when AWS asks to slow down or fails for now.
-async fn send_json(
+pub(super) async fn send_json(
     clouds: &Clouds,
     keys: &AwsKeys,
     call: JsonCall<'_>,
@@ -278,7 +279,7 @@ async fn send_json(
     }
 }
 
-fn text_of(value: Option<&Value>) -> String {
+pub(super) fn text_of(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.trim().to_string(),
         Some(Value::Number(number)) => number.to_string(),
@@ -286,7 +287,7 @@ fn text_of(value: Option<&Value>) -> String {
     }
 }
 
-fn array_of(value: Option<&Value>) -> &[Value] {
+pub(super) fn array_of(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
@@ -652,11 +653,15 @@ async fn refresh_organization_accounts(
 /// Explorer. A refused credential is the error that fails the read; anything else is the
 /// accounts' outcome, said in words they can act on, or - when not even the sign-in got that
 /// far - an error the lane keeps as a warning and tries again within the hour.
+///
+/// `known` is what OneUptime holds of the account's resources: the costs per resource are kept
+/// under their ids.
 pub async fn read_costs(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     state: &mut Map<String, Value>,
     window: Window,
+    known: &[TaggedResource],
     now: DateTime<Utc>,
     budget: &ReadBudget,
 ) -> Result<CostsRead, CloudError> {
@@ -694,11 +699,24 @@ pub async fn read_costs(
                 .account,
         ];
     }
+    // The costs per resource, when due, and the days they are read for: the account's own
+    // figures cover every one of them, as they are split into the resources' costs and the rest.
+    let resource_costs_on = is_resource_costs_on(settings);
+    let resource_window = resource_costs_on
+        .then(|| {
+            let last_read_at = state_text(state, "resourceCostsReadAt");
+            aws_resources::due_window(now, last_read_at.as_deref())
+        })
+        .flatten();
+    let whole_window = Window {
+        start: resource_window.map_or(window.start, |due| due.start.min(window.start)),
+        end: window.end,
+    };
     let ask = CostAsk {
         region,
         account_id: accounts.first().map_or("", String::as_str),
         group_by_account: organization,
-        window,
+        window: whole_window,
     };
     let read = match read_cost_and_usage(clouds, keys, &ask, budget).await {
         Ok(read) => read,
@@ -716,7 +734,7 @@ pub async fn read_costs(
             });
         }
     };
-    let (mut records, complete) = read;
+    let (records, complete) = read;
     if !complete {
         warnings.push(
             "The accounts' costs had more pages than one read takes: they are read again shortly."
@@ -743,22 +761,107 @@ pub async fn read_costs(
         accounts: AccountOutcome::all(&seen, CostState::Reading, None),
         warnings,
         complete: true,
+        window: (whole_window != window).then_some(whole_window),
+        records,
         ..CostsRead::default()
     };
-    if is_resource_costs_on(settings) {
-        // Not read here: every day keeps the resources it was split into, and the rest is
-        // brought in line (Node's keepSplits).
-        for record in &mut records {
-            record.is_service_total = true;
-        }
-        result.resource_costs = Some(AccountOutcome::all(
+    if resource_costs_on {
+        let only_account = if organization {
+            ""
+        } else {
+            seen.first().map_or("", String::as_str)
+        };
+        let reader = CostReader {
+            clouds,
+            keys,
+            region,
+            budget,
+        };
+        add_resource_costs(
+            reader,
+            &mut result,
+            resource_window,
+            &Places::new(known, only_account),
             &seen,
-            CostState::Failed,
-            Some(RESOURCE_COSTS_NOT_READ),
-        ));
+            now,
+        )
+        .await?;
     }
-    result.records = records;
     Ok(result)
+}
+
+/// What Cost Explorer is asked with.
+#[derive(Clone, Copy)]
+struct CostReader<'a> {
+    clouds: &'a Clouds,
+    keys: &'a AwsKeys,
+    region: &'a str,
+    budget: &'a ReadBudget,
+}
+
+/// `addResourceCosts`: the resources' costs, laid over the account's own figures - read when due
+/// (`window`), each day read split into each resource's cost and the rest, and every other day
+/// keeping what it was split into before. Whether they could be read goes on each account's
+/// summary; a refused credential fails the read.
+async fn add_resource_costs(
+    reader: CostReader<'_>,
+    result: &mut CostsRead,
+    window: Option<Window>,
+    places: &Places<'_>,
+    accounts: &[String],
+    now: DateTime<Utc>,
+) -> Result<(), CloudError> {
+    let read = match window {
+        // Not due: every day keeps the resources it was split into.
+        None => None,
+        Some(window) => {
+            let services = aws_resources::services_to_ask(&result.records, window);
+            let ask = ResourceCostAsk {
+                region: reader.region,
+                services: &services,
+                window,
+            };
+            let read = aws_resources::read(reader.clouds, reader.keys, ask, reader.budget).await;
+            Some((window, read))
+        }
+    };
+    let mut costs = Vec::new();
+    let mut covered = HashSet::new();
+    let told = match read {
+        None => None,
+        Some((window, Ok(Some(read)))) => {
+            costs = read;
+            covered = aws_resources::days_of(window);
+            result.resource_costs_read_at = Some(super::summary::iso(now));
+            Some((CostState::Reading, None))
+        }
+        Some((_, Ok(None))) => {
+            // Read again tomorrow, over the last days only: it fits then.
+            result.resource_costs_read_at = Some(super::summary::iso(now));
+            Some((
+                CostState::Failed,
+                Some("The costs per resource had more pages than one read takes: the next read takes the last three days only.".to_string()),
+            ))
+        }
+        Some((_, Err(ReadError::Cloud(error)))) if error.kind == FailureKind::Authentication => {
+            return Err(error)
+        }
+        Some((_, Err(error))) => {
+            let (state, message) = aws_resources::describe_failure(&error);
+            Some((state, Some(message)))
+        }
+    };
+    result.records = aws_resources::split(
+        std::mem::take(&mut result.records),
+        &costs,
+        &covered,
+        places,
+    );
+    if let Some((state, message)) = told {
+        result.warnings.extend(message.clone());
+        result.resource_costs = Some(AccountOutcome::all(accounts, state, message.as_deref()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

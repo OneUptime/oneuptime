@@ -579,6 +579,7 @@ async fn read_with_connector(
             lane.settings,
             state,
             asked.window,
+            asked.linked,
             now,
             &budget,
         )
@@ -907,6 +908,8 @@ mod tests {
             provider_resource_id: "/Subscriptions/S/VM".to_string(),
             tags: BTreeMap::from([("team".to_string(), "web".to_string())]),
             region: String::new(),
+            account_id: String::new(),
+            is_live: true,
         };
         let records = vec![
             CostRecord {

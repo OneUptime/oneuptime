@@ -72,10 +72,21 @@ struct AwsCost {
     net: f64,
 }
 
+/// One day's cost of one resource, the same on every basis, as Cost Explorer answers it.
+#[derive(Debug, Clone)]
+struct AwsResourceCost {
+    day: String,
+    service: &'static str,
+    resource: &'static str,
+    amount: f64,
+}
+
 #[derive(Default)]
 struct FakeCloud {
     seen: Mutex<Vec<Seen>>,
     aws_costs: Mutex<Vec<AwsCost>>,
+    /// Costs per resource; `None` while resource-level data is not turned on.
+    aws_resource_costs: Mutex<Option<Vec<AwsResourceCost>>>,
     /// Cost Explorer refuses the credential.
     refuse_costs: Mutex<bool>,
     /// The billing export's rows, each as its cells.
@@ -105,6 +116,16 @@ impl FakeCloud {
             .lock()
             .iter()
             .filter(|seen| seen.target == "AWSInsightsIndexService.GetCostAndUsage")
+            .filter_map(|seen| serde_json::from_str(&seen.body).ok())
+            .collect()
+    }
+
+    /// The requests for costs per resource, as their JSON bodies.
+    fn resource_cost_requests(&self) -> Vec<Value> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|seen| seen.target == "AWSInsightsIndexService.GetCostAndUsageWithResources")
             .filter_map(|seen| serde_json::from_str(&seen.body).ok())
             .collect()
     }
@@ -249,6 +270,30 @@ async fn handle(
             StatusCode::OK,
             cost_and_usage(&fake.aws_costs.lock(), &request),
         );
+    }
+    if path.starts_with("/aws/ce/")
+        && target == "AWSInsightsIndexService.GetCostAndUsageWithResources"
+    {
+        let Some(costs) = fake.aws_resource_costs.lock().clone() else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"__type": "DataUnavailableException", "Message": "Resource-level data is not available."}),
+            );
+        };
+        let results: Vec<Value> = costs
+            .iter()
+            .map(|cost| {
+                let figure = json!({"Amount": cost.amount.to_string(), "Unit": "USD"});
+                json!({
+                    "TimePeriod": {"Start": cost.day, "End": cost.day},
+                    "Groups": [{
+                        "Keys": [cost.service, cost.resource],
+                        "Metrics": {"UnblendedCost": figure, "AmortizedCost": figure, "NetAmortizedCost": figure},
+                    }],
+                })
+            })
+            .collect();
+        return json_response(StatusCode::OK, json!({ "ResultsByTime": results }));
     }
     // BigQuery's billing export.
     if path == format!("/gcp-bigquery/projects/{GCP_PROJECT}/queries") && method == Method::POST {
@@ -507,6 +552,24 @@ impl World {
         Ok(self.clickhouse.query_json_rows(&sql).await?)
     }
 
+    /// What an account's costs were billed to, over every day: a resource's id, or nothing.
+    async fn billed_to(&self, cloud_account_id: Uuid) -> Result<Vec<(String, f64)>, AnyError> {
+        let sql = format!(
+            "SELECT resourceId, sum(cost) AS billed FROM CloudCostV1 \
+             WHERE projectId = '{}' AND cloudAccountId = '{cloud_account_id}' \
+             GROUP BY resourceId HAVING abs(billed) > 0.000001 ORDER BY resourceId",
+            self.project_id
+        );
+        let rows = self.clickhouse.query_json_rows(&sql).await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let id = row["resourceId"].as_str().unwrap_or_default().to_string();
+                (id, (number(&row["billed"]) * 1e6).round() / 1e6)
+            })
+            .collect())
+    }
+
     async fn budget(&self, amount: f64) -> Result<Uuid, AnyError> {
         let id = Uuid::new_v4();
         sqlx::query(
@@ -716,6 +779,108 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
     assert_eq!(w.kept(account_id).await?.len(), 3);
     let (_, kept_summary) = w.account("aws", AWS_ACCOUNT).await?;
     assert!(close(&kept_summary["monthToDate"], 14.75), "{kept_summary}");
+    Ok(())
+}
+
+/// With Costs per resource on, what each resource cost is read once a day and laid over the
+/// account's own figures: under the id OneUptime holds the resource by, the rest billed to
+/// none, and both adding up to what the account cost. A day the next read does not cover keeps
+/// its resources. Without resource-level data, the account says so and its costs are kept.
+#[tokio::test]
+async fn what_each_aws_resource_costs_is_laid_over_the_accounts_own_figures() -> TestResult {
+    const EC2: &str = "Amazon Elastic Compute Cloud - Compute";
+    const INSTANCE: &str = "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc";
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let today = now.date_naive();
+    let of_today = |billed: f64| AwsCost {
+        day: day_of(today),
+        service: EC2,
+        region: "us-east-1",
+        billed,
+        amortized: billed,
+        net: billed,
+    };
+    *w.fake.aws_costs.lock() = vec![of_today(10.0)];
+    let connection = w
+        .connection(
+            "aws",
+            json!({"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "resourceCosts": "on"}),
+            json!({"secretAccessKey": "reader-secret"}),
+        )
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudConnectionId", "providerResourceId", "cloudRegion", "cloudAccountId")
+           VALUES (1, $1, 'web', 'web', 'web', 'resource', $2, $3, 'us-east-1', $4)"#,
+    )
+    .bind(w.project_id)
+    .bind(connection)
+    .bind(INSTANCE)
+    .bind(AWS_ACCOUNT)
+    .execute(&w.pool)
+    .await?;
+
+    // Resource-level data is not turned on: the account's costs are kept, and it says so.
+    let first = w.read(connection, now).await?;
+    assert_eq!(first.last_error, None);
+    let (account_id, summary) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(summary["resources"]["state"], "not-set-up", "{summary}");
+    assert_eq!(
+        w.billed_to(account_id).await?,
+        [(String::new(), 10.0)],
+        "{summary}"
+    );
+    assert!(first.state.get("resourceCostsReadAt").is_none());
+
+    // Turned on: the next read of costs, half a day on, takes the 14 days Cost Explorer keeps.
+    *w.fake.aws_resource_costs.lock() = Some(vec![
+        AwsResourceCost {
+            day: day_of(today),
+            service: EC2,
+            resource: "i-0abc",
+            amount: 4.0,
+        },
+        AwsResourceCost {
+            day: day_of(today),
+            service: EC2,
+            resource: "NoResourceId",
+            amount: 6.0,
+        },
+    ]);
+    let later = now + Duration::hours(13);
+    let second = w.read(connection, later).await?;
+    let asked = w.fake.resource_cost_requests();
+    let last = asked.last().ok_or("the costs per resource are asked for")?;
+    let end = later.date_naive() + Duration::days(1);
+    assert_eq!(
+        last["TimePeriod"],
+        json!({"Start": day_of(end - Duration::days(14)), "End": day_of(end)})
+    );
+    assert_eq!(
+        last["Filter"]["And"][0]["Dimensions"]["Values"],
+        json!([EC2])
+    );
+    assert_eq!(second.state["resourceCostsReadAt"], json!(iso(later)));
+    let (_, summary) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(summary["resources"], json!({"state": "reading"}));
+    let split = [(String::new(), 6.0), (INSTANCE.to_string(), 4.0)];
+    assert_eq!(w.billed_to(account_id).await?, split);
+
+    // Half a day after that they are not due: what the day was split into stays, and the rest
+    // takes what the account's own figure moved by.
+    *w.fake.aws_costs.lock() = vec![of_today(12.0)];
+    let third = w.read(connection, later + Duration::hours(13)).await?;
+    assert_eq!(w.fake.resource_cost_requests().len(), asked.len());
+    assert_eq!(third.state["resourceCostsReadAt"], json!(iso(later)));
+    let (_, summary) = w.account("aws", AWS_ACCOUNT).await?;
+    assert_eq!(summary["resources"], json!({"state": "reading"}));
+    assert_eq!(
+        w.billed_to(account_id).await?,
+        [(String::new(), 8.0), (INSTANCE.to_string(), 4.0)]
+    );
     Ok(())
 }
 

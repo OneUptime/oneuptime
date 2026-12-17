@@ -6,7 +6,8 @@
 //! - [`writer`]: the costs kept exactly - only the difference from what is stored is written.
 //! - [`summary`]: each account's costs at a glance (`CloudAccount.costSummary`).
 //! - [`accounts`]: the accounts a connection reaches, kept as `CloudAccount` rows.
-//! - [`aws`]: AWS Cost Explorer, and an organization's accounts.
+//! - [`aws`]: AWS Cost Explorer, and an organization's accounts; what each resource costs, for
+//!   a connection that asks for it ([`aws_resources`]).
 //! - [`azure`]: Azure's Cost Management, a subscription a few days at a time when it must be,
 //!   asked at the pace its tenant's quotas allow ([`azure_pacing`]).
 //! - [`gcp`]: Google Cloud's billing export to BigQuery.
@@ -15,6 +16,7 @@
 
 pub mod accounts;
 pub mod aws;
+pub mod aws_resources;
 pub mod azure;
 pub mod azure_pacing;
 pub mod gcp;
