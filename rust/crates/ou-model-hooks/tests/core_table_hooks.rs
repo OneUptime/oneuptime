@@ -3237,6 +3237,16 @@ async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_the
     .await?;
     let own_email = insert_user_email(&pool, h.project_id, h.user_id).await?;
     let others_email = insert_user_email(&pool, h.project_id, h.other_user_id).await?;
+    let own_sms = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"UserSMS\" (_id, version, \"projectId\", \"userId\", phone, \"verificationCode\", \"isVerified\") \
+         VALUES ($1, 1, $2, $3, '+15550100', '123456', true)",
+    )
+    .bind(own_sms)
+    .bind(h.project_id)
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
     let rule = |user: Uuid, method: Value| {
         let mut data = json!({
             "projectId": project,
@@ -3273,8 +3283,11 @@ async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_the
             vec![],
         )
         .await;
+    let not_in_project = format!(
+        "This notification rule references records that are not in this project: User \"{stranger}\". Please pick values from this project and try again."
+    );
     assert!(
-        matches!(&for_stranger, Err(DbError::BadData(m)) if m == "Notification rule user is not a member of this project."),
+        matches!(&for_stranger, Err(DbError::BadData(m)) if *m == not_in_project),
         "{for_stranger:?}"
     );
     assert_eq!(count_rules(stranger).await?, 0);
@@ -3304,7 +3317,7 @@ async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_the
             rules,
             rule(
                 h.user_id,
-                json!({ "userEmailId": own_email.to_string(), "userSmsId": Uuid::new_v4().to_string() }),
+                json!({ "userEmailId": own_email.to_string(), "userSmsId": own_sms.to_string() }),
             ),
             &owner,
             vec![],
