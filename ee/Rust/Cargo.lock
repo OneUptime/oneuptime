@@ -2071,6 +2071,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-log-redaction",
  "ou-ops",
  "ou-runtime",
  "ou-security",
@@ -2403,6 +2404,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-database-agent"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "ou-db-ch"
 version = "18.8.0"
 dependencies = [
@@ -2577,6 +2590,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
@@ -2594,6 +2608,7 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "parking_lot",
+ "percent-encoding",
  "rand 0.8.8",
  "serde",
  "serde_json",
