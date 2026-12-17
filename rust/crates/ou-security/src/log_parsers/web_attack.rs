@@ -1281,17 +1281,22 @@ pub fn read_request_from_attributes(
     }
 }
 
-/// How far either side of an attack marker its payload is read.
+/// How far either side of an attack marker its payload is read, in JavaScript's characters.
 pub const MAX_PAYLOAD_REACH: usize = 2000;
 
-fn ends_payload(byte: u8) -> bool {
+/// `endsPayload`, for one UTF-16 code unit; none past the text's end (JavaScript's `undefined`).
+fn ends_payload(unit: Option<u16>) -> bool {
     matches!(
-        byte,
-        b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'<' | b'>' | b'`'
+        unit,
+        Some(0x20 | 0x09 | 0x0a | 0x0d | 0x22 | 0x3c | 0x3e | 0x60)
     )
 }
 
 /// `readAttackPayload`: the word that carries the attack.
+///
+/// Node finds the marker in the lowered text and reads the text itself at that place, up to
+/// 2,000 of JavaScript's characters either side, so this counts in UTF-16 code units the same
+/// way. Half of an astral character cut off at the limit, which JavaScript keeps, is U+FFFD.
 pub fn read_attack_payload(text: &str, kind: WebAttackKind) -> String {
     let Some((_, markers)) = WEB_ATTACK_MARKERS
         .iter()
@@ -1299,42 +1304,44 @@ pub fn read_attack_payload(text: &str, kind: WebAttackKind) -> String {
     else {
         return String::new();
     };
-    let lower = text.to_ascii_lowercase();
+    let lower = js_lower(text);
     let Some((marker_start, marker_end)) = find_web_attack_marker(&lower, kind, markers) else {
         return String::new();
     };
-    let bytes = text.as_bytes();
+    let marker_start = js_len(lower.get(..marker_start).unwrap_or(""));
+    let marker_end = js_len(lower.get(..marker_end).unwrap_or(""));
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let unit_at = |index: usize| units.get(index).copied();
     let mut start = marker_start;
 
-    while start > 0 && marker_start - start < MAX_PAYLOAD_REACH && !ends_payload(bytes[start - 1]) {
+    while start > 0 && marker_start - start < MAX_PAYLOAD_REACH && !ends_payload(unit_at(start - 1))
+    {
         start -= 1;
-    }
-
-    while !text.is_char_boundary(start) {
-        start += 1;
     }
 
     let mut end = marker_end;
 
-    while end < bytes.len() && end - marker_end < MAX_PAYLOAD_REACH && !ends_payload(bytes[end]) {
+    while end < units.len() && end - marker_end < MAX_PAYLOAD_REACH && !ends_payload(unit_at(end)) {
         end += 1;
     }
 
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    // `text.slice(start, end)`.
+    let (from, to) = (start.min(units.len()), end.min(units.len()));
+    let payload = if from < to {
+        String::from_utf16_lossy(&units[from..to])
+    } else {
+        String::new()
+    };
 
-    let mut payload = text.get(start..end).unwrap_or("");
-
-    if js_len(payload) > 2
+    if js_len(&payload) > 2
         && payload.starts_with('\'')
         && payload.ends_with('\'')
         && marker_start > start
     {
-        payload = &payload[1..payload.len() - 1];
+        return payload[1..payload.len() - 1].to_owned();
     }
 
-    payload.to_owned()
+    payload
 }
 
 const JSON_MESSAGE_FIELDS: [&str; 5] = ["message", "msg", "error.message", "err.message", "error"];

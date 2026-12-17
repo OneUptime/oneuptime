@@ -16,6 +16,7 @@ pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
 pub mod cloud_cost;
+pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
 pub mod network_traffic_api;
@@ -29,7 +30,9 @@ pub mod read_scope;
 pub mod scope;
 pub mod session_replay;
 pub mod source_maps;
+pub mod telemetry_ai;
 pub mod telemetry_api;
+pub mod telemetry_exception_ai;
 pub mod telemetry_exception_api;
 
 use axum::extract::Request;

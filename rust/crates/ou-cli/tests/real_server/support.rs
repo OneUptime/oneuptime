@@ -11,8 +11,8 @@
 //!
 //! Nothing here answers in the server's place: a select the server refuses is refused, a route
 //! it does not serve says so, and what the CLI writes is in the database for the test to read
-//! back. Each request is recorded as it arrives ([`RealServer::sent`]), so a test can check what
-//! the CLI asked as well as what the server answered and kept.
+//! back. Each request is recorded with the server's answer to it ([`RealServer::sent`]), so a
+//! test can check what the CLI asked as well as what the server answered and kept.
 //!
 //! Without the datastores a server needs, it is not started and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
@@ -28,8 +28,10 @@ use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::ClickHouseClient;
 use ou_runtime::RuntimeState;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use serde_json::value::RawValue;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -275,6 +277,8 @@ pub struct Sent {
     pub token: Option<String>,
     /// Its body: the JSON it holds, else its text, or null when it had none.
     pub body: Value,
+    /// The body of the server's answer to it, as the server wrote it.
+    pub answer: String,
 }
 
 type Recorded = Arc<Mutex<Vec<Sent>>>;
@@ -287,7 +291,8 @@ fn header_text(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// Records `request`, then hands it to the app as it came.
+/// Hands `request` to the app as it came, then records it with the app's answer, which goes
+/// back as it came.
 async fn record(State(recorded): State<Recorded>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, usize::MAX)
@@ -299,19 +304,98 @@ async fn record(State(recorded): State<Recorded>, request: Request, next: Next) 
         serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
     };
-    let sent = Sent {
+    let mut sent = Sent {
         method: parts.method.to_string(),
         path: parts.uri.path().to_string(),
         api_key: header_text(&parts.headers, "apikey"),
         token: header_text(&parts.headers, "x-oneuptime-token"),
         body,
+        answer: String::new(),
     };
+    let (answered, answer) = next
+        .run(Request::from_parts(parts, Body::from(bytes)))
+        .await
+        .into_parts();
+    let answer = axum::body::to_bytes(answer, usize::MAX)
+        .await
+        .unwrap_or_else(|_| Bytes::new());
+    sent.answer = String::from_utf8_lossy(&answer).into_owned();
     recorded
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(sent);
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
+    Response::from_parts(answered, Body::from(answer))
+}
+
+/// `JSON.stringify(JSON.parse(compact), null, 2)` of JSON written on one line, whose keys are
+/// each written once and none an array index: the text it holds, with each key where it was
+/// written. Written apart from the CLI's own printer, so that a test compares what the CLI
+/// printed with what it was sent.
+pub fn pretty_json(compact: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut chars = compact.chars().peekable();
+    let new_line = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    };
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            match ch {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '{' | '[' => {
+                out.push(ch);
+                let close = if ch == '{' { '}' } else { ']' };
+                if chars.peek() == Some(&close) {
+                    out.extend(chars.next());
+                } else {
+                    depth += 1;
+                    new_line(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                new_line(&mut out, depth);
+                out.push(ch);
+            }
+            ',' => {
+                out.push(ch);
+                new_line(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            ' ' | '\t' | '\n' | '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// The JSON text of `key` of the object `json` is, as it was written.
+pub fn raw_field<'a>(json: &'a str, key: &str) -> TestResult<&'a str> {
+    let fields: HashMap<String, &RawValue> = serde_json::from_str(json)?;
+    let field = fields
+        .get(key)
+        .copied()
+        .ok_or_else(|| format!("no {key} in {json}"))?;
+    Ok(field.get())
+}
+
+/// The JSON texts of the items of the list `json` is, as they were written.
+pub fn raw_items(json: &str) -> TestResult<Vec<&str>> {
+    let items: Vec<&RawValue> = serde_json::from_str(json)?;
+    Ok(items.into_iter().map(RawValue::get).collect())
 }
 
 /// The app the `oneuptime` binary serves, over a database of the test's own, on a local port.
@@ -450,6 +534,16 @@ impl RealServer {
             .into_iter()
             .filter(|sent| sent.method == method && sent.path == path)
             .map(|sent| sent.body)
+            .collect()
+    }
+
+    /// What the server answered each `method` request to `path` it was sent, in order, as it
+    /// wrote it.
+    pub fn answers(&self, method: &str, path: &str) -> Vec<String> {
+        self.sent()
+            .into_iter()
+            .filter(|sent| sent.method == method && sent.path == path)
+            .map(|sent| sent.answer)
             .collect()
     }
 

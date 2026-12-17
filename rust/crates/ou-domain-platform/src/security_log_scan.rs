@@ -1,0 +1,881 @@
+//! "Your logs" (`SecurityEvents:ScanLogsForSecurityEvents`), as Node's
+//! `SecurityEvent/LogScan/SecurityLogScanner.ts` scans them: every minute, for each project that
+//! turned it on, read the logs that ARRIVED since the last scan (`createdAt`), keep the lines that
+//! hold a security record (`ou_security::log_parsers`) and store each record as a security event,
+//! so the detection rules run on data the project already sends.
+//!
+//! Logs are read a window at a time (five minutes), fifteen seconds behind the clock so a
+//! window's last seconds have landed, in a fixed order, a page of a thousand lines at a time,
+//! each page from the line after the last one the page before read - never from an offset into
+//! the window (#12358). A scan reads at most fifty thousand lines, for as long as its turn has
+//! time: one that stops part way through a window keeps its place there - the window, how many of
+//! its lines it read and the last of them - and the next scan goes on from the line after. A
+//! project that fell more than a day behind starts again from there, and its result says which
+//! logs it skipped. Only lines that hold a security record's words leave the database.
+//!
+//! The events keep the time the log line was written, are filed under one "OneUptime Logs"
+//! service per project, and name the log record they came from and the trace, span and session
+//! it was written in. A threat a security product wrote in the logs - a firewall's or an IDS's,
+//! in CEF, LEEF or its vendor's own syslog - opens a case as a connected product's alert does,
+//! from the source's Open Cases From Severity (`SecurityLogCases`).
+//!
+//! Not here yet: following a line into the traced request it was written in, naming the
+//! addresses and users a scrub rule hid behind the address and user vaults or the rule that hid
+//! them, marking OneUptime's own CloudTrail session, naming OpenStack projects, threat intel's
+//! stamps, storing once a record another way reads too (Entra ID sign-ins, cloud audit logs),
+//! the project's trusted proxies (the private addresses every project trusts are), what each site
+//! answered in the scans of the last day (a scan judges a request by its own pages alone), the
+//! refusals of an ingestion budget, the real-time rules' screen and the risk of the threats.
+
+use crate::security_case_ingest::{
+    record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
+};
+use crate::security_event_rows::{
+    build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
+    TelemetryServiceMetadata,
+};
+use crate::security_signals::entities::{
+    entities_from_observables, merge_security_entities, SecurityEntity, ENTITY_HOST,
+    ENTITY_IP_ADDRESS, ENTITY_USER,
+};
+use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
+use crate::security_signals::ocsf_severity_id;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_db_ch::{
+    format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
+    ParamOptions, QuerySettings, Statement,
+};
+use ou_security::log_parsers::sensitive_file_answers::{
+    create_sensitive_file_memory, judge_sensitive_file_answers, keep_sensitive_file_outcomes,
+};
+use ou_security::log_parsers::{
+    parse_security_log_line, security_log_prefilter, SecurityLogLine, SecurityLogPrefilter,
+    SECURITY_LOG_FORMAT_ATTRIBUTE,
+};
+use ou_security::normalized_event::NormalizedEvent;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
+use sqlx::Row;
+use std::collections::BTreeMap;
+use std::time::Instant;
+use uuid::Uuid;
+
+/// The service every project's log events are filed under (`SECURITY_LOGS_SERVICE_NAME`).
+pub const SECURITY_LOGS_SERVICE_NAME: &str = "OneUptime Logs";
+/// Logs younger than this wait for the next scan, so a window is complete.
+pub const LOG_SCAN_SETTLE_IN_SECONDS: i64 = 15;
+/// The longest window one read covers.
+pub const LOG_SCAN_WINDOW_IN_SECONDS: i64 = 5 * 60;
+/// Candidate lines one query reads.
+pub const LOG_SCAN_PAGE_SIZE: usize = 1000;
+/// The most candidate lines one scan reads.
+pub const LOG_SCAN_MAX_LINES_PER_RUN: usize = 50_000;
+/// A scan that fell further behind than this starts again from here.
+pub const LOG_SCAN_MAX_BACKLOG_IN_HOURS: i64 = 24;
+/// Logs written this long before they arrived are not read.
+pub const LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES: i64 = 60;
+/// The most of a log's body the scan reads (`SECURITY_LOG_SCAN_MAX_BODY_LENGTH`).
+pub const SECURITY_LOG_SCAN_MAX_BODY_LENGTH: i64 = 256 * 1024;
+/// The threats of one scan the case queue takes (`LOG_THREATS_PER_SCAN_LIMIT`).
+pub const LOG_THREATS_PER_SCAN_LIMIT: usize = 200;
+
+/// The formats a security device writes: the threats among their events open cases
+/// (`SECURITY_DEVICE_LOG_FORMATS`).
+const SECURITY_DEVICE_LOG_FORMATS: [&str; 5] =
+    ["cef", "leef", "palo-alto", "fortigate", "cisco-asa"];
+/// The OCSF classes of an alert a product raised (`IMPORTED_ALERT_CLASS_UIDS`).
+const IMPORTED_ALERT_CLASS_UIDS: [i32; 2] = [2004, 2005];
+
+/// A format's title, as the Connections page names it (`SECURITY_LOG_FORMATS`).
+fn format_title(format: &str) -> Option<&'static str> {
+    Some(match format {
+        "ssh-sign-in" => "SSH sign-ins",
+        "sudo" => "sudo",
+        "windows-events" => "Windows events",
+        "aws-cloudtrail" => "AWS CloudTrail",
+        "google-cloud-audit" => "Google Cloud audit logs",
+        "azure-activity" => "Azure activity and Entra ID logs",
+        "azure-resource-logs" => "Azure Key Vault, Storage and SQL logs",
+        "openstack-audit" => "OpenStack audit trail",
+        "cef" => "CEF",
+        "leef" => "LEEF",
+        "palo-alto" => "Palo Alto Networks",
+        "fortigate" => "Fortinet FortiGate",
+        "cisco-asa" => "Cisco ASA",
+        "kubernetes-audit" => "Kubernetes audit logs",
+        "web-attack" => "Web attacks",
+        _ => return None,
+    })
+}
+
+/// What one sweep did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LogScanSummary {
+    /// Sources scanned.
+    pub sources_scanned: u64,
+    /// Sources whose scan failed, recorded on the source.
+    pub sources_failed: u64,
+    /// Candidate lines read.
+    pub logs_read: u64,
+    /// Security events stored.
+    pub events_found: u64,
+    /// Cases the threats opened.
+    pub cases_opened: u64,
+}
+
+/// Where a paged read of arrivals goes on from: the arrival second of the last row read and its
+/// id (`ArrivalPlace`, the log scan's order being `createdAt` then `_id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArrivalPlace {
+    created_at: DateTime<Utc>,
+    id: String,
+}
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn read_iso(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let text = value?.as_str()?;
+    if text.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+fn read_ch_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    ou_db_ch::parse_datetime_str(value?.as_str()?).ok()
+}
+
+/// Where a scan goes on from in the window its cursor is at: the place its last turn kept there
+/// and how many of the window's rows were read (`readPartialWindowPlace`).
+fn read_partial_window_place(
+    previous: &Map<String, Value>,
+    cursor: DateTime<Utc>,
+) -> (Option<ArrivalPlace>, u64) {
+    if previous.get("partialWindowStart").and_then(Value::as_str) != Some(iso(cursor).as_str()) {
+        return (None, 0);
+    }
+    let processed = previous
+        .get("partialWindowProcessed")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .map_or(0, |n| n.trunc() as u64);
+    let created_at = read_iso(previous.get("partialWindowLastArrivedAt"));
+    let keys: Vec<String> = previous
+        .get("partialWindowLastKeys")
+        .and_then(Value::as_array)
+        .map(|keys| {
+            keys.iter()
+                .filter_map(|k| k.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    match (created_at, keys.first()) {
+        (Some(created_at), Some(id)) if keys.len() == 1 => (
+            Some(ArrivalPlace {
+                created_at,
+                id: id.clone(),
+            }),
+            processed,
+        ),
+        _ => (None, processed),
+    }
+}
+
+/// The prefilter as a condition on the body, each list of words one parameter, kept out of the
+/// query's plan (`LogService.buildSecurityLogPrefilter`).
+fn prefilter_condition(prefilter: &SecurityLogPrefilter) -> Statement {
+    let keep_out = ParamOptions::keep_out_of_plan();
+    let mut stmt = Statement::from_sql("(multiSearchAnyCaseInsensitive(body, ");
+    stmt.push_text_array_param(&prefilter.any_of, keep_out);
+    stmt.push_sql(")");
+    for group in &prefilter.groups {
+        stmt.push_sql(" OR (positionCaseInsensitive(body, ");
+        stmt.push_text_param(&group.requires, keep_out);
+        stmt.push_sql(") > 0");
+        if !group.requires_any_of.is_empty() {
+            stmt.push_sql(" AND multiSearchAnyCaseInsensitive(body, ");
+            stmt.push_text_array_param(&group.requires_any_of, keep_out);
+            stmt.push_sql(")");
+        }
+        stmt.push_sql(" AND multiSearchAnyCaseInsensitive(body, ");
+        stmt.push_text_array_param(&group.any_of, keep_out);
+        stmt.push_sql(")");
+        if !group.none_of.is_empty() {
+            stmt.push_sql(" AND (NOT multiSearchAnyCaseInsensitive(body, ");
+            stmt.push_text_array_param(&group.none_of, keep_out);
+            stmt.push_sql(")");
+            if !group.unless_any_of.is_empty() {
+                stmt.push_sql(" OR multiSearchAnyCaseInsensitive(body, ");
+                stmt.push_text_array_param(&group.unless_any_of, keep_out);
+                stmt.push_sql(")");
+            }
+            stmt.push_sql(")");
+        }
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(")");
+    stmt
+}
+
+/// One page of a project's logs that arrived in a window and hold a security record's words
+/// (`LogService.findSecurityLogCandidates`): in arrival order, after `after`.
+#[allow(clippy::too_many_arguments)]
+async fn find_candidates(
+    clickhouse: &ClickHouseClient,
+    prefilter: &Statement,
+    project_id: Uuid,
+    arrived_after: DateTime<Utc>,
+    arrived_until: DateTime<Utc>,
+    happened_after: DateTime<Utc>,
+    after: Option<&ArrivalPlace>,
+    offset: u64,
+) -> Result<Vec<Value>, String> {
+    let mut stmt = Statement::from_sql(
+        "SELECT _id, time, createdAt, primaryEntityId, primaryEntityType, traceId, spanId, sessionId, attributes, substring(body, 1, ",
+    );
+    stmt.push_param(
+        ChParamType::Int64,
+        SECURITY_LOG_SCAN_MAX_BODY_LENGTH.to_string(),
+    );
+    stmt.push_sql(") AS body FROM ");
+    stmt.push_identifier(clickhouse.database());
+    stmt.push_sql(".LogItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(happened_after),
+    );
+    stmt.push_sql(" AND createdAt > ");
+    stmt.push_param(
+        ChParamType::DateTime,
+        format_clickhouse_datetime(arrived_after),
+    );
+    stmt.push_sql(" AND createdAt <= ");
+    stmt.push_param(
+        ChParamType::DateTime,
+        format_clickhouse_datetime(arrived_until),
+    );
+    if let Some(after) = after {
+        stmt.push_sql(" AND createdAt >= ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(after.created_at),
+        );
+        stmt.push_sql(" AND (createdAt > ");
+        stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(after.created_at),
+        );
+        stmt.push_sql(" OR (_id > ");
+        stmt.push_param(ChParamType::String, after.id.clone());
+        stmt.push_sql("))");
+    }
+    stmt.push_sql(" AND ");
+    stmt.append(prefilter);
+    stmt.push_sql(" ORDER BY createdAt ASC, _id ASC LIMIT ");
+    stmt.push_param(ChParamType::Int64, LOG_SCAN_PAGE_SIZE.to_string());
+    if offset > 0 {
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, offset.to_string());
+    }
+    clickhouse
+        .query_statement_json_values(&stmt, &QuerySettings::background())
+        .await
+        .map_err(|e| format!("The project's logs could not be read: {e}"))
+}
+
+fn text_of(row: &Value, key: &str) -> Option<String> {
+    row.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// A log row as the parsers read it (`SecurityLogLine`).
+fn log_line_of(row: &Value, now: DateTime<Utc>) -> SecurityLogLine {
+    let attributes = row
+        .get("attributes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    SecurityLogLine {
+        body: row
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        attributes,
+        time: read_ch_date(row.get("time")).unwrap_or(now),
+        log_id: text_of(row, "_id"),
+        service_name: None,
+        resource_id: text_of(row, "primaryEntityId"),
+        resource_type: text_of(row, "primaryEntityType"),
+        trace_id: text_of(row, "traceId"),
+        span_id: text_of(row, "spanId"),
+        session_id: text_of(row, "sessionId"),
+        trusted_proxies: None,
+    }
+}
+
+fn format_of(event: &NormalizedEvent) -> String {
+    event
+        .attributes
+        .get(SECURITY_LOG_FORMAT_ATTRIBUTE)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Whether `event` is a threat a security product wrote: a security device's format, an alert's
+/// class and an id (`isSecurityDeviceThreat`).
+fn is_security_device_threat(event: &NormalizedEvent) -> bool {
+    SECURITY_DEVICE_LOG_FORMATS.contains(&format_of(event).as_str())
+        && IMPORTED_ALERT_CLASS_UIDS.contains(&event.class_uid)
+        && !event.event_uid.is_empty()
+}
+
+/// The product a threat came from, as its case names it (`getLogThreatProductName`).
+fn threat_product_name(event: &NormalizedEvent) -> String {
+    let vendor = event.vendor_name.trim();
+    let product = event.product_name.trim();
+    let named = if !vendor.is_empty() && product.to_lowercase().starts_with(&vendor.to_lowercase())
+    {
+        product.to_string()
+    } else {
+        [vendor, product]
+            .iter()
+            .filter(|part| !part.is_empty())
+            .copied()
+            .collect::<Vec<&str>>()
+            .join(" ")
+    };
+    if !named.is_empty() {
+        return named;
+    }
+    format_title(&format_of(event))
+        .unwrap_or("Security product")
+        .to_string()
+}
+
+/// A threat's case description (`logThreatMarkdown`).
+fn threat_markdown(event: &NormalizedEvent) -> String {
+    use ou_markdown::FeedMarkdown;
+    let format = format_of(event);
+    let format_title = format_title(&format).map_or(format.clone(), str::to_string);
+    let product = threat_product_name(event);
+    let is_format_in_name = format_title.is_empty()
+        || product
+            .to_lowercase()
+            .contains(&format_title.to_lowercase());
+    let mut parts = vec![if is_format_in_name {
+        FeedMarkdown::builder()
+            .lit("A threat reported by **")
+            .text(&product)
+            .lit("** in the project's logs, read by **Your logs**.")
+            .build()
+            .into_string()
+    } else {
+        FeedMarkdown::builder()
+            .lit("A threat reported by **")
+            .text(&product)
+            .lit("** in the project's logs (")
+            .text(&format_title)
+            .lit("), read by **Your logs**.")
+            .build()
+            .into_string()
+    }];
+    if !event.rule_name.is_empty() {
+        parts.push(format!(
+            "Rule: {}",
+            FeedMarkdown::code(&event.rule_name).into_string()
+        ));
+    }
+    if !event.message.is_empty() {
+        parts.push(FeedMarkdown::code(&event.message).into_string());
+    }
+    parts.join("\n\n")
+}
+
+/// What an imported alert is about: its principal and target, and its observables
+/// (`importedAlertEntities`).
+fn imported_alert_entities(event: &NormalizedEvent) -> Vec<SecurityEntity> {
+    let mut typed: Vec<SecurityEntity> = Vec::new();
+    for (entity_type, value) in [
+        (ENTITY_USER, &event.principal_user),
+        (ENTITY_HOST, &event.principal_host),
+        (ENTITY_IP_ADDRESS, &event.principal_ip),
+        (ENTITY_USER, &event.target_user),
+        (ENTITY_HOST, &event.target_host),
+        (ENTITY_IP_ADDRESS, &event.target_ip),
+    ] {
+        if !value.trim().is_empty() {
+            typed.push(SecurityEntity::new(entity_type, value.trim()));
+        }
+    }
+    let observed = entities_from_observables(&event.observables);
+    merge_security_entities(&[&typed, &observed])
+}
+
+/// The entity an imported alert groups on (`importedAlertGroupValue`).
+fn imported_alert_group_value(event: &NormalizedEvent) -> Option<String> {
+    [
+        &event.principal_host,
+        &event.target_host,
+        &event.principal_user,
+        &event.target_user,
+        &event.principal_ip,
+        &event.target_ip,
+    ]
+    .into_iter()
+    .find(|value| !value.is_empty())
+    .cloned()
+}
+
+/// Open Cases From Severity, read (`readCaseMinimumSeverity`): `None` turns cases off.
+fn case_minimum_severity(value: Option<&str>) -> Option<&'static str> {
+    let text = value.map(str::trim).unwrap_or("");
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    Some(match lower.as_str() {
+        "informational" | "info" => "Informational",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "critical" => "Critical",
+        "fatal" => "Fatal",
+        _ => return None,
+    })
+}
+
+fn is_at_least_severity(severity: &str, minimum: &str) -> bool {
+    let rank = if severity == "Other" {
+        0
+    } else {
+        ocsf_severity_id(severity).unwrap_or(0)
+    };
+    rank >= ocsf_severity_id(minimum).unwrap_or(0)
+}
+
+/// A threat as a case signal (`logThreatSignal`).
+fn threat_signal(
+    project_id: Uuid,
+    event: &NormalizedEvent,
+    row: Option<&Value>,
+) -> SecurityDetectionSignal {
+    let product = threat_product_name(event);
+    let title = if !event.rule_name.is_empty() {
+        event.rule_name.clone()
+    } else if !event.message.is_empty() {
+        event.message.clone()
+    } else {
+        format!("{product} threat")
+    };
+    let group_value = imported_alert_group_value(event);
+    let matched_events = row
+        .and_then(Value::as_object)
+        .and_then(build_matched_event)
+        .map(|kept| MatchedEvents {
+            events: vec![kept],
+            outcomes: BTreeMap::new(),
+        });
+    SecurityDetectionSignal {
+        project_id,
+        source: SOURCE_CONNECTED_PRODUCT.to_string(),
+        fingerprint: format!("logs:{}", event.event_uid),
+        title: match &group_value {
+            Some(group) if !title.contains(group.as_str()) => format!("{title} — {group}"),
+            _ => title,
+        },
+        description: Some(threat_markdown(event)),
+        severity: event.severity_name.clone(),
+        event_count: 1,
+        group_value,
+        entities: imported_alert_entities(event),
+        mitre_tactics: event.mitre_tactics.clone(),
+        mitre_techniques: event.mitre_techniques.clone(),
+        rule_name: Some(if event.rule_name.is_empty() {
+            product
+        } else {
+            event.rule_name.clone()
+        }),
+        sample_message: (!event.message.is_empty()).then(|| event.message.clone()),
+        event_uid: Some(event.event_uid.clone()),
+        matched_events,
+        seen_at: event.time,
+        ..SecurityDetectionSignal::default()
+    }
+}
+
+/// The threats security products wrote in the logs open cases as a connected product's alerts
+/// do (`SecurityLogCases.recordThreats`). Returns the cases opened and the detections recorded.
+async fn record_threats(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    case_minimum: Option<&str>,
+    events: &[NormalizedEvent],
+    rows: &[Value],
+    limit: usize,
+) -> (u64, usize) {
+    let Some(minimum) = case_minimum_severity(case_minimum) else {
+        return (0, 0);
+    };
+    if limit == 0 {
+        return (0, 0);
+    }
+    let mut stored: BTreeMap<String, &Value> = BTreeMap::new();
+    for row in rows {
+        if let Some(uid) = row.get("eventUid").and_then(Value::as_str) {
+            stored.entry(uid.to_string()).or_insert(row);
+        }
+    }
+    let signals: Vec<SecurityDetectionSignal> = events
+        .iter()
+        .filter(|event| is_security_device_threat(event))
+        .filter(|event| is_at_least_severity(&event.severity_name, minimum))
+        .take(limit)
+        .map(|event| threat_signal(project_id, event, stored.get(&event.event_uid).copied()))
+        .collect();
+    if signals.is_empty() {
+        return (0, 0);
+    }
+    let detections = signals.len();
+    let ingested = record_detections(deps, signals).await;
+    (ingested.cases_opened, detections)
+}
+
+/// An enabled source, as a scan reads it.
+#[derive(Debug, Clone)]
+struct LogSource {
+    id: Uuid,
+    project_id: Uuid,
+    cursor: Option<String>,
+    last_scan_result: Map<String, Value>,
+    case_minimum_severity: Option<String>,
+}
+
+/// Scans every project's enabled "Your logs" source, the longest unscanned first, until the
+/// budget runs out (`SecurityLogScanner`'s cron and project turns, taken in one run). Every
+/// project with an enabled source has its turn, as Node lines them all up when it cannot read
+/// when each project's logs last arrived.
+///
+/// # Errors
+///
+/// When the sources cannot be read, or ClickHouse is not reachable.
+pub async fn scan_logs_for_security_events(
+    deps: &ExecutorDeps,
+    budget: std::time::Duration,
+) -> Result<LogScanSummary, String> {
+    let clickhouse = deps
+        .clickhouse
+        .as_ref()
+        .ok_or("ClickHouse is not reachable; the logs cannot be scanned.")?;
+    let deadline = Instant::now() + budget;
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "cursor", "lastScanResult", "caseMinimumSeverity"
+           FROM "SecurityLogSource"
+           WHERE "isEnabled" = true AND "deletedAt" IS NULL
+           ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC
+           LIMIT 1000"#,
+    )
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|e| format!("The log sources could not be read: {e}"))?;
+    let prefilter = prefilter_condition(&security_log_prefilter());
+    let mut summary = LogScanSummary::default();
+    for row in rows {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
+            continue;
+        };
+        let source = LogSource {
+            id,
+            project_id,
+            cursor: row.try_get("cursor").ok().flatten(),
+            last_scan_result: row
+                .try_get::<Option<Value>, _>("lastScanResult")
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            case_minimum_severity: row.try_get("caseMinimumSeverity").ok().flatten(),
+        };
+        summary.sources_scanned += 1;
+        match scan_source(deps, clickhouse, &prefilter, &source, deadline, Utc::now()).await {
+            Ok(result) => {
+                summary.logs_read += result.logs_read;
+                summary.events_found += result.events_found;
+                summary.cases_opened += result.cases_opened;
+            }
+            Err(error) => {
+                summary.sources_failed += 1;
+                tracing::error!(project_id = %source.project_id, error = %error, "SecurityLogScanner: scan of project failed");
+                let message: String = error.chars().take(1000).collect();
+                let written = sqlx::query(
+                    r#"UPDATE "SecurityLogSource" SET "lastScannedAt" = $2, "lastError" = $3, "updatedAt" = $2
+                       WHERE "_id" = $1"#,
+                )
+                .bind(source.id)
+                .bind(Utc::now())
+                .bind(message)
+                .execute(&deps.pool)
+                .await;
+                if let Err(error) = written {
+                    tracing::error!(source_id = %source.id, error = %error, "SecurityLogScanner: the scan's failure could not be recorded");
+                }
+            }
+        }
+    }
+    Ok(summary)
+}
+
+/// What one source's scan read and found (`SecurityLogScanResult`'s counts).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SourceScanCounts {
+    /// Candidate lines read.
+    pub logs_read: u64,
+    /// Events stored.
+    pub events_found: u64,
+    /// Cases the threats opened.
+    pub cases_opened: u64,
+}
+
+/// One source's scan: the windows since its cursor read, what they hold stored, its cursor and
+/// result written (`scanSource`).
+async fn scan_source(
+    deps: &ExecutorDeps,
+    clickhouse: &ClickHouseClient,
+    prefilter: &Statement,
+    source: &LogSource,
+    deadline: Instant,
+    now: DateTime<Utc>,
+) -> Result<SourceScanCounts, String> {
+    let until = now - Duration::seconds(LOG_SCAN_SETTLE_IN_SECONDS);
+    let oldest_allowed = now - Duration::hours(LOG_SCAN_MAX_BACKLOG_IN_HOURS);
+    let mut cursor = source
+        .cursor
+        .as_deref()
+        .and_then(|c| DateTime::parse_from_rfc3339(c).ok())
+        .map_or(until, |c| c.with_timezone(&Utc));
+    let previous = &source.last_scan_result;
+    let (mut resume_after, mut resume_processed) = read_partial_window_place(previous, cursor);
+    let (mut skipped_from, mut skipped_to) = (String::new(), String::new());
+    if cursor < oldest_allowed {
+        skipped_from = iso(cursor);
+        skipped_to = iso(oldest_allowed);
+        cursor = oldest_allowed;
+        resume_after = None;
+        resume_processed = 0;
+    }
+    let mut last_found_by_format: Map<String, Value> = previous
+        .get("lastFoundAtByFormat")
+        .and_then(Value::as_object)
+        .map(|found| {
+            found
+                .iter()
+                .filter(|(format, at)| {
+                    format_title(format).is_some() && read_iso(Some(at)).is_some()
+                })
+                .map(|(format, at)| (format.clone(), at.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut by_format: BTreeMap<String, u64> = BTreeMap::new();
+    let mut counts = SourceScanCounts::default();
+    let mut windows = 0u64;
+    let mut scanned_to = cursor;
+    let scanned_from = cursor;
+    let mut partial: Option<(DateTime<Utc>, u64, Option<ArrivalPlace>)> = None;
+    let mut service: Option<TelemetryServiceMetadata> = None;
+    let mut last_event_found_at: Option<DateTime<Utc>> = None;
+    let mut threats_left = LOG_THREATS_PER_SCAN_LIMIT;
+    let mut site_memory = create_sensitive_file_memory(now.timestamp_millis());
+
+    'windows: while cursor < until {
+        let window_end = (cursor + Duration::seconds(LOG_SCAN_WINDOW_IN_SECONDS)).min(until);
+        let mut after = resume_after.take();
+        let mut processed = resume_processed;
+        let mut offset = if after.is_some() { 0 } else { processed };
+        loop {
+            if counts.logs_read >= LOG_SCAN_MAX_LINES_PER_RUN as u64 || Instant::now() >= deadline {
+                partial = Some((cursor, processed, after));
+                break 'windows;
+            }
+            let rows = find_candidates(
+                clickhouse,
+                prefilter,
+                source.project_id,
+                cursor,
+                window_end,
+                cursor - Duration::minutes(LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES),
+                after.as_ref(),
+                offset,
+            )
+            .await?;
+            counts.logs_read += rows.len() as u64;
+            let parsed: Vec<NormalizedEvent> = rows
+                .iter()
+                .flat_map(|row| parse_security_log_line(&log_line_of(row, now)))
+                .collect();
+            // A request for a file that holds secrets that the site answered with what no record
+            // says is decided by what the same site answered the scan's other requests, or is no
+            // event; one answered with the site's own page found nothing (#10912, #11036).
+            let mut events = judge_sensitive_file_answers(parsed, Some(&mut site_memory));
+            keep_sensitive_file_outcomes(&mut events);
+            if !events.is_empty() {
+                if service.is_none() {
+                    service = Some(
+                        telemetry_service_from_name(
+                            &deps.pool,
+                            source.project_id,
+                            SECURITY_LOGS_SERVICE_NAME,
+                        )
+                        .await?,
+                    );
+                }
+                let Some(service) = service.as_ref() else {
+                    break 'windows;
+                };
+                let stored_rows: Vec<Value> = events
+                    .iter()
+                    .map(|event| build_security_event_row(event, source.project_id, service, now))
+                    .collect();
+                insert_security_event_rows(clickhouse, &stored_rows).await?;
+                for event in &events {
+                    let format = format_of(event);
+                    *by_format.entry(format.clone()).or_insert(0) += 1;
+                    last_found_by_format.insert(format, json!(iso(now)));
+                }
+                counts.events_found += events.len() as u64;
+                last_event_found_at = Some(now);
+                let (opened, detections) = record_threats(
+                    deps,
+                    source.project_id,
+                    source.case_minimum_severity.as_deref(),
+                    &events,
+                    &stored_rows,
+                    threats_left,
+                )
+                .await;
+                threats_left = threats_left.saturating_sub(detections);
+                counts.cases_opened += opened;
+            }
+            processed += rows.len() as u64;
+            offset = 0;
+            if rows.len() < LOG_SCAN_PAGE_SIZE {
+                break;
+            }
+            let last = rows
+                .last()
+                .ok_or("A full page of logs came back with no last line.")?;
+            let created_at = read_ch_date(last.get("createdAt")).ok_or(
+                "A log line the security scan read has no arrival time, so where the scan got to in its window cannot be kept.",
+            )?;
+            let id = last
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("A log line the security scan read has no id, so where the scan got to in its window cannot be kept.")?
+                .to_string();
+            after = Some(ArrivalPlace { created_at, id });
+        }
+        cursor = window_end;
+        windows += 1;
+        scanned_to = cursor;
+    }
+
+    if !skipped_from.is_empty() {
+        tracing::warn!(
+            project_id = %source.project_id,
+            "SecurityLogScanner: the project fell more than {LOG_SCAN_MAX_BACKLOG_IN_HOURS} hours behind; the logs that arrived between {skipped_from} and {skipped_to} were not read"
+        );
+    }
+    let (partial_start, partial_processed, partial_arrived, partial_keys) = match &partial {
+        Some((start, processed, after)) => (
+            iso(*start),
+            *processed,
+            after.as_ref().map_or(String::new(), |a| iso(a.created_at)),
+            after.as_ref().map_or_else(Vec::new, |a| vec![a.id.clone()]),
+        ),
+        None => (String::new(), 0, String::new(), Vec::new()),
+    };
+    let result = json!({
+        "logsRead": counts.logs_read,
+        "eventsFound": counts.events_found,
+        "byFormat": by_format,
+        "lastFoundAtByFormat": last_found_by_format,
+        "windows": windows,
+        "casesOpened": counts.cases_opened,
+        "skippedBacklog": !skipped_from.is_empty(),
+        "skippedFrom": skipped_from,
+        "skippedTo": skipped_to,
+        "partialWindowStart": partial_start,
+        "partialWindowProcessed": partial_processed,
+        "partialWindowLastArrivedAt": partial_arrived,
+        "partialWindowLastKeys": partial_keys,
+        "scannedFrom": iso(scanned_from),
+        "scannedTo": iso(scanned_to),
+        "refusedTelemetry": [],
+        "refusedTelemetryObservation": Value::Null,
+    });
+    sqlx::query(
+        r#"UPDATE "SecurityLogSource"
+           SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = NULL, "lastScanResult" = $4,
+               "lastEventFoundAt" = COALESCE($5, "lastEventFoundAt"), "updatedAt" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(source.id)
+    .bind(iso(cursor))
+    .bind(now)
+    .bind(result)
+    .bind(last_event_found_at)
+    .execute(&deps.pool)
+    .await
+    .map_err(|e| format!("Where the scan got to could not be written: {e}"))?;
+    Ok(counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_goes_on_from_the_line_after_where_it_stopped_in_its_window() {
+        let cursor = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .map(|at| at.with_timezone(&Utc))
+            .unwrap_or_default();
+        let previous = json!({
+            "partialWindowStart": iso(cursor),
+            "partialWindowProcessed": 1000,
+            "partialWindowLastArrivedAt": "2026-01-01T00:01:00.000Z",
+            "partialWindowLastKeys": ["abc"],
+        });
+        let previous = previous.as_object().cloned().unwrap_or_default();
+        let (after, processed) = read_partial_window_place(&previous, cursor);
+        assert_eq!(processed, 1000);
+        assert_eq!(after.map(|a| a.id), Some("abc".to_string()));
+        let other = cursor + Duration::minutes(5);
+        assert_eq!(read_partial_window_place(&previous, other), (None, 0));
+    }
+
+    #[test]
+    fn open_cases_from_severity_is_read_as_an_ocsf_severity() {
+        assert_eq!(case_minimum_severity(Some("High")), Some("High"));
+        assert_eq!(case_minimum_severity(Some(" critical ")), Some("Critical"));
+        assert_eq!(case_minimum_severity(Some("")), None);
+        assert_eq!(case_minimum_severity(None), None);
+        assert!(is_at_least_severity("Critical", "High"));
+        assert!(!is_at_least_severity("Medium", "High"));
+        assert!(!is_at_least_severity("Other", "Low"));
+    }
+}
