@@ -181,14 +181,23 @@ const SCALE: &str = "kubectl scale deployment/checkout --replicas=4 -n shop";
 const SCALE_BACK: &str = "kubectl scale deployment/checkout --replicas=2 -n shop";
 const UNDO_RESTART: &str = "kubectl rollout undo deployment/checkout -n shop";
 
-/// The fix of the incident with `commands`, as a person approved it a moment ago.
+/// The fix of the incident with `commands`, as the OneUptime AI run that composed it proposed
+/// it and a person approved it a moment ago.
 async fn approved(world: &World, commands: &[Value]) -> TestResult<Uuid> {
     Ok(sqlx::query_scalar(
-        r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId", "status",
+        r#"WITH run AS (
+               INSERT INTO "AIRun" (version, "projectId", "runType", status, "attemptCount",
+                   "handedBackCount", "triggeredByIncidentId", "completedAt")
+               VALUES (1, $1, 'RemediationExecution', 'Completed', 1, 0, $2, now())
+               RETURNING "_id"
+           )
+           INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId", "status",
                "executionMode", "suggestionType", "commandPlan", "approvedAt",
-               "verificationStatus", "verificationWindowMinutes", "verificationDeadlineAt")
-           VALUES (1, $1, $2, 'Approved', 'Suggest', 'CommandPlan', $3, now(), 'Pending', 15,
-                   now() + interval '15 minutes')
+               "verificationStatus", "verificationWindowMinutes", "verificationDeadlineAt",
+               "aiRunId")
+           SELECT 1, $1, $2, 'Approved', 'Suggest', 'CommandPlan', $3, now(), 'Pending', 15,
+                  now() + interval '15 minutes', run."_id"
+           FROM run
            RETURNING "_id""#,
     )
     .bind(world.project_id)
@@ -251,7 +260,15 @@ async fn an_approved_fix_runs_its_commands_one_after_the_other() -> TestResult {
     assert_eq!(cluster.ran().len(), 2);
 
     world.bring_up(monitor).await?;
-    assert_eq!(sweep(&world, Utc::now()).await?.verified, 1);
+    // Argo CD declares the replica count the fix changed: a monitor that recovered right after it
+    // proves nothing until its window ends.
+    assert_eq!(sweep(&world, Utc::now()).await?.waiting, 1);
+    assert_eq!(
+        sweep(&world, Utc::now() + Duration::minutes(16))
+            .await?
+            .verified,
+        1
+    );
     // It helped: nothing is undone.
     assert_eq!(cluster.ran().len(), 2);
     Ok(())

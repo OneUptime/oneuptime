@@ -200,13 +200,18 @@ async fn seed_cluster(pool: &PgPool, project: Uuid) -> Result<Uuid, Box<dyn std:
     Ok(cluster)
 }
 
+/// A plan of one risky command, as OneUptime AI composes one: for the cluster's agent, which the
+/// policy says needs an approval.
 fn risky_plan(cluster: Uuid) -> Value {
     json!({
         "commands": [{
             "sequence": 1,
             "stepType": "Kubectl",
+            "runnerId": Uuid::new_v4().to_string(),
+            "runnerNameSnapshot": "production agent",
             "kubernetesClusterId": cluster.to_string(),
             "command": RISKY_COMMAND,
+            "policyVerdict": "RequiresApproval",
             "tier": "RiskyWrite"
         }]
     })

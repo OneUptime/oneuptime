@@ -115,8 +115,10 @@ fn found(job: &AgentJob) -> Read {
 
 /// Reads the object `command` changes, before it runs, and who declares it: the object itself,
 /// or - for one a controller made - the workload it belongs to (`inspectCommand`). None when the
-/// command names no object that is read, or it cannot be read.
+/// command names no object that is read, or it cannot be read, and for a fix no OneUptime AI
+/// run composed: the reads are steps of that run (`inspectBeforeRun`).
 pub async fn inspect(pool: &PgPool, fix: &Suggestion, command: &PlanCommand) -> Option<Inspection> {
+    fix.ai_run_id?;
     let (target, namespace) = target_of(command)?;
     let step = |part: &str| format!("ai-gitops-approved-{}-{part}", command.sequence);
     let object = (
