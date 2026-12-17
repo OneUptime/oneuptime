@@ -5,8 +5,8 @@
 //! ranges and documentation addresses not where the server is told to keep off them
 //! (`shouldBlockPrivateAddresses`: `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, or billing).
 //!
-//! The SMTP servers of a project's email (`ou-notifications`) and the Git servers of
-//! Code (`ou-code-host`) are checked with it.
+//! The SMTP servers of a project's email (`ou-notifications`), the Git servers of Code
+//! (`ou-code-host`) and the MCP servers a Runner calls (`ou-runbook`) are checked with it.
 
 use crate::ssrf::{kubernetes_service_host_ip, matches_kubernetes_service_host};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

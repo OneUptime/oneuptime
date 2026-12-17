@@ -238,6 +238,48 @@ async fn a_config_that_could_harm_a_host_is_refused_before_it_is_saved() -> Test
 }
 
 #[tokio::test]
+async fn only_the_hooks_say_which_version_an_update_writes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (service, project) = seeded(&pool).await?;
+    let first = config("first");
+    let id = id_of(
+        &create(
+            &service,
+            json!({ "projectId": project.to_string(), "name": "Fleet", "configYaml": first }),
+        )
+        .await?,
+    )?;
+
+    // A change of name whose request also carries a version of another YAML, where the hooks
+    // keep the version an update writes: the name changes, and no version is written.
+    let table = ou_db_pg::find_table(CONFIGS).ok_or("no table")?;
+    let mut update_by = UpdateBy::new(
+        row(json!({ "_id": id.to_string() })),
+        row(json!({ "name": "Fleet B" })),
+        InteractionProps::root(),
+    );
+    update_by.misc_data_props = row(json!({
+        "__hostCollectorConfigPendingVersion": {
+            "config_id": id.to_string(),
+            "project_id": project.to_string(),
+            "version_number": 2,
+            "config_yaml": "receivers: {}",
+            "config_hash": sha256_hex("receivers: {}"),
+            "change_note": "Changed",
+            "user_id": null,
+        }
+    }));
+    assert_eq!(service.update_by(table, update_by).await?, 1);
+    let (name, yaml, _, number) = stored(&pool, id).await?;
+    assert_eq!((name.as_str(), yaml, number), ("Fleet B", first.clone(), 1));
+    assert_eq!(
+        versions(&pool, id).await?,
+        vec![(1, first.clone(), sha256_hex(&first), "Created".to_string())]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn every_change_is_a_version_and_putting_one_back_says_so() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (service, project) = seeded(&pool).await?;

@@ -41,6 +41,7 @@ use crate::state_timeline::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::ai_rules::RuleEntity;
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
 };
@@ -49,6 +50,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
+use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
@@ -126,6 +128,14 @@ enum Record {
 }
 
 impl Record {
+    /// Which records the project's AI rules see it as.
+    const fn rule_entity(self) -> RuleEntity {
+        match self {
+            Self::Incident => RuleEntity::Incident,
+            Self::Alert => RuleEntity::Alert,
+        }
+    }
+
     fn names(self) -> &'static Names {
         match self {
             Self::Incident => &INCIDENT,
@@ -331,43 +341,6 @@ fn id_text(value: &Value) -> String {
             wire.get("value").map(id_text).unwrap_or_default()
         }
         other => js::to_string(other),
-    }
-}
-
-/// Node's `toStoredBoolean`: the switch PostgreSQL stores a value as - a boolean, 1 or 0, or
-/// a literal it reads as one (`boolin`: true, yes, on, 1 and false, no, off, 0, and their
-/// starts) - and `None` for a value it is not.
-fn to_stored_boolean(value: Option<&Value>) -> Option<bool> {
-    match value? {
-        Value::Bool(flag) => Some(*flag),
-        Value::Number(number) => {
-            let number = number.as_f64()?;
-            if number == 1.0 {
-                Some(true)
-            } else if number == 0.0 {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Value::String(text) => {
-            let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r');
-            let text = text.trim_matches(space).to_lowercase();
-            if text.is_empty() {
-                None
-            } else if text == "1" || text == "on" {
-                Some(true)
-            } else if text == "0" || text == "off" || text == "of" {
-                Some(false)
-            } else if ["true", "yes"].iter().any(|word| word.starts_with(&text)) {
-                Some(true)
-            } else if ["false", "no"].iter().any(|word| word.starts_with(&text)) {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        _ => None,
     }
 }
 
@@ -919,6 +892,27 @@ impl ModelHooks for RecordHooks {
                                 );
                             }
                         }
+                        // While an AI rule makes OneUptime AI wait before it investigates the
+                        // record, the wait follows what the rules read of it.
+                        if affects_on_call_or_owner_rules {
+                            let project_llm = self.project_llm.get();
+                            let starter = ou_ai::InvestigationStarter {
+                                pool,
+                                project_llm: project_llm.as_deref(),
+                                server_products: None,
+                            };
+                            or_logged(
+                                ou_ai::follow_changed_record(
+                                    &starter,
+                                    proj_uuid,
+                                    self.record.rule_entity(),
+                                    rec_id,
+                                )
+                                .await,
+                                (),
+                                "Failed to follow a record update with its investigation's wait",
+                            );
+                        }
                     }
                 }
             }
@@ -1234,36 +1228,35 @@ impl ModelHooks for RecordHooks {
             }
 
             // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
-            let ai_subject_kind = match self.record {
-                Record::Incident => "incident",
-                Record::Alert => "alert",
-            };
+            let entity = self.record.rule_entity();
             let admission = self.project_llm.get();
-            let inv_res = ou_ai::trigger_investigation_on_create(
+            let investigation = ou_ai::trigger_investigation_on_create(
                 pool,
                 admission.as_deref(),
                 proj_uuid,
-                ai_subject_kind,
+                entity.name(),
                 rec_uuid,
             )
             .await;
-            or_logged(
-                inv_res.map(|_| ()),
-                (),
+            let is_investigation_queued = or_logged(
+                investigation.map(|outcome| outcome.is_queued()),
+                false,
                 &format!(
                     "AI investigation trigger failed in {}.onCreateSuccess",
                     names.service
                 ),
             );
 
-            let rem_res = match self.record {
-                Record::Incident => {
-                    ou_ai::evaluate_rules_for_incident(pool, proj_uuid, rec_uuid).await
-                }
-                Record::Alert => ou_ai::evaluate_rules_for_alert(pool, proj_uuid, rec_uuid).await,
-            };
+            // The rules that fix it wait for its investigation, when one was queued.
             or_logged(
-                rem_res.map(|_| ()),
+                ou_ai::apply_rules_to_new_record(
+                    pool,
+                    proj_uuid,
+                    entity,
+                    rec_uuid,
+                    is_investigation_queued,
+                )
+                .await,
                 (),
                 &format!(
                     "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
@@ -5057,33 +5050,6 @@ mod tests {
     /// A refusal with `message`, as a result's error is compared.
     fn refused(message: &str) -> Option<DbError> {
         Some(DbError::BadData(message.to_string()))
-    }
-
-    #[test]
-    fn a_stored_boolean_is_read_as_postgresql_reads_one() {
-        for (value, expected) in [
-            (json!(true), Some(true)),
-            (json!(false), Some(false)),
-            (json!(1), Some(true)),
-            (json!(0.0), Some(false)),
-            (json!(2), None),
-            (json!(" Yes\t"), Some(true)),
-            (json!("t"), Some(true)),
-            (json!("on"), Some(true)),
-            (json!("1"), Some(true)),
-            (json!("of"), Some(false)),
-            (json!("OFF"), Some(false)),
-            (json!("0"), Some(false)),
-            (json!("n"), Some(false)),
-            (json!("fal"), Some(false)),
-            (json!("maybe"), None),
-            (json!(" "), None),
-            (json!("o"), None),
-            (json!([true]), None),
-        ] {
-            assert_eq!(to_stored_boolean(Some(&value)), expected, "{value}");
-        }
-        assert_eq!(to_stored_boolean(None), None);
     }
 
     #[test]
