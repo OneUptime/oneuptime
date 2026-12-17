@@ -29,6 +29,7 @@ ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-database-agent.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
@@ -48,6 +49,7 @@ ou-tz.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
+percent-encoding.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
