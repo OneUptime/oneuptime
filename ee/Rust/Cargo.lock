@@ -2973,6 +2973,7 @@ version = "18.8.0"
 dependencies = [
  "aes",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
