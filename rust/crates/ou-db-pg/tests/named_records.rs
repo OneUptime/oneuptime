@@ -319,8 +319,11 @@ fn service() -> TestResult<PgService> {
 /// What a create of `table` naming `data` is answered for `props`.
 async fn names(table: &str, data: Value, props: &InteractionProps) -> TestResult<Option<DbError>> {
     let table = find_table(table).ok_or("no such table")?;
-    let asked = service()?.check_named_records_of(table, &row(data), props);
-    Ok(asked.await.err())
+    let (service, data) = (service()?, row(data));
+    Ok(service
+        .check_named_records_of(table, &data, props)
+        .await
+        .err())
 }
 
 #[tokio::test]
