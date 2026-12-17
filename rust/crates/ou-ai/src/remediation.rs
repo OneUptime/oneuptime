@@ -1502,7 +1502,8 @@ async fn evaluate_rules_for_subject(
                 }
             }
         } else {
-            // OneUptimeAI planning rule: create Planning suggestion + Queued RemediationPlan AIRun.
+            // OneUptime AI picks the runbook: a Planning fix, and the RemediationPlan run that
+            // picks it (Node's `startAiPlanning`).
             let run_id = Uuid::new_v4();
             sqlx::query(
                 r#"INSERT INTO "AIRun" (
@@ -1545,7 +1546,7 @@ async fn evaluate_rules_for_subject(
                        "status", "executionMode", "suggestionType", "aiRunId",
                        "verificationWindowMinutes", "autoResolveOnRecovery"
                    )
-                   VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, 'Planning', $8, 'CommandPlan', $9, $10, $11)"#,
+                   VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, 'Planning', $8, 'Runbook', $9, $10, $11)"#,
             )
             .bind(sug_id)
             .bind(now)
