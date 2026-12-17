@@ -203,11 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
     ),
-    partial(
-        "CredentialsAtRest:EncryptInPlace",
-        14508,
-        "Encrypts 7 of the 12 global settings, the keys, Twilio and 3 of 4 SNMP columns; Node also encrypted project credentials, webhook addresses and discovery SNMP, and masked webhook addresses in logs.",
-    ),
     not_run(
         "DataObservability:CheckBiRefreshes",
         14516,
