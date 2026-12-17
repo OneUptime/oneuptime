@@ -322,13 +322,21 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     expect(engine).toContain("if !runbook.is_enabled {");
   });
 
-  test("a disabled SLO is not evaluated", () => {
-    const monitors: string = readRepoSource(
-      "rust/crates/ou-workers/src/executors/monitors.rs",
+  test("a disabled or archived SLO is not evaluated", () => {
+    const evaluator: string = readRepoSource(
+      "rust/crates/ou-domain-platform/src/slo_evaluator.rs",
     );
+    const dueSlos: string =
+      evaluator
+        .split("pub async fn evaluate_due_slos(")[1]
+        ?.split("pub async fn evaluate_single_slo(")[0] || "";
 
-    expect(monitors).toContain('"isEnabled" = TRUE');
-    expect(monitors).toContain('"isArchived" = FALSE');
+    expect(dueSlos).toMatch(/COALESCE\((?:\w+\.)?"isEnabled", true\) = true/);
+    expect(dueSlos).toMatch(
+      /COALESCE\((?:\w+\.)?"isArchived", false\) = false/,
+    );
+    // Nor one turned off or archived while the sweep ran.
+    expect(evaluator).toContain("if !is_enabled || is_archived {");
   });
 
   test("a disabled playbook does not run on its own, and runs by hand from a case", () => {

@@ -556,6 +556,10 @@ impl std::fmt::Debug for McpCredential {
 impl McpCredential {
     /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw
     /// `oumcp_at_`; an API key, which is the caller's own credential, as it came).
+    ///
+    /// A key this server could not verify is still sent on, and nothing else of it is known: a
+    /// tool that calls a route as the caller is told by the route why it was refused, as Node's
+    /// tools were (an unknown key, a blocked project, a plan without API keys).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
             Self::None => ToolExecutionContext::default(),
@@ -569,7 +573,10 @@ impl McpCredential {
                     is_master_admin: id.is_master_admin,
                     ..ToolExecutionContext::default()
                 },
-                None => ToolExecutionContext::default(),
+                None => ToolExecutionContext {
+                    api_key: Some(raw_key.clone()),
+                    ..ToolExecutionContext::default()
+                },
             },
             Self::OAuth(p) => ToolExecutionContext {
                 project_id: Some(p.project_id.clone()),
@@ -2121,7 +2128,11 @@ async fn call_tool(
                 // The docs this server could not read are read where OneUptime publishes them.
                 Some(crate::docs_tools::NO_DOCS_SUGGESTION)
             } else {
-                None
+                // What a refusal's status code means (`buildErrorResult`'s
+                // `getSuggestionForStatusCode`, for every `OneUptimeApiError`).
+                failure.status_code.map(|status| {
+                    crate::telemetry_tools::suggestion_for_status(status, ctx.is_oauth)
+                })
             };
             api_error_result(name, &failure, suggestion)
         }
@@ -2182,7 +2193,10 @@ fn resolve_read_tool_call<'a>(
         Err(refusal @ ToolCallRefusal::NotOfferedYet { .. }) => {
             return Err((refusal.message(), NOT_OFFERED_YET_SUGGESTION.to_owned()));
         }
-        Err(_) if crate::workflow_tools::is_workflow_tool(target_name) => {
+        Err(_)
+            if crate::workflow_tools::is_workflow_tool(target_name)
+                || crate::closed_loop_tools::is_closed_loop_tool(target_name) =>
+        {
             return Err(modifies(
                 target_name,
                 format!("Connect with ?toolsets=all (when write tools are enabled on this server) to call '{target_name}' directly."),

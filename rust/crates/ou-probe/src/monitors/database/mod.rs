@@ -1647,25 +1647,21 @@ mod tests {
             assert_eq!(res.connection_error.as_deref(), Some(cause));
             assert_eq!(res.probe_attempts, None);
         }
-        // SQL Server with Windows authentication is tried, and fails as this probe cannot.
-        let config_for_windows = step(
-            "Microsoft SQL Server",
-            closed,
-            json!({ "useWindowsIntegratedAuthentication": true }),
-        );
-        let res = check(&config_for_windows, &CounterHistory::default()).await?;
-        let no_ticket = config_for_windows
-            .connection
-            .sanitize(&DbError::new(mssql::WINDOWS_AUTH_NO_KERBEROS_TICKET));
-        let no_gssapi = config_for_windows
-            .connection
-            .sanitize(&DbError::new(mssql::WINDOWS_AUTHENTICATION_UNAVAILABLE));
-        assert!(
-            res.failure_cause == no_ticket || res.failure_cause == no_gssapi,
-            "unexpected Windows auth failure cause: {}",
-            res.failure_cause
-        );
-        assert_eq!(res.total_attempts, Some(1));
+        // SQL Server with Windows authentication is tried, and fails in a build that cannot.
+        #[cfg(not(ou_mssql_integrated_auth))]
+        {
+            let config = step(
+                "Microsoft SQL Server",
+                closed,
+                json!({ "useWindowsIntegratedAuthentication": true }),
+            );
+            let res = check(&config, &CounterHistory::default()).await?;
+            let cause = config
+                .connection
+                .sanitize(&DbError::new(mssql::WINDOWS_AUTHENTICATION_UNAVAILABLE));
+            assert_eq!(res.failure_cause, cause);
+            assert_eq!(res.total_attempts, Some(1));
+        }
         Ok(())
     }
 

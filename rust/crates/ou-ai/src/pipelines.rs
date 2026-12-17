@@ -29,6 +29,11 @@ use crate::code_fix::pull_request_opener::{
     NOT_THE_RUNS_BRANCH_MESSAGE, NO_TASK_MESSAGE, OPENS_NO_PULL_REQUEST_MESSAGE,
     REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
 };
+use crate::code_fix::pull_request_record::{self, ReportedPullRequest};
+use crate::code_fix::runner_token::{
+    github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
+    RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
+};
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService, AIRunLane,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
@@ -65,14 +70,13 @@ use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
-    is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
-    AiPipelineStore, AiRunRecord, AppendRunEventInput, ApprovalDecisionInput,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
-    CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
-    CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
-    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
-    RunCompletionUsage, UpsertConversationInput, UpsertExternalMcpServerInput,
-    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    is_unowned_global_provider, AiAgentRecord, AiInsightAction, AiLogStore, AiPipelineStore,
+    AiRunRecord, AppendRunEventInput, ApprovalDecisionInput, AutoRemediationSuggestionUpdate,
+    BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord,
+    CodeWorkerKind, CompleteInvestigationInput, CreateConversationMessageInput,
+    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
+    ProjectAiStore, PullRequestRecord, RunCompletionUsage, UpsertConversationInput,
+    UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -4770,62 +4774,6 @@ fn serialize_repository_for_agent(
     })
 }
 
-fn extract_repository_token(repo: &CodeFixRepositoryRecord) -> Option<String> {
-    if let Some(tok) = repo
-        .secret_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(tok.to_string());
-    }
-    let raw_creds = repo
-        .connection_credentials
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_creds) {
-        for key in ["token", "accessToken", "personalAccessToken", "secretToken"] {
-            if let Some(tok) = obj
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(tok.to_string());
-            }
-        }
-    }
-    Some(raw_creds.to_string())
-}
-
-fn default_clone_url(repo: &CodeFixRepositoryRecord) -> String {
-    if let Some(url) = repo
-        .repository_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-    {
-        return url.to_string();
-    }
-    let host = repo
-        .connection_host_url
-        .as_deref()
-        .map(|h| h.trim().trim_end_matches('/'))
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| {
-            if repo.repository_hosted_at.eq_ignore_ascii_case("GitLab") {
-                "https://gitlab.com"
-            } else {
-                "https://github.com"
-            }
-        });
-    format!(
-        "{host}/{}/{}.git",
-        repo.organization_name, repo.repository_name
-    )
-}
-
 async fn load_authorized_run(
     state: &AiState,
     agent: Option<&AiAgentRecord>,
@@ -5089,6 +5037,27 @@ async fn code_fix_update_status(
                 .collect()
         })
         .unwrap_or_default();
+    // The pull requests a Completed run opened itself but could not record on
+    // `record-pull-request`: recorded before the run is terminal, so whatever reads its pull
+    // requests the moment it is (the GitHub reply) finds them - and whatever else ends the
+    // run, as they are open on the host however it ends (`unrecordedPullRequests`).
+    if status.trim().eq_ignore_ascii_case("completed") {
+        if let (Some(run), Some(reported)) =
+            (existing_run.as_ref(), body.get("unrecordedPullRequests"))
+        {
+            let ai_agent_id = match agent.as_ref() {
+                Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
+                None => opt_str(&body, "aiAgentId").map(ToString::to_string),
+            };
+            pull_request_record::record_reported(
+                state.pipeline_store.as_ref(),
+                run,
+                ai_agent_id.as_deref(),
+                reported,
+            )
+            .await;
+        }
+    }
     let task = state
         .pipeline_store
         .update_code_fix_task_outcome(task_id, status, status_message, &pull_request_urls)
@@ -5096,6 +5065,19 @@ async fn code_fix_update_status(
         .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
 
     let status_lc = status.trim().to_ascii_lowercase();
+    // The worker is done with the run, however it ended: every token OneUptime made for it
+    // is revoked now (`CodeRepositoryMintedTokens.revokeForRun`), rather than left good
+    // until it ends on its own. Never fails; one not revoked now is the sweep's.
+    if !matches!(status_lc.as_str(), "inprogress" | "running") {
+        if let (Some(code_hosts), Ok(run_id)) =
+            (state.code_hosts.as_ref(), Uuid::parse_str(&task.id))
+        {
+            code_hosts
+                .minted_tokens()
+                .revoke_for_run(run_id, None, Utc::now())
+                .await;
+        }
+    }
     if matches!(
         status_lc.as_str(),
         "completed" | "nofixfound" | "error" | "failed" | "cancelled"
@@ -5659,6 +5641,21 @@ async fn code_fix_get_code_task_details(
     Ok(Json(brief))
 }
 
+/// `POST /api/ai-agent-data/get-repository-token` (Node's `AIAgentDataAPI`): what a worker
+/// pushes a fix's branch with, handed only for a repository of a run it holds, that it may
+/// work in (its Runner setting in Code).
+///
+/// A GitHub repository's is a token of the GitHub App's installation for that one
+/// repository, doing no more than the run needs ([`github_token_scope`]); the installation
+/// must be the one the project is bound to. A GitLab, Forgejo, Gitea or Git repository's is
+/// decided by [`pull_request_opener::CodeHosts::decide_runner_token`]: a token GitLab makes
+/// for the run alone where it may, else the connection's own - checked with the server
+/// first - only to a Runner that supports the host and can reach its server.
+///
+/// The open pull request cap is enforced here, as the token is the worker's only way to
+/// push: a repository at its cap cannot receive another AI branch. A run that cannot add to
+/// the review queue (a review, a revision of an open pull request, a request from Code that
+/// pushes to the pull request it opened) is exempt.
 async fn code_fix_get_repository_token(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -5670,13 +5667,6 @@ async fn code_fix_get_repository_token(
     let code_repository_id = opt_str(&body, "codeRepositoryId")
         .ok_or_else(|| AiError::BadData("codeRepositoryId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
-    if let Some(existing_repo) = run.code_repository_id.as_deref() {
-        if !existing_repo.eq_ignore_ascii_case(code_repository_id) {
-            return Err(AiError::BadData(
-                "This task was asked in another repository, and works only there.".to_string(),
-            ));
-        }
-    }
     let repo = state
         .pipeline_store
         .get_code_repository(code_repository_id)
@@ -5691,74 +5681,228 @@ async fn code_fix_get_repository_token(
     // token is the only way into the repository.
     ensure_worker_works_in_repository(&state, agent.as_ref(), &repo.id).await?;
 
-    // Link before checking the PR cap so cap-stopped runs still show on the repo page.
+    let opens_through_server = opens_pull_requests_through_server(&body);
+    let kind = CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str()));
+
+    // A repository that is not on GitHub is reached with its connection, whose token goes
+    // only to a Runner that can work there (`CodeHostRunnerToken`).
+    let code_host_grant = if kind == CodeRepositoryType::GitHub {
+        None
+    } else {
+        let code_hosts = state.code_hosts.as_ref().ok_or_else(|| {
+            AiError::BadData(format!(
+                "This OneUptime server reaches no {} server through a repository's connection, so it hands a Runner no token for this repository.",
+                kind.as_str()
+            ))
+        })?;
+        let repository_id = Uuid::parse_str(&repo.id).map_err(|_| {
+            AiError::NotFound(format!(
+                "Code repository '{code_repository_id}' not found in this project."
+            ))
+        })?;
+        let worker_id = agent
+            .as_ref()
+            .map(|agent| agent.id.as_str())
+            .or(run.ai_agent_id.as_deref())
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let request = RunnerTokenRequest {
+            repository_id,
+            worker_id,
+            is_global_runner: agent.as_ref().is_some_and(AiAgentRecord::is_global_runner),
+            keeps_connection_tokens_off_global_runners: state
+                .keeps_connection_tokens_off_global_runners,
+            supported_code_hosts: read_supported_code_hosts(body.get(SUPPORTED_CODE_HOSTS_FIELD)),
+            opens_pull_requests_through_server: opens_through_server,
+            run_id: Uuid::parse_str(&run.id).ok(),
+            now: Utc::now(),
+        };
+        match code_hosts.decide_runner_token(&request).await? {
+            RunnerTokenDecision::Grant(grant) => Some(grant),
+            RunnerTokenDecision::Refusal(refusal) => return Err(AiError::BadData(refusal)),
+        }
+    };
+
+    let installation_id = repo
+        .github_app_installation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if kind == CodeRepositoryType::GitHub {
+        let Some(installation_id) = installation_id else {
+            return Err(AiError::BadData(
+                "No GitHub App installation ID found for this repository".to_string(),
+            ));
+        };
+        // The repository row names an installation; the project must be bound to it, or a
+        // number stored on a row would hand out a token of another tenant's installation.
+        let bound = state
+            .pipeline_store
+            .project_github_installation_id(&repo.project_id)
+            .await?;
+        if bound.as_deref() != Some(installation_id) {
+            tracing::error!(
+                "Refusing to mint a GitHub token for code repository {}: installation {installation_id} is not bound to project {}.",
+                repo.id,
+                repo.project_id
+            );
+            return Err(AiError::BadData(
+                GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
+            ));
+        }
+    }
+
+    // A request from Code was asked in one repository, and works in that one only.
+    if CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref())
+        && !run
+            .code_repository_id
+            .as_deref()
+            .is_some_and(|asked_in| asked_in.eq_ignore_ascii_case(&repo.id))
+    {
+        return Err(AiError::BadData(
+            ASKED_IN_ANOTHER_REPOSITORY_MESSAGE.to_string(),
+        ));
+    }
+
+    // Linked before the cap answers, so a run the cap stops still shows on its
+    // repository's page, with the cap's reason.
     let _ = state
         .pipeline_store
         .link_run_to_repository(&run.id, &repo.id)
         .await?;
 
-    let configured_limit = repo
-        .max_open_fix_pull_requests
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or_else(|| state.pr_cap.max_open_prs());
-    if configured_limit == 0 {
-        return Err(AiError::BadData(format!(
-            "Automated fix pull requests are paused for repository '{}/{}'.",
-            repo.organization_name, repo.repository_name
-        )));
-    }
-    let open_count = state
-        .pipeline_store
-        .count_open_pull_requests_for_repo(
-            Some(&run.project_id),
-            &repo.organization_name,
-            &repo.repository_name,
-        )
-        .await?;
-    if open_count >= configured_limit {
-        return Err(AiError::BadData(format!(
-            "open pull request cap reached for repository '{}/{}' ({open_count}/{configured_limit})",
-            repo.organization_name, repo.repository_name
-        )));
+    if !is_cap_exempt(&state, &run, &repo.id).await? {
+        let configured_limit = repo
+            .max_open_fix_pull_requests
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_else(|| state.pr_cap.max_open_prs());
+        if configured_limit == 0 {
+            return Err(AiError::BadData(format!(
+                "Automated fix pull requests are paused for repository '{}/{}'.",
+                repo.organization_name, repo.repository_name
+            )));
+        }
+        let open_count = state
+            .pipeline_store
+            .count_open_pull_requests_for_repo(
+                Some(&run.project_id),
+                &repo.organization_name,
+                &repo.repository_name,
+            )
+            .await?;
+        if open_count >= configured_limit {
+            return Err(AiError::BadData(format!(
+                "open pull request cap reached for repository '{}/{}' ({open_count}/{configured_limit})",
+                repo.organization_name, repo.repository_name
+            )));
+        }
     }
 
-    let token = extract_repository_token(&repo).ok_or_else(|| {
-        AiError::BadData(format!(
-            "No repository access token is configured for '{}/{}'.",
-            repo.organization_name, repo.repository_name
-        ))
-    })?;
-    let expires_at = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
-    let clone_url = default_clone_url(&repo);
-    let host_type = repo
-        .connection_provider
-        .as_deref()
-        .unwrap_or(&repo.repository_hosted_at);
-    // Only where this server opens the pull request itself: a GitHub repository, with the
-    // GitHub App configured; a GitLab, Forgejo or Gitea one whose connection this server
-    // reaches (`CodeHostRunnerToken`). Elsewhere it opens none (`open-pull-request` refuses,
-    // saying so), and the Runner pushes the branch.
-    let server_opens_pull_request =
-        match CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str())) {
-            CodeRepositoryType::GitHub => state.github_app.is_some(),
-            kind if kind.has_pull_requests() => match state.code_hosts.as_ref() {
-                Some(code_hosts) => code_hosts.connection_api(&repo.id).await?.is_some(),
-                None => false,
+    if let Some(grant) = code_host_grant {
+        tracing::debug!(
+            "Handing {} for repository {}/{} to a worker",
+            if grant.is_minted_for_run {
+                "a GitLab token made for this run"
+            } else {
+                "the connection's access token"
             },
-            _ => false,
-        };
+            grant.organization_name,
+            grant.repository_name
+        );
+        return Ok(Json(grant.to_json()));
+    }
+
+    // A GitHub installation token for this one repository, which does no more than the run
+    // needs. It lasts an hour at most.
+    let scope = github_token_scope(run.code_fix_task_type.as_deref(), opens_through_server);
+    let app = state
+        .github_app
+        .as_ref()
+        .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_MESSAGE.to_string()))?;
+    let minted = app
+        .repository_access_token(
+            installation_id.unwrap_or_default(),
+            &repo.organization_name,
+            &repo.repository_name,
+            &scope.permissions,
+        )
+        .await
+        .map_err(|error| AiError::BadData(error.to_string()))?;
+    let expires_at = minted.expires_at.clone().unwrap_or_else(|| {
+        (Utc::now() + chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    });
     Ok(Json(json!({
-        "token": token,
+        "token": minted.token,
         "expiresAt": expires_at,
-        "repositoryUrl": clone_url,
+        "repositoryUrl": format!(
+            "https://github.com/{}/{}.git",
+            repo.organization_name, repo.repository_name
+        ),
         "organizationName": repo.organization_name,
         "repositoryName": repo.repository_name,
-        "codeHost": {
-            "type": host_type,
-            "hostUrl": repo.connection_host_url,
-        },
-        "serverOpensPullRequest": server_opens_pull_request,
+        "serverOpensPullRequest": scope.server_opens_pull_request,
     })))
+}
+
+/// Whether a run's token is handed whatever the open pull request cap says (`isCapExempt`):
+/// a run that opens no pull request of its own (a review, a revision of one that is open,
+/// a CI repair) cannot add to the review queue, and neither can a request from Code whose
+/// task has an open pull request in this repository, which it pushes to.
+async fn is_cap_exempt(
+    state: &AiState,
+    run: &AiRunRecord,
+    repository_id: &str,
+) -> Result<bool, AiError> {
+    let task_type = CodeFixTaskType::from_database_value(run.code_fix_task_type.as_deref());
+    if !task_type.opens_new_pull_request() {
+        return Ok(true);
+    }
+    if !CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref())
+        || !run
+            .code_repository_id
+            .as_deref()
+            .is_some_and(|asked_in| asked_in.eq_ignore_ascii_case(repository_id))
+    {
+        return Ok(false);
+    }
+    let (Some(pool), Ok(project_id), Ok(repository_id), Ok(run_id)) = (
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(&run.project_id),
+        Uuid::parse_str(repository_id),
+        Uuid::parse_str(&run.id),
+    ) else {
+        return Ok(false);
+    };
+    // `CodeTaskThread.findWorkingPullRequest`: a pull request of the task's runs - the
+    // task the run is a turn of, or the run itself - that is still open, on a branch, in
+    // the task's repository.
+    let working = sqlx::query(
+        r#"WITH task AS (
+             SELECT COALESCE(r."codeTaskId", r."_id") AS id FROM "AIRun" r
+             WHERE r."_id" = $3 AND r."projectId" = $1
+           )
+           SELECT 1 FROM "AIAgentTaskPullRequest" pr
+           WHERE pr."projectId" = $1
+             AND pr."deletedAt" IS NULL
+             AND pr."codeRepositoryId" = $2
+             AND COALESCE(NULLIF(pr."pullRequestState", ''), 'open') = 'open'
+             AND COALESCE(pr."headRefName", '') <> ''
+             AND pr."aiRunId" IN (
+               SELECT r."_id" FROM "AIRun" r, task
+               WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
+                 AND (r."_id" = task.id OR r."codeTaskId" = task.id)
+             )
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(repository_id)
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        AiError::Internal(format!("Reading the task's pull requests failed: {error}"))
+    })?;
+    Ok(working.is_some())
 }
 
 /// `POST /api/ai-agent-data/open-pull-request` (Node's `AIAgentDataAPI`): opens the pull
@@ -5883,6 +6027,12 @@ async fn code_fix_open_pr(
     pull_request.base_ref_name = Some(request.base_ref_name.clone());
     pull_request.repo_organization_name = Some(repository.organization_name.clone());
     pull_request.repo_name = Some(repository.repository_name.clone());
+    pull_request.runner_verification_status = request.runner_verification_status.clone();
+    pull_request.runner_verification_summary = request
+        .runner_verification_summary
+        .as_deref()
+        .filter(|summary| !summary.is_empty())
+        .map(|summary| summary.chars().take(500).collect());
     let (recorded, created) = state
         .pipeline_store
         .record_opened_pull_request(pull_request)
@@ -5924,6 +6074,12 @@ async fn code_fix_open_pr(
     })))
 }
 
+/// `POST /api/ai-agent-data/record-pull-request` (Node's `AIAgentDataAPI`): a pull (or
+/// merge) request the worker opened itself - on a Git server only its Runner reaches -
+/// recorded on its run, once ([`pull_request_record::record`]). Idempotent: a worker
+/// retries a record whose answer it did not get, and a pull request the run recorded
+/// already answers with its row. Only for a run the worker may report on, and a repository
+/// of the run's project.
 async fn code_fix_record_pr(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -5932,68 +6088,35 @@ async fn code_fix_record_pr(
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
-    let url = opt_str(&body, "pullRequestUrl")
-        .ok_or_else(|| AiError::BadData("pullRequestUrl is required".to_string()))?;
-    let run = state.pipeline_store.get_run(task_id).await?;
-    if let Some(ref run) = run {
-        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
-    }
-    let mut project_id = run
-        .as_ref()
-        .map(|r| r.project_id.clone())
-        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string));
-    if project_id.is_none() {
-        if let Some(task) = state.pipeline_store.get_code_fix_task(task_id).await? {
-            project_id = Some(task.project_id);
-        }
-    }
-    let project_id = authorize_agent_project(agent.as_ref(), project_id.as_deref())?;
-    let acting_ai_agent_id = match agent.as_ref() {
+    let fields = ReportedPullRequest::read(&body)?;
+    // The run gives the project the pull request is recorded in, and is the one the worker
+    // must hold: a refusal answers as a missing run does, so a key cannot tell another
+    // project's run from none.
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .filter(|run| authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report).is_ok())
+        .ok_or_else(|| AiError::BadData("Task not found".to_string()))?;
+    let ai_agent_id = match agent.as_ref() {
         Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
         None => opt_str(&body, "aiAgentId").map(ToString::to_string),
     };
-    let mut record_id: Option<String> = None;
-    if let Some(pid) = project_id {
-        let mut pr = PullRequestRecord::new_open(
-            Uuid::new_v4().to_string(),
-            pid,
-            untrusted_line(opt_str(&body, "title").unwrap_or("AI Code Fix"), 100),
-        );
-        pr.ai_run_id = Some(task_id.to_string());
-        pr.ai_agent_id = acting_ai_agent_id;
-        pr.code_repository_id = opt_str(&body, "codeRepositoryId")
-            .map(ToString::to_string)
-            .or_else(|| run.as_ref().and_then(|r| r.code_repository_id.clone()));
-        pr.pull_request_url = Some(url.to_string());
-        pr.pull_request_number = body
-            .get("pullRequestNumber")
-            .and_then(Value::as_i64)
-            .and_then(|n| i32::try_from(n).ok());
-        pr.pull_request_id = body.get("pullRequestId").and_then(Value::as_i64);
-        if let Some(st) = opt_str(&body, "pullRequestState") {
-            pr.pull_request_state = st.to_string();
-        }
-        if let Some(repo) = opt_str(&body, "repository") {
-            let (org, name) = split_repository(repo);
-            pr.repo_organization_name = Some(org.to_string());
-            pr.repo_name = Some(name.to_string());
-        }
-        pr.head_ref_name = opt_str(&body, "headRefName")
-            .or_else(|| opt_str(&body, "headBranch"))
-            .map(ToString::to_string);
-        pr.base_ref_name = opt_str(&body, "baseRefName")
-            .or_else(|| opt_str(&body, "baseBranch"))
-            .map(ToString::to_string);
-        pr.description = opt_str(&body, "description")
-            .or_else(|| opt_str(&body, "body"))
-            .map(ToString::to_string);
-        let saved = state.pipeline_store.record_pull_request(pr).await?;
-        record_id = Some(saved.id);
-    }
+    let (recorded, created) =
+        pull_request_record::record(state.pipeline_store.as_ref(), &run, ai_agent_id, &fields)
+            .await?
+            .ok_or_else(|| {
+                AiError::BadData(pull_request_record::REPOSITORY_NOT_FOUND_MESSAGE.to_string())
+            })?;
+    tracing::debug!(
+        run_id = %run.id,
+        pull_request = %fields.pull_request_url,
+        created,
+        "Recorded the pull request a worker opened"
+    );
     Ok(Json(json!({
-        "taskId": task_id,
-        "pullRequestUrl": url,
-        "pullRequestRecordId": record_id
+        "success": true,
+        "pullRequestId": recorded.id,
     })))
 }
 
