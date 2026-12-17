@@ -18,6 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
@@ -26,7 +27,8 @@ use ou_db_pg::{
 };
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
-    McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig,
+    McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog,
+    McpOAuthAuthorizationRequest, McpOAuthClientKind, McpOAuthConfig, McpOAuthScope,
     McpOAuthServer, McpRateLimiter, McpState, McpToolBackend, ParamValue, PgApiKeyVerifier,
     PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce,
     ProjectDirectory, RevocationParams, TokenEndpointParams, ToolExecutionContext, WritePolicy,
@@ -380,7 +382,7 @@ async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() 
     // 3. PgLiveAccessChecker
     let live = PgLiveAccessChecker::new(pool.clone(), Arc::clone(&resolver));
     let access = live
-        .check_live_access(&user_id.to_string(), &project_id.to_string())
+        .check_live_access(&user_id.to_string(), &project_id.to_string(), None)
         .await?
         .ok_or("expected live access")?;
     assert!(access.allows_mcp());
@@ -392,7 +394,7 @@ async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() 
 
     // Non-member of other_project -> allows_mcp() == false
     let non_member = live
-        .check_live_access(&user_id.to_string(), &other_project.to_string())
+        .check_live_access(&user_id.to_string(), &other_project.to_string(), None)
         .await?
         .ok_or("expected standing")?;
     assert!(!non_member.is_project_member);
@@ -418,7 +420,7 @@ async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() 
 
     let live_after_block = PgLiveAccessChecker::new(pool.clone(), fresh_resolver);
     let blocked_access = live_after_block
-        .check_live_access(&user_id.to_string(), &project_id.to_string())
+        .check_live_access(&user_id.to_string(), &project_id.to_string(), None)
         .await?
         .ok_or("expected standing")?;
     assert!(blocked_access.is_project_member);
@@ -431,7 +433,7 @@ async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() 
         .execute(&pool)
         .await?;
     let blocked_user = live
-        .check_live_access(&user_id.to_string(), &project_id.to_string())
+        .check_live_access(&user_id.to_string(), &project_id.to_string(), None)
         .await?
         .ok_or("expected standing")?;
     assert!(!blocked_user.user_active);
@@ -519,6 +521,7 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
             &user_id.to_string(),
             &project_id.to_string(),
             auth_req.scopes.clone(),
+            None,
             t0,
         )
         .await?;
@@ -718,6 +721,7 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
             &user_id.to_string(),
             &project_id.to_string(),
             auth_req.scopes.clone(),
+            None,
             replay_time,
         )
         .await?;
@@ -1717,5 +1721,439 @@ async fn pg_an_api_keys_labels_and_blocks_hold_over_mcp() -> TestResult {
         policies_listed(&app, &whole).await?,
         ["Platform on call", "Renamed"]
     );
+    Ok(())
+}
+
+/// The key every token of the SSO scenes is signed with.
+const SSO_SIGNING_KEY: &str = "mcp-sso-signing-key";
+/// Where the scenes' clients are sent back to.
+const SSO_REDIRECT_URI: &str = "http://127.0.0.1:4321/callback";
+
+/// A project whose members connect MCP clients under single sign-on.
+struct SsoProject {
+    pool: PgPool,
+    project: Uuid,
+    member: Uuid,
+    /// The member's browser session.
+    session: String,
+    /// The project's own provider.
+    provider: Uuid,
+}
+
+impl SsoProject {
+    async fn seed(pool: PgPool) -> Result<Self, Box<dyn std::error::Error>> {
+        let (project, member, _) =
+            seed_project_and_user(&pool, "Signs On", "signs-on", "dev@sso.test").await?;
+        let (provider, session) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(r#"UPDATE "Project" SET "requireSsoForLogin" = true WHERE _id = $1"#)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectSSO" (_id, version, "projectId", name, description,
+                 "digestMethod", "signatureMethod", "issuerURL", "signOnURL", "publicCertificate",
+                 "isEnabled")
+               VALUES ($1, 1, $2, 'Okta', '', 'SHA256', 'RSA-SHA256', 'https://idp.test',
+                 'https://idp.test/sso', 'certificate', true)"#,
+        )
+        .bind(provider)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserSession" (_id, version, "userId", "refreshToken",
+                 "refreshTokenExpiresAt", "isRevoked")
+               VALUES ($1, 1, $2, $1::text, now() + interval '1 day', false)"#,
+        )
+        .bind(session)
+        .bind(member)
+        .execute(&pool)
+        .await?;
+        let session = sign_session_token(
+            SSO_SIGNING_KEY,
+            &SessionTokenFields {
+                user_id: member.to_string(),
+                email: "dev@sso.test".to_owned(),
+                name: "Dev".to_owned(),
+                timezone: None,
+                is_master_admin: false,
+                is_global_login: true,
+                session_id: session.to_string(),
+                signed_in_at_ms: None,
+                last_active_at_ms: None,
+            },
+            Utc::now().timestamp() - 1,
+            900,
+        );
+        Ok(Self {
+            pool,
+            project,
+            member,
+            session,
+            provider,
+        })
+    }
+
+    /// A server of the installation that has read nothing yet.
+    fn server(&self) -> (Arc<McpState>, axum::Router) {
+        let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+            self.pool.clone(),
+            PgAuthSettings::default(),
+            SSO_SIGNING_KEY.to_owned(),
+        ));
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1_000));
+        let oauth = Arc::new(McpOAuthServer::with_store(
+            McpOAuthConfig::new("https", "oneuptime.test", SSO_SIGNING_KEY),
+            Arc::new(CimdResolver::new()),
+            Arc::new(PgLiveAccessChecker::new(
+                self.pool.clone(),
+                Arc::clone(&resolver),
+            )),
+            Arc::new(McpRateLimiter::new(cache)),
+            Arc::new(PgMcpOAuthStore::new(self.pool.clone())),
+        ));
+        let state = Arc::new(
+            McpState::with_components(
+                Arc::new(McpCatalog::build_from_schema_ir()),
+                oauth,
+                WritePolicy::default(),
+                Arc::new(PgMcpBackend::with_auth_resolver(
+                    test_pg_service(&self.pool),
+                    Arc::clone(&resolver),
+                )),
+                Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
+            )
+            .with_consent_auth(resolver)
+            .with_project_directory(Arc::new(PgProjectDirectory::new(self.pool.clone()))),
+        );
+        (Arc::clone(&state), build_router(state))
+    }
+
+    /// The cookie of a sign-in with the project's provider that lasts another hour.
+    fn sso_cookie(&self) -> Result<String, ou_crypto::CryptoError> {
+        let now = Utc::now().timestamp();
+        let token = ou_crypto::sign_hs256_jwt(
+            &json!({
+                "purpose": "sso-sign-in",
+                "userId": self.member,
+                "email": "dev@sso.test",
+                "projectId": self.project,
+                "ssoProviderId": self.provider,
+                "ssoProviderType": "ProjectSSO",
+                "iat": now - 1,
+                "exp": now + 3600,
+            }),
+            SSO_SIGNING_KEY,
+        )?;
+        Ok(format!("sso-{}={token}", self.project))
+    }
+
+    /// A client that registered itself.
+    async fn client(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let (state, _) = self.server();
+        let registered = state
+            .oauth
+            .register_client(
+                ClientMetadata::parse_registration_request(&json!({
+                    "client_name": "Claude Desktop",
+                    "redirect_uris": [SSO_REDIRECT_URI],
+                    "token_endpoint_auth_method": "none",
+                }))?,
+                Utc::now(),
+            )
+            .await?;
+        Ok(registered.client_id)
+    }
+
+    /// The member presses Authorize for `client` with `cookies` beside their session, and it
+    /// collects its tokens: its access token, or what the approval was refused with.
+    async fn connect(
+        &self,
+        client: &str,
+        cookies: &str,
+    ) -> Result<Result<String, Value>, Box<dyn std::error::Error>> {
+        let (state, app) = self.server();
+        let verifier = "v".repeat(64);
+        let ticket = McpOAuthAuthorizationRequest {
+            client_id: client.to_owned(),
+            client_kind: McpOAuthClientKind::Registered,
+            client_name: "Claude Desktop".to_owned(),
+            client_uri: None,
+            redirect_uri: SSO_REDIRECT_URI.to_owned(),
+            code_challenge: Pkce::compute_challenge(&verifier),
+            state: None,
+            scopes: vec![McpOAuthScope::Read],
+            resource: state.oauth.config.resource(),
+        }
+        .to_ticket(SSO_SIGNING_KEY, Utc::now())
+        .ok_or("the request is too large to carry")?;
+        let approve = json!({ "request": ticket, "projectId": self.project, "access": "read" });
+        let approval = Request::builder()
+            .method("POST")
+            .uri("/mcp/oauth/consent/approve")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, "https://oneuptime.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(
+                header::COOKIE,
+                format!("user-token={}; {cookies}", self.session),
+            )
+            .body(Body::from(approve.to_string()))?;
+        let answer = app.oneshot(approval).await?;
+        let status = answer.status();
+        let answer: Value =
+            serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
+        if status != StatusCode::OK {
+            return Ok(Err(answer));
+        }
+        let back_to = url::Url::parse(answer["redirectUrl"].as_str().ok_or("no redirect")?)?;
+        let code = back_to
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .map(|(_, code)| code.into_owned())
+            .ok_or("no code")?;
+        let tokens = state
+            .oauth
+            .exchange_token(
+                TokenEndpointParams {
+                    grant_type: "authorization_code".to_owned(),
+                    code: Some(code),
+                    code_verifier: Some(verifier),
+                    client_id: Some(client.to_owned()),
+                    ..TokenEndpointParams::default()
+                },
+                None,
+                Utc::now(),
+            )
+            .await?;
+        Ok(Ok(tokens.access_token))
+    }
+
+    /// Whether a server that has read nothing yet lets `token` in.
+    async fn lets_in(&self, token: &str) -> bool {
+        let (state, _) = self.server();
+        let found = state.oauth.authenticate_access_token(token, Utc::now());
+        found.await.is_ok()
+    }
+
+    async fn run(&self, sql: &'static str, id: Uuid) -> Result<(), sqlx::Error> {
+        sqlx::query(sql).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+}
+
+/// A client a member connected acts for them as long as the single sign-on they approved it under
+/// would let their browser in, and no longer.
+#[tokio::test]
+async fn pg_a_connected_client_is_held_to_the_sso_sign_in_it_was_approved_under() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let scene = SsoProject::seed(pool).await?;
+    let (laptop, desktop) = (scene.client().await?, scene.client().await?);
+
+    // Nobody connects a client without having signed on.
+    let refused = scene.connect(&laptop, "").await?;
+    assert_eq!(
+        refused.err().map(|body| body["message"].clone()),
+        Some(json!("This project requires single sign-on. Sign in to it with SSO in this browser, then connect your MCP client again."))
+    );
+
+    // Signed on: the client works, and its grant says which sign-in let it in and until when.
+    let signed_on = scene.sso_cookie()?;
+    let token = scene
+        .connect(&laptop, &signed_on)
+        .await?
+        .map_err(|body| body.to_string())?;
+    assert!(scene.lets_in(&token).await);
+    let (kind, provider, lasts): (String, Uuid, bool) = sqlx::query_as(
+        r#"SELECT "ssoProviderType", "ssoProviderId",
+             "ssoExpiresAt" BETWEEN now() + interval '50 minutes' AND now() + interval '1 hour'
+           FROM "McpOAuthGrant" WHERE "clientId" = $1"#,
+    )
+    .bind(&laptop)
+    .fetch_one(&scene.pool)
+    .await?;
+    assert_eq!(
+        (kind.as_str(), provider, lasts),
+        ("ProjectSSO", scene.provider, true)
+    );
+
+    // Each grant is held to its own sign-in: one of another client that has lapsed, or that
+    // none is written down for, lets nobody in beside it.
+    let other = scene
+        .connect(&desktop, &signed_on)
+        .await?
+        .map_err(|body| body.to_string())?;
+    assert!(scene.lets_in(&other).await);
+    for lapsed in ["now() - interval '1 second'", "NULL"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "McpOAuthGrant" SET "ssoExpiresAt" = {lapsed} WHERE "clientId" = $1"#
+        )))
+        .bind(&desktop)
+        .execute(&scene.pool)
+        .await?;
+        assert!(!scene.lets_in(&other).await, "{lapsed}");
+        assert!(scene.lets_in(&token).await);
+    }
+
+    // The provider is turned off, is turned on again but ended the sign-ins it had given, or is
+    // not the one the project asks for.
+    scene
+        .run(
+            r#"UPDATE "ProjectSSO" SET "isEnabled" = false WHERE _id = $1"#,
+            scene.provider,
+        )
+        .await?;
+    assert!(!scene.lets_in(&token).await);
+    scene
+        .run(
+            r#"UPDATE "ProjectSSO" SET "isEnabled" = true, "signInsEndedAt" = now() WHERE _id = $1"#,
+            scene.provider,
+        )
+        .await?;
+    assert!(!scene.lets_in(&token).await);
+    scene
+        .run(
+            r#"UPDATE "ProjectSSO" SET "signInsEndedAt" = NULL WHERE _id = $1"#,
+            scene.provider,
+        )
+        .await?;
+    assert!(scene.lets_in(&token).await);
+    scene
+        .run(
+            r#"UPDATE "Project" SET "requireSsoWithSsoProviderId" = gen_random_uuid() WHERE _id = $1"#,
+            scene.project,
+        )
+        .await?;
+    assert!(!scene.lets_in(&token).await);
+    scene
+        .run(
+            r#"UPDATE "Project" SET "requireSsoWithSsoProviderId" = NULL, "requireSsoForLogin" = false
+               WHERE _id = $1"#,
+            scene.project,
+        )
+        .await?;
+
+    // A server that asks everybody to sign on holds grants made before it did to it too; a
+    // master admin, who could not mend it otherwise, it does not ask.
+    let unasked = scene
+        .connect(&desktop, "")
+        .await?
+        .map_err(|body| body.to_string())?;
+    assert!(scene.lets_in(&unasked).await);
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" (_id, version, "requireSsoForLogin")
+           VALUES ('00000000-0000-0000-0000-000000000000', 1, true)
+           ON CONFLICT (_id) DO UPDATE SET "requireSsoForLogin" = true"#,
+    )
+    .execute(&scene.pool)
+    .await?;
+    assert!(!scene.lets_in(&unasked).await);
+    scene
+        .run(
+            r#"UPDATE "User" SET "isMasterAdmin" = true WHERE _id = $1"#,
+            scene.member,
+        )
+        .await?;
+    assert!(scene.lets_in(&unasked).await);
+    Ok(())
+}
+
+/// Connecting a registered client again replaces what it held, and leaving the project ends
+/// every client's access at once, whatever the server still remembers of the person.
+#[tokio::test]
+async fn pg_a_client_connected_again_replaces_its_access_and_leaving_ends_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let scene = SsoProject::seed(pool).await?;
+    scene
+        .run(
+            r#"UPDATE "Project" SET "requireSsoForLogin" = false WHERE _id = $1"#,
+            scene.project,
+        )
+        .await?;
+    let (laptop, desktop) = (scene.client().await?, scene.client().await?);
+    let before = scene
+        .connect(&laptop, "")
+        .await?
+        .map_err(|body| body.to_string())?;
+    let beside = scene
+        .connect(&desktop, "")
+        .await?
+        .map_err(|body| body.to_string())?;
+    assert!(scene.lets_in(&before).await);
+
+    let after = scene
+        .connect(&laptop, "")
+        .await?
+        .map_err(|body| body.to_string())?;
+    assert!(
+        !scene.lets_in(&before).await,
+        "what it held before has gone"
+    );
+    assert!(scene.lets_in(&after).await);
+    assert!(scene.lets_in(&beside).await, "another client keeps its own");
+
+    // A server that has just let the person in, and remembers what they may do there.
+    let (state, _) = scene.server();
+    let use_it = || state.oauth.authenticate_access_token(&after, Utc::now());
+    assert!(use_it().await.is_ok());
+    scene
+        .run(
+            r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = $1"#,
+            scene.member,
+        )
+        .await?;
+    assert!(use_it().await.is_err());
+    Ok(())
+}
+
+/// A block on connecting MCP clients refuses its team's members whatever labels it carries: a
+/// grant has none for them to select.
+#[tokio::test]
+async fn pg_a_labelled_block_on_connecting_clients_refuses_too() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, member, team) =
+        seed_project_and_user(&pool, "Blocks", "blocks", "dev@blocks.test").await?;
+    let (label, block) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r##"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+            VALUES ($1, 1, $2, 'Payments', 'payments', '#000000')"##,
+    )
+    .bind(label)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission,
+             "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'AuthorizeMcpClient', true)"#,
+    )
+    .bind(block)
+    .bind(project)
+    .bind(team)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(block)
+    .bind(label)
+    .execute(&pool)
+    .await?;
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let access = PgLiveAccessChecker::new(pool, resolver)
+        .check_live_access(&member.to_string(), &project.to_string(), None)
+        .await?
+        .ok_or("no standing")?;
+    assert!(access.is_project_member && !access.has_authorize_mcp_permission);
     Ok(())
 }

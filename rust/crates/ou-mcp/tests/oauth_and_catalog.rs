@@ -292,7 +292,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     .await
     .map_err(|refusal| format!("{refusal:?}"))?;
     let code = oauth
-        .grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0)
+        .grant_consent(
+            &auth_req,
+            MEMBER,
+            PROJECT,
+            auth_req.scopes.clone(),
+            None,
+            t0,
+        )
         .await?;
     let redir = success_redirect(&oauth.config, &auth_req, &code).ok_or("redirect")?;
     assert!(redir.contains(&code) && redir.contains("iss="));
@@ -331,7 +338,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await
         .map_err(|refusal| format!("{refusal:?}"))?;
     let code = oauth
-        .grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0)
+        .grant_consent(
+            &auth_req,
+            MEMBER,
+            PROJECT,
+            auth_req.scopes.clone(),
+            None,
+            t0,
+        )
         .await?;
 
     // Valid exchange
