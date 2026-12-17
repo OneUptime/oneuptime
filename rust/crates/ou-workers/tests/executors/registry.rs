@@ -294,6 +294,8 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         executed,
         CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len() - RUN_BY_A_DOMAIN_CRATE.len()
     );
-    assert_eq!(startup_count, 8);
+    // The catalog's eighth start-up job, `CoreSSL:EnsurePrimaryHostCertificate`, orders
+    // `HOST`'s certificate and is `ou_domain_core`'s (`RUN_BY_A_DOMAIN_CRATE`).
+    assert_eq!(startup_count, 7);
     Ok(())
 }

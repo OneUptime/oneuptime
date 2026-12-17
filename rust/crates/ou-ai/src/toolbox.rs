@@ -3,6 +3,7 @@
 //! PostgreSQL `RunnerJob` dispatch for Kubernetes (`run_kubectl`) and Infrastructure
 //! (`run_infrastructure_command`) AI agents (`#14463` Findings 3 & 4).
 
+use crate::agent_command::{self, AgentKind};
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::llm::LLMToolDefinition;
 use async_trait::async_trait;
@@ -1549,6 +1550,9 @@ pub struct ToolCallerContext {
     pub allow_mutations: bool,
     /// Optional user-permitted label IDs (empty = unrestricted in project).
     pub allowed_label_ids: Vec<Uuid>,
+    /// The incident or alert a run reports on, when everyone who may read it reads the report:
+    /// the other private incidents and alerts of the project are then left out.
+    pub shared_report_of: Option<Uuid>,
 }
 
 /// Real production [`ObservabilityToolExecutor`] executing all 113 OneUptime AI tools
@@ -1811,9 +1815,10 @@ impl PgClickHouseToolExecutor {
             "run_kubectl" => self.tool_run_kubectl(args).await,
             "run_infrastructure_command" => self.tool_run_infrastructure_command(args).await,
             "roll_back_change" => self.tool_roll_back_change(args).await,
-            "list_mcp_tools" => self.tool_list_mcp_tools(args).await,
-            "call_mcp_tool" | "call_mcp_tool_with_approval" => {
-                self.tool_call_mcp_tool(tool_name, args).await
+            // A run that may use the project's MCP servers has a toolkit for them
+            // (`external_mcp::toolkit`), which answers these before they come here.
+            "list_mcp_tools" | "call_mcp_tool" | "call_mcp_tool_with_approval" => {
+                Err("No MCP server of this project can be used here.".to_string())
             }
 
             // --- Write / Mutation Tools (executed when allow_mutations = true) ---
@@ -1941,6 +1946,7 @@ impl PgClickHouseToolExecutor {
                  AND ($2::uuid IS NULL OR i."_id" = $2)
                  AND ($3::text IS NULL OR i."title" ILIKE $3 OR COALESCE(i."description", '') ILIKE $3 OR COALESCE(i."rootCause", '') ILIKE $3)
                  AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($6::uuid IS NULL OR COALESCE(i."isPrivate", FALSE) = FALSE OR i."_id" = $6)
                ORDER BY i."createdAt" DESC
                LIMIT $5"#,
         )
@@ -1949,6 +1955,7 @@ impl PgClickHouseToolExecutor {
         .bind(&search)
         .bind(&state_filter)
         .bind(limit)
+        .bind(self.caller.shared_report_of)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("query_incidents failed: {e}"))?;
@@ -1973,10 +1980,34 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "incidents": items, "count": n }), n))
     }
 
+    /// Refuses a private incident or alert a shared report must not tell of
+    /// ([`ToolCallerContext::shared_report_of`]).
+    async fn leave_out_private(&self, sql: &'static str, id: Uuid) -> Result<(), String> {
+        if self
+            .caller
+            .shared_report_of
+            .is_none_or(|subject| subject == id)
+        {
+            return Ok(());
+        }
+        let is_private: Option<bool> = sqlx::query_scalar(sql)
+            .bind(id)
+            .bind(self.caller.project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| format!("could not read who may see that record: {error}"))?;
+        if is_private == Some(true) {
+            return Err("That record is private, so it is left out of this report.".to_string());
+        }
+        Ok(())
+    }
+
     async fn tool_incident_timeline(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
         let Some(inc_id) = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id")) else {
             return Err("incidentId (UUID) is required.".to_string());
         };
+        self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Incident" WHERE "_id" = $1 AND "projectId" = $2"#, inc_id)
+            .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
@@ -2052,6 +2083,7 @@ impl PgClickHouseToolExecutor {
                  AND ($2::uuid IS NULL OR a."_id" = $2)
                  AND ($3::text IS NULL OR a."title" ILIKE $3 OR COALESCE(a."description", '') ILIKE $3 OR COALESCE(a."rootCause", '') ILIKE $3)
                  AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($6::uuid IS NULL OR COALESCE(a."isPrivate", FALSE) = FALSE OR a."_id" = $6)
                ORDER BY a."createdAt" DESC
                LIMIT $5"#,
         )
@@ -2060,6 +2092,7 @@ impl PgClickHouseToolExecutor {
         .bind(&search)
         .bind(&state_filter)
         .bind(limit)
+        .bind(self.caller.shared_report_of)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("query_alerts failed: {e}"))?;
@@ -2089,6 +2122,8 @@ impl PgClickHouseToolExecutor {
         let Some(alert_id) = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id")) else {
             return Err("alertId (UUID) is required.".to_string());
         };
+        self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Alert" WHERE "_id" = $1 AND "projectId" = $2"#, alert_id)
+            .await?;
         let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."createdAt", s."name" AS "stateName", t."rootCause"
@@ -3304,16 +3339,7 @@ impl PgClickHouseToolExecutor {
             },
         )
         .await?;
-        Ok(json_outcome(
-            json!({
-                "status": "enqueued",
-                "jobId": enqueued.job_id.to_string(),
-                "targetAgentId": enqueued.target_agent_id.to_string(),
-                "claimDeadlineAt": enqueued.claim_deadline_at.to_rfc3339(),
-                "command": command,
-            }),
-            1,
-        ))
+        agent_command::finished(&self.pool, &enqueued, AgentKind::Kubernetes, command).await
     }
 
     async fn tool_run_infrastructure_command(
@@ -3343,16 +3369,7 @@ impl PgClickHouseToolExecutor {
             },
         )
         .await?;
-        Ok(json_outcome(
-            json!({
-                "status": "enqueued",
-                "jobId": enqueued.job_id.to_string(),
-                "targetAgentId": enqueued.target_agent_id.to_string(),
-                "claimDeadlineAt": enqueued.claim_deadline_at.to_rfc3339(),
-                "command": command,
-            }),
-            1,
-        ))
+        agent_command::finished(&self.pool, &enqueued, AgentKind::Resource, command).await
     }
 
     async fn tool_roll_back_change(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -3366,57 +3383,6 @@ impl PgClickHouseToolExecutor {
                 "changeId": change_id,
                 "reason": reason,
                 "synthesizedCommand": format!("kubectl rollout undo --change-id={change_id}"),
-            }),
-            1,
-        ))
-    }
-
-    async fn tool_list_mcp_tools(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let server_filter = arg_str(args, "server");
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               LIMIT 25"#,
-        )
-        .bind(self.caller.project_id)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let mut servers = Vec::new();
-        for r in rows {
-            let name = r
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if server_filter.is_some_and(|f| !name.eq_ignore_ascii_case(f)) {
-                continue;
-            }
-            servers.push(json!({
-                "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                "name": name,
-                "url": r.try_get::<Option<String>, _>("url").ok().flatten(),
-                "tools": r.try_get::<Option<Value>, _>("tools").ok().flatten().unwrap_or(json!([])),
-            }));
-        }
-        let n = servers.len();
-        Ok(json_outcome(json!({ "servers": servers, "count": n }), n))
-    }
-
-    async fn tool_call_mcp_tool(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let server = arg_str(args, "server").ok_or_else(|| "server is required.".to_string())?;
-        let tool = arg_str(args, "tool").ok_or_else(|| "tool is required.".to_string())?;
-        Ok(json_outcome(
-            json!({
-                "status": if tool_name == "call_mcp_tool_with_approval" { "approval_required" } else { "dispatched" },
-                "server": server,
-                "tool": tool,
-                "arguments": args.get("arguments").cloned().unwrap_or(json!({})),
             }),
             1,
         ))
@@ -3922,6 +3888,7 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 ai_run_id: None,
                 allow_mutations: false,
                 allowed_label_ids: Vec::new(),
+                shared_report_of: None,
             },
         )
         .execute_observability_tool(project_id, tool_name, arguments)
@@ -3938,6 +3905,10 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String> {
         let args_value = Value::Object(arguments.clone());
+        // A command waits for its agent to take it and to run it, on deadlines of its own.
+        if matches!(tool_name, "run_kubectl" | "run_infrastructure_command") {
+            return self.dispatch(tool_name, &args_value).await;
+        }
         match tokio::time::timeout(self.timeout, self.dispatch(tool_name, &args_value)).await {
             Ok(res) => res,
             Err(_) => Err(format!(

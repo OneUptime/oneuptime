@@ -1,7 +1,8 @@
 //! The Dashboard's workspace routes beside the CRUD of the workspace models
 //! (#14411), as Node's `WorkspaceChannelLinkAPI`, `WorkspaceNotificationRuleAPI`,
 //! `WorkspaceNotificationSummaryAPI`, `WorkspaceAskToConnectAPI`,
-//! `WorkspaceChannelMembersAPI` and `WorkspaceUserGroupAPI` served them:
+//! and `WorkspaceChannelMembersAPI` served them (the on-call schedules' user
+//! groups are [`crate::workspace_user_group_routes`]'s):
 //!
 //! - `GET /workspace-channel-link/:recordType/:recordId`: the links behind
 //!   a record's "Open in Slack", "Open in Microsoft Teams", "Open in
@@ -16,9 +17,8 @@
 //!
 //! The rest of these routes are not served yet. Each refuses first as
 //! Node's route refuses a caller it would not let through, then says it is
-//! not served ([`crate::unserved`]): testing a rule or a summary, who is in
-//! a record's channels and adding people to them, and the on-call
-//! schedules' user groups in Slack and Microsoft Teams.
+//! not served ([`crate::unserved`]): testing a rule or a summary, and who is
+//! in a record's channels and adding people to them.
 
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
@@ -74,26 +74,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/workspace-channel-members/{recordType}/{recordId}/add",
             post(channel_members_add),
-        )
-        .route(
-            "/workspace-user-group/schedule/{scheduleId}",
-            refusing(MethodFilter::GET, &USER_GROUPS_OF_SCHEDULE),
-        )
-        .route(
-            "/workspace-user-group/available",
-            refusing(MethodFilter::GET, &USER_GROUPS_AVAILABLE),
-        )
-        .route(
-            "/workspace-user-group/connect",
-            refusing(MethodFilter::POST, &USER_GROUP_CHANGE),
-        )
-        .route(
-            "/workspace-user-group/disconnect",
-            refusing(MethodFilter::POST, &USER_GROUP_CHANGE),
-        )
-        .route(
-            "/workspace-user-group/sync/{workspaceUserGroupId}",
-            refusing(MethodFilter::POST, &USER_GROUP_CHANGE),
         )
 }
 
@@ -1472,14 +1452,6 @@ async fn channel_members_add(
 const TEST_NOTIFICATION_REFUSED: &str =
     "You do not have permission to send test notifications in this project.";
 
-/// `WorkspaceUserGroupAPI`'s `USER_GROUP_PERMISSION_MESSAGE`.
-pub const USER_GROUP_PERMISSION_MESSAGE: &str =
-    "You do not have permission to change the user groups of this project's on-call schedules.";
-
-/// What the on-call user group routes are refused with here.
-pub const USER_GROUPS_NOT_SERVED: &str =
-    "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.";
-
 /// `POST /workspace-notification-rule/test/:id` ("Test Rule"):
 /// `TestSendAccess.assertMaySendTest` of a rule.
 static RULE_TEST: Unserved = Unserved::thrown(
@@ -1502,37 +1474,6 @@ static SUMMARY_TEST: Unserved = Unserved::thrown(
         Check::CanCreate("WorkspaceNotificationSummary", TEST_NOTIFICATION_REFUSED),
     ],
     "Testing a workspace summary is not served by this OneUptime server yet.",
-);
-
-/// `GET /workspace-user-group/schedule/:scheduleId`: a member of the
-/// project or one of its API keys.
-static USER_GROUPS_OF_SCHEDULE: Unserved =
-    Unserved::thrown(&[Check::SignedIn, Check::Principal], USER_GROUPS_NOT_SERVED);
-
-/// `GET /workspace-user-group/available`: whoever could create a group, on
-/// the plan groups are sold on (`assertMayChange`).
-static USER_GROUPS_AVAILABLE: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Principal,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceUserGroup", USER_GROUP_PERMISSION_MESSAGE),
-    ],
-    USER_GROUPS_NOT_SERVED,
-);
-
-/// `POST /workspace-user-group/connect`, `/disconnect` and
-/// `/sync/:workspaceUserGroupId`: refused while On-Call is switched off,
-/// then as `/available`.
-static USER_GROUP_CHANGE: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::OnCall),
-        Check::Principal,
-        Check::OnPlan(PlanType::Growth),
-        Check::CanCreate("WorkspaceUserGroup", USER_GROUP_PERMISSION_MESSAGE),
-    ],
-    USER_GROUPS_NOT_SERVED,
 );
 
 #[cfg(test)]

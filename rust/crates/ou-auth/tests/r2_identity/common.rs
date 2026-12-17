@@ -28,6 +28,7 @@ use ou_auth::testing::TwinStore;
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::{DbError, PermissionRefresher};
+use ou_security::CaptchaVerifier;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -166,7 +167,19 @@ impl App {
         limits: MessageLimits,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let challenges = Arc::new(InMemoryChallengeStore::new());
-        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits)
+        let captcha = CaptchaVerifier::new(false, None);
+        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits, captcha)
+    }
+
+    /// A server that checks the captcha of the routes Node asks one of
+    /// with `captcha`.
+    pub fn with_captcha(
+        config: AuthConfig,
+        captcha: CaptchaVerifier,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let challenges = Arc::new(InMemoryChallengeStore::new());
+        let limits = MessageLimits::default();
+        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits, captcha)
     }
 
     fn with_parts(
@@ -174,7 +187,14 @@ impl App {
         challenges: Arc<dyn ChallengeStore>,
         fetcher: Arc<dyn OidcHttpFetcher>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::with_limits(config, challenges, fetcher, MessageLimits::default())
+        let captcha = CaptchaVerifier::new(false, None);
+        Self::with_limits(
+            config,
+            challenges,
+            fetcher,
+            MessageLimits::default(),
+            captcha,
+        )
     }
 
     fn with_limits(
@@ -182,6 +202,7 @@ impl App {
         challenges: Arc<dyn ChallengeStore>,
         fetcher: Arc<dyn OidcHttpFetcher>,
         limits: MessageLimits,
+        captcha: CaptchaVerifier,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let store = ou_auth::testing::store(&config);
         let mailer = Arc::new(InMemoryAccountMailer::new());
@@ -189,6 +210,7 @@ impl App {
         let state = IdentityAppState::new(config, store.clone(), challenges, fetcher)?
             .with_mailer(mailer.clone())
             .with_message_limits(limits)
+            .with_captcha(captcha)
             .with_permission_refresher(refreshed.clone());
         let state = Arc::new(state);
         Ok(Self {

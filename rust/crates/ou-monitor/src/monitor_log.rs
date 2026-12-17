@@ -87,7 +87,8 @@ impl MonitorLogRecord {
         let log_body_str = Value::Object(body_obj).to_string();
 
         let retention_days = self.retention_days.max(1);
-        let retention_date = self.evaluated_at + ChronoDuration::days(retention_days);
+        let retention_date =
+            ou_tz::later(self.evaluated_at, ChronoDuration::try_days(retention_days));
         let ts_dt64 = self
             .evaluated_at
             .format("%Y-%m-%d %H:%M:%S%.9f")

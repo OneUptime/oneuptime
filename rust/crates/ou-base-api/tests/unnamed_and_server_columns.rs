@@ -26,7 +26,6 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tower::ServiceExt as _;
-use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -259,11 +258,13 @@ async fn somebody_not_signed_in_reads_only_what_they_name() -> TestResult {
     Ok(())
 }
 
-/// A value of a kind a column of `sql_type` might hold.
+/// A value of a kind a column of `sql_type` might hold. An id is sent as `null`: the records a
+/// create names are held to its project before its columns are, as Node's services asked them
+/// before its column check, and `null` names none - it is still a value the column refuses.
 fn value_for(sql_type: &str) -> Value {
     match sql_type {
         "boolean" | "bool" => json!(true),
-        "uuid" => json!(Uuid::nil().to_string()),
+        "uuid" => Value::Null,
         "jsonb" | "json" => json!({ "a": 1 }),
         "timestamptz" | "date" => json!("2026-12-17T00:00:00.000Z"),
         kind if kind.contains("int") || kind.contains("numeric") || kind.contains("double") => {

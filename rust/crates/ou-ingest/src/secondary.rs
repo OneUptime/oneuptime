@@ -12,9 +12,7 @@ use crate::auth::{
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
-use crate::dsym::{
-    self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
-};
+use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
     check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
@@ -56,6 +54,11 @@ use ou_db_ch::IngestBuffer;
 use ou_monitor::probe_flow_syslog::{
     syslog_message_to_log_item_v3_row, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
+use ou_network_events::mark_network_event;
+use ou_network_events::syslog::normalizer::{
+    normalize as normalize_syslog, NormalizedSyslogMessage,
+};
+use ou_network_events::syslog::vendor::SyslogParseInput;
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
@@ -743,8 +746,8 @@ fn parse_rfc3164(
     if trimmed.len() < 16 {
         return None;
     }
-    let month_str = &trimmed[..3];
-    let month = match month_str {
+    // `get`: a line may start with any letters, and its fourth byte be inside one.
+    let month = match trimmed.get(..3)? {
         "Jan" => 1,
         "Feb" => 2,
         "Mar" => 3,
@@ -891,90 +894,97 @@ fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
     (tag.trim().to_string(), None)
 }
 
+/// What a syslog message says beyond its header (`SyslogEventNormalizer.normalizeParsed`): its
+/// vendor's fields and the network event it is. An RFC 3164 tag is part of many vendors' own
+/// format, so the content read is the tag and the message.
+fn normalize_parsed_syslog(msg: &ParsedSyslogMessage) -> NormalizedSyslogMessage {
+    let content = match (&msg.version, msg.app_name.as_deref()) {
+        (None, Some(app)) if !app.is_empty() => Some(match msg.proc_id.as_deref() {
+            Some(pid) if !pid.is_empty() => format!("{app}[{pid}]: {}", msg.message),
+            _ => format!("{app}: {}", msg.message),
+        }),
+        _ => None,
+    };
+    normalize_syslog(
+        &SyslogParseInput {
+            message: &msg.message,
+            content: content.as_deref(),
+            hostname: msg.hostname.as_deref(),
+            app_name: msg.app_name.as_deref(),
+        },
+        None,
+    )
+}
+
+/// The severity a syslog line is stored with: its priority's, else what its vendor's format
+/// says (a CEF severity, RouterOS's topics), as Node's syslog ingest took it.
+fn effective_syslog_severity(
+    msg: &ParsedSyslogMessage,
+    normalized: &NormalizedSyslogMessage,
+) -> Option<u16> {
+    if msg.priority.is_none() {
+        normalized.severity.map(u16::from).or(msg.severity)
+    } else {
+        msg.severity
+    }
+}
+
+/// Which device a syslog line that is a network event is about, when nothing matched it to a
+/// device: the name the message gives itself, else its header's host name.
+fn syslog_event_device(normalized: &NormalizedSyslogMessage) -> Option<String> {
+    normalized
+        .identity
+        .hostname
+        .clone()
+        .or_else(|| normalized.header_hostname.clone())
+}
+
 fn syslog_to_otlp_record(
     msg: &ParsedSyslogMessage,
     now_ns: u64,
 ) -> (String, String, OtlpLogRecord) {
     let time_ns = msg.timestamp.map(datetime_to_unix_nano).unwrap_or(now_ns);
-    let (sev_text, sev_num) = syslog_severity_to_otel(msg.severity);
-    let mut attrs: Vec<KeyValue> = Vec::new();
+    let normalized = normalize_parsed_syslog(msg);
+    let severity = effective_syslog_severity(msg, &normalized);
+    let (sev_text, sev_num) = syslog_severity_to_otel(severity);
+
+    // What the message says goes in first (its vendor's fields, `cef.*`, the event), and what
+    // ingest read of the header over it.
+    let mut attributes = normalized.attributes.clone();
+    let mut own = |key: String, value: String| {
+        attributes.insert(key, Value::String(value));
+    };
     if let Some(f) = msg.facility {
-        attrs.push(kv_str("syslog.facility", f.to_string()));
+        own("syslog.facility".to_string(), f.to_string());
     }
-    if let Some(s) = msg.severity {
-        attrs.push(kv_str("syslog.severity", s.to_string()));
+    if let Some(s) = severity {
+        own("syslog.severity".to_string(), s.to_string());
     }
     if let Some(ref h) = msg.hostname {
-        attrs.push(kv_str("host.name", h));
+        own("host.name".to_string(), h.clone());
     }
     if let Some(ref a) = msg.app_name {
-        attrs.push(kv_str("syslog.app_name", a));
+        own("syslog.app_name".to_string(), a.clone());
     }
     if let Some(ref p) = msg.proc_id {
-        attrs.push(kv_str("syslog.proc_id", p));
+        own("syslog.proc_id".to_string(), p.clone());
     }
     if let Some(ref m) = msg.msg_id {
-        attrs.push(kv_str("syslog.msg_id", m));
+        own("syslog.msg_id".to_string(), m.clone());
     }
     for (sd_id, params) in &msg.structured_data {
         for (k, v) in params {
-            attrs.push(kv_str(format!("syslog.sd.{sd_id}.{k}"), v));
+            own(format!("syslog.sd.{sd_id}.{k}"), v.clone());
         }
     }
-
-    // Parse CEF (`CEF:0|vendor|product|version|sigId|name|severity|ext`) & LEEF (`LEEF:1.0|...`)
-    let mut final_sev_num = i32::from(sev_num);
-    let mut final_sev_text = sev_text;
-    if let Some(cef_pos) = msg.message.find("CEF:") {
-        let cef = &msg.message[cef_pos + 4..];
-        let parts: Vec<&str> = cef.splitn(8, '|').collect();
-        if parts.len() >= 7 {
-            attrs.push(kv_str("cef.version", parts[0]));
-            attrs.push(kv_str("cef.device_vendor", parts[1]));
-            attrs.push(kv_str("cef.device_product", parts[2]));
-            attrs.push(kv_str("cef.device_version", parts[3]));
-            attrs.push(kv_str("cef.signature_id", parts[4]));
-            attrs.push(kv_str("cef.name", parts[5]));
-            attrs.push(kv_str("cef.severity", parts[6]));
-            if let Ok(cef_sev) = parts[6].trim().parse::<u8>() {
-                final_sev_num = match cef_sev {
-                    9..=10 => 21,
-                    7..=8 => 17,
-                    4..=6 => 13,
-                    _ => 9,
-                };
-                final_sev_text = canonical_severity_text_for_number(final_sev_num);
-            }
-            if let Some(ext) = parts.get(7) {
-                for tok in ext.split_whitespace() {
-                    if let Some((k, v)) = tok.split_once('=') {
-                        if !k.is_empty() {
-                            attrs.push(kv_str(format!("cef.ext.{k}"), v));
-                        }
-                    }
-                }
-            }
-        }
-    } else if let Some(leef_pos) = msg.message.find("LEEF:") {
-        let leef = &msg.message[leef_pos + 5..];
-        let parts: Vec<&str> = leef.splitn(6, '|').collect();
-        if parts.len() >= 5 {
-            attrs.push(kv_str("leef.version", parts[0]));
-            attrs.push(kv_str("leef.vendor", parts[1]));
-            attrs.push(kv_str("leef.product", parts[2]));
-            attrs.push(kv_str("leef.product_version", parts[3]));
-            attrs.push(kv_str("leef.event_id", parts[4]));
-            if let Some(ext) = parts.get(5) {
-                for tok in ext.split(['\t', ' ']).filter(|t| !t.is_empty()) {
-                    if let Some((k, v)) = tok.split_once('=') {
-                        if !k.is_empty() {
-                            attrs.push(kv_str(format!("leef.ext.{k}"), v));
-                        }
-                    }
-                }
-            }
-        }
-    }
+    mark_network_event(&mut attributes, syslog_event_device(&normalized).as_deref());
+    let attrs: Vec<KeyValue> = attributes
+        .into_iter()
+        .filter_map(|(key, value)| match value {
+            Value::String(text) => Some(kv_str(key, text)),
+            _ => None,
+        })
+        .collect();
 
     let svc = msg.app_name.clone().unwrap_or_default();
     let host = msg.hostname.clone().unwrap_or_default();
@@ -984,8 +994,8 @@ fn syslog_to_otlp_record(
         OtlpLogRecord {
             time_unix_nano: time_ns,
             observed_time_unix_nano: now_ns,
-            severity_number: final_sev_num,
-            severity_text: final_sev_text.to_string(),
+            severity_number: i32::from(sev_num),
+            severity_text: sev_text.to_string(),
             body: Some(AnyValue::String(msg.message.clone())),
             attributes: attrs,
             dropped_attributes_count: 0,
@@ -1001,9 +1011,12 @@ fn syslog_to_otlp_record(
 /// via `ou_monitor::probe_flow_syslog::syslog_message_to_log_item_v3_row` (`#14428`).
 pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     let time = msg.timestamp.unwrap_or_else(Utc::now);
+    let normalized = normalize_parsed_syslog(msg);
     let facility = u8::try_from(msg.facility.unwrap_or(1)).unwrap_or(1);
-    let severity = u8::try_from(msg.severity.unwrap_or(6)).unwrap_or(6);
-    let mut attrs = Map::new();
+    let severity =
+        u8::try_from(effective_syslog_severity(msg, &normalized).unwrap_or(6)).unwrap_or(6);
+    // What the message says goes in first, and what ingest read of the header over it.
+    let mut attrs = normalized.attributes.clone();
     if let Some(p) = msg.priority {
         attrs.insert("syslog.priority".to_string(), Value::String(p.to_string()));
     }
@@ -1040,6 +1053,7 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     if !msg.raw.is_empty() {
         attrs.insert("syslog.raw".to_string(), Value::String(msg.raw.clone()));
     }
+    mark_network_event(&mut attrs, syslog_event_device(&normalized).as_deref());
 
     let parsed_uuid = Uuid::parse_str(project_id.trim()).ok();
     let mut row = syslog_message_to_log_item_v3_row(
@@ -5186,7 +5200,7 @@ async fn dsyms_upload(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ct = header_str(&headers, "content-type").unwrap_or("");
     let upload = if ct.to_ascii_lowercase().contains("multipart/form-data") {
-        let mp = parse_multipart_form(ct, &decoded, MAX_DSYM_FILES_PER_REQUEST)
+        let mp = parse_multipart_form(ct, &decoded, state.upload_max_files_per_request)
             .map_err(map_wire_codec_error)?;
         // Text fields alone hold no symbol files: Node reads them as a body without any.
         if mp.files.is_empty() {
@@ -5440,6 +5454,138 @@ fn flatten_string_map(obj: &Map<String, Value>) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn otlp_attribute(record: &OtlpLogRecord, key: &str) -> Option<String> {
+        record
+            .attributes
+            .iter()
+            .find(|kv| kv.key == key)
+            .and_then(|kv| match &kv.value {
+                AnyValue::String(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    fn row_attribute(row: &Value, key: &str) -> Option<String> {
+        row["attributes"]
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    #[test]
+    fn a_cisco_line_is_the_interface_down_it_says_on_both_syslog_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message(
+            "<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+        ).ok_or("the line is read")?;
+        let row = syslog_to_log_row("project-1", &msg);
+        let (_, _, record) = syslog_to_otlp_record(&msg, 1);
+        for (key, value) in [
+            ("event.domain", "network"),
+            ("event.name", "interface.down"),
+            ("event.kind", "problem"),
+            ("event.category", "interface"),
+            ("network.interface.name", "GigabitEthernet0/1"),
+            ("event.device", "core-sw-1"),
+            ("syslog.parser", "cisco"),
+            ("syslog.vendor", "Cisco"),
+            ("cisco.mnemonic", "UPDOWN"),
+        ] {
+            assert_eq!(
+                row_attribute(&row, key).as_deref(),
+                Some(value),
+                "row {key}"
+            );
+            assert_eq!(
+                otlp_attribute(&record, key).as_deref(),
+                Some(value),
+                "otlp {key}"
+            );
+        }
+        // What ingest read of the header stays its own.
+        assert_eq!(
+            row_attribute(&row, "syslog.hostname").as_deref(),
+            Some("core-sw-1")
+        );
+        assert_eq!(
+            otlp_attribute(&record, "host.name").as_deref(),
+            Some("core-sw-1")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_sshd_line_names_who_failed_to_sign_in_and_from_where(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message(
+            "<38>1 2026-12-11T22:00:00Z gw-1 sshd 4321 - - Failed password for invalid user admin from 192.0.2.10 port 51234 ssh2",
+        ).ok_or("the line is read")?;
+        let row = syslog_to_log_row("project-1", &msg);
+        for (key, value) in [
+            ("event.name", "auth.login_failed"),
+            ("user.name", "admin"),
+            ("client.address", "192.0.2.10"),
+            ("network.protocol.name", "ssh"),
+            ("event.device", "gw-1"),
+            ("syslog.parser", "linux"),
+        ] {
+            assert_eq!(row_attribute(&row, key).as_deref(), Some(value), "{key}");
+        }
+        assert_eq!(row_attribute(&row, "syslog.vendor"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cef_severity_counts_only_for_a_line_without_a_priority(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bare = parse_syslog_message("CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4")
+            .ok_or("the line is read")?;
+        let (_, _, record) = syslog_to_otlp_record(&bare, 1);
+        // CEF 8 is an error (syslog 3).
+        assert_eq!(record.severity_number, 17);
+        assert_eq!(
+            otlp_attribute(&record, "cef.vendor").as_deref(),
+            Some("Acme")
+        );
+        assert_eq!(
+            otlp_attribute(&record, "cef.src").as_deref(),
+            Some("1.2.3.4")
+        );
+        assert_eq!(
+            otlp_attribute(&record, "syslog.parser").as_deref(),
+            Some("cef")
+        );
+        assert_eq!(otlp_attribute(&record, "event.domain"), None);
+        let row = syslog_to_log_row("project-1", &bare);
+        assert_eq!(
+            row_attribute(&row, "syslog.severity.code").as_deref(),
+            Some("3")
+        );
+
+        // The priority says informational: the line's own CEF severity does not change it.
+        let with_priority = parse_syslog_message("<134>1 2026-12-11T22:00:00Z fw1 auth - - - CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4").ok_or("the line is read")?;
+        let (_, _, record) = syslog_to_otlp_record(&with_priority, 1);
+        assert_eq!(record.severity_number, 9);
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_no_parser_knows_is_stored_as_it_came() -> Result<(), Box<dyn std::error::Error>> {
+        let msg = parse_syslog_message("<14>Dec 11 22:00:01 app-1 billing: invoice 42 sent")
+            .ok_or("the line is read")?;
+        let row = syslog_to_log_row("project-1", &msg);
+        let keys: Vec<&String> = row["attributes"]
+            .as_object()
+            .map(|attributes| attributes.keys().collect())
+            .unwrap_or_default();
+        assert!(
+            keys.iter()
+                .all(|key| !key.starts_with("event.") && *key != "syslog.parser"),
+            "{keys:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn mqtt_auth_secrets_are_redacted_in_debug() {
