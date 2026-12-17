@@ -5,4 +5,5 @@
 mod fix_rules;
 mod queue;
 mod support;
+mod triage;
 mod waits;

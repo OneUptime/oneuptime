@@ -33,6 +33,9 @@ use uuid::Uuid;
 use crate::agentic::ObservabilityToolExecutor;
 use crate::ai_rules::{picked_llm_provider_id, RuleEntity};
 use crate::ask_ai::store::ThreadSubject;
+use crate::ask_ai::tools::offered_tool_names;
+use crate::insights_api::summary_section;
+use crate::investigation_references::resolve_references;
 use crate::investigation_report::{
     build_investigation_evidence, collect_investigation_tool_calls, did_not_finish,
     invalid_id_message, investigation_wait_minutes, is_analysis_pending,
@@ -159,7 +162,7 @@ const ALERT_TOKEN_LIMIT_USED_UP: AiRunRefusal = AiRunRefusal {
     code: "alert_token_limit_used_up",
     message: "Automatic AI work for alerts used up today's Daily Alert AI Token Limit. Raise or clear it under Alerts → AI → Settings → More settings, or wait until midnight UTC, when it resets. Then try again.",
 };
-const AI_OFF: AiRunRefusal = AiRunRefusal {
+pub(crate) const AI_OFF: AiRunRefusal = AiRunRefusal {
     code: "ai_off",
     message: "OneUptime AI is switched off for this project. A Project Owner or someone with Manage Billing can turn it on in Project Settings > AI > AI Features.",
 };
@@ -1006,6 +1009,13 @@ async fn investigation_card(
         .map(|markdown| build_investigation_evidence(&events, markdown))
         .unwrap_or_default();
 
+    let references = match analysis_markdown.as_deref() {
+        Some(markdown) => {
+            resolve_references(&service, viewer.tenant, kind, markdown, &viewer.props).await
+        }
+        None => Vec::new(),
+    };
+
     let mut answer = Map::new();
     answer.insert("run".to_string(), run.to_json(analysis_tldr.as_deref()));
     answer.insert("notInvestigatedReason".to_string(), Value::Null);
@@ -1044,8 +1054,7 @@ async fn investigation_card(
             analysis_markdown.map_or(Value::Null, Value::String),
         );
         answer.insert("evidence".to_string(), Value::Array(evidence));
-        // The report's incident and alert numbers are not linked by this server (#14462).
-        answer.insert("references".to_string(), Value::Array(Vec::new()));
+        answer.insert("references".to_string(), Value::Array(references));
     }
     // The Kubernetes clusters' AI access is not read by this server (#14462).
     answer.insert("clusterAccess".to_string(), Value::Array(Vec::new()));
@@ -1120,9 +1129,12 @@ async fn investigation_summary(
     if holds_report {
         answer.insert("isReportUnchanged".to_string(), Value::Bool(true));
     } else {
-        // A report without a TL;DR shows its own Summary in Node; this server does not parse
-        // reports into their sections yet (#14462).
-        answer.insert("reportSummary".to_string(), Value::Null);
+        // A report without a TL;DR shows its own Summary.
+        let summary = match answer.get("analysisTldr") {
+            Some(Value::Null) => summary_section(&analysis_markdown),
+            _ => None,
+        };
+        answer.insert("reportSummary".to_string(), json!(summary));
     }
     Ok(Json(Value::Object(answer)))
 }
@@ -1316,17 +1328,19 @@ pub async fn investigation_verdict(
     ))
 }
 
-/// The viewer reads everything the project holds: OneUptime itself, a server administrator,
-/// or the project's owners and admins with no label or team restricting them
-/// (`should_bypass_record_privacy`).
-fn reads_whole_project(props: &InteractionProps) -> bool {
+/// Whether the viewer may read all of what the tool can return. The project's tools read as the
+/// project, not as a person, on this server: rows a person's own permissions would hold back
+/// are sent only to whoever reads every one.
+fn may_read_all_of(state: &AiState, props: &InteractionProps, tool_name: &str) -> bool {
     ou_db_pg::record_privacy::should_bypass_record_privacy(props)
+        || offered_tool_names(props, state.reads_telemetry())
+            .iter()
+            .any(|offered| offered == tool_name)
 }
 
-/// What a viewer who does not read the whole project is told when they ask for a citation's
-/// rows: the project's read-only tools run as the project, not as the person, on this server,
-/// so the rows a person's own permissions would hold back are not sent (#14462).
-pub const EVIDENCE_ROWS_FOR_WHOLE_PROJECT_READERS_MESSAGE: &str = "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.";
+/// What a viewer who may read only some of a citation's rows is told, where Node sent those
+/// (#14462).
+pub const PARTLY_READABLE_EVIDENCE_MESSAGE: &str = "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.";
 
 /// `POST /ai-investigation/evidence`: the query behind one of the report's citations, run
 /// again with the project's read-only tools, pinned to when it was investigated
@@ -1407,10 +1421,8 @@ pub async fn investigation_evidence(
     if !is_rerunnable_evidence_tool(&tool_call.tool_name) {
         return Err(bad_data("This evidence can't be re-run."));
     }
-    // The tools run as the project here, not as the person: only a viewer who reads the whole
-    // project is sent rows a person's own permissions would hold back (#14462).
-    if !reads_whole_project(&viewer.props) {
-        return Err(bad_data(EVIDENCE_ROWS_FOR_WHOLE_PROJECT_READERS_MESSAGE));
+    if !may_read_all_of(&state, &viewer.props, &tool_call.tool_name) {
+        return Err(bad_data(PARTLY_READABLE_EVIDENCE_MESSAGE));
     }
 
     // Pinned to when it was investigated (`pinEvidenceArgumentsToInvestigationTime`).
