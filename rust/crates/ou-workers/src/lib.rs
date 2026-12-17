@@ -54,6 +54,7 @@ pub mod executors {
     pub mod runner_status;
     pub mod scheduled_maintenance;
     pub mod served_certificate;
+    pub mod server_alert_card;
     pub mod server_alert_destinations;
     pub mod server_alert_subjects;
     pub mod server_alert_test;

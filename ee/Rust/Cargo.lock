@@ -2127,6 +2127,7 @@ dependencies = [
  "ou-workflow",
  "parking_lot",
  "percent-encoding",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2407,6 +2408,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
@@ -2763,6 +2765,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-kubernetes"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
@@ -2973,6 +2984,7 @@ version = "18.8.0"
 dependencies = [
  "aes",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3213,6 +3225,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-kubernetes",
  "ou-tz",
  "ou-workers",
  "parking_lot",
@@ -3236,10 +3249,17 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "fred",
+ "hex",
+ "hmac 0.12.1",
  "ou-cache",
+ "ou-config",
  "ou-db-ch",
+ "ou-db-pg",
+ "ou-notifications",
  "ou-workers",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tracing",
  "uuid",
