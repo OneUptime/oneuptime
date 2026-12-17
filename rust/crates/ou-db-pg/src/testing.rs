@@ -46,13 +46,25 @@ pub enum TestingError {
 #[derive(Debug, Default)]
 pub struct RecordedChannels {
     /// The workspaces the project is connected to.
-    pub connected: Vec<WorkspaceType>,
+    connected: Vec<WorkspaceType>,
     /// Each account somebody connected: their user id, the workspace, the account.
-    pub accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
+    accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
     posted: Mutex<Vec<WorkspaceMessage>>,
 }
 
 impl RecordedChannels {
+    /// A project connected to `connected`, whose people connected `accounts`.
+    pub fn connected_to(
+        connected: Vec<WorkspaceType>,
+        accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
+    ) -> Self {
+        Self {
+            connected,
+            accounts,
+            posted: Mutex::default(),
+        }
+    }
+
     /// What was posted so far, in order.
     pub fn posted(&self) -> Vec<WorkspaceMessage> {
         self.posted.lock().clone()

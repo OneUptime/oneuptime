@@ -45,6 +45,7 @@ use crate::fire_drill::{
     read_object_id, MonitorWhoIsToldContext, WhoIsToldResult,
     ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE, ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
 };
+use crate::hooks::user_overrides;
 use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
 use crate::link_pages::{
     handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
@@ -1660,7 +1661,7 @@ async fn override_end_now(
     let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
     if !holds_any_permission(&props, &project_id, OVERRIDE_UPDATE_PERMS) {
         return Err(DomainError::NotAuthorized(
-            "You do not have permission to end this override.".to_string(),
+            user_overrides::END_OVERRIDE_REFUSAL.to_string(),
         ));
     }
     ov.record.ends_at = ends_at;

@@ -91,6 +91,9 @@ pub const USER_OVERRIDE_CONFLICT_WHAT_TO_DO: &str = "Change the times, or edit t
 pub(crate) const USER_OVERRIDE_NOT_FOUND_MESSAGE: &str =
     "This user override was not found. It may have been deleted: read the overrides again.";
 
+/// An override the caller may read and not change is not theirs to end.
+pub(crate) const END_OVERRIDE_REFUSAL: &str = "You do not have permission to end this override.";
+
 const TIMES_REQUIRED: &str = "Start time and end time are required";
 const START_BEFORE_END: &str = "Start time must be before end time";
 const AWAY_REQUIRED: &str = "Override user is required";
@@ -443,9 +446,13 @@ pub(crate) async fn end_override_now(
         "endsAt".to_string(),
         json!(ends_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
     );
-    service
+    let ended = service
         .update_one_by_id(table, id, data, None, props)
         .await?;
+    // One they may read and not change: their edit wrote nothing.
+    if ended == 0 {
+        return Err(DomainError::NotAuthorized(END_OVERRIDE_REFUSAL.to_string()));
+    }
     Ok(ends_at)
 }
 
