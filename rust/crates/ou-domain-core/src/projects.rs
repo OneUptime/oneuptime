@@ -3317,6 +3317,22 @@ async fn resend_invitation(
         .await?
         .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Team member invitation not found.".to_string()))?;
+    // Held to what inviting them to that team is held to (Node's
+    // `TeamMemberService.resendInvitation`): the inviter could grant every row of the team,
+    // which joining it hands the invitee. The in-memory store keeps no team permissions.
+    if let Some(pool) = state.store.pg_pool() {
+        let service = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        ou_db_pg::grant_ceiling::assert_can_grant_team_permissions(
+            &service,
+            &member.team_id,
+            &project_id,
+            &props,
+        )
+        .await?;
+    }
     if member.has_accepted_invitation {
         return Err(DomainError::BadData(
             "This user has already accepted the invitation.".to_string(),

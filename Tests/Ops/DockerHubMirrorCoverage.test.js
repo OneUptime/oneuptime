@@ -109,6 +109,25 @@ const MIRRORED_JOBS = {
   // chart's render (the OpenTelemetry collector, OBI and the profiler) and of
   // the test's apps, all third parties', then loads them into the cluster.
   "test.kubernetes-agent-ebpf-e2e.yaml: e2e": "agent-ebpf-e2e/run.sh",
+  // OpenStack E2E's rigs (#14576). Every image they run from Docker Hub is a
+  // third party's: RabbitMQ, MariaDB, Memcached, HAProxy, Ubuntu, curl and
+  // the OpenTelemetry collector. OneUptime itself is fake-oneuptime.py, and
+  // the jobs that start a real one (live-oneuptime, whole-path,
+  // status-pages-live) pull through pull_compose_images.sh instead, below.
+  // The jobs on DevStack run the action once DevStack, which can stop or
+  // remove Docker, is done.
+  "test.openstack-e2e.yaml: record-control-plane": "control-plane-clusters.sh",
+  "test.openstack-e2e.yaml: record": "quota-record.sh",
+  "test.openstack-e2e.yaml: record-usage": "start-agent.sh",
+  "test.openstack-e2e.yaml: record-capacity": "start-agent.sh",
+  "test.openstack-e2e.yaml: record-services": "start-agent.sh",
+  "test.openstack-e2e.yaml: agent-install": "agent-install.sh",
+  // Kolla's own images come from quay.io, and OpenStack-Ansible runs none.
+  "test.openstack-e2e.yaml: follow-kolla-guide": "kolla-guide.sh prepare",
+  "test.openstack-e2e.yaml: follow-osa-guide": "osa-guide.sh prepare",
+  // Runs every collector config in OpenTelemetry's collector image.
+  "test.openstack-e2e.yaml: validate-collector-configs":
+    "validate-collector-configs.sh",
 };
 
 /*

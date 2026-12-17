@@ -27,7 +27,7 @@ use crate::query::{
     ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
     SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
-use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
+use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, read_through,
     relation_conditions, service_narrowing, write_narrowing, write_reach, PrivateRecordColumn,
@@ -53,6 +53,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -3859,6 +3860,20 @@ struct SwitchAttributionStamp {
     stamped_columns: Vec<&'static str>,
 }
 
+/// The columns a read selects: the ones it names, and always the record's `_id`. A read
+/// that names none reads the `_id` alone, as Node's `_findBy` has it - never every column:
+/// only the columns a select names are checked against what the caller may read, and some
+/// of a table's columns nobody may read. OneUptime's own reads (root) may leave the select
+/// out to read whole rows.
+fn select_of_a_read(find_by: &FindBy) -> Option<Cow<'_, Map<String, Value>>> {
+    if find_by.props.is_root {
+        return find_by.select.as_ref().map(Cow::Borrowed);
+    }
+    let mut select = find_by.select.clone().unwrap_or_default();
+    select.insert("_id".to_string(), Value::Bool(true));
+    Some(Cow::Owned(select))
+}
+
 fn hold_query_to_rows(query: &mut Map<String, Value>, rows: &[PgRow]) -> u32 {
     let ids: Vec<Uuid> = rows
         .iter()
@@ -3966,6 +3981,89 @@ impl PgService {
                 .await;
         }
         result
+    }
+
+    /// The rest of a create, from its `INSERT` on, for a row OneUptime wrote itself in a
+    /// transaction of its own: the grouping engine writes the episode it opens and the records it
+    /// puts in one under one lock, as Node's create of each would have. The audit log hears of
+    /// the row, the table's `on_create_success` hooks run with `create_by`, the workflows that
+    /// start on a create of the table start, and open pages hear of it - as of a create through
+    /// [`Self::create_with`]. `on_before_create` does not run: the row holds what it would have
+    /// written. Reads the row as it is now, and hands back what the hooks made of it; `Ok(None)`
+    /// when the row is gone.
+    pub async fn announce_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut read_as = InteractionProps::root();
+        read_as.ignore_hooks = true;
+        let Some(persisted) = self
+            .find_one_by_id(table, record_id, None, &read_as)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let hooks = self
+            .hooks_for(table.table_name)
+            .filter(|_| !create_by.props.ignore_hooks);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let props = create_by.props.clone();
+        let mut on_create = OnCreate::new(create_by);
+        let record_id_text = record_id.to_string();
+        let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
+        let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
+            .await;
+        self.emit_audit(
+            table,
+            DatabaseRequestType::Create,
+            &record_id_text,
+            tenant_id.clone(),
+            &props,
+        )
+        .await;
+        let mut announced = persisted;
+        if let Some(hooks) = hooks {
+            match hooks
+                .on_create_success(ctx, &mut on_create, announced)
+                .await
+            {
+                Ok(record) => announced = record,
+                Err(error) => {
+                    self.emit_realtime(
+                        table,
+                        DatabaseRequestType::Create,
+                        &record_id_text,
+                        tenant_id,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
+        self.emit_workflow_with_meta(
+            table,
+            (DatabaseRequestType::Create, table.workflow_create),
+            &record_id_text,
+            tenant_id.clone(),
+            &announced,
+            WorkflowUpdateMeta::default(),
+        )
+        .await;
+        drop(_creating_guard);
+        self.emit_realtime(
+            table,
+            DatabaseRequestType::Create,
+            &record_id_text,
+            tenant_id,
+        )
+        .await;
+        Ok(Some(announced))
     }
 
     async fn create_pipeline(
@@ -4308,8 +4406,9 @@ impl PgService {
     }
 
     /// Node's `checkCreatePermissionsOnRecord`, of what `on_before_create` wrote: a column the
-    /// hook set or changed is one the create's props must be able to set, unless OneUptime
-    /// sets it (a server-owned column) or the props are OneUptime's or a master admin's.
+    /// hook set or changed is one the create's props must be able to set, unless it is
+    /// OneUptime's to set (a server-owned column, or one whose create list is empty: no caller's
+    /// own value got this far) or the props are OneUptime's or a master admin's.
     fn check_columns_hook_wrote(
         &self,
         table: &PgTableDescriptor,
@@ -4324,7 +4423,11 @@ impl PgService {
             .iter()
             .filter(|(column, value)| checked.get(*column) != Some(*value))
             .filter(|(column, _)| {
-                find_column(table, column).is_some_and(|col| !is_server_owned_on_create(col))
+                find_column(table, column).is_some_and(|col| {
+                    let may_set =
+                        effective_column_permissions(table, col, DatabaseRequestType::Create);
+                    !is_server_owned_on_create(col) && !may_set.is_empty()
+                })
             })
             .map(|(column, value)| (column.clone(), value.clone()))
             .collect();
@@ -4416,13 +4519,15 @@ impl PgService {
         })
     }
 
-    /// The rows `find_by` asks for, as its props may read them.
+    /// The rows `find_by` asks for, as its props may read them: only the columns it names,
+    /// each of which the caller must be allowed to read (see [`select_of_a_read`]).
     async fn read_permitted(
         &self,
         table: &'static PgTableDescriptor,
         find_by: &FindBy,
     ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
-        let select = find_by.select.as_ref();
+        let select = select_of_a_read(find_by);
+        let select = select.as_deref();
         let sort = find_by.sort.as_ref();
         let props = &find_by.props;
         let rbac_res = self.config.rbac.check_query_permissions(
@@ -5170,6 +5275,12 @@ impl PgService {
             DatabaseRequestType::Update,
             &mut Vec::new(),
         );
+        if let Some(changes) = &update_by.list_changes {
+            let lists = changes.keys().map(String::as_str);
+            self.config
+                .rbac
+                .check_list_changes(table, lists, &update_by.props)?;
+        }
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -10079,19 +10190,25 @@ mod tests {
                 .cloned()
                 .ok_or("obj")?,
         );
+        let root = InteractionProps::root();
         let got_rot = service
-            .find_one_by_id(code_repo, legacy_repo_id, None, &owner)
+            .find_one_by_id(code_repo, legacy_repo_id, None, &root)
             .await?
             .ok_or("rotated")?;
         assert_eq!(got_rot["secretToken"], json!("from-old-key"));
         let got_plain = service
-            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .find_one_by_id(code_repo, plain_repo_id, None, &root)
             .await?
             .ok_or("plain")?;
         assert_eq!(got_plain["secretToken"], json!("unencrypted-legacy"));
+        // Only OneUptime reads it, and only OneUptime's reads may leave the columns out.
+        let unnamed = service
+            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .await?
+            .ok_or("plain")?;
+        assert_eq!(unnamed.keys().collect::<Vec<_>>(), ["_id"]);
 
         // Hashed column on User hashes password on write
-        let root = InteractionProps::root();
         let created_user = service
             .create(
                 user_tbl,
@@ -11913,7 +12030,7 @@ mod tests {
         let repo = Uuid::new_v4();
         exec.seed_row("CodeRepository", row_of(json!({"_id": repo.to_string(), "projectId": P1, "name": "r", "secretToken": garbled})));
         let found = service
-            .find_one_by_id(repo_tbl, repo, None, &owner)
+            .find_one_by_id(repo_tbl, repo, None, &root)
             .await?
             .ok_or("repo")?;
         assert_eq!(found.get("secretToken"), Some(&json!(garbled)));

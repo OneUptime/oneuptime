@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use super::address::encode_path;
+use super::address::{encode_path, trim_trailing_slashes};
 use super::api::{BackOff, CodeHostApiClient, CodeHostQuery};
 use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
 use super::types::{
     is_commit_sha, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
-    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
-    CodeHostRepositoryPage,
+    CodeHostComment, CodeHostOpenedPullRequest, CodeHostPullRequestDetails,
+    CodeHostPullRequestStatus, CodeHostRepository, CodeHostRepositoryPage,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
 use crate::pull_request_state::PullRequestState;
@@ -336,6 +336,197 @@ impl GitLabApi {
         })
     }
 
+    /// A merge request, as a command on it is carried out (`getMergeRequest`).
+    pub async fn get_merge_request(
+        &self,
+        project: &str,
+        iid: i64,
+    ) -> Result<CodeHostPullRequestDetails, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/merge_requests/{iid}", project_path(project)),
+                Vec::new(),
+            )
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(read_merge_request)
+            .ok_or_else(|| bad_answer("the merge request"))
+    }
+
+    /// A user's role in the project, their own or one a group gives them, as GitLab's access
+    /// level (`getMemberAccessLevel`): -1 when they are no member, or their membership is
+    /// blocked or not yet accepted.
+    pub async fn get_member_access_level(
+        &self,
+        project: &str,
+        user_id: &str,
+    ) -> Result<i64, CodeHostHttpError> {
+        let Some(user_id) = positive_integer(Some(&Value::String(user_id.to_string()))) else {
+            return Ok(-1);
+        };
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/members/all/{user_id}", project_path(project)),
+                Vec::new(),
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(read_member_access_level(answer.json.as_ref())),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(-1),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The same by username (`getMemberAccessLevelByUsername`), for a payload that names no
+    /// user id: the highest role of an active membership of exactly that username.
+    pub async fn get_member_access_level_by_username(
+        &self,
+        project: &str,
+        username: &str,
+    ) -> Result<i64, CodeHostHttpError> {
+        let wanted = username.trim().to_lowercase();
+        if wanted.is_empty() {
+            return Ok(-1);
+        }
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/members/all", project_path(project)),
+                vec![
+                    ("query", Some(wanted.as_str().into())),
+                    ("per_page", Some(GITLAB_PAGE_SIZE.into())),
+                    ("page", Some(1i64.into())),
+                ],
+            )
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(-1),
+            Err(error) => return Err(error),
+        };
+        let members = match &answer.json {
+            Some(Value::Array(members)) => members.as_slice(),
+            _ => &[],
+        };
+        Ok(members
+            .iter()
+            .filter(|member| read_string(member.get("username")).to_lowercase() == wanted)
+            .map(|member| read_member_access_level(Some(member)))
+            .fold(-1, i64::max))
+    }
+
+    /// A note (comment) on a merge request, written as the token's account
+    /// (`createMergeRequestNote`).
+    pub async fn create_merge_request_note(
+        &self,
+        project: &str,
+        iid: i64,
+        body: &str,
+        merge_request_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Post,
+            &format!("{}/merge_requests/{iid}/notes", project_path(project)),
+            body,
+            merge_request_url,
+        )
+        .await
+    }
+
+    /// A note (comment) on an issue, written as the token's account (`createIssueNote`).
+    pub async fn create_issue_note(
+        &self,
+        project: &str,
+        iid: i64,
+        body: &str,
+        issue_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Post,
+            &format!("{}/issues/{iid}/notes", project_path(project)),
+            body,
+            issue_url,
+        )
+        .await
+    }
+
+    /// A note OneUptime wrote on a merge request, edited in place (`updateMergeRequestNote`).
+    pub async fn update_merge_request_note(
+        &self,
+        project: &str,
+        iid: i64,
+        note_id: i64,
+        body: &str,
+        merge_request_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Put,
+            &format!(
+                "{}/merge_requests/{iid}/notes/{note_id}",
+                project_path(project)
+            ),
+            body,
+            merge_request_url,
+        )
+        .await
+    }
+
+    /// A note OneUptime wrote on an issue, edited in place.
+    pub async fn update_issue_note(
+        &self,
+        project: &str,
+        iid: i64,
+        note_id: i64,
+        body: &str,
+        issue_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        self.write_note(
+            CodeHostHttpMethod::Put,
+            &format!("{}/issues/{iid}/notes/{note_id}", project_path(project)),
+            body,
+            issue_url,
+        )
+        .await
+    }
+
+    /// Writes one note, and answers it with its page: GitLab gives none, and it is the
+    /// conversation's, at `#note_<id>` (`readNote`).
+    async fn write_note(
+        &self,
+        method: CodeHostHttpMethod,
+        path: &str,
+        body: &str,
+        conversation_url: &str,
+    ) -> Result<CodeHostComment, CodeHostHttpError> {
+        let answer = self
+            .client
+            .request(
+                method,
+                path,
+                Vec::new(),
+                Some(&json!({ "body": body })),
+                false,
+            )
+            .await?;
+        let comment_id = positive_integer(answer.json.as_ref().and_then(|note| note.get("id")))
+            .ok_or_else(|| bad_answer("the note it wrote"))?;
+        Ok(CodeHostComment {
+            comment_id,
+            html_url: if conversation_url.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{}#note_{comment_id}",
+                    trim_trailing_slashes(conversation_url)
+                )
+            },
+        })
+    }
+
     /// A project access token for one code-fix run (`createProjectAccessToken`, issue
     /// #8912): made with the connection's token, on the one project, for the scopes and role
     /// asked - the least a Runner needs to push the run's branch - and until the date given,
@@ -470,6 +661,50 @@ impl GitLabApi {
             clone_url,
         })
     }
+}
+
+/// A merge request as the API answers it, or `None` for one that is not
+/// (`readMergeRequest`).
+fn read_merge_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+    let merge_request = raw.as_object()?;
+    let number = positive_integer(merge_request.get("iid"))?;
+    let author = merge_request.get("author").and_then(Value::as_object);
+    let state = read_string(merge_request.get("state"));
+    let source_project = read_id(merge_request.get("source_project_id"));
+    let target_project = read_id(merge_request.get("target_project_id"));
+    let is_true = |key: &str| merge_request.get(key) == Some(&Value::Bool(true));
+    Some(CodeHostPullRequestDetails {
+        number,
+        title: read_string(merge_request.get("title")),
+        is_open: state == "opened" || state == "locked",
+        is_merged: state == "merged",
+        is_draft: is_true("draft") || is_true("work_in_progress"),
+        html_url: read_string(merge_request.get("web_url")),
+        author_login: read_string(author.and_then(|author| author.get("username"))),
+        author_id: read_id(author.and_then(|author| author.get("id"))),
+        head_sha: read_string(merge_request.get("sha")),
+        head_ref_name: read_string(merge_request.get("source_branch")),
+        base_ref_name: read_string(merge_request.get("target_branch")),
+        is_from_fork: source_project.is_empty()
+            || target_project.is_empty()
+            || source_project != target_project,
+    })
+}
+
+/// A membership's access level: -1 for none, or one that is not active.
+fn read_member_access_level(member: Option<&Value>) -> i64 {
+    let state = read_string(member.and_then(|member| member.get("state")));
+    if !state.is_empty() && state != "active" {
+        return -1;
+    }
+    super::types::js_number(member.and_then(|member| member.get("access_level")))
+        .filter(|level| level.is_finite())
+        .map_or(-1, |level| level as i64)
+}
+
+/// Whether a role may push to the project: Developer or more (`canPush`).
+pub fn can_push(access_level: i64) -> bool {
+    access_level >= DEVELOPER_ACCESS_LEVEL
 }
 
 /// The token's role in a project, from its permissions: the higher of its own and its
