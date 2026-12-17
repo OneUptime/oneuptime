@@ -2967,6 +2967,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-markdown",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-tz",
@@ -2979,6 +2980,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

@@ -620,6 +620,17 @@ pub async fn serve_with_shutdown(
     .await
 }
 
+/// `GRPC_MAX_CONCURRENT_STREAMS`: the streams one OTLP/gRPC connection may
+/// have open at once, with a warning at start for a value it does not take.
+fn otlp_grpc_max_concurrent_streams(env: &EnvSource) -> u32 {
+    let mut warnings = Vec::new();
+    let streams = ou_telemetry::grpc_max_concurrent_streams(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    streams
+}
+
 /// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
 ///
 /// Binds the HTTP listener immediately so `/status/live` answers `200 OK` and
@@ -636,6 +647,7 @@ pub async fn serve_with_shutdown_and_drain(
     drain_timeout: Duration,
 ) -> Result<String, String> {
     let grpc_addr = otlp_grpc_bind_addr(config, env)?;
+    let grpc_streams = grpc_addr.map(|_| otlp_grpc_max_concurrent_streams(env));
     let mqtt_cfg = mqtt_tcp_config(config, env);
     if config.role != AppRole::Home {
         let _ = ou_app::edition::decide(env, enterprise.clone()).map_err(|e| e.to_string())?;
@@ -741,48 +753,54 @@ pub async fn serve_with_shutdown_and_drain(
         }
     });
 
-    let grpc_task = grpc_addr.map(|grpc_addr| {
-        let mut routes_wait = routes_rx.clone();
-        let wait_routes_shutdown = internal_shutdown.subscribe();
-        let wait_otlp_shutdown = internal_shutdown.subscribe();
-        let run_shutdown = internal_shutdown.subscribe();
-        tokio::spawn(async move {
-            let routes = tokio::select! {
-                res = routes_wait.wait_for(Option::is_some) => match res {
-                    Ok(guard) => guard.clone(),
-                    Err(_) => None,
-                },
-                () = wait_routes_shutdown.wait() => None,
-            };
-            let Some(routes) = routes else {
-                return Ok::<(), String>(());
-            };
-            let mut otlp_rx = routes.subscribe_otlp_service();
-            let service = tokio::select! {
-                res = otlp_rx.wait_for(Option::is_some) => match res {
-                    Ok(guard) => guard.clone(),
-                    Err(_) => None,
-                },
-                () = wait_otlp_shutdown.wait() => None,
-            };
-            let Some(service) = service else {
-                return Ok::<(), String>(());
-            };
-            let handle = ou_telemetry::spawn_production_otlp_grpc_server(grpc_addr, service)
+    let grpc_task = grpc_addr
+        .zip(grpc_streams)
+        .map(|(grpc_addr, grpc_streams)| {
+            let mut routes_wait = routes_rx.clone();
+            let wait_routes_shutdown = internal_shutdown.subscribe();
+            let wait_otlp_shutdown = internal_shutdown.subscribe();
+            let run_shutdown = internal_shutdown.subscribe();
+            tokio::spawn(async move {
+                let routes = tokio::select! {
+                    res = routes_wait.wait_for(Option::is_some) => match res {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => None,
+                    },
+                    () = wait_routes_shutdown.wait() => None,
+                };
+                let Some(routes) = routes else {
+                    return Ok::<(), String>(());
+                };
+                let mut otlp_rx = routes.subscribe_otlp_service();
+                let service = tokio::select! {
+                    res = otlp_rx.wait_for(Option::is_some) => match res {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => None,
+                    },
+                    () = wait_otlp_shutdown.wait() => None,
+                };
+                let Some(service) = service else {
+                    return Ok::<(), String>(());
+                };
+                let handle = ou_telemetry::spawn_production_otlp_grpc_server(
+                    grpc_addr,
+                    service,
+                    grpc_streams,
+                )
                 .await
                 .map_err(|e| {
                     let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
                     tracing::error!("{msg}");
                     msg
                 })?;
-            let bound = handle.local_addr;
-            tracing::info!(%bound, "OTLP gRPC server listening");
-            run_shutdown.wait().await;
-            handle.shutdown().await;
-            tracing::info!(%bound, "OTLP gRPC server stopped");
-            Ok(())
-        })
-    });
+                let bound = handle.local_addr;
+                tracing::info!(%bound, "OTLP gRPC server listening");
+                run_shutdown.wait().await;
+                handle.shutdown().await;
+                tracing::info!(%bound, "OTLP gRPC server stopped");
+                Ok(())
+            })
+        });
 
     let mqtt_task = mqtt_cfg.map(|mqtt_cfg| {
         let mut routes_wait = routes_rx.clone();

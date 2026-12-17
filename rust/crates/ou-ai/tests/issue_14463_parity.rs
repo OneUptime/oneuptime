@@ -183,6 +183,9 @@ fn full_113_tool_registry_and_adaptive_autonomy_parity() {
 #[tokio::test]
 async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_responder() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let now = Utc::now();
 
     let project_id: Uuid = sqlx::query_scalar(

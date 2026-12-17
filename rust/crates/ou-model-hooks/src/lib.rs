@@ -23,8 +23,10 @@ pub mod cache_generations;
 pub mod cloud_account;
 pub mod cloud_cost_report;
 pub mod cloud_resource;
+pub mod column_value;
 pub mod custom_role_sync;
 pub mod dashboard;
+pub mod dashboard_playlist;
 pub mod data_alert;
 pub mod data_pipeline_owner_rules;
 pub mod deps;
@@ -34,29 +36,44 @@ pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
+pub mod incoming_calls;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod label_deletes;
 pub mod line_items;
+pub mod linear_pattern;
+pub mod llm_costs;
 pub mod metric_type;
 pub mod monitor_owner_feeds;
 pub mod monitor_probe;
+pub mod monitor_rules;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
+pub mod project_default_row;
 pub mod recommendation;
 pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_ai_access;
 pub mod resource_defaults;
+pub mod rule_criteria;
+pub mod rule_matching;
+pub mod rule_patterns;
+pub mod rum_pages;
+pub mod rum_saved_views;
+pub mod rum_session_pin;
 pub mod runbook;
 pub mod runbook_execution;
+pub mod runbook_rule;
+pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
+pub mod saved_views;
 pub mod security_playbook;
 pub mod security_playbook_steps;
+pub mod service_ai_note;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
@@ -64,7 +81,9 @@ pub mod slo_owners;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod status_page_lists;
 pub mod subscriber_templates;
+pub mod team_compliance;
 pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
@@ -169,6 +188,77 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(dashboard::DashboardHooks::new(deps.billing_enabled)),
         ),
         (
+            "DashboardPlaylist",
+            Arc::new(dashboard_playlist::DashboardPlaylistHooks),
+        ),
+        (
+            "ExceptionSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "LogSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_page()),
+        ),
+        (
+            "MetricSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "TraceSavedView",
+            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+        ),
+        (
+            "RumProductAnalyticsSavedView",
+            Arc::new(rum_saved_views::RumProductAnalyticsSavedViewHooks),
+        ),
+        (
+            "RumSessionPin",
+            Arc::new(rum_session_pin::RumSessionPinHooks),
+        ),
+        (
+            "TeamComplianceSetting",
+            Arc::new(team_compliance::TeamComplianceSettingHooks),
+        ),
+        (
+            "IncomingCallLogItem",
+            Arc::new(incoming_calls::IncomingCallLogItemHooks),
+        ),
+        (
+            "IncomingCallPolicyPhoneNumber",
+            Arc::new(incoming_calls::IncomingCallPolicyPhoneNumberHooks),
+        ),
+        ("LlmCostBudget", Arc::new(llm_costs::LlmCostBudgetHooks)),
+        ("LlmModelPrice", Arc::new(llm_costs::LlmModelPriceHooks)),
+        ("RunbookRule", Arc::new(runbook_rule::RunbookRuleHooks)),
+        (
+            "RunbookVariable",
+            Arc::new(runbook_variable::RunbookVariableHooks),
+        ),
+        (
+            "ServiceAINote",
+            Arc::new(service_ai_note::ServiceAiNoteHooks),
+        ),
+        (
+            "ServiceLevelObjectiveLabelRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "ServiceLevelObjectiveOwnerRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "StatusPageHeaderLink",
+            Arc::new(status_page_lists::HEADER_LINKS),
+        ),
+        (
+            "StatusPageHistoryChartBarColorRule",
+            Arc::new(status_page_lists::HISTORY_CHART_BAR_COLOR_RULES),
+        ),
+        (
+            "UserNotificationEmailRollupSetting",
+            Arc::new(email_rollup::EmailRollupSettingHooks),
+        ),
+        (
             "Form",
             Arc::new(form::FormHooks::new(deps.postgres.clone())),
         ),
@@ -197,8 +287,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "TelemetrySourceMap",
-            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
+            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::with_limits(
                 deps.postgres.clone(),
+                deps.source_map_limits.max_file_size_bytes,
+                u64::try_from(deps.source_map_limits.max_maps_per_release).unwrap_or(u64::MAX),
             )),
         ),
         (
@@ -242,9 +334,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ),
         (
             "StatusPage",
-            Arc::new(resource_defaults::StatusPageHooks::new(
-                deps.billing_enabled,
-            )),
+            Arc::new(
+                resource_defaults::StatusPageHooks::new(deps.billing_enabled)
+                    .with_free_plan_limit(deps.free_plan.status_pages),
+            ),
         ),
         (
             "StatusPageGroup",
@@ -358,6 +451,7 @@ pub fn register_model_hooks(
         "Label",
         Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
     )?;
+    monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
@@ -403,6 +497,7 @@ mod tests {
             "UserTotpAuth",
             "UserWebAuthn",
             "Dashboard",
+            "DashboardPlaylist",
             "Form",
             "Runbook",
             "BackupSetting",
@@ -445,6 +540,32 @@ mod tests {
             "SecurityCaseStatus",
             "SecurityCasePriority",
             "Label",
+            // Saved views
+            "ExceptionSavedView",
+            "LogSavedView",
+            "MetricSavedView",
+            "RumProductAnalyticsSavedView",
+            "TraceSavedView",
+            // Rules that fill status pages and SLOs, and what they match
+            "MonitorGroup",
+            "ServiceLevelObjectiveMonitorRule",
+            "StatusPageMonitorGroupRule",
+            "StatusPageMonitorRule",
+            // Checks on what is written
+            "IncomingCallLogItem",
+            "IncomingCallPolicyPhoneNumber",
+            "TeamComplianceSetting",
+            "LlmCostBudget",
+            "LlmModelPrice",
+            "RumSessionPin",
+            "RunbookRule",
+            "RunbookVariable",
+            "ServiceAINote",
+            "ServiceLevelObjectiveLabelRule",
+            "ServiceLevelObjectiveOwnerRule",
+            "StatusPageHeaderLink",
+            "StatusPageHistoryChartBarColorRule",
+            "UserNotificationEmailRollupSetting",
             // Notification log hooks
             "WorkspaceNotificationLog",
         ];

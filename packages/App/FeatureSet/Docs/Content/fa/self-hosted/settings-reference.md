@@ -566,12 +566,12 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `PUBLIC_MESSAGE_RATE_LIMIT_SSO_SIGN_IN_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | The links to manage a status page subscription one contact may be sent in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `5` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | The requests for the links to manage a status page subscription one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour). | a whole number, 1 or more | `30` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_IP` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
-| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` |  | text |  |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | The status page sign-ups of one contact in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | The status page sign-ups one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour). | a whole number, 1 or more | `60` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` |  | text |  |  | npm start / helm upgrade |
 | `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `45` |  | npm start / helm upgrade |
 | `STATUS_PAGE_MASTER_PASSWORD_RATE_LIMIT_PER_STATUS_PAGE_PER_WINDOW` |  | a whole number, 1 or more | `15` |  | npm start / helm upgrade |
@@ -782,7 +782,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `GLOBAL_EMAIL_SENDGRID_API_KEY_FILE` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET_FILE` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
-| `MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG` |  | text |  |  | npm start / helm upgrade |
+| `MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG` | The requests to a mail service's API (Amazon SES, SendGrid, Postmark, Mailgun, Resend, Microsoft Graph) one mail configuration has in flight at once in a server process. | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `SENDGRID_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `SMTP_EMAIL` |  | text |  |  | npm start / helm upgrade |
 | `SMTP_FROM_EMAIL` |  | text |  |  | npm start / helm upgrade |
@@ -798,7 +798,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `TELEMETRY_CONCURRENCY` | Concurrency settings Max number of telemetry jobs processed concurrently by OpenTelemetry Ingest worker | a whole number, 1 or more | `100` | `app.telemetryConcurrency`, `worker.telemetryConcurrency` | npm start / helm upgrade |
-| `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number |  | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
+| `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number, 1 or more | `250` | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_WAIT_MS` | Longest a buffered row waits (in ms) before its table is flushed anyway. | a whole number of milliseconds, 1 or more | `5000` | `app.telemetryFanInMaxWaitMs`, `worker.telemetryFanInMaxWaitMs`, `telemetryWriter.telemetryFanInMaxWaitMs` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` | Max simultaneous ClickHouse INSERTs per container. | a whole number, 1 or more | `4` | `app.telemetryFanInMaxConcurrentInserts`, `worker.telemetryFanInMaxConcurrentInserts`, `telemetryWriter.telemetryFanInMaxConcurrentInserts` | npm start / helm upgrade |
@@ -833,12 +833,12 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `CRITICAL_WORKER_PORT` |  | text |  |  | npm start / helm upgrade |
 | `RECEIVES_INGRESS_TRAFFIC` | Whether ingress traffic - agents, collectors, probes, heartbeat senders - reaches this process. | true or false | `true` |  | npm start / helm upgrade |
 | `CACHE_GENERATIONS_PUBSUB_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
-| `CACHE_GENERATIONS_SHARED_READ_TTL_MS` |  | text |  |  | npm start / helm upgrade |
-| `GRPC_MAX_CONCURRENT_STREAMS` |  | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
+| `CACHE_GENERATIONS_SHARED_READ_TTL_MS` | How long a server process goes by a cache generation it read from Valkey before it reads it again: how soon it sees a change another process made to an ingestion key or an API key's permissions. | a whole number of milliseconds, 100 or more | `1000` |  | npm start / helm upgrade |
+| `GRPC_MAX_CONCURRENT_STREAMS` | The HTTP/2 streams one OTLP/gRPC connection may have open at once. | a whole number, 1 or more | `256` |  | npm start / helm upgrade |
 | `INGEST_SNAPSHOT_THROTTLE_MS` |  | text |  |  | npm start / helm upgrade |
 | `MONITOR_INGEST_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
 | `MQTT_MAX_CONNECTIONS` |  | a whole number, 1 or more | `5000` |  | npm start / helm upgrade |
-| `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` |  | text |  |  | npm start / helm upgrade |
+| `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` | How long a product analytics batch id is remembered, so a batch a recorder sends again in that time is stored once. | a whole number of seconds, 1 or more | `600` |  | npm start / helm upgrade |
 | `RUNBOOK_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
 | `SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `1000` |  | npm start / helm upgrade |
@@ -846,7 +846,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `TELEMETRY_FANIN_MAX_BATCH_BYTES` | Estimated byte ceiling per ClickHouse fan-in batch, paired with TELEMETRY_FANIN_MAX_BATCH_ROWS. | a whole number, 1 or more | `33554432` | `app.telemetryFanInMaxBatchBytes`, `worker.telemetryFanInMaxBatchBytes`, `telemetryWriter.telemetryFanInMaxBatchBytes` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_PENDING_BYTES` | Estimated byte cap for buffered and in-flight fan-in rows per container: ingestion waits once it is reached. | a whole number, 1 or more | `134217728` | `app.telemetryFanInMaxPendingBytes`, `worker.telemetryFanInMaxPendingBytes`, `telemetryWriter.telemetryFanInMaxPendingBytes` | npm start / helm upgrade |
 | `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED` |  | true or false | `true` |  | npm start / helm upgrade |
-| `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` |  | true or false | `false` |  | npm start / helm upgrade |
+| `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` | Inserts into the metric table wait until ClickHouse has delivered them to every shard (distributed_foreground_insert), so a read right after sees them. | true or false | `false` |  | npm start / helm upgrade |
 | `TELEMETRY_MONITOR_EVALUATION_CONCURRENCY` |  | a whole number, 1 or more | `25` |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_COMPRESS` |  | text |  |  | npm start / helm upgrade |
 | `TELEMETRY_WRITER_MAX_INFLIGHT_BYTES` |  | text |  |  | npm start / helm upgrade |
@@ -856,8 +856,8 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `WORKER_CRON_STAGGER_ENABLED` | Whether the workers spread their scheduled jobs over each minute, rather than start them all at its first second. | true or false | `true` |  | npm start / helm upgrade |
 | `WORKER_NOTIFICATIONS_CONCURRENCY` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
 | `WORKFLOW_CONCURRENCY` |  | a whole number, 1 or more | `100` |  | npm start / helm upgrade |
-| `WORKFLOW_MAX_LOG_CHARS` |  | text |  |  | npm start / helm upgrade |
-| `WORKFLOW_MAX_RESUME_DATA_BYTES` |  | text |  |  | npm start / helm upgrade |
+| `WORKFLOW_MAX_LOG_CHARS` | The characters of a workflow run's log that are kept: its start and its end, with what is left out between them. | a whole number, 1024 or more | `524288` |  | npm start / helm upgrade |
+| `WORKFLOW_MAX_RESUME_DATA_BYTES` | What a sleeping workflow run may keep to resume, in bytes: a run whose state is larger fails instead of sleeping. | a whole number, 1024 or more | `1048576` |  | npm start / helm upgrade |
 
 ## OneUptime's own logs, telemetry and debugging
 
@@ -962,8 +962,8 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `VERCEL_MARKETPLACE_CLIENT_SECRET` |  | a secret |  | `cloudMarketplace.vercel.clientSecret` | npm start / helm upgrade |
 | `MARKETING_WEBHOOK_URL` | Marketing conversion webhooks OneUptime does not store conversions. | a secret |  | `marketing.webhook.url` | npm start / helm upgrade |
 | `MARKETING_WEBHOOK_SECRET` |  | a secret |  | `marketing.webhook.secret` | npm start / helm upgrade |
-| `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
-| `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN` |  | a whole number, 0 or more | `100` |  | npm start / helm upgrade |
+| `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` | The status pages a project on the Free plan may have, where the server bills its projects. | a whole number, 0 or more | `1` |  | npm start / helm upgrade |
+| `ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN` | The status page subscribers a project on the Free plan may have, where the server bills its projects. | a whole number, 0 or more | `100` |  | npm start / helm upgrade |
 | `ALLOW_BILLING_WITHOUT_ENTERPRISE` |  | true or false | `false` |  | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS` |  | a whole number, 0 or more | `0` |  | npm start / helm upgrade |

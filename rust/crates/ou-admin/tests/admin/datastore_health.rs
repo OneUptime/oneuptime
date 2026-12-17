@@ -529,3 +529,89 @@ async fn a_silent_global_runner_is_found_unless_its_products_are_off() -> TestRe
     assert!(!ids(&off).contains(&silent.as_str()), "{:?}", ids(&off));
     Ok(())
 }
+
+/// The server's processes are checked (#14998): a worker whose host restarted
+/// three times in the last hour, each run killed without a word, is found
+/// from what the processes wrote in Valkey, and the check is made. Without
+/// Valkey, which each process reports to, it is not made. Keys of this
+/// test's own, taken out after.
+#[tokio::test]
+async fn a_process_that_keeps_restarting_is_found_from_what_the_processes_wrote() -> TestResult {
+    use ou_admin::process_health::PROCESSES_CHECK;
+    use ou_admin::process_registry::{
+        process_config, ProcessIdentity, ProcessRegistry, ProcessRegistryKeys,
+    };
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let without = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(
+        without
+            .unchecked
+            .iter()
+            .any(|entry| entry.check == PROCESSES_CHECK),
+        "{:?}",
+        without.unchecked
+    );
+
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-admin-test:{}", Uuid::new_v4());
+    let keys = ProcessRegistryKeys {
+        views: format!("{prefix}:process-registry:views"),
+        boots: format!("{prefix}:process-registry:boots"),
+    };
+    let env = ou_config::EnvSource::from_pairs([("POD_NAME", "oneuptime-worker-1")]);
+    let now = Utc::now();
+    // Four boots of one worker: each of the first three was killed and
+    // followed by the next on its host; the last one reports now.
+    for minutes_ago in [40, 30, 20, 10] {
+        let started = now - Duration::minutes(minutes_ago);
+        let boot = ProcessRegistry::new(
+            ProcessIdentity::new("worker", "18.8.0", &env, started),
+            process_config(&env),
+            Arc::clone(&valkey),
+            keys.clone(),
+        );
+        boot.announce_start(started).await?;
+        let last_report = if minutes_ago == 10 {
+            now
+        } else {
+            started + Duration::minutes(5)
+        };
+        boot.report(last_report).await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_process_registry_keys(keys.clone())
+        .evaluate_detailed()
+        .await;
+    valkey.delete(&keys.views).await?;
+    valkey.delete(&keys.boots).await?;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == PROCESSES_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let restarting = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == "process-restarting-worker-oneuptime-worker-1")
+        .ok_or_else(|| format!("the restarts: {:?}", ids(&report)))?;
+    assert_eq!(restarting.level, InstallationHealthLevel::Warn);
+    assert_eq!(
+        restarting.sentence,
+        "The worker process on oneuptime-worker-1 restarted 3 times in the last hour. Its last run ended without a clean shutdown."
+    );
+    Ok(())
+}
