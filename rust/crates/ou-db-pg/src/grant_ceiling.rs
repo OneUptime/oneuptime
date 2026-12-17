@@ -11,6 +11,12 @@
 //!   Giving a key a custom role is held to it for each permission the key would hold, and
 //!   so is taking a key - resetting it, which answers its new value - for each permission it
 //!   allows ([`first_api_key_permission_not_givable`], `assertCallerCanTakeKey`).
+//! - The ceiling of what a team may be given ([`may_give_team_permission`], Node's
+//!   `TeamPermissionService.assertCanGrantPermission`): the giver holds the permission at the
+//!   same or a broader scope, and no block of theirs reaches it - for a team's own rows, the
+//!   rows a custom role gives every team with it, adding someone to a team
+//!   ([`assert_can_grant_team_permissions`]) and taking someone out of one, which lifts its
+//!   blocks from them ([`assert_can_lift_team_blocks`]).
 //! - The words each refusal says, as Node's `Types/Team/CustomRole` and
 //!   `ApiKeyPermissionService` say them. `tests/fixtures/node_tenant_permissions.json` holds
 //!   Node's permissions and some of its refusals, which a Jest guard
@@ -334,6 +340,233 @@ pub const CUSTOM_ROLE_NOT_READABLE_MESSAGE: &str = "You can't give a custom role
 /// the `@UniqueColumnsTogether` of `ApiKeyCustomRole`).
 pub const API_KEY_ALREADY_HAS_ROLE_MESSAGE: &str = "This API key already has this role.";
 
+/// Whether a caller's row covers handing on a row of its permission at `scope` with `labels`
+/// (Node's `TeamPermissionService.permissionCoversGrant`): a row neither its owners nor its
+/// labels narrow covers every grant; one limited to labels covers a grant limited to some of
+/// them; one limited to what its holder owns covers none, as ownership is not handed on.
+pub fn covers_grant(
+    caller: &UserPermission,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+) -> bool {
+    if caller.scope != Some(PermissionScope::Owned) && !caller.is_limited_to_labels() {
+        return true;
+    }
+    let target = UserPermission {
+        label_ids: labels.iter().map(|id| label_key(id)).collect(),
+        scope,
+        ..UserPermission::allow(caller.permission.clone())
+    };
+    if !target.is_limited_to_labels() || caller.scope == Some(PermissionScope::Owned) {
+        return false;
+    }
+    let held: HashSet<String> = caller.label_ids.iter().map(|id| label_key(id)).collect();
+    target.label_ids.iter().all(|label| held.contains(label))
+}
+
+/// A row of the team someone is added to, held by the caller through that same team (Node's
+/// `isRowOfJoinedTeam`): the very row the newcomer is handed - an allow of that team with the
+/// same permission, scope and labels. An absent scope is Labels, the legacy default.
+fn is_row_of_joined_team(
+    caller: &UserPermission,
+    joined_team: Option<&str>,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+) -> bool {
+    let (Some(team), Some(caller_team)) = (joined_team, caller.team_id.as_deref()) else {
+        return false;
+    };
+    if caller.is_block_permission || !caller_team.trim().eq_ignore_ascii_case(team.trim()) {
+        return false;
+    }
+    if caller.scope.unwrap_or(PermissionScope::Labels) != scope.unwrap_or(PermissionScope::Labels) {
+        return false;
+    }
+    let key = |ids: &[String]| {
+        let mut ids: Vec<String> = ids.iter().map(|id| label_key(id)).collect();
+        ids.sort();
+        ids
+    };
+    key(&caller.label_ids) == key(labels)
+}
+
+/// Whether `props` holds Project Owner over the whole of `project_id` with no block of it
+/// (Node's `holdsUnblockedProjectOwner`): the one grant that hands on any permission.
+pub fn holds_unblocked_project_owner(props: &InteractionProps, project_id: &str) -> bool {
+    caller_rows(props, project_id, false).iter().any(|row| {
+        row.permission == "ProjectOwner" && covers_grant(row, Some(PermissionScope::All), &[])
+    }) && !caller_rows(props, project_id, true)
+        .iter()
+        .any(|row| row.permission == "ProjectOwner")
+}
+
+/// Whether `props` may hand on any permission at all in the project it acts in, so no grant
+/// of theirs needs weighing row by row (Node's `canGrantEveryPermission`): OneUptime, a master
+/// admin, or someone holding Project Owner over the whole project, unblocked.
+pub fn can_grant_every_permission(props: &InteractionProps) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    props
+        .normalized_tenant_id()
+        .is_some_and(|project| holds_unblocked_project_owner(props, &project))
+}
+
+/// Whether `props` may give a team of the project it acts in `permission` at `scope` with
+/// `labels` (Node's `TeamPermissionService.assertCanGrantPermission`): they hold it at the same
+/// or a broader scope, and no block of it reaches the row. Project Owner, held unblocked, hands
+/// on anything; Project Admin is no such grant. `joined_team` is the team whose row it is when
+/// it is handed on by adding someone to that team: the caller's own copy of the row, held
+/// through the same team, covers it.
+pub fn may_give_team_permission(
+    props: &InteractionProps,
+    permission: &str,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+    joined_team: Option<&str>,
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let Some(project) = props.normalized_tenant_id() else {
+        return false;
+    };
+    if holds_unblocked_project_owner(props, &project) {
+        return true;
+    }
+    let can_delegate = caller_rows(props, &project, false)
+        .iter()
+        .filter(|held| held.permission == permission)
+        .any(|held| {
+            covers_grant(held, scope, labels)
+                || is_row_of_joined_team(held, joined_team, scope, labels)
+        });
+    let target = UserPermission {
+        label_ids: labels.iter().map(|id| label_key(id)).collect(),
+        scope,
+        ..UserPermission::allow(permission)
+    };
+    // The row reaches only the records its labels name, as the server reads it.
+    let target_has_label_scope = target.is_limited_to_labels();
+    let is_blocked = caller_rows(props, &project, true)
+        .iter()
+        .filter(|held| held.permission == permission)
+        .any(|held| {
+            // A grant over everything, or over what is owned, may reach what the caller is
+            // blocked from; ownership is not handed on between holders either.
+            !target_has_label_scope
+                || matches!(
+                    held.scope,
+                    Some(PermissionScope::All | PermissionScope::Owned)
+                )
+                || held.label_ids.is_empty()
+                || held
+                    .label_ids
+                    .iter()
+                    .any(|label| target.label_ids.contains(&label_key(label)))
+        });
+    can_delegate && !is_blocked
+}
+
+/// Why a permission is not handed on (Node's `getPermissionGrantRefusedMessage`): said of a
+/// person's access, or of the permissions a workflow runs with.
+pub fn permission_grant_refused_message(permission: &str, is_workflow: bool) -> String {
+    let permission = permission_title_for_sentence(permission);
+    if is_workflow {
+        return format!(
+            "This workflow cannot grant {permission} because the permissions it runs with do not include that permission at an equal or broader scope."
+        );
+    }
+    format!(
+        "You cannot grant {permission} because your own access does not include that permission at an equal or broader scope."
+    )
+}
+
+/// Why a team's copy of a role's permission is not changed or removed on its own: it is the
+/// role's (Node's `getRoleCopyChangeRefusedMessage`).
+pub fn team_role_copy_change_refused_message(role_name: Option<&str>, permission: &str) -> String {
+    let title = permission_title_for_sentence(permission);
+    match role_name.filter(|name| !name.is_empty()) {
+        Some(role) => format!(
+            "{title} comes with the custom role {role}. Change the role, or take the role away from the team."
+        ),
+        None => format!(
+            "{title} comes with a custom role. Change the role, or take the role away from the team."
+        ),
+    }
+}
+
+/// A second row of `permission` in a role (Node's `getCustomRoleDuplicatePermissionMessage`).
+pub fn custom_role_duplicate_permission_message(role_name: &str, permission: &str) -> String {
+    format!(
+        "{role_name} already has {}.",
+        permission_title_for_sentence(permission)
+    )
+}
+
+/// A second give of the same role to the same team (Node's `TEAM_ALREADY_HAS_ROLE_MESSAGE`).
+pub const TEAM_ALREADY_HAS_ROLE_MESSAGE: &str = "This team already has this role.";
+
+/// A team whose permissions can't be changed is given no role (Node's
+/// `TEAM_NOT_EDITABLE_FOR_ROLES_MESSAGE`).
+pub const TEAM_NOT_EDITABLE_FOR_ROLES_MESSAGE: &str = "This team's permissions can't be changed, so it can't be given a custom role. Create a team of your own and give the role to it.";
+
+/// The refusal of a team permission changed outside the request's project (Node's
+/// `TeamPermissionService.assertProjectMatchesTenant`).
+pub const TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE: &str =
+    "Team permissions can only be managed inside the current project.";
+
+/// Refuses `props` acting on `project_id` outside the project of the request, but for
+/// OneUptime and a master admin (Node's `assertProjectMatchesTenant`), with `message`.
+pub fn assert_project_is_tenant(
+    project_id: &str,
+    props: &InteractionProps,
+    message: &str,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if props
+        .normalized_tenant_id()
+        .is_some_and(|tenant| tenant.eq_ignore_ascii_case(project_id.trim()))
+    {
+        return Ok(());
+    }
+    Err(DbError::NotAuthorized(message.to_string()))
+}
+
+/// Refuses `props` giving a team `permission` at `scope` with `labels`, in Node's words.
+pub fn assert_can_grant_team_permission(
+    props: &InteractionProps,
+    permission: &str,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+    joined_team: Option<&str>,
+) -> Result<(), DbError> {
+    if may_give_team_permission(props, permission, scope, labels, joined_team) {
+        return Ok(());
+    }
+    Err(DbError::NotAuthorized(permission_grant_refused_message(
+        permission,
+        props.user_type == crate::props::UserType::Workflow,
+    )))
+}
+
+/// A scope as a row stores it: `All`, `Owned`, `Labels`, or none.
+pub fn scope_of(value: Option<&Value>) -> Option<PermissionScope> {
+    scope_named(value.and_then(Value::as_str))
+}
+
+/// A scope by its name: `All`, `Owned`, `Labels`, or none.
+pub fn scope_named(name: Option<&str>) -> Option<PermissionScope> {
+    match name {
+        Some("Owned") => Some(PermissionScope::Owned),
+        Some("Labels") => Some(PermissionScope::Labels),
+        Some("All") => Some(PermissionScope::All),
+        _ => None,
+    }
+}
+
 /// The most rows one read takes (`LIMIT_MAX`).
 const LIMIT_MAX: u32 = 10_000;
 
@@ -573,6 +806,281 @@ pub async fn assert_caller_can_take_key(
     }
 }
 
+/// A permission row of a team (`TeamPermission`), as a grant ceiling weighs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamRow {
+    /// The team.
+    pub team_id: String,
+    /// Its name, for a refusal's words.
+    pub team_name: Option<String>,
+    /// The permission.
+    pub permission: String,
+    /// Its scope as stored.
+    pub scope: Option<PermissionScope>,
+    /// Its labels, lower-cased.
+    pub label_ids: Vec<String>,
+}
+
+/// Every row of `team_ids` in `project_id` - or only their blocks - read as OneUptime, page
+/// by page, so a row past one read's limit still counts (Node's `findRowsHandedOnWithTeams`).
+pub async fn team_rows(
+    service: &PgService,
+    team_ids: &[String],
+    project_id: &str,
+    blocks_only: bool,
+) -> Result<Vec<TeamRow>, DbError> {
+    if team_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = object(json!({
+        "teamId": { "_type": "Includes", "value": team_ids },
+        "projectId": project_id,
+    }));
+    if blocks_only {
+        query.insert("isBlockPermission".to_string(), Value::Bool(true));
+    }
+    let select = object(json!({
+        "_id": true, "teamId": true, "permission": true, "scope": true,
+        "labels": { "_id": true }, "team": { "name": true },
+    }));
+    let mut rows = Vec::new();
+    let mut skip = 0_u64;
+    loop {
+        let page = service
+            .find_by(
+                table("TeamPermission")?,
+                query.clone(),
+                Some(&select),
+                Some(&object(json!({ "_id": "ASC" }))),
+                skip,
+                LIMIT_MAX,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?
+            .rows;
+        let read = page.len();
+        rows.extend(page.iter().filter_map(|row| {
+            Some(TeamRow {
+                team_id: row.get("teamId").and_then(crate::relation_id::read)?,
+                team_name: row
+                    .get("team")
+                    .and_then(|team| team.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                permission: row.get("permission").and_then(Value::as_str)?.to_string(),
+                scope: scope_of(row.get("scope")),
+                label_ids: row
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(crate::relation_id::read)
+                    .map(|id| label_key(&id))
+                    .collect(),
+            })
+        }));
+        if read < LIMIT_MAX as usize {
+            return Ok(rows);
+        }
+        skip += u64::from(LIMIT_MAX);
+    }
+}
+
+/// Refuses `props` adding someone to the team `team_id` of `project_id` unless they could
+/// grant every allow and block row of it (Node's
+/// `TeamPermissionService.assertCanGrantTeamPermissions`): joining a team hands a person every
+/// row the team holds, so an inviter could otherwise join - or invite an accomplice to - a more
+/// privileged team. A row the caller holds through the same team covers itself.
+pub async fn assert_can_grant_team_permissions(
+    service: &PgService,
+    team_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    assert_project_is_tenant(project_id, props, TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE)?;
+    // A project owner may hand on every row: nothing to read.
+    if can_grant_every_permission(props) {
+        return Ok(());
+    }
+    let team = [team_id.to_string()];
+    for row in team_rows(service, &team, project_id, false).await? {
+        assert_can_grant_team_permission(
+            props,
+            &row.permission,
+            row.scope,
+            &row.label_ids,
+            Some(team_id),
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuses `props` taking someone out of `team_ids` of `project_id` unless they could grant
+/// every block row of those teams (Node's `TeamPermissionService.assertCanLiftTeamBlocks`): a
+/// block on one team wins over an allow on another, so once a person is out of a team that
+/// blocks a permission, what their other teams allow reaches what the block took away - lifting
+/// it is granting it. `leaves` says the person goes of their own accord, for the words.
+pub async fn assert_can_lift_team_blocks(
+    service: &PgService,
+    team_ids: &[String],
+    project_id: &str,
+    props: &InteractionProps,
+    leaves: bool,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin || team_ids.is_empty() {
+        return Ok(());
+    }
+    assert_project_is_tenant(project_id, props, TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE)?;
+    if can_grant_every_permission(props) {
+        return Ok(());
+    }
+    for block in team_rows(service, team_ids, project_id, true).await? {
+        if may_give_team_permission(
+            props,
+            &block.permission,
+            block.scope,
+            &block.label_ids,
+            None,
+        ) {
+            continue;
+        }
+        let team = block
+            .team_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map_or_else(
+                || "this team".to_string(),
+                |name| format!("the {name} team"),
+            );
+        let permission = permission_title_for_sentence(&block.permission);
+        return Err(DbError::NotAuthorized(if leaves {
+            format!(
+                "You cannot leave {team}: it blocks {permission} for its members, and lifting that block needs {permission} at an equal or broader scope in your own access. Ask a Project Owner to remove you from the team."
+            )
+        } else {
+            format!(
+                "You cannot remove this member from {team}: it blocks {permission} for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block."
+            )
+        }));
+    }
+    Ok(())
+}
+
+/// Refuses `props` giving a team of `project_id` the custom role `role_id` unless they could
+/// give the team each permission of the role directly, at its scope and labels (Node's
+/// `TeamCustomRoleService.assertCanGiveRole`), naming the role and the first permission they
+/// lack. Nothing is refused to whoever may hand on every permission.
+pub async fn assert_can_give_role_to_team(
+    service: &PgService,
+    role_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if can_grant_every_permission(props) {
+        return Ok(());
+    }
+    let found = service
+        .find_by(
+            table("CustomRole")?,
+            object(json!({ "_id": role_id, "projectId": project_id })),
+            Some(&object(json!({ "_id": true, "name": true }))),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let role = found
+        .rows
+        .first()
+        .ok_or_else(|| DbError::BadData("Invalid Custom Role ID".to_string()))?;
+    let role_name = role
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("this role")
+        .to_string();
+    for row in role_permissions(service, role_id, project_id).await? {
+        let scope = scope_named(row.scope.as_deref());
+        if !may_give_team_permission(props, &row.permission, scope, &row.label_ids, None) {
+            return Err(DbError::NotAuthorized(custom_role_grant_refused_message(
+                &role_name,
+                &row.permission,
+                props.user_type == crate::props::UserType::Workflow,
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Never part of a custom role (Node's `PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE`).
+pub const PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE: &[&str] = &["ProjectOwner"];
+
+/// Node's `PROJECT_OWNER_NOT_IN_A_CUSTOM_ROLE_MESSAGE`.
+pub const PROJECT_OWNER_NOT_IN_A_CUSTOM_ROLE_MESSAGE: &str = "Project Owner can't be part of a custom role. Add people to the Owners team to make them Project Owners.";
+
+/// Node's `LABELS_NEED_THE_LABELS_SCOPE_MESSAGE`.
+pub const LABELS_NEED_THE_LABELS_SCOPE_MESSAGE: &str = "Labels limit a permission only with the scope Labels. Pick the scope Labels, or leave the labels out.";
+
+/// Node's `LABELS_SCOPE_NEEDS_A_LABEL_MESSAGE`.
+pub const LABELS_SCOPE_NEEDS_A_LABEL_MESSAGE: &str =
+    "Pick at least one label for the scope Labels, or pick All.";
+
+/// Node's `UNKNOWN_SCOPE_MESSAGE`.
+pub const UNKNOWN_SCOPE_MESSAGE: &str = "The scope of a permission is All, Owned or Labels.";
+
+/// Why a permission may not be part of a role as it is written, in the words the server
+/// refuses it with - or `None` when it may (Node's `getCustomRolePermissionProblem`): what a
+/// team may be given but Project Owner; a scope of All, Owned or Labels, and only All for a
+/// permission that reaches the whole project; labels only with, and at least one for, Labels.
+pub fn custom_role_permission_problem(
+    permission: &Value,
+    scope: &Value,
+    label_count: usize,
+) -> Option<String> {
+    let Some(permission) = permission.as_str().filter(|text| !text.trim().is_empty()) else {
+        return Some("Pick a permission.".to_string());
+    };
+    if PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE.contains(&permission) {
+        return Some(PROJECT_OWNER_NOT_IN_A_CUSTOM_ROLE_MESSAGE.to_string());
+    }
+    if !is_assignable_to_tenant(permission) {
+        return Some(format!(
+            "{} can't be given to a team, so it can't be part of a custom role.",
+            permission_title_for_sentence(permission)
+        ));
+    }
+    // None, as JavaScript reads "none", is All.
+    let scope = match scope {
+        Value::Null | Value::Bool(false) => "All",
+        Value::Number(number) if number.as_f64() == Some(0.0) => "All",
+        Value::String(text) if text.is_empty() => "All",
+        Value::String(text) => text.as_str(),
+        _ => return Some(UNKNOWN_SCOPE_MESSAGE.to_string()),
+    };
+    if !matches!(scope, "All" | "Owned" | "Labels") {
+        return Some(UNKNOWN_SCOPE_MESSAGE.to_string());
+    }
+    if scope != "All" && crate::metadata::is_scope_exempt_permission(permission) {
+        return Some(format!(
+            "{} reaches the whole project and can't be limited. Pick the scope All.",
+            permission_title_for_sentence(permission)
+        ));
+    }
+    if scope != "Labels" && label_count > 0 {
+        return Some(LABELS_NEED_THE_LABELS_SCOPE_MESSAGE.to_string());
+    }
+    if scope == "Labels" && label_count == 0 {
+        return Some(LABELS_SCOPE_NEEDS_A_LABEL_MESSAGE.to_string());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,7 +1202,234 @@ mod tests {
             answers["apiKeyAlreadyHasRole"].as_str(),
             Some(API_KEY_ALREADY_HAS_ROLE_MESSAGE)
         );
+        let not_scoped = text_list(&answers["scopeNotApplicable"]);
+        for permission in &permissions {
+            assert_eq!(
+                crate::metadata::is_scope_exempt_permission(permission),
+                not_scoped.contains(permission),
+                "{permission}"
+            );
+        }
+        for asked in answers["customRolePermissionProblems"]
+            .as_array()
+            .ok_or("no customRolePermissionProblems")?
+        {
+            let labels = asked["labelCount"].as_u64().unwrap_or_default();
+            assert_eq!(
+                custom_role_permission_problem(
+                    &asked["permission"],
+                    &asked["scope"],
+                    usize::try_from(labels).unwrap_or_default()
+                )
+                .as_deref(),
+                asked["problem"].as_str(),
+                "{asked}"
+            );
+        }
+        for asked in answers["permissionGrantRefused"]
+            .as_array()
+            .ok_or("no permissionGrantRefused")?
+        {
+            assert_eq!(
+                Some(permission_grant_refused_message(
+                    asked["permission"].as_str().unwrap_or_default(),
+                    asked["isWorkflow"].as_bool() == Some(true),
+                ))
+                .as_deref(),
+                asked["message"].as_str(),
+                "{asked}"
+            );
+        }
+        for asked in answers["teamRoleCopyChangeRefused"]
+            .as_array()
+            .ok_or("no teamRoleCopyChangeRefused")?
+        {
+            assert_eq!(
+                Some(team_role_copy_change_refused_message(
+                    asked["roleName"].as_str(),
+                    asked["permission"].as_str().unwrap_or_default(),
+                ))
+                .as_deref(),
+                asked["message"].as_str(),
+                "{asked}"
+            );
+        }
+        for asked in answers["customRoleDuplicatePermission"]
+            .as_array()
+            .ok_or("no customRoleDuplicatePermission")?
+        {
+            assert_eq!(
+                Some(custom_role_duplicate_permission_message(
+                    asked["roleName"].as_str().unwrap_or_default(),
+                    asked["permission"].as_str().unwrap_or_default(),
+                ))
+                .as_deref(),
+                asked["message"].as_str(),
+                "{asked}"
+            );
+        }
+        assert_eq!(
+            answers["teamAlreadyHasRole"].as_str(),
+            Some(TEAM_ALREADY_HAS_ROLE_MESSAGE)
+        );
+        assert_eq!(
+            answers["teamNotEditableForRoles"].as_str(),
+            Some(TEAM_NOT_EDITABLE_FOR_ROLES_MESSAGE)
+        );
         Ok(())
+    }
+
+    /// A member of `team` in `PROJECT` holding `rows` through it.
+    fn member_of(team: &str, rows: Vec<UserPermission>) -> InteractionProps {
+        person_holding(
+            rows.into_iter()
+                .map(|row| UserPermission {
+                    team_id: Some(team.to_string()),
+                    ..row
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_team_is_given_only_what_its_giver_holds_at_the_same_or_a_broader_scope() {
+        let admin = person_holding(vec![UserPermission::allow("ProjectAdmin")]);
+        // Project Admin is no grant of Project Owner, nor of what it does not name.
+        assert!(!may_give_team_permission(
+            &admin,
+            "ProjectOwner",
+            None,
+            &[],
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &admin,
+            "DeleteProject",
+            None,
+            &[],
+            None
+        ));
+        assert!(may_give_team_permission(
+            &admin,
+            "ProjectAdmin",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        assert!(!can_grant_every_permission(&admin));
+        let owner = person_holding(vec![UserPermission::allow("ProjectOwner")]);
+        assert!(can_grant_every_permission(&owner));
+        assert!(may_give_team_permission(
+            &owner,
+            "DeleteProject",
+            None,
+            &[],
+            None
+        ));
+        // A label-scoped grant covers a grant of fewer of its labels, scoped to them.
+        let viewer = person_holding(vec![scoped(
+            "MonitorViewer",
+            PermissionScope::Labels,
+            &[L1],
+        )]);
+        let on = |labels: &[&str]| labels.iter().map(|l| (*l).to_string()).collect::<Vec<_>>();
+        assert!(may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L1]),
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L1, L2]),
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &viewer,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            None
+        ));
+        // Owned covers nothing handed on, but the same row of the team being joined.
+        let owned = member_of(
+            L2,
+            vec![scoped("MonitorViewer", PermissionScope::Owned, &[])],
+        );
+        assert!(!may_give_team_permission(
+            &owned,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            None
+        ));
+        assert!(may_give_team_permission(
+            &owned,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            Some(L2)
+        ));
+        assert!(!may_give_team_permission(
+            &owned,
+            "MonitorViewer",
+            Some(PermissionScope::Owned),
+            &[],
+            Some(L1)
+        ));
+        // A block reaches a grant over the whole project, and a labelled grant of its labels.
+        let blocked = person_holding(vec![
+            UserPermission::allow("MonitorViewer"),
+            UserPermission::block("MonitorViewer").with_labels([L2]),
+        ]);
+        assert!(!may_give_team_permission(
+            &blocked,
+            "MonitorViewer",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        assert!(!may_give_team_permission(
+            &blocked,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L2]),
+            None
+        ));
+        assert!(may_give_team_permission(
+            &blocked,
+            "MonitorViewer",
+            Some(PermissionScope::Labels),
+            &on(&[L1]),
+            None
+        ));
+        // OneUptime and a master admin hand on anything.
+        assert!(may_give_team_permission(
+            &InteractionProps::root(),
+            "ProjectOwner",
+            None,
+            &[],
+            None
+        ));
+        assert!(can_grant_every_permission(&InteractionProps::master_admin(
+            None::<String>
+        )));
+        assert_eq!(
+            assert_can_grant_team_permission(&admin, "ProjectOwner", None, &[], None),
+            Err(DbError::NotAuthorized(
+                "You cannot grant Project Owner because your own access does not include that permission at an equal or broader scope.".to_string()
+            ))
+        );
     }
 
     #[test]

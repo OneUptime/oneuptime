@@ -125,6 +125,17 @@ impl BaselineObject {
     }
 }
 
+/// Whether `name` is a table OneUptime writes rows to by that name: one of the
+/// baseline's Distributed tables, which every model's rows go through.
+pub fn is_analytics_table(name: &str) -> bool {
+    ClickHouseBaseline::embedded().is_ok_and(|baseline| {
+        baseline
+            .objects()
+            .iter()
+            .any(|object| object.is_distributed() && object.name() == name)
+    })
+}
+
 /// Table in the target ClickHouse database recording applied schema migrations.
 pub const SCHEMA_MIGRATIONS_TABLE: &str = "ou_ch_schema_migrations";
 
