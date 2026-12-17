@@ -1888,6 +1888,23 @@ pub fn is_server_owned_on_create(col: &PgColumnDescriptor) -> bool {
         || SYSTEM_SERVER_OWNED_COLUMNS.contains(&col.name)
 }
 
+/// Columns whose value every create replaces with their default, whatever was sent
+/// (`forceGetDefaultValueOnCreate`), beside the computed ones, which a create leaves out
+/// anyway ([`is_server_owned_on_create`]).
+const COLUMNS_DEFAULTED_ON_EVERY_CREATE: &[(&str, &str)] = &[
+    ("OpenStackCloudConnectionTest", "status"),
+    ("VMwareVCenterConnectionTest", "status"),
+    ("XcpNgConnectionTest", "status"),
+];
+
+/// Whether a create takes no value for `col` from anyone, and so refuses none: OneUptime
+/// writes its default, or its slug, over whatever was sent (`ColumnPermission
+/// .checkDataColumnPermissions`).
+pub fn is_replaced_on_create(table_name: &str, col: &PgColumnDescriptor) -> bool {
+    col.column_type == Some("Slug")
+        || COLUMNS_DEFAULTED_ON_EVERY_CREATE.contains(&(table_name, col.name))
+}
+
 /// Returns `true` if `col` is server-owned on Update (refused with `400 BadData`).
 ///
 /// Matches Node's `ColumnsOnlyOneUptimeWrites` and `ColumnPermission`: a `computed`

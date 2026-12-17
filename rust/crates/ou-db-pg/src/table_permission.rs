@@ -294,6 +294,20 @@ pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
     format!("You need one of these permissions: {}.", titles.join(", "))
 }
 
+/// Refusal when a create or an update (`operation`) gives a value to a column the caller may
+/// not write (`ColumnRefusalMessage.getWriteRefusal`).
+pub fn column_write_refusal(
+    operation: &str,
+    column: &str,
+    model_name: &str,
+    permissions: &[&str],
+) -> String {
+    format!(
+        "User is not allowed to {operation} on {column} column of {model_name}. {}",
+        column_who_may(operation, permissions)
+    )
+}
+
 /// Refusal when a select clause asks for a column the caller may not read
 /// (`ColumnRefusalMessage.getSelectRefusal`).
 pub fn column_select_refusal(column: &str, permissions: &[&str]) -> String {

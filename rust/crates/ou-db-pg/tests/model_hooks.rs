@@ -705,7 +705,10 @@ async fn a_column_a_create_hook_writes_is_one_its_props_may_write() -> TestResul
             vec![],
         )
         .await;
-    assert!(matches!(refused, Err(DbError::NotAuthorized(_))));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.starts_with("User is not allowed to create on unit column of")),
+        "{refused:?}"
+    );
     assert_eq!(log.take(), vec!["create_error:around:none"]);
 
     // Nor may onBeforeCreate name it for them: checked against the props it goes on with.
@@ -713,7 +716,10 @@ async fn a_column_a_create_hook_writes_is_one_its_props_may_write() -> TestResul
     let refused = service
         .create(metric_type, Map::new(), &telemetry_member, vec![])
         .await;
-    assert!(matches!(refused, Err(DbError::NotAuthorized(_))));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.starts_with("User is not allowed to create on unit column of")),
+        "{refused:?}"
+    );
     assert_eq!(
         log.take(),
         vec!["before_create:MetricType:0", "create_error:around:create"]

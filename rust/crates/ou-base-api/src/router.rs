@@ -2019,13 +2019,13 @@ mod tests {
         assert_eq!(list_json["count"], json!(1));
         assert_eq!(list_json["data"][0]["deletedByUserId"], Value::Null);
 
-        // GET /api/incident/get-list?output-type=csv&skipCount=true
+        // POST /api/incident/get-list?output-type=csv&skipCount=true
         let (st, hdrs, raw) = send_req(
             &app,
-            Method::GET,
+            Method::POST,
             "/api/incident/get-list?output-type=csv&skipCount=true",
             &user_hdrs,
-            None,
+            Some(json!({"select": {"title": true}})),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
@@ -2969,10 +2969,10 @@ mod tests {
         let (test_app, headers) = app_with_incidents(&["=HYPERLINK(\"http://x\")"]).await?;
         let (status, answer_headers, raw) = send_req(
             &test_app.app,
-            Method::GET,
+            Method::POST,
             "/api/incident/get-list?output-type=csv&skipCount=true",
             &borrowed(&headers),
-            None,
+            Some(json!({"select": {"title": true}})),
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
@@ -3205,7 +3205,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readable_columns_only_without_a_select_reads_every_readable_column(
+    async fn readable_columns_only_without_a_select_reads_the_id(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (test_app, user) = app_with_incidents(&["one"]).await?;
         let (status, list) = post_json(
@@ -3220,6 +3220,7 @@ mod tests {
             .as_str()
             .ok_or("no incident")?
             .to_string();
+        assert_eq!(list["data"], json!([{ "_id": id }]));
         let (status, item) = post_json(
             &test_app.app,
             &format!("/api/incident/{id}/get-item"),
@@ -3228,7 +3229,7 @@ mod tests {
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(item["_id"], json!(id));
+        assert_eq!(item, json!({ "_id": id }));
 
         // An update whose list changes are not an object is refused before anything is written.
         let (status, answer) = post_json(
