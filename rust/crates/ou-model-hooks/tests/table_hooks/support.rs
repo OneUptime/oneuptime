@@ -9,8 +9,8 @@ use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
 use ou_db_pg::{
-    relation_id, PgHookRegistry, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    relation_id, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
@@ -32,10 +32,28 @@ const ASK_BOUND: Duration = Duration::from_secs(60);
 pub struct Api {
     _database: TestPgDatabase,
     pub pool: PgPool,
+    /// The service the API asks, for what the server's own code - a workflow - asks it.
+    pub service: PgService,
     router: Router,
     auth: Arc<InMemoryAuthResolver>,
     pub project: Uuid,
-    owner: String,
+    /// The project's owner, and their session.
+    pub owner: Uuid,
+    session: String,
+}
+
+/// What the owner of a project may do: everything in it, and what is their own.
+fn owner_grants(project: Uuid) -> (UserGlobalAccessPermission, UserTenantAccessPermission) {
+    (
+        UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    )
 }
 
 /// An answer: its status and its body.
@@ -62,14 +80,19 @@ impl Api {
             &mut hooks,
             &ModelHookDeps::new().with_postgres(pool.clone()),
         )?;
+        let service_config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            service_config.clone(),
+        );
         let auth = Arc::new(InMemoryAuthResolver::new("table-hooks"));
         let router = BaseApiRouter::build(BaseApiConfig {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             auth_resolver: Arc::clone(&auth) as _,
-            service_config: PgServiceConfig {
-                hooks,
-                ..PgServiceConfig::default()
-            },
+            service_config,
             hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
@@ -77,17 +100,19 @@ impl Api {
         let mut api = Self {
             _database: database,
             pool,
+            service,
             router,
             auth,
             project: Uuid::nil(),
-            owner: String::new(),
+            owner: Uuid::nil(),
+            session: String::new(),
         };
-        (api.project, api.owner) = api.project_of_its_own("Acme").await?;
+        (api.project, api.owner, api.session) = api.project_of_its_own("Acme").await?;
         Ok(Some(api))
     }
 
-    /// A project named `name`, and its owner's session.
-    pub async fn project_of_its_own(&self, name: &str) -> TestResult<(Uuid, String)> {
+    /// A project named `name`, its owner, and their session.
+    pub async fn project_of_its_own(&self, name: &str) -> TestResult<(Uuid, Uuid, String)> {
         let (project, owner) = (Uuid::new_v4(), Uuid::new_v4());
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#,
@@ -113,20 +138,13 @@ impl Api {
             is_subscription_unpaid: false,
             requires_sso: false,
         });
-        self.auth.set_user_global_permissions(
-            owner.to_string(),
-            UserGlobalAccessPermission {
-                project_ids: vec![project.to_string()],
-                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
-            },
-        );
+        let (anywhere, in_project) = owner_grants(project);
+        self.auth
+            .set_user_global_permissions(owner.to_string(), anywhere);
         self.auth.set_user_tenant_permissions(
             owner.to_string(),
             project.to_string(),
-            UserTenantAccessPermission {
-                permissions: vec![UserPermission::allow("ProjectOwner")],
-                is_sso_sign_in_awaited: false,
-            },
+            in_project,
             Vec::new(),
         );
         let session = self.auth.sign_user_jwt(&UserSessionClaims {
@@ -135,7 +153,43 @@ impl Api {
             is_master_admin: false,
             exp: None,
         })?;
-        Ok((project, session))
+        Ok((project, owner, session))
+    }
+
+    /// Who the project's owner is to the service, as a workflow of theirs asks it.
+    pub fn as_owner(&self) -> InteractionProps {
+        let project = self.project.to_string();
+        let (anywhere, in_project) = owner_grants(self.project);
+        let mut props = InteractionProps::for_user(self.owner.to_string(), Some(project.clone()));
+        props.current_plan = Some(PlanType::Enterprise);
+        props.user_global_access_permission = Some(anywhere);
+        props.user_tenant_access_permission = HashMap::from([(project, in_project)]);
+        props
+    }
+
+    /// A row of `table` in the project, written to the database as it is: one no check has
+    /// read. Its id.
+    pub async fn written(&self, table: &str, data: Value) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        let mut row = json!({ "_id": id, "version": 1, "projectId": self.project });
+        if let (Some(row), Some(data)) = (row.as_object_mut(), data.as_object()) {
+            row.extend(data.clone());
+        }
+        let columns: Vec<String> = row
+            .as_object()
+            .into_iter()
+            .flat_map(|row| row.keys())
+            .map(|column| format!("\"{column}\""))
+            .collect();
+        let columns = columns.join(", ");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ({columns})
+               SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+        )))
+        .bind(row)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
     }
 
     /// What the API answers `session`'s `method` request of `/api/<path>` in `project`.
@@ -166,7 +220,7 @@ impl Api {
     /// What the API answers the project's owner, who adds `data` to `table_path`.
     pub async fn add(&self, table_path: &str, data: Value) -> TestResult<Answer> {
         self.ask_as(
-            (self.project, &self.owner),
+            (self.project, &self.session),
             Method::POST,
             table_path,
             json!({ "data": data }),
@@ -187,7 +241,7 @@ impl Api {
     /// What the API answers the project's owner, who changes record `id` of `table_path`.
     pub async fn edit(&self, table_path: &str, id: Uuid, data: Value) -> TestResult<Answer> {
         self.ask_as(
-            (self.project, &self.owner),
+            (self.project, &self.session),
             Method::PUT,
             &format!("{table_path}/{id}"),
             json!({ "data": data }),
@@ -198,7 +252,7 @@ impl Api {
     /// What the API answers the project's owner, who deletes record `id` of `table_path`.
     pub async fn remove(&self, table_path: &str, id: Uuid) -> TestResult<Answer> {
         self.ask_as(
-            (self.project, &self.owner),
+            (self.project, &self.session),
             Method::DELETE,
             &format!("{table_path}/{id}"),
             Value::Null,
@@ -214,5 +268,14 @@ impl Api {
             .fetch_one(&self.pool)
             .await?;
         Ok(value.unwrap_or(Value::Null))
+    }
+
+    /// A RUM application of the project.
+    pub async fn rum_application(&self) -> TestResult<Uuid> {
+        self.written(
+            "RumApplication",
+            json!({ "name": "Shop", "slug": "shop", "appIdentifier": "shop" }),
+        )
+        .await
     }
 }

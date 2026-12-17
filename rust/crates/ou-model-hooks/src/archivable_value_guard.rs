@@ -55,7 +55,7 @@ pub fn archived_namesake_refusal(definition: &ArchivableValueDefinition, name: &
 
 /// Node's `QueryHelper.findWithSameText`: a text column holding `text`, whatever the case of
 /// either - the text matched as it is, none of its characters read as a wildcard.
-fn same_text(text: &str) -> Value {
+pub(crate) fn same_text(text: &str) -> Value {
     let mut glob = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '\\' | '*' | '?') {

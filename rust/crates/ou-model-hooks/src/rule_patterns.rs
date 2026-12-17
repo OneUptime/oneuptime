@@ -1,6 +1,6 @@
-//! What a rule's free-text pattern may be, as Node's `RulePatternMatchUtil` and
-//! `CidrMatchUtil` (`Common/Utils/Rules`, `Common/Utils/NetworkSite`) judge it when a rule is
-//! saved: a case-insensitive regular expression the matcher can run, or a `*` wildcard.
+//! What a rule's free-text pattern may be, as Node's `RulePatternMatchUtil`
+//! (`Common/Utils/Rules`) judges it when a rule is saved: a case-insensitive regular expression
+//! the matcher can run, or a `*` wildcard. [`RulePatternHooks`] checks a rule's as it is saved.
 //! Anything else - `switch-(01`, `[unclosed` - can only ever match nothing, so a rule's save
 //! refuses it while the person is still on the form (OneUptime/oneuptime#2940).
 //!
@@ -13,9 +13,12 @@
 //! `(?P<name>...)` run here and were refused by Node. Where a pattern cannot run, the words
 //! are Node's: a back-reference and a pattern too large to run are named as Node names them.
 
-use ou_model_hooks::js;
+use crate::js;
+use async_trait::async_trait;
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use regex_automata::meta::Regex;
 use regex_automata::util::syntax;
+use serde_json::Value;
 
 /// Node's `MAX_PATTERN_LENGTH` (`LinearRegExp`): a longer pattern is too large to run, refused
 /// before it is read. Counted in UTF-16 units, as JavaScript counts a string's length.
@@ -24,10 +27,6 @@ pub const MAX_PATTERN_LENGTH: usize = 20_000;
 /// How much of a pattern a refusal quotes (`MAX_QUOTED_PATTERN_LENGTH`): a rule's pattern
 /// column holds 500.
 pub const MAX_QUOTED_PATTERN_LENGTH: usize = 500;
-
-/// The longest hostname wildcard a site assignment rule evaluates
-/// (`CidrMatchUtil.MAX_HOSTNAME_PATTERN_LENGTH`): a DNS name tops out at 253 characters.
-pub const MAX_HOSTNAME_PATTERN_LENGTH: usize = 253;
 
 /// Why a pattern that is a regular expression cannot run (`PatternProblemReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,38 +143,93 @@ pub fn is_supported_pattern(pattern: &str) -> bool {
     trimmed.is_empty() || is_valid_regex(trimmed) || is_glob_pattern(trimmed)
 }
 
-/// `CidrMatchUtil.parseIpv4`: `10.0.0.1` as its 32-bit value, or `None` for anything else.
-pub fn parse_ipv4(ip: &str) -> Option<u32> {
-    let octets: Vec<&str> = js::trim(ip).split('.').collect();
-    if octets.len() != 4 {
-        return None;
-    }
-    octets.iter().try_fold(0u32, |value, octet| {
-        let digits_ok = (1..=3).contains(&octet.len()) && octet.bytes().all(|b| b.is_ascii_digit());
-        let octet: u32 = octet.parse().ok().filter(|_| digits_ok)?;
-        (octet <= 255).then_some((value << 8) | octet)
-    })
+/// What a rule's patterns match, for the refusal of one that can only ever match nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct Matched {
+    /// What the rule matches: "a network device".
+    pub what: &'static str,
+    /// A regular expression that would match one, and a wildcard.
+    pub regex: &'static str,
+    pub wildcard: &'static str,
 }
 
-/// `CidrMatchUtil.isValidCidr`: a well-formed IPv4 CIDR, or a bare address (a `/32`).
-pub fn is_valid_cidr(cidr: &str) -> bool {
-    let trimmed = js::trim(cidr);
-    if trimmed.is_empty() {
-        return false;
+/// Refuses `pattern`, which its refusal names `title`, when it is neither a regular expression
+/// the matcher can run nor a wildcard (`validateOne` of Node's rule pattern validators). No
+/// pattern is no criterion.
+pub fn check_pattern(
+    title: &str,
+    pattern: Option<&Value>,
+    matched: &Matched,
+) -> Result<(), DbError> {
+    let Some(pattern) = pattern.and_then(Value::as_str).filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    if is_supported_pattern(pattern) {
+        return Ok(());
     }
-    let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.len() > 2 || parse_ipv4(parts[0]).is_none() {
-        return false;
-    }
-    match parts.get(1) {
-        None => true,
-        Some(prefix) => {
-            (1..=2).contains(&prefix.len())
-                && prefix.bytes().all(|b| b.is_ascii_digit())
-                && prefix.parse::<u32>().is_ok_and(|length| length <= 32)
-        }
+    Err(DbError::BadData(cannot_run_message(title, pattern).unwrap_or_else(|| {
+        format!(
+            "{title} \"{pattern}\" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match {}. Use a regex such as {} or a wildcard such as {}.",
+            matched.what, matched.regex, matched.wildcard
+        )
+    })))
+}
+
+/// The hooks of a rule that matches by name and description: a pattern that can never match is
+/// caught when it is written, rather than silently never doing the rule's work.
+#[derive(Debug, Clone, Copy)]
+pub struct RulePatternHooks {
+    /// The pattern columns, each with the title its refusal names it by.
+    pub columns: &'static [(&'static str, &'static str)],
+    /// What they match.
+    pub matched: Matched,
+}
+
+impl RulePatternHooks {
+    /// Refuses a write whose patterns can never match. Columns it leaves out are not looked at.
+    pub fn check(&self, data: &PgRow) -> Result<(), DbError> {
+        self.columns
+            .iter()
+            .try_for_each(|(column, title)| check_pattern(title, data.get(*column), &self.matched))
     }
 }
+
+#[async_trait]
+impl ModelHooks for RulePatternHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.check(&create_by.data)?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        self.check(&update_by.data)?;
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// The hooks of an SLO label rule and an SLO owner rule (`SloRulePatternValidator`).
+pub const SLO_RULE_PATTERNS: RulePatternHooks = RulePatternHooks {
+    columns: &[
+        ("serviceLevelObjectiveNamePattern", "SLO Name Pattern"),
+        (
+            "serviceLevelObjectiveDescriptionPattern",
+            "SLO Description Pattern",
+        ),
+    ],
+    matched: Matched {
+        what: "an SLO",
+        regex: "checkout-.*",
+        wildcard: "*checkout*",
+    },
+};
 
 #[cfg(test)]
 mod tests {
@@ -215,23 +269,5 @@ mod tests {
         let message = cannot_run_message("Vendor", &long).unwrap_or_default();
         assert!(message.contains("is too large to run"), "{message}");
         assert!(message.contains(&format!("\"{}…\"", "a".repeat(500))));
-    }
-
-    #[test]
-    fn cidrs_are_read_as_node_reads_them() {
-        assert!(is_valid_cidr("10.0.0.0/8"));
-        assert!(is_valid_cidr(" 192.168.1.7 "));
-        assert!(is_valid_cidr("0.0.0.0/0"));
-        for cidr in [
-            "10.0.0.0/33",
-            "10.0.0/8",
-            "10.0.0.256",
-            "10.0.0.0/8/1",
-            "",
-            "a.b.c.d",
-        ] {
-            assert!(!is_valid_cidr(cidr), "{cidr}");
-        }
-        assert_eq!(parse_ipv4("10.0.0.1"), Some(0x0a00_0001));
     }
 }

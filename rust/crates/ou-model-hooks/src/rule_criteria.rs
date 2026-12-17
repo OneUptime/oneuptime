@@ -4,8 +4,7 @@
 //! value of the operator's kind. A configured but malformed payload would fail closed at
 //! match time, so it is refused when it is written.
 
-use super::patterns;
-use ou_model_hooks::js;
+use crate::{js, rule_patterns as patterns};
 use serde_json::{Map, Value};
 
 /// `RULE_CRITERIA_MAX_FILTERS`.

@@ -32,7 +32,7 @@ fn log_view(more: Value) -> Value {
 #[tokio::test]
 async fn a_project_has_one_default_view_of_each_kind() -> TestResult {
     let api = ou_testkit::or_skip!(Api::start().await?);
-    let (elsewhere, its_owner) = api.project_of_its_own("Elsewhere").await?;
+    let (elsewhere, _, its_session) = api.project_of_its_own("Elsewhere").await?;
     for (table, path, more) in [
         ("TraceSavedView", "trace-saved-view", json!({ "query": {} })),
         (
@@ -65,7 +65,7 @@ async fn a_project_has_one_default_view_of_each_kind() -> TestResult {
         );
         let (status, theirs) = api
             .ask_as(
-                (elsewhere, &its_owner),
+                (elsewhere, &its_session),
                 Method::POST,
                 path,
                 json!({ "data": view("Errors", json!({})) }),
@@ -169,27 +169,12 @@ async fn a_project_has_one_default_ai_agent() -> TestResult {
     Ok(())
 }
 
-/// The RUM application saved views read.
-async fn rum_application(api: &Api) -> TestResult<Uuid> {
-    let id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug", "appIdentifier")
-           VALUES ($1, 1, $2, 'Shop', $3, $3)"#,
-    )
-    .bind(id)
-    .bind(api.project)
-    .bind(id.simple().to_string())
-    .execute(&api.pool)
-    .await?;
-    Ok(id)
-}
-
 /// A funnel and a retention table are kept as the read routes take them, under a trimmed name,
 /// and stay what they were saved as.
 #[tokio::test]
 async fn a_saved_funnel_is_kept_as_its_page_reads_it() -> TestResult {
     let api = ou_testkit::or_skip!(Api::start().await?);
-    let application = rum_application(&api).await?;
+    let application = api.rum_application().await?;
     let path = "rum-product-analytics-saved-view";
     let funnel = |name: &str, definition: Value| {
         json!({
@@ -253,7 +238,7 @@ async fn a_saved_funnel_is_kept_as_its_page_reads_it() -> TestResult {
 #[tokio::test]
 async fn an_application_keeps_a_hundred_saved_funnels() -> TestResult {
     let api = ou_testkit::or_skip!(Api::start().await?);
-    let application = rum_application(&api).await?;
+    let application = api.rum_application().await?;
     sqlx::query(
         r#"INSERT INTO "RumProductAnalyticsSavedView"
                ("_id", "version", "projectId", "rumApplicationId", "name", "viewType", "definition")

@@ -2,5 +2,6 @@
 //! each create, edit and delete goes through the API (`BaseApiRouter`) over this crate's hooks,
 //! and the tests read what it answers and what is saved.
 
+mod checks;
 mod saved_views;
 mod support;

@@ -21,6 +21,7 @@ pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
 pub mod cloud_cost_report;
+pub mod column_value;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;
@@ -35,6 +36,7 @@ pub mod incident_feed;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod line_items;
+pub mod llm_costs;
 pub mod metric_type;
 pub mod monitor_probe;
 pub mod monitor_steps_identity;
@@ -47,19 +49,26 @@ pub mod recommendation;
 pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_defaults;
+pub mod rule_criteria;
+pub mod rule_patterns;
 pub mod rum_pages;
 pub mod rum_saved_views;
+pub mod rum_session_pin;
 pub mod runbook;
 pub mod runbook_execution;
+pub mod runbook_rule;
+pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
 pub mod saved_views;
+pub mod service_ai_note;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod status_page_lists;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
@@ -179,6 +188,41 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "RumProductAnalyticsSavedView",
             Arc::new(rum_saved_views::RumProductAnalyticsSavedViewHooks),
+        ),
+        (
+            "RumSessionPin",
+            Arc::new(rum_session_pin::RumSessionPinHooks),
+        ),
+        ("LlmCostBudget", Arc::new(llm_costs::LlmCostBudgetHooks)),
+        ("LlmModelPrice", Arc::new(llm_costs::LlmModelPriceHooks)),
+        ("RunbookRule", Arc::new(runbook_rule::RunbookRuleHooks)),
+        (
+            "RunbookVariable",
+            Arc::new(runbook_variable::RunbookVariableHooks),
+        ),
+        (
+            "ServiceAINote",
+            Arc::new(service_ai_note::ServiceAiNoteHooks),
+        ),
+        (
+            "ServiceLevelObjectiveLabelRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "ServiceLevelObjectiveOwnerRule",
+            Arc::new(rule_patterns::SLO_RULE_PATTERNS),
+        ),
+        (
+            "StatusPageHeaderLink",
+            Arc::new(status_page_lists::HEADER_LINKS),
+        ),
+        (
+            "StatusPageHistoryChartBarColorRule",
+            Arc::new(status_page_lists::HISTORY_CHART_BAR_COLOR_RULES),
+        ),
+        (
+            "UserNotificationEmailRollupSetting",
+            Arc::new(email_rollup::EmailRollupSettingHooks),
         ),
         (
             "Form",
@@ -430,6 +474,18 @@ mod tests {
             "MetricSavedView",
             "RumProductAnalyticsSavedView",
             "TraceSavedView",
+            // Checks on what is written
+            "LlmCostBudget",
+            "LlmModelPrice",
+            "RumSessionPin",
+            "RunbookRule",
+            "RunbookVariable",
+            "ServiceAINote",
+            "ServiceLevelObjectiveLabelRule",
+            "ServiceLevelObjectiveOwnerRule",
+            "StatusPageHeaderLink",
+            "StatusPageHistoryChartBarColorRule",
+            "UserNotificationEmailRollupSetting",
             // Notification log hooks
             "WorkspaceNotificationLog",
         ];

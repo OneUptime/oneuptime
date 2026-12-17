@@ -3974,6 +3974,15 @@ impl PgService {
             fields_left_out: rbac_res.fields_left_out,
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
+        // What the create asks for may stand already (Node's `create` overrides).
+        if let Some(hooks) = hooks {
+            if let Some(record) = hooks.standing_record(ctx, &create_by).await? {
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: create_by.fields_left_out,
+                });
+            }
+        }
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
         // private record only through its owners.
@@ -4172,7 +4181,7 @@ impl PgService {
             .replica_router
             .mark_write(&props, table.table_name);
         *statement = FailedStatement::write(true);
-        let mut persisted = self
+        let inserted = self
             .executor
             .insert(&InsertExecRequest {
                 table,
@@ -4180,7 +4189,24 @@ impl PgService {
                 row: stored_row,
                 m2m_writes,
             })
-            .await?;
+            .await;
+        let mut persisted = match (inserted, hooks) {
+            // Another create made the record first: the create answers with that one.
+            (
+                Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
+                Some(hooks),
+            ) => {
+                let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
+                let Some(record) = standing else {
+                    return Err(taken);
+                };
+                return Ok(CreateResult {
+                    record,
+                    fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
+                });
+            }
+            (inserted, _) => inserted?,
+        };
         *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
