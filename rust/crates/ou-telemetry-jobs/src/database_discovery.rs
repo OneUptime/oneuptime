@@ -20,12 +20,14 @@ use ou_databases::endpoint::{
     identifier, server_display_name, DatabaseEndpoint, Named, Scope, INSTANCE_NAME_ATTRIBUTE,
     NAMESPACE_ATTRIBUTE, NETWORK_SCOPED_NAME_SUFFIXES,
 };
+use ou_databases::evidence::{decide as decide_engine, rename_for, Evidence, NameSource};
 use ou_databases::resolver::{ADDRESS_ATTRIBUTES, PORT_ATTRIBUTES, SYSTEM_ATTRIBUTES};
+use ou_databases::system::{display_name as engine_display_name, normalize as normalize_engine};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::service::Slug;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{
-    create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GREEN_500,
+    create_feed_item, FeedItem, FeedTable, RecordPage, BLUE_500, GRAY_500, GREEN_500,
 };
 use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
@@ -114,6 +116,9 @@ const ORDINAL_SUFFIX_PATTERN: &str = "-[0-9]+$";
 
 /// `NON_BLANK_TEXT_PATTERN`: not blank, as JavaScript's `trim` sees it.
 const NON_BLANK_TEXT_PATTERN: &str = "[^\\t\\n\\v\\f\\r \\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}]";
+
+/// What a feed item of an engine's correction says beside (`writeEngineCorrectedFeed`).
+const ENGINE_CORRECTED_MORE: &str = "Client libraries of wire-compatible databases report the engine they speak to, so a database first seen in application traces can be named after the wrong engine. A stronger source - a container image, a collector receiver or the Database Agent - corrects it. A fork (MariaDB, Valkey, ScyllaDB ...) refines the engine it forks when a source at least as strong names it, or its container image does; application traces alone never override an image or a collector. An engine a person chose is never changed.";
 
 /// A database's feed.
 const DATABASE_SERVER_FEED: FeedTable = FeedTable {
@@ -375,6 +380,14 @@ impl AutoCreateBudget {
 struct DatabaseServerRow {
     id: Uuid,
     project_id: Uuid,
+    name: Option<String>,
+    db_system: Option<String>,
+    db_system_source: Option<String>,
+    discovery_source: Option<String>,
+    server_address: Option<String>,
+    server_port: Option<i32>,
+    kubernetes_namespace: Option<String>,
+    workload_name: Option<String>,
     is_archived: bool,
     auto_archived_at: Option<DateTime<Utc>>,
     workload_identifier: Option<String>,
@@ -468,8 +481,9 @@ async fn find_row(
     id: Uuid,
 ) -> Result<Option<DatabaseServerRow>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT _id, "projectId", "isArchived", "autoArchivedAt", "workloadIdentifier",
-                  "workloadLastSeenAt"
+        r#"SELECT _id, "projectId", name, "dbSystem", "dbSystemSource", "discoverySource",
+                  "serverAddress", "serverPort", "kubernetesNamespace", "workloadName",
+                  "isArchived", "autoArchivedAt", "workloadIdentifier", "workloadLastSeenAt"
            FROM "DatabaseServer"
            WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -481,6 +495,14 @@ async fn find_row(
         Some(DatabaseServerRow {
             id: row.try_get("_id").ok()?,
             project_id: row.try_get("projectId").ok()?,
+            name: row.try_get("name").ok().flatten(),
+            db_system: row.try_get("dbSystem").ok().flatten(),
+            db_system_source: row.try_get("dbSystemSource").ok().flatten(),
+            discovery_source: row.try_get("discoverySource").ok().flatten(),
+            server_address: row.try_get("serverAddress").ok().flatten(),
+            server_port: row.try_get("serverPort").ok().flatten(),
+            kubernetes_namespace: row.try_get("kubernetesNamespace").ok().flatten(),
+            workload_name: row.try_get("workloadName").ok().flatten(),
             is_archived: row.try_get("isArchived").unwrap_or(false),
             auto_archived_at: row.try_get("autoArchivedAt").ok().flatten(),
             workload_identifier: row.try_get("workloadIdentifier").ok().flatten(),
@@ -703,14 +725,134 @@ async fn claim_sibling_endpoints(
     }
 }
 
+/// `applyDatabaseSystemEvidence` with what application traces call the database: the
+/// engine the evidence decides is written - only while the engine and its evidence are still
+/// what was read, and with the name discovery generated for the old engine renamed - and a
+/// change of engine is told in the database's feed. Never fails: a failure is logged.
+async fn apply_engine_evidence(deps: &ExecutorDeps, row: &DatabaseServerRow, system: &str) {
+    let Some(current) = row
+        .db_system
+        .as_deref()
+        .filter(|current| !current.is_empty())
+    else {
+        return;
+    };
+    let current_evidence = Evidence::of_row(
+        row.db_system_source.as_deref(),
+        row.discovery_source.as_deref(),
+    );
+    let Some((decided, evidence)) = decide_engine(
+        Some(current),
+        current_evidence,
+        system,
+        Evidence::ClientSpans,
+    ) else {
+        return;
+    };
+    let engine_changed = normalize_engine(current).as_deref() != Some(decided.as_str());
+    let renamed = if engine_changed {
+        rename_for(
+            &NameSource {
+                name: row.name.as_deref(),
+                db_system: row.db_system.as_deref(),
+                server_address: row.server_address.as_deref(),
+                server_port: row.server_port.map(i64::from),
+                kubernetes_namespace: row.kubernetes_namespace.as_deref(),
+                workload_name: row.workload_name.as_deref(),
+            },
+            &decided,
+        )
+    } else {
+        None
+    };
+    // `writeDatabaseSystemIfUnchanged`: recording stronger evidence of the same engine is
+    // bookkeeping, and moves neither the engine nor `updatedAt`.
+    let written = sqlx::query_scalar::<_, String>(
+        r#"WITH written AS (
+               UPDATE "DatabaseServer"
+               SET "dbSystemSource" = $1,
+                   "dbSystem" = COALESCE($2, "dbSystem"),
+                   name = CASE WHEN $3::text IS NOT NULL AND name IS NOT DISTINCT FROM $4
+                               THEN $3 ELSE name END,
+                   "updatedAt" = CASE WHEN $2::text IS NULL THEN "updatedAt"
+                                      ELSE CURRENT_TIMESTAMP END
+               WHERE _id = $5 AND "projectId" = $6 AND "deletedAt" IS NULL
+                 AND "dbSystem" IS NOT DISTINCT FROM $7
+                 AND "dbSystemSource" IS NOT DISTINCT FROM $8
+               RETURNING name
+           )
+           SELECT name FROM written"#,
+    )
+    .bind(evidence.as_str())
+    .bind(engine_changed.then_some(decided.as_str()))
+    .bind(renamed.as_deref())
+    .bind(row.name.as_deref())
+    .bind(row.id)
+    .bind(row.project_id)
+    .bind(current)
+    .bind(row.db_system_source.as_deref())
+    .fetch_optional(&deps.pool)
+    .await;
+    match written {
+        // Another writer changed the engine or its evidence since the row was read: theirs
+        // stands, and is theirs to tell.
+        Ok(None) => {}
+        Ok(Some(_)) if engine_changed => {
+            tracing::info!(
+                "DatabaseServerService: database {} is now identified as {decided} (was {current}), from {} evidence.",
+                row.id,
+                evidence.as_str()
+            );
+            let link = database_link(deps, row.project_id, row.id).await;
+            let now_shown = engine_display_name(&decided);
+            let was_shown = engine_display_name(current);
+            let info = FeedMarkdown::template(
+                &[
+                    "🔎 ",
+                    " is now identified as **",
+                    "** (it was shown as ",
+                    "), from ",
+                    ".",
+                ],
+                &[
+                    MarkdownArg::Markdown(&link),
+                    MarkdownArg::Text(&now_shown),
+                    MarkdownArg::Text(&was_shown),
+                    MarkdownArg::Text(evidence.label()),
+                ],
+            );
+            create_feed_item(
+                &deps.service,
+                DATABASE_SERVER_FEED,
+                FeedItem {
+                    record_id: row.id.to_string(),
+                    project_id: row.project_id.to_string(),
+                    event_type: "DatabaseServerUpdated".to_string(),
+                    feed_info_in_markdown: info.into_string(),
+                    more_information_in_markdown: Some(ENGINE_CORRECTED_MORE.to_string()),
+                    display_color: Some(GRAY_500.to_string()),
+                    ..FeedItem::default()
+                },
+            )
+            .await;
+        }
+        Ok(Some(_)) => {}
+        Err(error) => tracing::warn!(
+            "DatabaseServerService: could not update the engine of database {}: {error}",
+            row.id
+        ),
+    }
+}
+
 /// `findOrCreateByEndpoint(…, allowCreate: false)` for client spans: the row that owns the
-/// endpoint, matched now, restored when discovery archived it while its workload is still
-/// there. None for an endpoint nothing owns, and for the archived row of a workload that is
+/// endpoint, matched now, its engine weighed against the one the spans name, and restored
+/// when discovery archived it while its workload is still there. None for an endpoint nothing owns, and for the archived row of a workload that is
 /// gone, which application traces neither restore nor see.
 async fn find_owner_row(
     deps: &ExecutorDeps,
     project_id: Uuid,
     endpoint: &str,
+    system: &str,
     now: DateTime<Utc>,
 ) -> Result<Option<DatabaseServerRow>, sqlx::Error> {
     let Some(owner) = find_owner(deps, project_id, endpoint).await? else {
@@ -722,6 +864,8 @@ async fn find_owner_row(
     }
     mark_endpoint_matched(deps, &owner, now).await;
     if let Some(row) = &row {
+        // `recordOwnerSighting`: the engine reported is weighed, then the row is restored.
+        apply_engine_evidence(deps, row, system).await;
         if !row.is_workload_gone(now) {
             restore_if_auto_archived(deps, row).await;
         }
@@ -817,7 +961,7 @@ async fn create_row(
         if created_here {
             delete_orphan(deps, project_id, row.id).await;
         }
-        return Ok(find_owner_row(deps, project_id, &formatted, now)
+        return Ok(find_owner_row(deps, project_id, &formatted, &system, now)
             .await?
             .map(|owner| (owner, false)));
     }
@@ -931,7 +1075,9 @@ async fn match_database(
     if !owned.is_empty() {
         let mut rows: Vec<DatabaseServerRow> = Vec::new();
         for endpoint in &owned {
-            if let Some(row) = find_owner_row(deps, project_id, endpoint, now).await? {
+            if let Some(row) =
+                find_owner_row(deps, project_id, endpoint, &discovered.system, now).await?
+            {
                 if !rows.iter().any(|seen| seen.id == row.id) {
                     rows.push(row);
                 }
@@ -1148,6 +1294,14 @@ mod tests {
         let row = DatabaseServerRow {
             id: Uuid::nil(),
             project_id: Uuid::nil(),
+            name: None,
+            db_system: Some("postgresql".to_string()),
+            db_system_source: None,
+            discovery_source: Some(CLIENT_SPANS.to_string()),
+            server_address: None,
+            server_port: None,
+            kubernetes_namespace: None,
+            workload_name: None,
             is_archived: true,
             auto_archived_at: Some(at("2026-09-20T10:00:00Z")),
             workload_identifier: Some("postgresql|kubernetes:prod/shop/statefulset/pg".to_string()),

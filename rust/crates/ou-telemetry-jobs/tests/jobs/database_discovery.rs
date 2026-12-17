@@ -180,7 +180,41 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     )
     .await?;
 
+    // A database traces found as MySQL, whose clients now say MariaDB: refined and renamed.
+    let shop = Uuid::new_v4();
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "DatabaseServer" (_id, "createdAt", "updatedAt", version, "projectId", name, slug,
+                   "databaseIdentifier", "dbSystem", "serverAddress", "serverPort", "discoverySource", "isArchived")
+               VALUES ('{shop}', NOW(), NOW(), 1, '{project}', 'MySQL shop-db.example.com:3306', 'shop-{short}',
+                   'mysql|shop-db.example.com:3306', 'mysql', 'shop-db.example.com', 3306, '{CLIENT_SPANS}', false)"#,
+            short = &shop.simple().to_string()[..8],
+        ),
+    )
+    .await?;
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "DatabaseServerEndpoint" (_id, "createdAt", "updatedAt", version, "projectId",
+                   "databaseServerId", endpoint, "isPrimary", source)
+               VALUES ('{}', NOW(), NOW(), 1, '{project}', '{shop}', 'shop-db.example.com:3306', true, 'auto')"#,
+            Uuid::new_v4(),
+        ),
+    )
+    .await?;
+
     let mut spans = Vec::new();
+    spans.extend(calls(
+        project,
+        a_minute_ago,
+        3,
+        "SELECT cart",
+        &[
+            ("db.system.name", "mariadb"),
+            ("server.address", "shop-db.example.com"),
+        ],
+    ));
     // Busy, named by host: made.
     spans.extend(calls(
         project,
@@ -297,6 +331,7 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
         identifiers,
         vec![
             "mongodb|orders-shard-00-00.abcde.mongodb.net:27017",
+            "mysql|shop-db.example.com:3306",
             "postgresql|billing-db.example.com:5432",
             "postgresql|inventory.shop.svc.cluster.local:5432@prod-eu",
             "postgresql|orders-db.example.com:5432",
@@ -398,6 +433,39 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
     .await?;
     assert_eq!(restored, 1);
 
+    // Traces found it as MySQL; its clients now name MariaDB, a fork of it: refined, renamed,
+    // and its feed says so.
+    let shop_row = row_of("mysql|shop-db.example.com:3306")?;
+    assert_eq!(shop_row.try_get::<Uuid, _>("_id")?, shop);
+    assert_eq!(shop_row.try_get::<String, _>("dbSystem")?, "mariadb");
+    assert_eq!(
+        shop_row.try_get::<String, _>("name")?,
+        "MariaDB shop-db.example.com:3306"
+    );
+    let source: Option<String> =
+        sqlx::query_scalar(r#"SELECT "dbSystemSource" FROM "DatabaseServer" WHERE _id = $1"#)
+            .bind(shop)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(source.as_deref(), Some(CLIENT_SPANS));
+    let identified: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "DatabaseServerFeed"
+           WHERE "databaseServerId" = $1 AND "databaseServerFeedEventType" = 'DatabaseServerUpdated'"#,
+    )
+    .bind(shop)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(identified.len(), 1, "{identified:?}");
+    assert!(
+        identified[0].contains(
+            "is now identified as **MariaDB** (it was shown as MySQL), from application traces."
+        ),
+        "{}",
+        identified[0]
+    );
+    // A person's database keeps its engine whatever its clients say.
+    assert_eq!(billing_row.try_get::<String, _>("dbSystem")?, "postgresql");
+
     // The cluster: found under its busiest member, the other its alias, named after the cluster.
     let mongo_row = row_of("mongodb|orders-shard-00-00.abcde.mongodb.net:27017")?;
     let mongo_id: Uuid = mongo_row.try_get("_id")?;
@@ -428,13 +496,13 @@ async fn the_databases_services_call_are_found_made_and_seen_from_their_spans() 
 
     // A second run makes nothing more and writes no second Created item.
     let again = run(&deps, &ch, project, now, &SETTINGS).await;
-    assert_eq!(again, 5);
+    assert_eq!(again, 6);
     let databases: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#)
             .bind(project)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(databases, 5);
+    assert_eq!(databases, 6);
     let created_items: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DatabaseServerFeed"
            WHERE "projectId" = $1 AND "databaseServerFeedEventType" = 'DatabaseServerCreated'"#,

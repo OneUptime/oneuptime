@@ -5,6 +5,7 @@
 pub mod catalog;
 pub mod discovery;
 pub mod endpoint;
+pub mod evidence;
 pub mod resolver;
 pub mod system;
 pub mod text;
