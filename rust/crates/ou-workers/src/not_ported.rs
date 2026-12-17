@@ -681,7 +681,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
+        "A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
