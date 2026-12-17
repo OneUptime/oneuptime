@@ -318,13 +318,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/scheduled-maintenance/generate-note-from-ai/:scheduledMaintenanceId",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-trusted-proxies/automatic",
