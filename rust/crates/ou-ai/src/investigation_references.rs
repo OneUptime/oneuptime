@@ -11,7 +11,7 @@ use crate::investigation_card::SubjectKind;
 /// How many a report links (`DEFAULT_EVENT_REFERENCE_LIMIT`).
 const MAX_REFERENCES: usize = 25;
 /// The most records one lookup reads (`MAX_REFERENCE_LOOKUP_ROWS`).
-const MAX_LOOKUP_ROWS: i64 = 100;
+const MAX_LOOKUP_ROWS: u32 = 100;
 /// The punctuation that may stand between a word and its `#`, and how much of it.
 const GAP_PUNCTUATION: &str = ":([*_";
 const MAX_GAP_PUNCTUATION: usize = 4;
