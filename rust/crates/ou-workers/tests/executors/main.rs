@@ -2,6 +2,7 @@
 //! `register_executors` fills) on a database holding the schema a new
 //! installation has.
 
+mod ai_agent_status;
 mod audit_regression_fixes;
 mod container_host_counts;
 mod credentials_at_rest;
@@ -26,3 +27,4 @@ mod support;
 mod update_check;
 mod user_on_call_log;
 mod workspace_apps;
+mod workspace_user_groups;

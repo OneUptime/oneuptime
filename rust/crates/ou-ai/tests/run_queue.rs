@@ -9,6 +9,7 @@
 //! `InvestigationQueue.enqueue`): the record says why.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_ai::run_queue::{
@@ -19,6 +20,7 @@ use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::*;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::DbError;
+use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -586,6 +588,8 @@ async fn a_used_up_budget_or_daily_limit_queues_nothing() -> TestResult {
 #[tokio::test]
 async fn a_new_incident_past_the_daily_limit_says_why_and_is_not_queued() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let queue = ou_jobs::PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
     let service = ai_service_on(&pool);
     let limited = project(
         &pool,
@@ -628,10 +632,20 @@ async fn a_new_incident_past_the_daily_limit_says_why_and_is_not_queued() -> Tes
     let another = open_incident(&pool, limited).await?;
     let outcome =
         trigger_investigation_on_create(&pool, None, limited, "incident", another).await?;
-    assert!(
-        matches!(outcome, InvestigationTriggerOutcome::Queued { .. }),
-        "{outcome:?}"
-    );
+    let InvestigationTriggerOutcome::Queued { run_id } = outcome else {
+        return Err(format!("it is queued: {outcome:?}").into());
+    };
     assert_eq!(incident_runs_and_decision(&pool, another).await?, (1, None));
+    // Its run, and only its, waits for a worker.
+    let lease = Duration::from_secs(60);
+    let job = queue
+        .claim_next("AIInvestigation", "a-worker", lease)
+        .await?
+        .ok_or("a job")?;
+    assert_eq!(job.payload["runId"], json!(run_id.to_string()));
+    let next = queue
+        .claim_next("AIInvestigation", "a-worker", lease)
+        .await?;
+    assert!(next.is_none(), "{next:?}");
     Ok(())
 }

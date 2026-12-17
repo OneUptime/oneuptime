@@ -2853,6 +2853,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "rcgen",
+ "regex-automata",
  "rustls",
  "serde",
  "serde_json",
@@ -3237,6 +3238,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-markdown",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-testkit",
@@ -3251,6 +3253,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

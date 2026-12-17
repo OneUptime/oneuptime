@@ -2625,6 +2625,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2975,6 +2976,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-markdown",
+ "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
  "ou-tz",
@@ -2986,6 +2988,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
