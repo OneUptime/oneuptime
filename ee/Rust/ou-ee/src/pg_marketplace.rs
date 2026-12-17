@@ -2,7 +2,7 @@
 //! `MarketplaceSubscription`, `MarketplaceUsageReport`, `MarketplaceCharge`,
 //! `VercelMarketplaceInstallation`) and HTTP routers (`#13706`).
 
-use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
+use crate::caller::{sent, thrown, thrown_error, with_callers, Caller, EeAuth};
 use crate::marketplace::{
     claim_key, constant_time_secret_eq, is_azure_webhook_call, is_foreign_page_request,
     posted_token, redirect_with_claim_cookie, refused_arrival, vercel_error,
@@ -105,6 +105,66 @@ impl fmt::Display for CompleteClaimError {
 impl From<sqlx::Error> for CompleteClaimError {
     fn from(err: sqlx::Error) -> Self {
         Self::Storage(err.to_string())
+    }
+}
+
+/// Who may move a project's billing onto a marketplace purchase: its owners and the people
+/// who manage its billing, the same rule as Change Plan (`MarketplacePurchaseClaim`).
+const MAY_LINK_A_PURCHASE: &[&str] = &["ProjectOwner", "ManageProjectBilling"];
+
+/// `MarketplacePurchaseClaim.validateChoice`: the chosen project is none of the buyer's.
+const NOT_A_MEMBER_OF_THE_PROJECT: &str = "You are not a member of this project.";
+
+/// `MarketplacePurchaseClaim.validateChoice`: neither a project nor a new one was chosen.
+const CHOOSE_A_PROJECT_OR_NAME_ONE: &str = "Choose a project for this purchase, or name a new one.";
+
+/// Why one of the buyer's projects cannot take a purchase
+/// (`MarketplacePurchaseProjectRefusal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectRefusal {
+    AlreadyBilledByMarketplace,
+    BoughtFromReseller,
+    NotBillingManager,
+}
+
+impl ProjectRefusal {
+    /// `MarketplacePurchaseClaim.getRefusal`, in its order: billed by a marketplace
+    /// already, bought from a reseller, or chosen by somebody who may not change how it is
+    /// billed.
+    fn of(is_billed_by_marketplace: bool, is_resold: bool, may_link: bool) -> Option<Self> {
+        if is_billed_by_marketplace {
+            Some(Self::AlreadyBilledByMarketplace)
+        } else if is_resold {
+            Some(Self::BoughtFromReseller)
+        } else if !may_link {
+            Some(Self::NotBillingManager)
+        } else {
+            None
+        }
+    }
+
+    /// The value the purchase page reads (`MarketplacePurchaseProjectRefusal`).
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::AlreadyBilledByMarketplace => "already_billed_by_marketplace",
+            Self::BoughtFromReseller => "bought_from_reseller",
+            Self::NotBillingManager => "not_billing_manager",
+        }
+    }
+
+    /// `MarketplacePurchaseClaim.describeRefusal`.
+    const fn words(self) -> &'static str {
+        match self {
+            Self::AlreadyBilledByMarketplace => {
+                "This project is already billed through a cloud marketplace purchase."
+            }
+            Self::BoughtFromReseller => {
+                "This project was bought from a OneUptime reseller, which bills it."
+            }
+            Self::NotBillingManager => {
+                "Only the Project Owners, or people who manage its billing, can change how it is billed."
+            }
+        }
     }
 }
 
@@ -1948,7 +2008,7 @@ async fn pg_claimed_purchase(
     state: &PgCloudMarketplaceState,
     headers: &HeaderMap,
     caller: &Caller,
-) -> Result<(Uuid, Uuid, Option<Uuid>, PendingMarketplaceClaim), Response> {
+) -> Result<(Uuid, Uuid, PendingMarketplaceClaim), Response> {
     if is_foreign_page_request(headers, &state.public_origin) {
         return Err(sent(StatusCode::FORBIDDEN, NOT_FROM_ONEUPTIME));
     }
@@ -1967,10 +2027,43 @@ async fn pg_claimed_purchase(
     let Some(user_id) = session.user_id().and_then(|raw| Uuid::parse_str(raw).ok()) else {
         return Err(thrown(StatusCode::UNAUTHORIZED, PLEASE_SIGN_IN));
     };
-    let project_id = session
-        .project_id()
-        .and_then(|raw| Uuid::parse_str(raw).ok());
-    Ok((sub_id, user_id, project_id, claim))
+    Ok((sub_id, user_id, claim))
+}
+
+/// Whether the buyer may link a purchase to `project_id`, as
+/// `MarketplacePurchaseClaim.validateChoice` asked before the marketplace is asked anything:
+/// it is one of the buyer's projects and not blocked, and its refusal
+/// ([`ProjectRefusal::of`]) is none. Refused in Node's words.
+async fn assert_may_link(
+    state: &PgCloudMarketplaceState,
+    caller: &Caller,
+    user_id: Uuid,
+    project_id: Uuid,
+) -> Result<(), Response> {
+    let project: Option<(bool, bool, bool)> = sqlx::query_as(
+        r#"SELECT "billingMarketplace" IS NOT NULL, "resellerId" IS NOT NULL,
+                  COALESCE("isBlocked", false)
+           FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(state.store.pool())
+    .await
+    .map_err(mp_err_str)
+    .map_err(db_error)?;
+    let buyer = caller
+        .user_in_project(&user_id.to_string(), &project_id.to_string())
+        .await
+        .map_err(|err| thrown_error(&err))?;
+    let (Some((is_billed_by_marketplace, is_resold, false)), Some(buyer)) = (project, buyer) else {
+        return Err(thrown(StatusCode::BAD_REQUEST, NOT_A_MEMBER_OF_THE_PROJECT));
+    };
+    let may_link = buyer.holds_any_of(MAY_LINK_A_PURCHASE);
+    match ProjectRefusal::of(is_billed_by_marketplace, is_resold, may_link) {
+        Some(refusal) => Err(thrown(StatusCode::BAD_REQUEST, refusal.words())),
+        None => Ok(()),
+    }
 }
 
 fn build_purchase_details_payload(
@@ -2010,7 +2103,7 @@ async fn pg_purchase_details_handler(
     if !state.is_billing_enabled {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let (_, user_id, _, claim) = pg_claimed_purchase(&state, &headers, &caller).await?;
+    let (_, user_id, claim) = pg_claimed_purchase(&state, &headers, &caller).await?;
     let email: String = sqlx::query_scalar(
         r#"SELECT email FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
     )
@@ -2020,14 +2113,18 @@ async fn pg_purchase_details_handler(
     .map_err(mp_err_str)
     .map_err(db_error)?
     .unwrap_or_default();
-    let project_rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-        r#"SELECT DISTINCT p."_id", p."name", p."billingMarketplace"
+    // Every project of the buyer's that is not blocked, each with why this purchase cannot
+    // pay for it, if it cannot (`MarketplacePurchaseClaim.listProjects`).
+    let project_rows: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
+        r#"SELECT DISTINCT p."_id", p."name", p."billingMarketplace" IS NOT NULL,
+                  p."resellerId" IS NOT NULL
            FROM "Project" p
            JOIN "TeamMember" tm ON tm."projectId" = p."_id"
            WHERE tm."userId" = $1
              AND tm."hasAcceptedInvitation" = true
              AND tm."deletedAt" IS NULL
              AND p."deletedAt" IS NULL
+             AND NOT COALESCE(p."isBlocked", false)
            ORDER BY p."name" ASC"#,
     )
     .bind(user_id)
@@ -2035,21 +2132,24 @@ async fn pg_purchase_details_handler(
     .await
     .map_err(mp_err_str)
     .map_err(db_error)?;
-    let projects: Vec<Value> = project_rows
-        .into_iter()
-        .map(|(pid, name, existing_mp)| {
-            let eligible = existing_mp.is_none();
-            let mut item = serde_json::json!({
-                "id": pid.to_string(),
-                "name": name,
-                "isEligible": eligible,
-            });
-            if !eligible {
-                item["refusal"] = serde_json::json!("already-marketplace");
-            }
-            item
-        })
-        .collect();
+    let mut projects: Vec<Value> = Vec::with_capacity(project_rows.len());
+    for (pid, name, is_billed_by_marketplace, is_resold) in project_rows {
+        let buyer = caller
+            .user_in_project(&user_id.to_string(), &pid.to_string())
+            .await
+            .map_err(|err| thrown_error(&err))?;
+        let may_link = buyer.is_some_and(|buyer| buyer.holds_any_of(MAY_LINK_A_PURCHASE));
+        let refusal = ProjectRefusal::of(is_billed_by_marketplace, is_resold, may_link);
+        let mut item = serde_json::json!({
+            "id": pid.to_string(),
+            "name": name,
+            "isEligible": refusal.is_none(),
+        });
+        if let Some(refusal) = refusal {
+            item["refusal"] = serde_json::json!(refusal.as_str());
+        }
+        projects.push(item);
+    }
     Ok((
         StatusCode::OK,
         Json(build_purchase_details_payload(&claim, &email, projects)),
@@ -2073,12 +2173,15 @@ struct PgPurchaseCompleteBody {
     new_project: Option<NewProjectChoice>,
 }
 
-fn parse_claim_project_target(
-    raw_body: &[u8],
-    session_project_id: Option<Uuid>,
-) -> Result<ClaimProjectTarget, Response> {
+/// The project the buyer chose: `projectId`, else a new one (`newProject`, or `projectName`
+/// and `planId`). Neither is refused, as `MarketplacePurchaseClaim.validateChoice` refused it:
+/// the project the request otherwise names is not a choice.
+fn parse_claim_project_target(raw_body: &[u8]) -> Result<ClaimProjectTarget, Response> {
     if raw_body.is_empty() {
-        return Ok(ClaimProjectTarget::Existing(session_project_id));
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            CHOOSE_A_PROJECT_OR_NAME_ONE,
+        ));
     }
     let body: PgPurchaseCompleteBody = serde_json::from_slice(raw_body)
         .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid JSON body."))?;
@@ -2099,7 +2202,10 @@ fn parse_claim_project_target(
             plan_id: body.plan_id,
         });
     }
-    Ok(ClaimProjectTarget::Existing(session_project_id))
+    Err(thrown(
+        StatusCode::BAD_REQUEST,
+        CHOOSE_A_PROJECT_OR_NAME_ONE,
+    ))
 }
 
 async fn pg_purchase_complete_handler(
@@ -2111,9 +2217,11 @@ async fn pg_purchase_complete_handler(
     if !state.is_billing_enabled {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let (sub_id, user_id, session_project_id, claim) =
-        pg_claimed_purchase(&state, &headers, &caller).await?;
-    let target = parse_claim_project_target(&raw_body, session_project_id)?;
+    let (sub_id, user_id, claim) = pg_claimed_purchase(&state, &headers, &caller).await?;
+    let target = parse_claim_project_target(&raw_body)?;
+    if let ClaimProjectTarget::Existing(Some(project_id)) = target {
+        assert_may_link(&state, &caller, user_id, project_id).await?;
+    }
     let linked_project_id = state
         .store
         .complete_claim_target(sub_id, user_id, target, claim.marketplace)
