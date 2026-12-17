@@ -627,7 +627,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
         .record;
     let inc_id = inc["_id"].as_str().ok_or("incident _id")?.to_string();
 
-    // Update rootCause + title -> RootCause & IncidentUpdated feed entries.
+    // Update rootCause + title -> one IncidentUpdated entry that says both, as Node wrote it.
     service
         .update_by(
             table("Incident")?,
@@ -655,6 +655,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
         )
         .await?;
 
+    // Only OneUptime's own write - a monitor's evaluation - has its post wait for the job.
     let mut deferred_tl = CreateBy::new(
         row(json!({
             "projectId": project_id.to_string(),
@@ -662,7 +663,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
             "incidentStateId": states.inc_resolved.to_string(),
             "startsAt": (Utc::now() + Duration::seconds(5)).to_rfc3339(),
         })),
-        props.clone(),
+        InteractionProps::root(),
     );
     deferred_tl
         .misc_data_props
@@ -715,7 +716,6 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
     .await?;
     for expected in [
         "IncidentCreated",
-        "RootCause",
         "IncidentUpdated",
         "IncidentStateChanged",
         "OwnerUserAdded",
@@ -726,6 +726,26 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
             "missing IncidentFeed event {expected}; got {inc_feed_types:?}"
         );
     }
+
+    assert!(
+        !inc_feed_types.iter().any(|t| t == "RootCause"),
+        "an edit of the root cause is told in its IncidentUpdated entry; got {inc_feed_types:?}"
+    );
+    let updated: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1::uuid AND "incidentFeedEventType" = 'IncidentUpdated'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        updated
+            .iter()
+            .any(|entry| entry.contains("**📄 Root Cause**:\n\nRedis OOM")
+                && entry.contains("**Title**:\n\nCheckout 502 (Redis)")),
+        "{updated:?}"
+    );
 
     // Verify ou_jobs received RecordCreatedFollowUp AND RecordStateChangeFollowUp.
     let queued_names: Vec<String> = sqlx::query_scalar(

@@ -908,6 +908,8 @@
     {"name":"INSTALLED_WITH","group":"internal","type":"string","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"NGINX_PROXY_PROTOCOL","group":"internal","type":"boolean","isExact":true,"restart":"process","readBy":["ingress"],"owner":"internal"},
     {"name":"NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES","group":"internal","type":"string","restart":"process","readBy":["ingress"],"owner":"internal"},
+    {"name":"NGINX_TRUSTED_EDGE_ADDRESSES","group":"internal","type":"string","restart":"process","readBy":["ingress"],"owner":"internal"},
+    {"name":"NGINX_TRUSTED_EDGE_ONLY","group":"internal","type":"boolean","isExact":true,"restart":"process","readBy":["ingress"],"owner":"internal"},
     {"name":"NODE_ENV","group":"internal","type":"string","default":"production","restart":"process","readBy":["app"],"owner":"internal"},
     {"name":"NODE_EXTRA_CA_CERTS","group":"internal","type":"string","restart":"process","readBy":["app","probe","runner","ingress","scripts"],"owner":"internal"},
     {"name":"ONEUPTIME_URL","group":"internal","type":"string","restart":"process","readBy":["app"],"owner":"internal"},

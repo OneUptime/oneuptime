@@ -11,6 +11,7 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod account_writes;
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
@@ -20,18 +21,24 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod card_facts;
 pub mod cloud_account;
 pub mod cloud_cost_report;
 pub mod cloud_resource;
 pub mod column_value;
+pub mod created_entries;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;
 pub mod data_alert;
 pub mod data_pipeline_owner_rules;
 pub mod deps;
+pub mod edit_entries;
 pub mod email_rollup;
+pub mod entry_words;
+pub mod episode_members;
 pub mod feed;
+pub mod feed_posts;
 pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
@@ -48,12 +55,15 @@ pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
 pub mod monitor_steps_identity;
+pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_feeds;
 pub mod owner_picks;
 pub mod project_default_row;
 pub mod recommendation;
+pub mod record_entries;
+pub mod record_follow_up;
 pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_ai_access;
@@ -78,6 +88,7 @@ pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
 pub mod slo_owners;
+pub mod state_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
@@ -141,6 +152,13 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            account_writes::USER_TABLE,
+            Arc::new(account_writes::AccountWriteHooks::new(
+                deps.cache.clone(),
+                deps.access_changes.clone(),
+            )),
         ),
         (
             "ApiKeyPermission",
@@ -442,6 +460,14 @@ pub fn register_model_hooks(
             Arc::new(email_rollup::ServerWritesOnlyHooks::new(refusal)),
         )?;
     }
+    for table in account_writes::CONFIRMED_BY_MASTER_ADMIN_TABLES {
+        registry.register_additional(
+            table,
+            Arc::new(account_writes::ConfirmedByMasterAdminHooks::new(
+                deps.cache.clone(),
+            )),
+        )?;
+    }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
     notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
@@ -496,6 +522,9 @@ mod tests {
             "MonitorProbe",
             "UserTotpAuth",
             "UserWebAuthn",
+            "User",
+            "GlobalSSO",
+            "GlobalOIDC",
             "Dashboard",
             "DashboardPlaylist",
             "Form",

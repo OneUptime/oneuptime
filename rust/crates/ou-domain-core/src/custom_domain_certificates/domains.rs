@@ -8,18 +8,21 @@
 //! proves a domain reaches this installation, and the budget the kind's sweeps share.
 
 use super::orders::{
-    certificates_expiring_before, find_certificates_by_domain, for_each_with_concurrency,
-    is_due_for_renewal, pick_for_this_run, record_failure, remove_certificate,
-    without_those_waiting_to_retry, CertificateOrderFailureCause, CertificateOrderOutcome,
-    CertificateOrderReason, CertificateOrders, CnameCheck, FirstOrder, OrderCert, OrderShare,
-    RecordAsOrdered, StoredCertificate, DOMAIN_LOOKUP_CHUNK_SIZE, RENEW_LEAD_TIME_MAX_IN_DAYS,
+    certificates_expiring_before, failures_of, find_certificates_by_domain,
+    for_each_with_concurrency, is_due_for_renewal, pick_for_this_run, record_failure,
+    remove_certificate, without_those_waiting_to_retry, CertificateOrderFailureCause,
+    CertificateOrderOutcome, CertificateOrderReason, CertificateOrders, CnameCheck, FirstOrder,
+    OrderCert, OrderFailure, OrderLock, OrderShare, RecordAsOrdered, StoredCertificate,
+    DOMAIN_LOOKUP_CHUNK_SIZE, RENEW_LEAD_TIME_MAX_IN_DAYS,
 };
 use super::reach::{check_cname, is_success, unchecked, CnameCheckRequest, DnsLookup, DomainReach};
-use crate::custom_domains::{normalize_dns_name, DnsRecordCheck, DnsRecordCheckOutcome};
+use crate::custom_domains::{
+    normalize_dns_name, CustomDomainCertificateRow, DnsRecordCheck, DnsRecordCheckOutcome,
+};
 use crate::server_config::cname_record_target_of;
 use crate::state::CustomDomainKind;
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, Timelike, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_workers::execution::JobDeadline;
@@ -43,11 +46,14 @@ pub const DOMAIN_CHECK_CONCURRENCY: usize = 10;
 pub const KEYSET_BATCH_SIZE: i64 = 1_000;
 /// How often the sweeps run (their crons' `EVERY_FIFTEEN_MINUTE`).
 pub const CNAME_CHECK_RUN_INTERVAL_IN_MINUTES: u32 = 15;
-/// A renewal run renews at most this many certificates (`RENEW_MAX_PER_RUN`), a dashboards' or
-/// a forms' one fewer ([`renew_max_per_run`])...
+/// A run renews at most this many of the status pages' certificates (`RENEW_MAX_PER_RUN`), and
+/// fewer of the dashboards' and the forms' ([`renew_max_per_run`])...
 pub const RENEW_MAX_PER_RUN: usize = 10;
 /// ...at most this many at a time (`RENEW_CONCURRENCY`).
 pub const RENEW_CONCURRENCY: usize = 5;
+
+/// What an order of a free certificate says of a domain that serves the one its owner uploaded.
+pub const UPLOADED_CERTIFICATE_MESSAGE: &str = "This domain uses a certificate you uploaded, so there is no free SSL certificate to order for it.";
 
 /// `encodeURIComponent`: every byte but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` escaped.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -168,7 +174,7 @@ pub fn verification_url(
     }
 }
 
-/// A custom domain, as the sweeps read it.
+/// A custom domain, as the certificate steps read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainRow {
     /// `_id`.
@@ -179,16 +185,21 @@ pub struct DomainRow {
     pub full_domain: String,
     /// `cnameVerificationToken`.
     pub cname_verification_token: String,
+    /// `isCnameVerified`.
+    pub is_cname_verified: bool,
     /// `isCustomCertificate`: served with a certificate its owner uploaded.
     pub is_custom_certificate: bool,
     /// `isSslOrdered`.
     pub is_ssl_ordered: bool,
     /// `isSslProvisioned`.
     pub is_ssl_provisioned: bool,
+    /// `certificateReissueRequestedAt`: when a reissue was last asked for.
+    pub certificate_reissue_requested_at: Option<DateTime<Utc>>,
 }
 
 const ROW_COLUMNS: &str = r#""_id", "projectId", "fullDomain", "cnameVerificationToken",
-    "isCustomCertificate", "isSslOrdered", "isSslProvisioned""#;
+    "isCnameVerified", "isCustomCertificate", "isSslOrdered", "isSslProvisioned",
+    "certificateReissueRequestedAt""#;
 
 fn domain_row(row: &sqlx::postgres::PgRow) -> Result<DomainRow, sqlx::Error> {
     Ok(DomainRow {
@@ -196,10 +207,27 @@ fn domain_row(row: &sqlx::postgres::PgRow) -> Result<DomainRow, sqlx::Error> {
         project_id: row.try_get("projectId")?,
         full_domain: row.try_get("fullDomain")?,
         cname_verification_token: row.try_get("cnameVerificationToken")?,
+        is_cname_verified: row.try_get("isCnameVerified")?,
         is_custom_certificate: row.try_get("isCustomCertificate")?,
         is_ssl_ordered: row.try_get("isSslOrdered")?,
         is_ssl_provisioned: row.try_get("isSslProvisioned")?,
+        certificate_reissue_requested_at: row.try_get("certificateReissueRequestedAt")?,
     })
+}
+
+/// How a domain's first certificate is ordered (`orderCertIfMissing`'s options).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FirstOrderOptions<'a> {
+    /// Somebody asked for it (Check now, the order API): it draws from the project's on-demand
+    /// orders. One of the sweeps' own draws from theirs.
+    pub on_demand: bool,
+    /// The caller has just found the domain's CNAME record, so the order does not check it
+    /// again.
+    pub cname_verified_just_now: bool,
+    /// Order for an expired certificate too (Check now).
+    pub renew_if_expired: bool,
+    /// The caller's deadline.
+    pub deadline: Option<&'a JobDeadline>,
 }
 
 /// What the certificate steps read and write: the orders, the domains' rows (written as Node
@@ -246,6 +274,11 @@ impl CustomDomainCertificates {
     /// The orders.
     pub fn orders(&self) -> &CertificateOrders {
         &self.orders
+    }
+
+    /// The rows: what a caller may read and change of the domains is asked of it.
+    pub fn service(&self) -> &PgService {
+        &self.service
     }
 
     /// The steps of the domains of `kind`.
@@ -339,6 +372,93 @@ impl<'a> Domains<'a> {
             }))
         };
         self.update_where(query, data).await.map(|_| ())
+    }
+
+    /// The domain of this id, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn find(&self, id: Uuid) -> Result<Option<DomainRow>, String> {
+        let sql = format!(
+            r#"SELECT {ROW_COLUMNS} FROM "{}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            table_name(self.kind)
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(self.certs.orders.pool())
+            .await
+            .map_err(|err| err.to_string())?;
+        row.as_ref()
+            .map(domain_row)
+            .transpose()
+            .map_err(|err| err.to_string())
+    }
+
+    /// The domains of these ids, newest first.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn find_all(&self, ids: &[Uuid]) -> Result<Vec<DomainRow>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            r#"SELECT {ROW_COLUMNS} FROM "{}"
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC, "_id""#,
+            table_name(self.kind)
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .fetch_all(self.certs.orders.pool())
+            .await
+            .map_err(|err| err.to_string())?;
+        rows.iter()
+            .map(domain_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Where the certificates of these domains stand, for the Custom Domains page's Status
+    /// column: each one's expiry, and its last failed order while no order since has succeeded
+    /// (`CustomDomainOrders.getCertificates`). Two lookups for all of them: the certificate
+    /// table and Valkey.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn certificate_states(
+        &self,
+        domains: &[DomainRow],
+    ) -> Result<Vec<CustomDomainCertificateRow>, String> {
+        let names: Vec<String> = domains
+            .iter()
+            .map(|domain| normalize_dns_name(&domain.full_domain))
+            .collect();
+        let certificates = find_certificates_by_domain(self.certs.orders.pool(), &names)
+            .await
+            .map_err(|err| err.to_string())?;
+        let failures = failures_of(self.certs.orders.cache(), &names).await;
+        Ok(domains
+            .iter()
+            .zip(&names)
+            .filter(|(_, name)| !name.is_empty())
+            .map(|(domain, name)| {
+                let failure = failures.get(name);
+                CustomDomainCertificateRow {
+                    domain_id: domain.id.to_string(),
+                    expires_at: certificates.get(name).map(|certificate| {
+                        certificate
+                            .expires_at
+                            .to_rfc3339_opts(SecondsFormat::Millis, true)
+                    }),
+                    last_order_error: failure.map(|failure| failure.error.clone()),
+                    last_order_failed_at: failure.map(|failure| failure.failed_at.clone()),
+                }
+            })
+            .collect())
     }
 
     async fn token_of(&self, full_domain: &str) -> Result<Option<String>, String> {
@@ -448,9 +568,9 @@ impl<'a> Domains<'a> {
     }
 
     /// Orders this domain's free certificate unless it has one already, or one is being
-    /// ordered for it right now (`orderCertIfMissing`): never for a domain that serves the
-    /// certificate its owner uploaded. A domain ordered is recorded verified as well as
-    /// ordered: the CA has just fetched its challenge from it (`orderCert`).
+    /// ordered for it right now (`orderCertIfMissing`): the one way a first certificate is
+    /// ordered, whether by Check now, by the sweeps or by the order API. Never for a domain that
+    /// serves the certificate its owner uploaded.
     ///
     /// # Errors
     ///
@@ -458,17 +578,28 @@ impl<'a> Domains<'a> {
     pub async fn order_cert_if_missing(
         &self,
         domain: &DomainRow,
-        from_sweep: bool,
-        cname_verified_just_now: bool,
-        deadline: Option<&JobDeadline>,
-    ) -> Result<CertificateOrderOutcome, String> {
+        options: FirstOrderOptions<'_>,
+    ) -> Result<CertificateOrderOutcome, OrderFailure> {
         if domain.is_custom_certificate {
-            return Err("This domain uses a certificate you uploaded, so there is no free SSL certificate to order for it.".to_string());
+            return Err(OrderFailure::NotEligible(
+                UPLOADED_CERTIFICATE_MESSAGE.to_string(),
+            ));
         }
         let check = RecordingCnameCheck { domains: *self };
         let record = RecordOne {
             domains: *self,
             id: domain.id,
+        };
+        let project_id = domain.project_id.to_string();
+        let share = if options.on_demand {
+            OrderShare::OnDemand {
+                project_id: Some(&project_id),
+            }
+        } else {
+            OrderShare::Sweep {
+                budget: sweep_budget(self.kind),
+                max_per_window: ORDER_MAX_PER_RUN as u64,
+            }
         };
         let outcome = self
             .certs
@@ -476,30 +607,68 @@ impl<'a> Domains<'a> {
             .order_if_missing(
                 FirstOrder {
                     domain: &domain.full_domain,
-                    renew_if_expired: false,
-                    validate_cname: if cname_verified_just_now {
+                    renew_if_expired: options.renew_if_expired,
+                    validate_cname: if options.cname_verified_just_now {
                         None
                     } else {
                         Some(&check)
                     },
-                    share: from_sweep.then_some(OrderShare::Sweep {
-                        budget: sweep_budget(self.kind),
-                        max_per_window: ORDER_MAX_PER_RUN as u64,
-                    }),
-                    deadline,
+                    share: Some(share),
+                    deadline: options.deadline,
                 },
                 &record,
             )
             .await?;
-        if outcome == CertificateOrderOutcome::Ordered {
-            tracing::debug!(full_domain = %domain.full_domain, "SSL ordered for domain: {}", domain.full_domain);
-            self.update_by_id(
-                domain.id,
-                object(json!({ "isCnameVerified": true, "isSslOrdered": true })),
-            )
-            .await?;
-        }
+        self.record_order(domain, outcome).await?;
         Ok(outcome)
+    }
+
+    /// Orders this domain a brand new certificate, which its owner asked for (Reissue SSL), with
+    /// the name's lock held (`orderCert` with `CertificateOrderReason.Reissue`).
+    ///
+    /// # Errors
+    ///
+    /// A CNAME check that failed, the order's failure.
+    pub async fn order_cert_again(
+        &self,
+        domain: &DomainRow,
+        lock: &OrderLock,
+    ) -> Result<CertificateOrderOutcome, OrderFailure> {
+        let check = RecordingCnameCheck { domains: *self };
+        let outcome = self
+            .certs
+            .orders
+            .order_cert(OrderCert {
+                domain: &domain.full_domain,
+                reason: CertificateOrderReason::Reissue,
+                validate_cname: Some(&check),
+                lock: Some(lock),
+                share: None,
+                deadline: None,
+            })
+            .await?;
+        self.record_order(domain, outcome).await?;
+        Ok(outcome)
+    }
+
+    /// Records a domain whose certificate was ordered as ordered, and as verified: the CA has
+    /// just fetched its challenge from it, so it reaches this server (`orderCert`).
+    async fn record_order(
+        &self,
+        domain: &DomainRow,
+        outcome: CertificateOrderOutcome,
+    ) -> Result<(), OrderFailure> {
+        if outcome != CertificateOrderOutcome::Ordered {
+            return Ok(());
+        }
+        tracing::debug!(full_domain = %domain.full_domain, "SSL ordered for domain: {}", domain.full_domain);
+        self.update_by_id(
+            domain.id,
+            object(json!({ "isCnameVerified": true, "isSslOrdered": true })),
+        )
+        .await
+        .map(|_| ())
+        .map_err(OrderFailure::Unavailable)
     }
 
     /// Orders the first certificate of each of these verified domains: at most
@@ -579,10 +748,12 @@ impl<'a> Domains<'a> {
                 tracing::info!("Time limit reached after {index}/{total} domain(s); stopping cleanly so the next run continues.");
                 break;
             }
-            match self
-                .order_cert_if_missing(domain, true, cname_verified_just_now, deadline)
-                .await
-            {
+            let options = FirstOrderOptions {
+                cname_verified_just_now,
+                deadline,
+                ..FirstOrderOptions::default()
+            };
+            match self.order_cert_if_missing(domain, options).await {
                 Ok(outcome) => {
                     tracing::info!(
                         "Finished {} ({}/{total}): {}.",
@@ -708,10 +879,11 @@ impl<'a> Domains<'a> {
                 tracing::info!("Time limit reached after re-ordering {index}/{total} {words} domain(s); next run will continue.");
                 break;
             }
-            match self
-                .order_cert_if_missing(domain, true, false, deadline)
-                .await
-            {
+            let options = FirstOrderOptions {
+                deadline,
+                ..FirstOrderOptions::default()
+            };
+            match self.order_cert_if_missing(domain, options).await {
                 Ok(outcome) => count.count(outcome),
                 Err(err) => {
                     tracing::error!(full_domain = %domain.full_domain, "Cannot order cert for domain: {}: {err}", domain.full_domain);
@@ -1123,7 +1295,7 @@ impl Domains<'_> {
     async fn renew_with_lock_held(
         &self,
         domain: &str,
-        lock: &super::orders::OrderLock,
+        lock: &OrderLock,
         deadline: Option<&JobDeadline>,
     ) -> Result<Option<CertificateOrderOutcome>, String> {
         let orders = &self.certs.orders;
@@ -1177,7 +1349,8 @@ impl Domains<'_> {
                 share: None,
                 deadline,
             })
-            .await?;
+            .await
+            .map_err(|err| err.to_string())?;
         tracing::debug!(full_domain = %domain, "Certificate of {domain}: {}", outcome.as_str());
         Ok(Some(outcome))
     }

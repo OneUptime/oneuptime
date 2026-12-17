@@ -1,14 +1,15 @@
-//! The custom domains' certificate jobs with this server's own ACME client (#14509): a status
-//! page's verified domain is ordered its certificate from a certificate authority of the
-//! test's own (`ou_frontend_host::acme_testing`), which checks the HTTP-01 challenge the
-//! server keeps for it and issues a real certificate; the certificate is kept where the
-//! ingress reads it. Nothing reaches Let's Encrypt.
+//! The certificate jobs with this server's own ACME client (#14509): a status page's verified
+//! domain, and the installation's own host, are ordered their certificates from a certificate
+//! authority of the test's own (`ou_frontend_host::acme_testing`), which checks the HTTP-01
+//! challenge the server keeps for each and issues a real certificate; the certificate is kept
+//! where the ingress reads it. Nothing reaches Let's Encrypt.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::certificates::{CertificateRows, EncryptionSecrets, PgCertificateRows};
+use ou_admin::tls_certificates::{read_certificate_order_failure, TlsCertificateSettings};
 use ou_app::custom_domain_certificates::AcmeAuthority;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
@@ -21,6 +22,7 @@ use ou_domain_core::custom_domain_certificates::jobs::{self, CertificateStep};
 use ou_domain_core::custom_domain_certificates::orders::{
     failures_of, CertificateAuthority, CertificateOrders,
 };
+use ou_domain_core::custom_domain_certificates::primary_host::ENSURE_PRIMARY_HOST_CERTIFICATE;
 use ou_domain_core::custom_domain_certificates::reach::{DnsLookup, DomainReach};
 use ou_domain_core::custom_domains::DnsLookupAnswer;
 use ou_domain_core::state::CustomDomainKind;
@@ -40,6 +42,8 @@ use crate::support::TestResult;
 
 const SECRET: &str = "custom-domain-certificates-app-secret";
 const TARGET: &str = "oneuptime.acme.test";
+/// The installation's own host.
+const HOST: &str = "oneuptime.acme.test";
 
 /// The domains answer their verification address: they reach this installation.
 #[derive(Debug, Default)]
@@ -90,6 +94,7 @@ struct Installation {
     cache: Arc<LocalCacheBackend>,
     reach: Arc<Reaching>,
     certs: Arc<CustomDomainCertificates>,
+    host: TlsCertificateSettings,
 }
 
 impl Installation {
@@ -101,10 +106,13 @@ impl Installation {
         // encrypted with the installation's secret as every private key it keeps.
         env.set("CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt");
         env.set("ENCRYPTION_SECRET", SECRET);
+        env.set("HOST", HOST);
+        env.set("PROVISION_SSL", "true");
+        let host = TlsCertificateSettings::from_env(&env);
         let authority = AcmeAuthority::with_executor(
             env,
             pool.clone(),
-            Arc::new(move |_env: &EnvSource| Ok(executor_for(&directory_url))),
+            Arc::new(move |_env: &EnvSource, _over_dns: bool| Ok(executor_for(&directory_url))),
         );
         let orders = CertificateOrders::new(
             pool.clone(),
@@ -136,6 +144,7 @@ impl Installation {
             cache,
             reach,
             certs,
+            host,
         }
     }
 
@@ -190,15 +199,20 @@ impl Installation {
     }
 
     async fn run(&self, step: CertificateStep) -> TestResult {
+        self.run_job(&step.job_name(CustomDomainKind::StatusPage))
+            .await
+    }
+
+    async fn run_job(&self, name: &str) -> TestResult {
         let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
         jobs::register_executors(&mut registry, &self.certs);
-        let name = step.job_name(CustomDomainKind::StatusPage);
+        jobs::register_primary_host_executor(&mut registry, &self.certs, self.host.clone());
         let spec = core_job_catalog()
             .iter()
             .find(|spec| spec.name == name)
             .ok_or("the job is not in the catalog")?;
         let ctx = WorkerJobContext::new(
-            name.clone(),
+            name,
             QueueName::Worker,
             Value::Null,
             JobDeadline::with_timeout(std::time::Duration::from_secs(600)),
@@ -295,7 +309,10 @@ async fn an_order_the_ca_refuses_is_kept_with_its_reason_and_cause_and_nothing_i
         .get("caa.acme.test")
         .ok_or("the failure was not kept")?;
     assert_eq!(failure.cause.as_deref(), Some("caa"));
-    assert!(failure.error.contains("CAA"), "{}", failure.error);
+    assert_eq!(
+        failure.error,
+        "Let's Encrypt refused the certificate for caa.acme.test: CAA record for acme.test prevents issuance. Add letsencrypt.org to that CAA record (0 issue \"letsencrypt.org\"), or remove the record."
+    );
     let kept: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "AcmeCertificate" WHERE "domain" = 'caa.acme.test'"#,
     )
@@ -308,5 +325,62 @@ async fn an_order_the_ca_refuses_is_kept_with_its_reason_and_cause_and_nothing_i
     // The next run waits out the domain's back-off: the CA is not asked again.
     installation.run(CertificateStep::OrderSsl).await?;
     assert_eq!(ca.ordered_domains().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosts_certificate_is_ordered_as_every_other_and_its_failure_kept() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let ca = MockAcmeServer::start(ChallengeCheck::Postgres(pool.clone())).await?;
+    let installation = Installation::new(pool.clone(), ca.directory_url());
+
+    // Port 80 of HOST closed: OneUptime Health reads why, and what to do about it.
+    ca.fail_challenges_with(Some(AcmeProblemDetails {
+        problem_type: "urn:ietf:params:acme:error:connection".to_string(),
+        detail: "203.0.113.7: Fetching http://oneuptime.acme.test/: Timeout during connect"
+            .to_string(),
+        status: Some(400),
+        subproblems: Vec::new(),
+    }));
+    let failed = installation.run_job(ENSURE_PRIMARY_HOST_CERTIFICATE).await;
+    let failed = failed.err().ok_or("an order that failed")?.to_string();
+    let kept = read_certificate_order_failure(installation.cache.as_ref(), HOST)
+        .await
+        .ok_or("the failure was not kept")?;
+    assert_eq!(kept.cause.as_deref(), Some("connection"));
+    assert!(
+        kept.error
+            .contains("must reach oneuptime.acme.test on port 80"),
+        "{}",
+        kept.error
+    );
+    assert!(failed.contains(&kept.error), "{failed}");
+
+    // Opened: the next run orders it, and the failure is forgotten.
+    ca.fail_challenges_with(None);
+    installation
+        .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .await?;
+    let rows = PgCertificateRows::new(pool, EncryptionSecrets::new(SECRET, None));
+    let certificate = rows
+        .acme_certificate_of(HOST)
+        .await?
+        .ok_or("no certificate kept")?;
+    compile_certified_key(
+        &certificate.certificate.ok_or("the certificate is empty")?,
+        &certificate.key.ok_or("the key is empty")?,
+    )?;
+    assert!(
+        read_certificate_order_failure(installation.cache.as_ref(), HOST)
+            .await
+            .is_none()
+    );
+    assert_eq!(ca.ordered_domains(), vec![HOST.to_string(); 2]);
+
+    // Nothing more to do: the CA is not asked again.
+    installation
+        .run_job(ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .await?;
+    assert_eq!(ca.ordered_domains().len(), 2);
     Ok(())
 }

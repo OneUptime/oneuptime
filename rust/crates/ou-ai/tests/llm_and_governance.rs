@@ -537,7 +537,8 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
             base_url: Some(format!("http://mock-llm.test:{port}/redirect")),
-            model_name: None,
+            // Named: a blank Model Name would ask the server for its list first.
+            model_name: Some("qwen3-32b".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
             azure_api_version: None,
@@ -554,7 +555,8 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
             base_url: Some(format!("http://mock-llm.test:{port}/oversized")),
-            model_name: None,
+            // Named: a blank Model Name would ask the server for its list first.
+            model_name: Some("qwen3-32b".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
             azure_api_version: None,
@@ -572,7 +574,8 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
             base_url: Some(format!("http://mock-llm.test:{port}/error500")),
-            model_name: None,
+            // Named: a blank Model Name would ask the server for its list first.
+            model_name: Some("qwen3-32b".to_string()),
             is_global_provider: false,
             request_timeout_in_seconds: None,
             azure_api_version: None,

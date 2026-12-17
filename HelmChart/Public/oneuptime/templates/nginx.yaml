@@ -26,6 +26,23 @@
 {{- if and $proxyProtocolEnabled (eq (include "oneuptime.edge.fronted" $) "true") }}
 {{- fail "nginx.proxyProtocol.enabled has the gateway take only connections that open with the PROXY protocol, and your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) sends it none, so the gateway would refuse everyone they pass on. Have the load balancer in front of your controller send the PROXY protocol to the controller instead, and turn nginx.proxyProtocol.enabled off." }}
 {{- end }}
+{{- /* host only through a trusted edge (nginx.trustedEdge), off unless enabled is true, and then with the edge's addresses: addresses (Cloudflare's unless set) and extraAddresses, each once. */}}
+{{- $trustedEdge := $.Values.nginx.trustedEdge | default (dict) }}
+{{- $trustedEdgeEnabled := eq (toString (dig "enabled" false $trustedEdge)) "true" }}
+{{- $trustedEdgeAddresses := list }}
+{{- range (concat ((dig "addresses" (list) $trustedEdge) | default (list)) ((dig "extraAddresses" (list) $trustedEdge) | default (list))) }}
+{{- if trim (toString .) }}
+{{- $trustedEdgeAddresses = append $trustedEdgeAddresses (trim (toString .)) }}
+{{- end }}
+{{- end }}
+{{- $trustedEdgeAddresses = uniq $trustedEdgeAddresses }}
+{{- if and $trustedEdgeEnabled (not $trustedEdgeAddresses) }}
+{{- fail "nginx.trustedEdge.enabled needs nginx.trustedEdge.addresses or nginx.trustedEdge.extraAddresses: the IP addresses and CIDR ranges of the CDN that serves host. addresses holds Cloudflare's unless you set it. Without one, host would refuse everyone outside the cluster." }}
+{{- end }}
+{{- /* Behind an ingress controller or a Gateway of yours, every connection comes from the controller, inside the cluster, which the gateway lets in. */}}
+{{- if and $trustedEdgeEnabled (eq (include "oneuptime.edge.fronted" $) "true") }}
+{{- fail "nginx.trustedEdge.enabled has the gateway refuse host to every connection but your CDN's and the cluster's, and behind your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) every connection comes from the controller, inside the cluster, so it would let everyone in. Accept host only from your CDN's addresses at your controller instead, and turn nginx.trustedEdge.enabled off." }}
+{{- end }}
 
 # OneUptime nginx Deployment
 apiVersion: apps/v1
@@ -312,6 +329,16 @@ spec:
               value: "true"
             - name: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES
               value: {{ join "," $proxyProtocolTrusted | quote }}
+            {{- end }}
+            {{- if $trustedEdgeEnabled }}
+            # host only through a trusted edge (nginx.trustedEdge): the
+            # gateway's script has the server of host answer 403 to a
+            # connection from anywhere but these addresses and the cluster's
+            # private networks. Custom domains take every connection.
+            - name: NGINX_TRUSTED_EDGE_ONLY
+              value: "true"
+            - name: NGINX_TRUSTED_EDGE_ADDRESSES
+              value: {{ join "," $trustedEdgeAddresses | quote }}
             {{- end }}
             - name: NGINX_UPSTREAM_KEEPALIVE
               value: {{ (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.enabled) | default false | quote }}

@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -344,11 +344,27 @@ pub fn running() -> Option<Arc<ProcessRegistry>> {
     RUNNING.get().cloned()
 }
 
-/// Starts this process's record (`ProcessRegistry.start`): its start, then
+/// Whether this process is a server process, which keeps its record.
+static RECORDS_ITSELF: AtomicBool = AtomicBool::new(false);
+
+/// Says that this process is a server process, which keeps its record, as
+/// the Node release's `App/Index.ts` alone started `ProcessRegistry`: the
+/// `oneuptime` binary says so as it runs. A test's composition never does,
+/// so tests leave no process in the Valkey they share, where it would be
+/// read as one that keeps restarting.
+pub fn record_this_process() {
+    RECORDS_ITSELF.store(true, Ordering::Relaxed);
+}
+
+/// Starts this process's record (`ProcessRegistry.start`), where
+/// [`record_this_process`] said it is a server process: its start, then
 /// its view every [`PROCESS_REPORT_EVERY_MS`] until `stop` resolves, then
 /// "stopped". Once per process: a second call does nothing. Returns at
 /// once; the writes go on in the background, and none can fail the boot.
 pub fn start(registry: ProcessRegistry, stop: impl Future<Output = ()> + Send + 'static) {
+    if !RECORDS_ITSELF.load(Ordering::Relaxed) {
+        return;
+    }
     let registry = Arc::new(registry);
     if RUNNING.set(Arc::clone(&registry)).is_err() {
         return;
