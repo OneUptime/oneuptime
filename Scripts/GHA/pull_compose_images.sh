@@ -5,6 +5,10 @@
 # it is published.
 #
 #   bash ./Scripts/GHA/pull_compose_images.sh "<what is pulled>" -f a.yml -f b.yml
+#   bash ./Scripts/GHA/pull_compose_images.sh "<what is pulled>" -f a.yml -- postgres ingress
+#
+# The second pulls the services after the -- only, for a job that builds the
+# others itself.
 #
 # Why: the e2e jobs of test-release.yaml and release.yml pulled their whole
 # stack from Docker Hub with no account, postgres and clickhouse among it, so
@@ -73,13 +77,38 @@ pull_compose_images() {
 	local description="$1"
 	shift
 
+	# The compose arguments, and after a --, the services to pull.
+	local -a compose=() wanted=()
+	while [[ $# -gt 0 && "$1" != "--" ]]; do
+		compose+=("$1")
+		shift
+	done
+	if [[ $# -gt 0 ]]; then
+		shift
+		wanted=("$@")
+		# No service would otherwise mean every one, as it does to compose.
+		if [[ ${#wanted[@]} -eq 0 ]]; then
+			echo "pull_compose_images.sh: no service after --" >&2
+			return 2
+		fi
+	fi
+
 	# In steps, so that set -e stops on a stack compose or jq cannot read
 	# rather than pull nothing.
 	local config listing
-	config="$(docker compose "$@" config --format json)"
-	listing="$(jq -r '.services | to_entries[] | select(.value.image != null) | "\(.key) \(.value.image)"' <<<"$config")"
+	config="$(docker compose "${compose[@]}" config --format json)"
+	listing="$(jq -r '
+		(.services | if ($ARGS.positional | length) > 0 then
+			. as $services
+			| $ARGS.positional
+			| map({ key: ., value: ($services[.] // error("no such service: \(.)")) })
+		else
+			to_entries
+		end)[]
+		| select(.value.image != null)
+		| "\(.key) \(.value.image)"' --args "${wanted[@]}" <<<"$config")"
 	if [[ -z "$listing" ]]; then
-		retry_registry_read "$description" docker compose "$@" pull
+		retry_registry_read "$description" docker compose "${compose[@]}" pull "${wanted[@]}"
 		return
 	fi
 
@@ -109,7 +138,7 @@ pull_compose_images() {
 	if [[ ${#from_registry[@]} -eq 0 ]]; then
 		return 0
 	fi
-	retry_registry_read "$description" docker compose "$@" pull "${from_registry[@]}"
+	retry_registry_read "$description" docker compose "${compose[@]}" pull "${from_registry[@]}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
