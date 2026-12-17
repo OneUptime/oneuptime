@@ -78,6 +78,9 @@ pub struct RunSettings {
     pub billing_enabled: bool,
     /// The plans `SUBSCRIPTION_PLAN_*` define.
     pub subscription_plans: Vec<SubscriptionPlan>,
+    /// How many checked monitors a project on the Free plan may have
+    /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`).
+    pub free_plan_active_monitor_limit: u64,
 }
 
 impl std::fmt::Debug for RunSettings {
@@ -720,7 +723,7 @@ pub async fn list_runs(
 pub async fn get_run(
     pool: &PgPool,
     rbac: &RbacEngine,
-    billing_enabled: bool,
+    settings: &RunSettings,
     props: &InteractionProps,
     project_id: &str,
     user_id: &str,
@@ -756,8 +759,7 @@ pub async fn get_run(
         if let Some(snapshot) = run.snapshot.as_ref().and_then(ToolImportSnapshot::read) {
             let source = snapshot.source;
             let state = read_state(pool, project_id, source).await?;
-            let access =
-                read_access(pool, rbac, billing_enabled, project_id, source, props).await?;
+            let access = read_access(pool, rbac, settings, project_id, source, props).await?;
             let plan = build_plan(&snapshot, &state, &access);
             answer.insert(
                 "plan".into(),
@@ -1098,7 +1100,7 @@ async fn import_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, 
     let access = read_access(
         &deps.pool,
         &rbac,
-        deps.settings.billing_enabled,
+        &deps.settings,
         &run.project_id,
         snapshot.source,
         &props,
@@ -1129,6 +1131,9 @@ async fn import_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, 
             .collect::<HashSet<String>>(),
         invite_team_id,
         is_limited_to_one_level_per_policy: access.is_limited_to_one_level_per_policy,
+        subscribers_consent: selection.subscribers_consent == Some(true),
+        can_let_subscribers_choose_resources: access.subscriber_choice_refusal.is_none(),
+        can_create_status_page_groups: access.status_page_group_refusal.is_none(),
         now: now_of(deps),
         progress: Some(&progress),
     })
