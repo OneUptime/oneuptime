@@ -394,16 +394,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
     not_run(
-        "Marketplace:ReportUsage",
-        14512,
-        "Reported each marketplace-billed project's usage to AWS, Azure or Google Cloud; no marketplace is connected here.",
-    ),
-    not_run(
-        "Marketplace:SyncPurchases",
-        14512,
-        "Read each live marketplace purchase back and ended or resumed it; no marketplace is connected here.",
-    ),
-    not_run(
         "Marketplace:VercelBilling",
         14512,
         "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
