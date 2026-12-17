@@ -3,9 +3,13 @@
 //! `String(number)`, `Number.prototype.toFixed`, `Math.round`, and
 //! `localeCompare` as the rules sort names with it. (`js` holds the parser's.)
 
-use serde::Serializer;
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::Value;
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::fmt;
+use std::marker::PhantomData;
 
 /// Whether JavaScript's `trim` drops `c`: TAB, VT, FF, SP, U+00A0, U+FEFF, the
 /// Unicode space separators, LF, CR, U+2028 and U+2029. Unlike Rust's `trim`, it
@@ -395,6 +399,155 @@ pub fn serialize_optional_number<S: Serializer>(
     }
 }
 
+/// How `Array.prototype.sort()` orders two strings with no comparer: by their UTF-16
+/// code units, which differs from Rust's byte order only past U+FFFF.
+pub fn compare_code_units(a: &str, b: &str) -> Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// `[...texts].sort()`: strings in JavaScript's default order.
+pub fn sort_code_units(texts: &mut [String]) {
+    texts.sort_by(|a, b| compare_code_units(a, b));
+}
+
+/// A key JavaScript lists before an object's other keys: an array index, the canonical
+/// decimal of a whole number below 2^32 - 1 ("0", "7", "10"; not "07" or "-1").
+pub fn array_index(key: &str) -> Option<u32> {
+    let canonical = key == "0" || !key.starts_with('0');
+    if !canonical
+        || key.is_empty()
+        || key.len() > 10
+        || !key.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    key.parse::<u64>()
+        .ok()
+        .filter(|index| *index < 4_294_967_295)
+        .and_then(|index| u32::try_from(index).ok())
+}
+
+/// A JavaScript object built key by key (`Record<string, V>`): setting a key again keeps
+/// its place, and `JSON.stringify` writes the keys in JavaScript's order - the array
+/// indices first, by their number, then the others in the order they were first set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsRecord<V> {
+    entries: Vec<(String, V)>,
+    positions: HashMap<String, usize>,
+}
+
+impl<V> Default for JsRecord<V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            positions: HashMap::new(),
+        }
+    }
+}
+
+impl<V> JsRecord<V> {
+    /// `{}`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `record[key] = value`.
+    pub fn set(&mut self, key: &str, value: V) {
+        if let Some(entry) = self
+            .positions
+            .get(key)
+            .and_then(|at| self.entries.get_mut(*at))
+        {
+            entry.1 = value;
+            return;
+        }
+        self.positions.insert(key.to_string(), self.entries.len());
+        self.entries.push((key.to_string(), value));
+    }
+
+    /// `record[key]`.
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.positions
+            .get(key)
+            .and_then(|at| self.entries.get(*at))
+            .map(|(_, value)| value)
+    }
+
+    /// How many keys it has.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether it has no key.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// `Object.entries(record)`: its entries in JavaScript's order.
+    pub fn entries(&self) -> Vec<(&str, &V)> {
+        let mut indexed: Vec<(u32, &str, &V)> = Vec::new();
+        let mut named: Vec<(&str, &V)> = Vec::new();
+        for (key, value) in &self.entries {
+            match array_index(key) {
+                Some(index) => indexed.push((index, key.as_str(), value)),
+                None => named.push((key.as_str(), value)),
+            }
+        }
+        indexed.sort_by_key(|(index, _, _)| *index);
+        indexed
+            .into_iter()
+            .map(|(_, key, value)| (key, value))
+            .chain(named)
+            .collect()
+    }
+}
+
+impl<V> FromIterator<(String, V)> for JsRecord<V> {
+    fn from_iter<I: IntoIterator<Item = (String, V)>>(entries: I) -> Self {
+        let mut record = Self::new();
+        for (key, value) in entries {
+            record.set(&key, value);
+        }
+        record
+    }
+}
+
+impl<V: Serialize> Serialize for JsRecord<V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let entries = self.entries();
+        let mut map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, value) in entries {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for JsRecord<V> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordVisitor<V>(PhantomData<V>);
+
+        impl<'de, V: Deserialize<'de>> Visitor<'de> for RecordVisitor<V> {
+            type Value = JsRecord<V>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut access: M) -> Result<Self::Value, M::Error> {
+                // As `JSON.parse` reads one: a key written twice keeps its first place.
+                let mut record = JsRecord::new();
+                while let Some((key, value)) = access.next_entry::<String, V>()? {
+                    record.set(&key, value);
+                }
+                Ok(record)
+            }
+        }
+
+        deserializer.deserialize_map(RecordVisitor(PhantomData))
+    }
+}
+
 /// The ASCII spaces, punctuation and symbols, in the order ICU's root collation
 /// sorts them: all of them before the digits, which come before the letters.
 const ASCII_VARIABLE_ORDER: &[u8] = b"\t\n\x0b\x0c\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
@@ -414,10 +567,16 @@ enum CollationUnit<'a> {
     Letter(u32),
 }
 
-fn collation_units(text: &str) -> Vec<CollationUnit<'_>> {
+fn collation_units(text: &str, numeric: bool) -> Vec<CollationUnit<'_>> {
     let mut units = Vec::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        if c.is_ascii_digit() && !numeric {
+            // One digit at a time, by its value.
+            units.push(CollationUnit::Number(1, &rest[..1]));
+            rest = &rest[1..];
+            continue;
+        }
         if c.is_ascii_digit() {
             let end = rest
                 .find(|c: char| !c.is_ascii_digit())
@@ -453,7 +612,28 @@ fn collation_units(text: &str) -> Vec<CollationUnit<'_>> {
 /// code point, where ICU would sort an accented one with its base letter: object
 /// names are ASCII.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
-    collation_units(a).cmp(&collation_units(b))
+    collation_units(a, true).cmp(&collation_units(b, true))
+}
+
+/// The case of each letter of a text, uppercase as `true`: ICU's third strength for
+/// the letters of ASCII.
+fn letter_cases(text: &str) -> Vec<bool> {
+    text.chars()
+        .filter(|c| c.is_alphabetic())
+        .map(char::is_uppercase)
+        .collect()
+}
+
+/// `a.localeCompare(b)` with no options, as ICU's root collation orders the names the
+/// rules sort: spaces, punctuation and symbols in ICU's order, then digits one by one
+/// (`ns-10` before `ns-9`), then letters, case aside; of texts equal so, the one whose
+/// first letter of another case is lowercase first (`web` before `Web`). Letters beyond
+/// ASCII sort after `z`, by code point, where ICU would sort an accented one with its
+/// base letter: object names are ASCII.
+pub fn locale_compare_default(a: &str, b: &str) -> Ordering {
+    collation_units(a, false)
+        .cmp(&collation_units(b, false))
+        .then_with(|| letter_cases(a).cmp(&letter_cases(b)))
 }
 
 #[cfg(test)]
@@ -650,5 +830,67 @@ mod tests {
             Ordering::Greater
         );
         assert_eq!(locale_compare("a\u{1}b", "ab"), Ordering::Equal);
+    }
+
+    #[test]
+    fn sorts_names_as_locale_compare_with_no_options_does() {
+        // As V8 sorted them with `(a, b) => a.localeCompare(b)`.
+        let mut names = vec![
+            "ns-10",
+            "ns-9",
+            "Web",
+            "web",
+            "a-b",
+            "a.b",
+            "a_b",
+            "a1",
+            "ab",
+            "aB",
+            "Ab",
+            "a",
+            "A",
+            "a b",
+            "kube-system",
+            "kube_system",
+            "default",
+        ];
+        names.sort_by(|a, b| locale_compare_default(a, b));
+        assert_eq!(
+            names,
+            [
+                "a",
+                "A",
+                "a b",
+                "a_b",
+                "a-b",
+                "a.b",
+                "a1",
+                "ab",
+                "aB",
+                "Ab",
+                "default",
+                "kube_system",
+                "kube-system",
+                "ns-10",
+                "ns-9",
+                "web",
+                "Web",
+            ]
+        );
+        assert_eq!(locale_compare_default("web", "web"), Ordering::Equal);
+        assert_eq!(
+            locale_compare_default("2026-11-19T12:00:00.000Z", "2026-11-19T11:59:59.999Z"),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn sorts_as_the_default_sort_does_by_utf16_code_units() {
+        // U+FF5E is one unit, U+1F600 two starting 0xD83D: JavaScript puts the emoji first.
+        assert_eq!(compare_code_units("\u{1F600}", "\u{FF5E}"), Ordering::Less);
+        assert_eq!(compare_code_units("b", "a"), Ordering::Greater);
+        let mut texts = vec!["web".to_string(), "Web".to_string(), "api".to_string()];
+        sort_code_units(&mut texts);
+        assert_eq!(texts, ["Web", "api", "web"]);
     }
 }

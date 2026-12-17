@@ -515,13 +515,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/kubernetes-resource/compliance/:clusterId",
-        ],
-        issue: 14503,
-    },
-    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
