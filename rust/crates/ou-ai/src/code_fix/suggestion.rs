@@ -177,7 +177,10 @@ mod tests {
 
     #[test]
     fn a_finished_fix_is_read_from_its_latest_turn() {
-        assert_eq!(finished_fix_outcome("Completed", Some("Running"), None), None);
+        assert_eq!(
+            finished_fix_outcome("Completed", Some("Running"), None),
+            None
+        );
         assert_eq!(
             finished_fix_outcome("Completed", Some("Completed"), Some(true)),
             Some(FinishedFixOutcome::WaitingForYou)

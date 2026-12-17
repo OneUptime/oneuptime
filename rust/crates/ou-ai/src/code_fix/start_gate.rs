@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::code_task::access::{connection_summaries, Access, ConnectionState, Repository};
 use crate::code_task::gate::{Blocker, Gate};
-use crate::code_task::readiness::{resolve_by_name, CodeFixReadiness, ResolvableRepository};
+use crate::code_task::readiness::{CodeFixReadiness, ResolvableRepository};
 
 /// The most repositories one suggestion lists (`MAX_CODE_FIX_REPOSITORY_CHOICES`).
 pub const MAX_CODE_FIX_REPOSITORY_CHOICES: usize = 200;
@@ -186,14 +186,19 @@ impl StartGate<'_> {
         let connected_count = resolvable.len();
         let usable: Vec<ResolvableRepository> = resolvable
             .into_iter()
-            .filter(|repository| readable.contains(&repository.id) && askable.contains(&repository.id))
+            .filter(|repository| {
+                readable.contains(&repository.id) && askable.contains(&repository.id)
+            })
             .collect();
         let allowance = if usable.is_empty() {
             NO_CODE_REPOSITORY
         } else if usable.len() < connected_count {
             CodeRepositoryAllowance {
                 is_every_repository: false,
-                repository_ids: usable.iter().map(|repository| repository.id.to_string()).collect(),
+                repository_ids: usable
+                    .iter()
+                    .map(|repository| repository.id.to_string())
+                    .collect(),
             }
         } else {
             EVERY_CODE_REPOSITORY
@@ -237,18 +242,17 @@ impl StartGate<'_> {
         let is_connected = summaries
             .get(&picked)
             .is_some_and(|summary| summary.state == ConnectionState::Connected);
-        Ok((!is_connected).then(|| {
-            DbError::BadData(PICKED_REPOSITORY_NOT_CONNECTED_MESSAGE.to_string())
-        }))
+        Ok((!is_connected)
+            .then(|| DbError::BadData(PICKED_REPOSITORY_NOT_CONNECTED_MESSAGE.to_string())))
     }
 
     /// `CodeFixPersonRepository.decideRepository`: the repository the person's click has the
     /// run made in, and queued on - their pick when they may use it, else the one the fix's
     /// facts resolve to among those they may use, or the only one of those - written into
-    /// `task_context` as its pin. Refused in Code's order.
+    /// `task_context` as its pin. Refused in Code's order; the project's plan and bill are read
+    /// off the person's request.
     pub(crate) async fn decide_repository(
         &self,
-        plan: &InteractionProps,
         project_id: Uuid,
         task_context: &mut Map<String, Value>,
         person: &InteractionProps,
@@ -274,7 +278,9 @@ impl StartGate<'_> {
         } else {
             let usage = self.usable_repositories(project_id, person).await?;
             if usage.connected_count == 0 {
-                refusal = Some(DbError::BadData(refusals.no_connected_repository.to_string()));
+                refusal = Some(DbError::BadData(
+                    refusals.no_connected_repository.to_string(),
+                ));
             } else if usage.usable.is_empty() {
                 refusal = Some(DbError::NotAuthorized(
                     NO_REPOSITORY_YOU_MAY_USE_MESSAGE.to_string(),
@@ -283,7 +289,7 @@ impl StartGate<'_> {
             usable = usage.usable;
             allowance = usage.allowance;
         }
-        let start = self.check(plan, project_id, facts, &allowance).await;
+        let start = self.check(person, project_id, facts, &allowance).await;
         if let Some(blocker) = start.blocker.as_ref() {
             if refusal.is_none() || is_everyones_blocker(Some(blocker)) {
                 return Err(blocker.to_error());
@@ -296,10 +302,12 @@ impl StartGate<'_> {
             .get("pickedCodeRepositoryId")
             .and_then(Value::as_str)
             .and_then(|id| Uuid::parse_str(id).ok());
-        let repository_id = pinned.or(start.code_repository_id).or(match usable.as_slice() {
-            [only] => Some(only.id),
-            _ => None,
-        });
+        let repository_id = pinned
+            .or(start.code_repository_id)
+            .or(match usable.as_slice() {
+                [only] => Some(only.id),
+                _ => None,
+            });
         let Some(repository_id) = repository_id else {
             return Err(DbError::BadData(refusals.pick_a_repository.to_string()));
         };
@@ -371,20 +379,17 @@ pub(crate) fn keep_allowed(
         .collect()
 }
 
-/// The repository a fix with no stack trace resolves to among `resolvable`: the one named like
-/// the service, else the only one.
-pub(crate) fn resolve_without_trace(
-    service_name: Option<&str>,
-    resolvable: &[ResolvableRepository],
-) -> Option<Uuid> {
-    resolve_by_name(service_name, resolvable)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::code_task::readiness::resolve_by_name;
 
-    fn repository(id: u128, name: &str, organization: &str, repository: &str) -> ResolvableRepository {
+    fn repository(
+        id: u128,
+        name: &str,
+        organization: &str,
+        repository: &str,
+    ) -> ResolvableRepository {
         ResolvableRepository {
             id: Uuid::from_u128(id),
             name: name.to_string(),
@@ -406,7 +411,12 @@ mod tests {
         };
         let names: Vec<String> = repository_choices(&usage)
             .iter()
-            .filter_map(|choice| choice.get("name").and_then(Value::as_str).map(ToString::to_string))
+            .filter_map(|choice| {
+                choice
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            })
             .collect();
         assert_eq!(
             names,
@@ -449,8 +459,14 @@ mod tests {
         let kept = keep_allowed(&only_billing, all.clone());
         assert_eq!(kept.len(), 1);
         // Named like the service among them, else the only one.
-        assert_eq!(resolve_without_trace(Some("Checkout"), &all), Some(Uuid::from_u128(1)));
-        assert_eq!(resolve_without_trace(Some("Checkout"), &kept), Some(Uuid::from_u128(2)));
-        assert_eq!(resolve_without_trace(None, &all), None);
+        assert_eq!(
+            resolve_by_name(Some("Checkout"), &all),
+            Some(Uuid::from_u128(1))
+        );
+        assert_eq!(
+            resolve_by_name(Some("Checkout"), &kept),
+            Some(Uuid::from_u128(2))
+        );
+        assert_eq!(resolve_by_name(None, &all), None);
     }
 }

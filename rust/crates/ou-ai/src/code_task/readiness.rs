@@ -888,6 +888,49 @@ pub(crate) fn resolve_by_name(
     resolve_without_stack_trace(service_name, repositories).map(|resolved| resolved.id)
 }
 
+/// A repository a fix with no stack trace resolved to, and how, as a Runner is told it
+/// (`RepoResolution` of `resolveWithoutStackTrace`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedResolution {
+    pub(crate) id: Uuid,
+    /// `name-match` or `only-repository`.
+    pub(crate) method: &'static str,
+    pub(crate) evidence: String,
+}
+
+/// [`resolve_by_name`], with the method and the evidence: the name a unique repository matched
+/// the service by, or that it is the only one.
+pub(crate) fn resolve_by_name_with_evidence(
+    service_name: Option<&str>,
+    repositories: &[ResolvableRepository],
+) -> Option<NamedResolution> {
+    let service = service_name.map(normalize_name).unwrap_or_default();
+    if !service.is_empty() {
+        let mut exact = repositories.iter().filter_map(|repository| {
+            [&repository.repository_name, &repository.name]
+                .into_iter()
+                .filter(|candidate| !candidate.is_empty())
+                .find(|candidate| normalize_name(candidate) == service)
+                .map(|candidate| (repository, candidate))
+        });
+        if let (Some((repository, candidate)), None) = (exact.next(), exact.next()) {
+            return Some(NamedResolution {
+                id: repository.id,
+                method: "name-match",
+                evidence: format!("Service name matches the repository name \"{candidate}\""),
+            });
+        }
+    }
+    match repositories {
+        [only] => Some(NamedResolution {
+            id: only.id,
+            method: "only-repository",
+            evidence: "Only repository connected to this project".to_string(),
+        }),
+        _ => None,
+    }
+}
+
 /// `resolveWithoutStackTrace`: the one repository whose name is the service's, else the
 /// only repository there is.
 fn resolve_without_stack_trace(

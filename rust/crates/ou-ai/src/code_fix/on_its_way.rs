@@ -265,47 +265,6 @@ impl Problem {
             task_types: vec![task_type],
         }
     }
-
-    /// What a second fix of the problem is told: what OneUptime AI is already doing, and
-    /// where to follow it (`getRefusal`).
-    pub fn refusal(&self) -> &'static str {
-        let task_type = self.task_types.first().copied();
-        match &self.record {
-            Record::Column("triggeredByIncidentId", _) => {
-                if task_type == Some(CodeFixTaskType::ImproveInstrumentation) {
-                    "OneUptime AI is already improving the instrumentation this incident needs. Follow it in Code."
-                } else {
-                    "OneUptime AI is already writing a fix pull request for this incident. Follow it in Code."
-                }
-            }
-            Record::Column("triggeredByAlertId", _) => {
-                if task_type == Some(CodeFixTaskType::ImproveInstrumentation) {
-                    "OneUptime AI is already improving the instrumentation this alert needs. Follow it in Code."
-                } else {
-                    "OneUptime AI is already writing a fix pull request for this alert. Follow it in Code."
-                }
-            }
-            Record::Column("triggeredByAiInsightId", _) => {
-                "OneUptime AI is already working on this finding. Follow it in Code."
-            }
-            Record::Context(_) if task_type == Some(CodeFixTaskType::FixPerformance) => {
-                "OneUptime AI is already writing a performance fix for this trace. Follow it in Code."
-            }
-            Record::Context(_) if task_type == Some(CodeFixTaskType::ImproveTracing) => {
-                "OneUptime AI is already improving this service's tracing. Follow it in Code."
-            }
-            Record::Context(_) if task_type == Some(CodeFixTaskType::ImproveLogging) => {
-                "OneUptime AI is already improving this service's logging. Follow it in Code."
-            }
-            Record::ContextInRepository(..) => "OneUptime AI is already stopping this service writing sensitive data to its telemetry in this repository. Follow it in Code.",
-            Record::Column(..) => match task_type {
-                Some(CodeFixTaskType::WriteRegressionTest) => "OneUptime AI is already writing a regression test for this exception. Follow it in Code.",
-                Some(CodeFixTaskType::ImproveExceptionHandling) => "OneUptime AI is already improving how this exception is handled. Follow it in Code.",
-                _ => "OneUptime AI is already fixing this exception. Follow it in Code.",
-            },
-            Record::Context(_) => "OneUptime AI is already working on this function. Follow it in Code.",
-        }
-    }
 }
 
 /// Whether a fix of the problem is on its way in the project (`findTurn`): a turn queued or

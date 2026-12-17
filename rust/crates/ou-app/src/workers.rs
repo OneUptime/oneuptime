@@ -546,6 +546,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );

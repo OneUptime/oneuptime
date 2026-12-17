@@ -14,7 +14,8 @@ use ou_ai::{
     StopReason, AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INVESTIGATION_TLDR_FEATURE,
 };
-use ou_db_pg::DbError;
+use ou_db_pg::server_products::ServerProductsSource;
+use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -46,14 +47,22 @@ struct ScriptedProjectLlm {
     pool: PgPool,
     seen: Mutex<Vec<AiLogRequest>>,
     script: Mutex<VecDeque<Reply>>,
+    /// What the confidence's classification answers.
+    verdict: &'static str,
 }
 
 impl ScriptedProjectLlm {
     fn new(pool: &PgPool, script: Vec<Reply>) -> Arc<Self> {
+        Self::judging(pool, script, "NO_CODE_FIX")
+    }
+
+    /// One whose classification answers `verdict`.
+    fn judging(pool: &PgPool, script: Vec<Reply>, verdict: &'static str) -> Arc<Self> {
         Arc::new(Self {
             pool: pool.clone(),
             seen: Mutex::default(),
             script: Mutex::new(script.into()),
+            verdict,
         })
     }
 
@@ -77,7 +86,7 @@ impl ProjectLlm for ScriptedProjectLlm {
         self.seen.lock().push(request.clone());
         let reply = match request.feature.as_str() {
             AI_INVESTIGATION_TLDR_FEATURE => (TLDR.to_string(), None),
-            AI_CONFIDENCE_CLASSIFICATION_FEATURE => ("NO_CODE_FIX".to_string(), None),
+            AI_CONFIDENCE_CLASSIFICATION_FEATURE => (self.verdict.to_string(), None),
             _ => {
                 let next = self.script.lock().pop_front().unwrap_or(Reply::Report);
                 if matches!(next, Reply::LoseTheRun) {
@@ -216,6 +225,7 @@ impl Fixture {
             project_llm: Arc::clone(llm) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
             external_mcp: None,
+            model_service: None,
         };
         execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
             .await
@@ -346,12 +356,19 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
     assert_eq!(notes[1], (report.clone(), true));
 
     let run = sqlx::query(
-        r#"SELECT status, "analysisTldr", "modelName", "llmCallCount", "toolCallCount" FROM "AIRun" WHERE "_id" = $1"#,
+        r#"SELECT status, "analysisTldr", "modelName", "llmCallCount", "toolCallCount", "codeFixRecommendation", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
     )
     .bind(f.run)
     .fetch_one(&f.pool)
     .await?;
     assert_eq!(run.try_get::<String, _>("status")?, "Completed");
+    // Its cause is not in the code: no fix pull request is offered for it, and none is kept.
+    assert_eq!(
+        run.try_get::<Option<String>, _>("codeFixRecommendation")?
+            .as_deref(),
+        Some("NotRecommended")
+    );
+    assert_eq!(run.try_get::<Option<Value>, _>("taskContext")?, None);
     assert_eq!(
         run.try_get::<Option<String>, _>("analysisTldr")?.as_deref(),
         Some(TLDR)
@@ -373,6 +390,171 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
             .starts_with("{\"analysisMarkdown\":"));
         assert!(!calls[0].messages[1].content.contains("impact-numbers"));
     }
+    Ok(())
+}
+
+/// The model service with the server's hooks of `AIRun`, as the workers write through it.
+fn model_service(pool: &PgPool) -> Result<Arc<PgService>, Failure> {
+    let mut hooks = PgHookRegistry::new();
+    ou_ai::hooks::register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
+    Ok(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    )))
+}
+
+impl Fixture {
+    async fn investigate_writing_through(
+        &self,
+        llm: &Arc<ScriptedProjectLlm>,
+        model_service: Arc<PgService>,
+    ) -> Result<(), String> {
+        let services = QueuedRunServices {
+            pool: self.pool.clone(),
+            clickhouse: None,
+            project_llm: Arc::clone(llm) as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
+            external_mcp: None,
+            model_service: Some(model_service),
+        };
+        execute_queued_ai_run(&services, Some(self.run), None, Some(self.project))
+            .await
+            .map(|_| ())
+    }
+
+    /// The fix pull requests queued of the incident: who asked, the repository, the context,
+    /// and the task number.
+    async fn fixes(
+        &self,
+    ) -> Result<Vec<(Option<Uuid>, Option<Uuid>, Value, Option<i32>)>, Failure> {
+        let rows = sqlx::query(
+            r#"SELECT "userId", "codeRepositoryId", "taskContext", "taskNumber" FROM "AIRun"
+                WHERE "triggeredByIncidentId" = $1 AND "runType" = 'CodeFix'
+                  AND "codeFixTaskType" = 'FixFromIncident' AND status = 'Queued'"#,
+        )
+        .bind(self.incident)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("userId")?,
+                    row.try_get("codeRepositoryId")?,
+                    row.try_get::<Option<Value>, _>("taskContext")?
+                        .unwrap_or_default(),
+                    row.try_get("taskNumber")?,
+                ))
+            })
+            .collect()
+    }
+}
+
+/// A repository OneUptime AI can open a pull request in: on GitHub, through an installation.
+async fn connect_repository(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, Failure> {
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "organizationName", "repositoryName", "repositoryHostedAt", "gitHubAppInstallationId", "mainBranchName")
+           VALUES (1, $1, $2, $3, 'acme', $2, 'GitHub', '4242', 'main') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(name)
+    .bind(format!("{name}-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_investigation_that_blames_the_code_keeps_its_analysis_and_opens_the_fix_on_its_own(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let repository = connect_repository(&f.pool, f.project, "checkout").await?;
+    // Fixing new incidents automatically is on, and no AI rule narrows it.
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let llm = ScriptedProjectLlm::judging(
+        &f.pool,
+        vec![Reply::Tool("query_incidents", json!({})), Reply::Report],
+        "CODE_FIX",
+    );
+    f.investigate_writing_through(&llm, model_service(&f.pool)?)
+        .await?;
+
+    // Recommended, with the very report the timeline shows as the analysis a fix is made from.
+    let posted = f.posted().await?;
+    assert_eq!(posted.len(), 1);
+    let (recommendation, context): (Option<String>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "codeFixRecommendation", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(f.run)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(recommendation.as_deref(), Some("Recommended"));
+    let snapshot = json!({
+        "sourceInvestigationRunId": f.run.to_string(),
+        "sourceInvestigationAnalysisMarkdown": posted[0],
+    });
+    assert_eq!(context, Some(snapshot.clone()));
+
+    // And its fix pull request is queued with no person behind it, in the only repository,
+    // numbered as every code task is.
+    let fixes = f.fixes().await?;
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    let (user, queued_on, fix_context, number) = &fixes[0];
+    assert_eq!((*user, *queued_on), (None, Some(repository)));
+    assert_eq!(fix_context, &snapshot);
+    assert!(number.is_some(), "{number:?}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_is_not_opened_on_its_own_while_fixing_is_off_or_the_rules_keep_it_out() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    connect_repository(&f.pool, f.project, "checkout").await?;
+    let llm = ScriptedProjectLlm::judging(&f.pool, vec![Reply::Report], "CODE_FIX");
+    f.investigate_writing_through(&llm, model_service(&f.pool)?)
+        .await?;
+    // Recommended all the same: a person may open it from the card.
+    let recommendation: Option<String> =
+        sqlx::query_scalar(r#"SELECT "codeFixRecommendation" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(f.run)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(recommendation.as_deref(), Some("Recommended"));
+    assert!(f.fixes().await?.is_empty());
+
+    // With fixing on, a rule that fixes the incident and has fix pull requests off keeps it out.
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType", "isEnabled", fixes, "openCodeFixPullRequests")
+           VALUES (1, $1, 'No fix pull requests', 'Incident', TRUE, TRUE, FALSE)"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "AIRun" SET status = 'Running', "codeFixRecommendation" = 'NotRecommended' WHERE "_id" = $1"#,
+    )
+    .bind(f.run)
+    .execute(&f.pool)
+    .await?;
+    let again = ScriptedProjectLlm::judging(&f.pool, vec![Reply::Report], "CODE_FIX");
+    f.investigate_writing_through(&again, model_service(&f.pool)?)
+        .await?;
+    assert!(f.fixes().await?.is_empty());
     Ok(())
 }
 

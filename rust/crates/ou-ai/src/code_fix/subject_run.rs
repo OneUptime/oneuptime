@@ -9,24 +9,25 @@
 //! rules that opened it allow, else every connected one ([`run_repository_allowance`]). The
 //! Runner that repository picks takes it.
 //!
-//! One at a time of the same problem, and within the day's limits of its incident or alert:
-//! both are read in the transaction that writes the run, under the project's lock. A fix of an
-//! investigation is written only while that investigation is still the latest of its record,
-//! recommends a change in the code and holds the analysis the fix is made from - read under
+//! Within the day's limits of its incident or alert, and one at a time of the same problem:
+//! the run is written through the model service, whose hooks of `AIRun` refuse it under the
+//! project's lock while another fix of its problem is on its way. A fix of an investigation is
+//! written only while that investigation is still the latest of its record, recommends a change
+//! in the code and holds the analysis the fix is made from - read, with the run written, under
 //! the lock every start of the record's investigation takes.
 
 use ou_code_host::allowance::{
     allows_any_code_repository, from_stored_code_repository_ids, CodeRepositoryAllowance,
 };
 use ou_code_host::task_type::CodeFixTaskType;
-use ou_db_pg::{DbError, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::fix_budget::{budget_refusal, FixLane};
-use super::on_its_way::{find_turn_on_its_way, lock_project, RunFacts};
-use crate::code_task::access::{connection_summaries, ConnectionState};
+use super::on_its_way::{find_turn_on_its_way, Problem};
+use crate::code_task::access::{connection_summaries, table, ConnectionState};
 
 /// How many of a project's repositories on other hosts are asked whether they are connected:
 /// one that is answers yes (`MAX_CONNECTION_REPOSITORIES_CHECKED`).
@@ -290,62 +291,29 @@ pub struct SubjectRun {
     pub task_context: Map<String, Value>,
     /// The LLM provider the rules that opened it pick: none for the project's.
     pub llm_provider_id: Option<Uuid>,
-    /// The repository it is queued on, when one resolved.
+    /// The repository it is queued on, when one resolved: the Runner that repository picks
+    /// takes it. None queues it without one, and it says so when it starts.
     pub code_repository_id: Option<Uuid>,
 }
 
-/// Queues the run (`enqueueSubjectCodeFixRun`): its id. Refused, saying why, while a fix of the
-/// same problem is on its way, past the day's limits of its incident or alert, and - for a fix
-/// of an investigation - once that investigation is no longer the latest recommendation of its
-/// record.
+/// Queues the run (`enqueueSubjectCodeFixRun`): its id. Refused, saying why, past the day's
+/// limits of its incident or alert, and while a fix of the same problem is on its way: the run
+/// is written through the model service, whose hooks of `AIRun` ask that under the project's
+/// lock. A fix of an investigation is refused too once that investigation is no longer the
+/// latest recommendation of its record: read, with the run written, under the lock every start
+/// of the record's investigation takes.
 pub async fn enqueue(db: &PgService, pool: &PgPool, run: SubjectRun) -> Result<Uuid, DbError> {
     if run.incident_id.is_some() && run.alert_id.is_some() {
         return Err(refused(BOTH_SUBJECTS_MESSAGE));
     }
     let task_type = run.task_type.unwrap_or(CodeFixTaskType::FixFromIncident);
     let context = Value::Object(run.task_context.clone());
-    let mut transaction = pool.begin().await.map_err(failed)?;
-    lock_project(&mut transaction, run.project_id)
-        .await
-        .map_err(failed)?;
-    let problems = RunFacts {
-        code_fix_task_type: Some(task_type.as_str()),
-        code_repository_id: run.code_repository_id,
-        incident_id: run.incident_id,
-        alert_id: run.alert_id,
-        task_context: Some(&context),
-        ..RunFacts::default()
-    }
-    .problems();
-    for problem in &problems {
-        if find_turn_on_its_way(&mut transaction, run.project_id, problem)
-            .await
-            .map_err(failed)?
-            .is_some()
-        {
-            return Err(refused(problem.refusal()));
-        }
-    }
-    if let Some(reason) = budget_refusal(
-        &mut transaction,
-        run.project_id,
-        FixLane::of(run.incident_id, run.alert_id),
-    )
-    .await
-    .map_err(failed)?
-    {
-        return Err(refused(reason));
-    }
-    if task_type == CodeFixTaskType::FixFromIncident {
-        lock_investigation(&mut transaction, run.incident_id, run.alert_id).await?;
-        assert_latest_recommended_source(&mut transaction, &run, &context).await?;
-    }
     let mut data = Map::from_iter([
         ("projectId".to_string(), json!(run.project_id)),
         ("runType".to_string(), json!("CodeFix")),
         ("codeFixTaskType".to_string(), json!(task_type.as_str())),
         ("status".to_string(), json!("Queued")),
-        ("taskContext".to_string(), context),
+        ("taskContext".to_string(), context.clone()),
     ]);
     let optional = [
         ("triggeredByIncidentId", run.incident_id),
@@ -359,15 +327,62 @@ pub async fn enqueue(db: &PgService, pool: &PgPool, run: SubjectRun) -> Result<U
             data.insert(column.to_string(), json!(id));
         }
     }
-    let created = db
-        .create_in(
-            &mut transaction,
-            crate::code_task::access::table("AIRun")?,
-            data,
-        )
-        .await?;
+    if task_type != CodeFixTaskType::FixFromIncident {
+        let mut connection = pool.acquire().await.map_err(failed)?;
+        assert_within_budget(&mut connection, &run).await?;
+        drop(connection);
+        return create(db, data).await;
+    }
+    // Human and automatic writers both make these, and which investigation authorizes one
+    // depends on which is the latest: the check and the row are one step for the record.
+    let mut transaction = pool.begin().await.map_err(failed)?;
+    lock_investigation(&mut transaction, run.incident_id, run.alert_id).await?;
+    if let Some(problem) = Problem::of_subject(task_type, run.incident_id, run.alert_id) {
+        if find_turn_on_its_way(&mut transaction, run.project_id, &problem)
+            .await
+            .map_err(failed)?
+            .is_some()
+        {
+            return Err(refused(problem.refusal()));
+        }
+    }
+    assert_within_budget(&mut transaction, &run).await?;
+    assert_latest_recommended_source(&mut transaction, &run, &context).await?;
+    let created = create(db, data).await?;
     transaction.commit().await.map_err(failed)?;
     Ok(created)
+}
+
+/// The day's limits of the run's incident or alert let it start (`FixRunBudget.assertWithinBudget`).
+async fn assert_within_budget(
+    connection: &mut PgConnection,
+    run: &SubjectRun,
+) -> Result<(), DbError> {
+    match budget_refusal(
+        connection,
+        run.project_id,
+        FixLane::of(run.incident_id, run.alert_id),
+    )
+    .await
+    .map_err(failed)?
+    {
+        Some(reason) => Err(refused(reason)),
+        None => Ok(()),
+    }
+}
+
+/// Writes the run as OneUptime itself, through the model service: it takes the project's next
+/// task number, and is refused while another fix of its problem is on its way.
+async fn create(db: &PgService, data: Map<String, Value>) -> Result<Uuid, DbError> {
+    let created = db
+        .create(table("AIRun")?, data, &InteractionProps::root(), Vec::new())
+        .await?;
+    created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| DbError::Database("the code fix run has no id".to_string()))
 }
 
 /// The investigation the run's snapshot names is still the latest of its record, complete and
