@@ -22,6 +22,7 @@ pub mod budgets;
 pub mod cache_generations;
 pub mod cloud_account;
 pub mod cloud_cost_report;
+pub mod cloud_resource;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
@@ -328,6 +329,10 @@ pub fn register_model_hooks(
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
+    registry.register_additional(
+        "CloudResource",
+        Arc::new(cloud_resource::CloudResourceHooks),
+    )?;
     Ok(())
 }
 
@@ -347,6 +352,7 @@ mod tests {
             "CloudCostView",
             "CloudOffHoursSchedule",
             "CloudRequiredTag",
+            "CloudResource",
             "OpenStackBudget",
             "RecommendationDismissal",
             // Core hooks

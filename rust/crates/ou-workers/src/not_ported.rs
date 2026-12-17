@@ -191,7 +191,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Cloud:CleanupStaleResources",
         14468,
-        "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
+        "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
     ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
