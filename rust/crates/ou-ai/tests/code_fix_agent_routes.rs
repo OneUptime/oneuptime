@@ -835,7 +835,11 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(again["pullRequestUrl"], json!(pr_url));
     assert_eq!(again["pullRequestId"], body["pullRequestId"]);
     assert_eq!(again["isNew"], json!(false));
-    assert_eq!(github.seen().len(), 2);
+    assert_eq!(
+        github.seen().len(),
+        asked_before + 2,
+        "GitHub is not asked again"
+    );
     assert_eq!(store.recorded_pull_requests().len(), 1);
 
     // update-task-status accepts InProgress (keeps run Running) then Completed.

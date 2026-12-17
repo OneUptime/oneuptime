@@ -16,7 +16,7 @@ use http_body_util::BodyExt as _;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::store::{
     AiAgentRecord, AiPipelineStore, AiRunRecord, CodeFixAgentSource, CodeFixRepositoryRecord,
-    CodeFixTaskRecord, InMemoryAiPipelinesStore,
+    InMemoryAiPipelinesStore,
 };
 use ou_ai::*;
 use ou_cache::LocalCacheBackend;
