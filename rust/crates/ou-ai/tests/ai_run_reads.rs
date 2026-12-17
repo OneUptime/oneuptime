@@ -14,6 +14,7 @@ use axum::Router;
 use chrono::Utc;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_ai::code_fix::on_its_way::ANOTHER_FIX_ON_ITS_WAY_MESSAGE;
 use ou_ai::hooks::{AI_RUNS_ARE_PERSONAL_MESSAGE, PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
@@ -762,6 +763,100 @@ async fn a_run_created_through_the_api_is_refused_while_its_product_is_off_carri
         "userId": master_admin.to_string(),
     }))
     .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// One fix at a time of the same problem, whoever asks for it: a second run for an incident that
+/// is being fixed is refused, a reply to the fix keeps it on its way, and it is over once every
+/// turn of its task has ended.
+#[tokio::test]
+async fn a_second_fix_of_a_problem_waits_for_the_first_to_end() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let api = api_on(&pool)?;
+    let rows = Rows { pool: &pool };
+    let w = world(&rows).await?;
+    let master_admin = rows.person(true).await?;
+    let token = rows.signed_in(master_admin, true).await?;
+    let create = |more: Value| {
+        let (api, token) = (api.clone(), token.clone());
+        async move {
+            let mut data = json!({
+                "projectId": w.project.to_string(), "runType": "CodeFix", "status": "Queued",
+            });
+            for (column, value) in more.as_object().into_iter().flatten() {
+                data[column] = value.clone();
+            }
+            let body = json!({ "data": data });
+            ask(
+                &api,
+                Method::POST,
+                "/api/ai-run",
+                &token,
+                Some(w.project),
+                body,
+            )
+            .await
+        }
+    };
+    let ended = |run: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = $1"#)
+                .bind(run)
+                .execute(&pool)
+                .await
+        }
+    };
+    let of_the_incident = json!({
+        "codeFixTaskType": "FixFromIncident",
+        "triggeredByIncidentId": w.public_incident.to_string(),
+    });
+    let already = json!(
+        "OneUptime AI is already writing a fix pull request for this incident. Follow it in Code."
+    );
+
+    // Asked twice at once, one is written.
+    let (one, other) = tokio::join!(
+        create(of_the_incident.clone()),
+        create(of_the_incident.clone())
+    );
+    let mut answers = vec![one?, other?];
+    answers.sort_by_key(|(status, _)| *status != StatusCode::OK);
+    let (written, refused) = (&answers[0], &answers[1]);
+    assert_eq!(written.0, StatusCode::OK, "{}", written.1);
+    assert_eq!(
+        (refused.0, &refused.1["error"]),
+        (StatusCode::BAD_REQUEST, &already)
+    );
+    let fix = Uuid::parse_str(written.1["_id"].as_str().ok_or("an id")?)?;
+
+    // A fix of something else, and a reply to this one, are not held up by it.
+    let (status, body) = create(json!({
+        "codeFixTaskType": "FixPerformance", "taskContext": { "traceId": "4bf92f3577b34da6" },
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = create(json!({
+        "codeFixTaskType": "CodeRequest", "codeTaskId": fix.to_string(),
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = Uuid::parse_str(body["_id"].as_str().ok_or("an id")?)?;
+
+    // The reply is the fix still on its way.
+    ended(fix).await?;
+    let mut again = of_the_incident.clone();
+    again["codeTaskId"] = json!(fix.to_string());
+    for (asked, words) in [
+        (of_the_incident.clone(), already),
+        (again.clone(), json!(ANOTHER_FIX_ON_ITS_WAY_MESSAGE)),
+    ] {
+        let (status, body) = create(asked).await?;
+        assert_eq!((status, &body["error"]), (StatusCode::BAD_REQUEST, &words));
+    }
+    ended(reply).await?;
+    let (status, body) = create(again).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
