@@ -1,13 +1,16 @@
-//! `SecurityPlaybookRun` model hooks (`SecurityPlaybookRunService.ts`): a run is a copy of its
-//! playbook's steps as they are when it starts, so a playbook changed later never changes a run;
-//! a playbook runs on a case once at a time; and a run a person changes can only be cancelled.
-//! A run made is on the case's timeline and queued.
+//! `SecurityPlaybookRun` model hooks (`SecurityPlaybookRunService.ts`): creating a run is starting
+//! one. It names the case and the playbook, and gets the playbook's steps as they are now - so a
+//! playbook changed later never changes a run - a pending result for each, and a place in the
+//! queue. A playbook runs on a case once at a time, and a run a person changes can only be
+//! cancelled.
+//!
+//! Node also readied the one-step runs a person, an automatic response policy or OneUptime AI
+//! started from a case, with no playbook; this server starts none yet (#14511), so a run always
+//! names its playbook here.
 
-use super::action::PlaybookAction;
 use super::engine::{enqueue_run, EVENT_PLAYBOOK_RUN};
 use super::lines;
-use super::one_step::{is_one_step_run, TRIGGER_ONEUPTIME_AI};
-use super::result::{pending_results, read_results, results_to_json, RunStatus, StepResult};
+use super::result::{pending_results, results_to_json, RunStatus};
 use super::step::{parse_steps, Step};
 use async_trait::async_trait;
 use ou_db_pg::{
@@ -26,29 +29,14 @@ use uuid::Uuid;
 
 const INDIGO_500: &str = "#6366f1";
 const GRAY_500: &str = "#6b7280";
-const TRIGGER_MANUAL: &str = "Manual";
-const UNFINISHED: [RunStatus; 4] = [
+/// A run a person started (`SecurityPlaybookTrigger.Manual`).
+pub const TRIGGER_MANUAL: &str = "Manual";
+/// The statuses of a run that is not over (`UNFINISHED_SECURITY_PLAYBOOK_RUN_STATUSES`).
+pub const UNFINISHED: [RunStatus; 4] = [
     RunStatus::Queued,
     RunStatus::Running,
     RunStatus::WaitingForApproval,
     RunStatus::WaitingForOneUptimeAi,
-];
-/// The steps OneUptime AI takes on a case (`AI_STEP_RUN_ACTIONS`).
-const AI_STEPS: [PlaybookAction; 14] = [
-    PlaybookAction::SetCasePriority,
-    PlaybookAction::SetCaseStatus,
-    PlaybookAction::DeclareIncident,
-    PlaybookAction::BlockAddress,
-    PlaybookAction::LiftAddressBlock,
-    PlaybookAction::FixWithAi,
-    PlaybookAction::SuspendOktaUser,
-    PlaybookAction::EndOktaSessions,
-    PlaybookAction::DisableEntraIdUser,
-    PlaybookAction::SignOutEntraIdUser,
-    PlaybookAction::SuspendGoogleWorkspaceUser,
-    PlaybookAction::SignOutGoogleWorkspaceUser,
-    PlaybookAction::ContainCrowdStrikeHost,
-    PlaybookAction::IsolateDefenderDevice,
 ];
 
 fn bad_data(message: impl Into<String>) -> DbError {
@@ -58,17 +46,6 @@ fn bad_data(message: impl Into<String>) -> DbError {
 fn unfinished() -> Value {
     let statuses: Vec<&str> = UNFINISHED.iter().map(|status| status.as_str()).collect();
     json!({ "_type": "Includes", "value": statuses })
-}
-
-/// What the one step of a run acts on.
-fn values_of(results: &[StepResult]) -> Vec<String> {
-    results
-        .first()
-        .and_then(|result| result.targets.as_ref())
-        .into_iter()
-        .flatten()
-        .map(|target| target.value.trim().to_lowercase())
-        .collect()
 }
 
 /// Model hooks for `SecurityPlaybookRun` (`SecurityPlaybookRunService`).
@@ -113,92 +90,16 @@ async fn find(
     Ok(found.rows)
 }
 
-async fn assert_case_exists(
-    ctx: HookContext<'_>,
-    project_id: &str,
-    case_id: &str,
-) -> Result<(), DbError> {
-    let query = object([("_id", json!(case_id)), ("projectId", json!(project_id))]);
-    if find(ctx, "SecurityCase", query, &["_id"], 1).await?.is_empty() {
-        return Err(bad_data("That case does not exist."));
-    }
-    Ok(())
-}
-
-/// A run as it starts: queued, at its first step.
-fn start(data: &mut PgRow, steps: &[Step], results: &[StepResult]) {
-    let steps: Vec<Value> = steps.iter().map(Step::to_json).collect();
+/// A run as it starts: queued, at its first step, each step pending.
+fn start(data: &mut PgRow, steps: &[Step]) {
+    let stored: Vec<Value> = steps.iter().map(Step::to_json).collect();
     data.extend(object([
-        ("steps", json!(steps)),
-        ("stepResults", results_to_json(results)),
+        ("steps", json!(stored)),
+        ("stepResults", results_to_json(&pending_results(steps))),
         ("status", json!(RunStatus::Queued.as_str())),
         ("currentStepIndex", json!(0)),
         ("threatIntelMatched", json!(false)),
     ]));
-}
-
-/// Readies a run of one step of its own - a person's, a policy's or OneUptime AI's: refused while
-/// the same step waits or runs for the same target on the case (`readyOneStepRun`,
-/// `readyAiStepRun`).
-async fn ready_one_step(
-    ctx: HookContext<'_>,
-    data: &mut PgRow,
-    project_id: &str,
-    case_id: &str,
-) -> Result<(), DbError> {
-    let is_ai = text_of(data, "trigger") == Some(TRIGGER_ONEUPTIME_AI);
-    let steps = parse_steps(data.get("steps")).map_err(bad_data)?;
-    let results = read_results(data.get("stepResults"), &steps);
-    let values = values_of(&results);
-    let action = match steps.as_slice() {
-        [step] if is_ai && AI_STEPS.contains(&step.action) => step.action,
-        [step] if !is_ai && is_one_step_run(None, &steps) && !values.is_empty() => step.action,
-        _ if is_ai => return Err(bad_data("OneUptime AI's run is one step of an action it takes.")),
-        _ => {
-            return Err(bad_data(
-                "A one-step run needs one step of an action it can take, and what it acts on.",
-            ))
-        }
-    };
-    assert_case_exists(ctx, project_id, case_id).await?;
-    let mut query = object([
-        ("projectId", json!(project_id)),
-        ("securityCaseId", json!(case_id)),
-        ("securityPlaybookId", Value::Null),
-        ("status", unfinished()),
-    ]);
-    if is_ai {
-        query.insert("trigger".to_string(), json!(TRIGGER_ONEUPTIME_AI));
-    }
-    let others = find(
-        ctx,
-        "SecurityPlaybookRun",
-        query,
-        &["_id", "steps", "stepResults"],
-        100,
-    )
-    .await?;
-    for other in others {
-        let Ok(other_steps) = parse_steps(other.get("steps")) else {
-            continue;
-        };
-        if other_steps.first().map(|step| step.action) != Some(action) {
-            continue;
-        }
-        let others = values_of(&read_results(other.get("stepResults"), &other_steps));
-        let clash = others.iter().find(|value| values.contains(value));
-        let title = action.title();
-        if is_ai && (values.is_empty() || others.is_empty() || clash.is_some()) {
-            return Err(bad_data(format!(
-                "OneUptime AI's {title} is already waiting or running on this case."
-            )));
-        }
-        if let (false, Some(clash)) = (is_ai, clash) {
-            return Err(bad_data(format!("{title} is already waiting or running for {clash} on this case. Wait for it to finish, or cancel it first.")));
-        }
-    }
-    start(data, &steps, &results);
-    Ok(())
 }
 
 #[async_trait]
@@ -210,28 +111,22 @@ impl ModelHooks for SecurityPlaybookRunHooks {
     ) -> Result<OnCreate, DbError> {
         let is_root = create_by.props.is_root;
         let user_id = create_by.props.user_id.clone();
+        let tenant = create_by.props.normalized_tenant_id();
         let data = &mut create_by.data;
-        let read = |data: &mut PgRow, keys: [&str; 2], title: &str| {
-            relation_id::read_into_id_column(data, &keys, title)
-        };
-        let case_id = read(data, ["securityCaseId", "securityCase"], "Security Case")?;
-        let playbook_id = read(
+        let case_id =
+            relation_id::read_into_id_column(data, &["securityCaseId", "securityCase"], "Security Case")?;
+        let playbook_id = relation_id::read_into_id_column(
             data,
-            ["securityPlaybookId", "securityPlaybook"],
+            &["securityPlaybookId", "securityPlaybook"],
             "Security Playbook",
         )?;
-        let project_id = id_of(data, "projectId");
-        if let (true, Some(project_id), Some(case_id), None) =
-            (is_root, &project_id, &case_id, &playbook_id)
-        {
-            ready_one_step(ctx, data, project_id, case_id).await?;
-            return Ok(OnCreate::new(create_by));
-        }
+        let project_id = id_of(data, "projectId").or(tenant);
         let (Some(project_id), Some(case_id), Some(playbook_id)) =
             (project_id, case_id, playbook_id)
         else {
             return Err(bad_data("Choose the case and the playbook to run."));
         };
+        data.insert("projectId".to_string(), json!(project_id));
         let query = object([
             ("_id", json!(playbook_id)),
             ("projectId", json!(project_id)),
@@ -247,7 +142,12 @@ impl ModelHooks for SecurityPlaybookRunHooks {
                 "This playbook has no steps yet. Add a step before running it.",
             ));
         }
-        assert_case_exists(ctx, &project_id, &case_id).await?;
+        let case = object([("_id", json!(case_id)), ("projectId", json!(project_id))]);
+        if find(ctx, "SecurityCase", case, &["_id"], 1).await?.is_empty() {
+            return Err(bad_data("That case does not exist."));
+        }
+        // One unfinished run of a playbook on a case at a time: a second click on Run, or a
+        // detection joining while the first run waits for approval, must not act twice.
         let running = object([
             ("projectId", json!(project_id)),
             ("securityCaseId", json!(case_id)),
@@ -262,7 +162,8 @@ impl ModelHooks for SecurityPlaybookRunHooks {
         }
         let name = text_of(&playbook, "name").unwrap_or_default();
         data.insert("playbookName".to_string(), json!(name));
-        start(data, &steps, &pending_results(&steps));
+        start(data, &steps);
+        // A person's run is a Manual one, whatever they sent; the launcher names its own trigger.
         if !is_root || truthy_text_of(data, "trigger").is_none() {
             data.insert("trigger".to_string(), json!(TRIGGER_MANUAL));
             if let Some(user_id) = user_id.filter(|id| !id.is_empty()) {
@@ -280,7 +181,7 @@ impl ModelHooks for SecurityPlaybookRunHooks {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         let ids = id_of(&created, "_id")
-            .and_then(|id| Uuid::parse_str(&id).ok())
+            .and_then(|id| Uuid::try_parse(&id).ok())
             .zip(id_of(&created, "projectId"))
             .zip(id_of(&created, "securityCaseId"));
         let Some(((run_id, project_id), case_id)) = ids else {
@@ -289,7 +190,9 @@ impl ModelHooks for SecurityPlaybookRunHooks {
         let pool = self.pool()?;
         if let Some(playbook_id) = id_of(&created, "securityPlaybookId") {
             let counted = sqlx::query(
-                r#"UPDATE "SecurityPlaybook" SET "runCount" = COALESCE("runCount", 0) + 1, "lastRunAt" = NOW() WHERE "_id" = $1::uuid"#,
+                r#"UPDATE "SecurityPlaybook"
+                   SET "runCount" = COALESCE("runCount", 0) + 1, "lastRunAt" = NOW()
+                   WHERE "_id" = $1::uuid"#,
             )
             .bind(&playbook_id)
             .execute(pool)
@@ -315,10 +218,14 @@ impl ModelHooks for SecurityPlaybookRunHooks {
             )
             .await;
         }
+        // The recovery pass queues it again when this fails.
         enqueue_run(pool, run_id).await;
         Ok(created)
     }
 
+    /// What a person may change on a run is whether it goes on: an unfinished run can be
+    /// cancelled, and nothing else. Approving and rejecting a step go through the run's own
+    /// routes, which say who decided.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
@@ -349,6 +256,7 @@ impl ModelHooks for SecurityPlaybookRunHooks {
         Ok(OnUpdate::new(update_by))
     }
 
+    /// A cancelled run's end is stamped and said on its case (`recordCancellation`).
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,

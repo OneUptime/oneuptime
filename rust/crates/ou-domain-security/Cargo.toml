@@ -10,29 +10,24 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
-ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
-ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
-ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
-ou-security.workspace = true
-ou-security-rules = { version = "18.8.0", path = "../ou-security-rules" }
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-axum.workspace = true
+ou-base-api.workspace = true
 ou-cache.workspace = true
-ou-db-ch = { workspace = true, features = ["testing"] }
+ou-config.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-jobs.workspace = true
+ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-testkit.workspace = true
+parking_lot.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

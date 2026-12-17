@@ -2,27 +2,31 @@
 //! claims a queued run and takes its steps from where it stopped, `SecurityPlaybooks:RecoverRuns`
 //! queues again what its queue lost and ends what a worker left half done.
 //!
-//! A run is its own record of where it is: each step's result is stored before the next one
-//! starts, and before a step that changes something runs, so a run taken up again never repeats
-//! a step. A step that needs approval leaves the run waiting, with what it would act on chosen
-//! and shown; a run somebody stops is stopped between steps.
+//! A run is claimed by moving it from Queued to Running in one compare-and-set, so two workers
+//! handed the same run never both run it. Between steps it reads its own status again, so a
+//! person's Cancel stops it at the next step; every status it writes afterwards is a
+//! compare-and-set from Running, so a cancellation is never written over. Each step's result is
+//! stored before the next one starts, and a run taken up again starts at the step it stopped at.
+//!
+//! A step that waits on earlier steps' results runs only on them, and is skipped saying which
+//! ([`why_skipped`]); a Stop step ends the run there, as done. A step that needs approval stops
+//! the run in Waiting for Approval before it does anything: an approval
+//! (`SecurityPlaybookRunDecision`) queues the run again, and it carries on from that step. A step
+//! this server does not take yet ([`actions::is_taken`]) fails at once - before anybody is asked
+//! to approve it - saying so, and stops the run unless the step carries on past a failure.
 
 use super::action::PlaybookAction;
 use super::actions::{self, StepContext};
 use super::condition::why_skipped;
-use super::hold::{self, PageDecision, RunOfPage};
 use super::lines::{self, StepName};
-use super::one_step::{is_one_step_run, TRIGGER_AUTOMATIC_RESPONSE, TRIGGER_ONEUPTIME_AI};
-use super::result::{
-    clamp_text, read_results, results_to_json, RunStatus, StepResult, StepStatus, Target,
-};
+use super::one_step::{is_one_step_run, TRIGGER_ONEUPTIME_AI};
+use super::result::{clamp_text, read_results, results_to_json, RunStatus, StepResult, StepStatus};
 use super::step::{parse_steps, Step};
-use super::targets;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use ou_db_pg::InteractionProps;
 use ou_domain_platform::security_data_hooks::common::{enqueue, table, worker_job};
 use ou_domain_platform::security_data_hooks::security_case_feed::{
-    create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
+    create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
 use ou_markdown::{FeedMarkdown, MarkdownText};
@@ -34,10 +38,15 @@ use uuid::Uuid;
 
 /// The job that runs a run (`SECURITY_PLAYBOOK_RUN_JOB`).
 pub const RUN_PLAYBOOK_JOB: &str = "SecurityPlaybooks:RunPlaybook";
-/// A run queued this long with no worker taking it is queued again.
-const STALE_QUEUED: i32 = 2 * 60;
-/// A run a worker took this long ago without getting further has lost its worker.
-const STALE_RUNNING: i32 = 30 * 60;
+/// The pass that queues lost runs again and ends the ones a worker left.
+pub const RECOVER_RUNS_JOB: &str = "SecurityPlaybooks:RecoverRuns";
+/// A run queued this long with no worker taking it lost its queue job, and is queued again
+/// (`SECURITY_PLAYBOOK_STALE_QUEUED_MS`).
+pub const STALE_QUEUED_SECONDS: i32 = 2 * 60;
+/// A run that said nothing this long while Running lost its worker, and is failed
+/// (`SECURITY_PLAYBOOK_STALE_RUNNING_MS`).
+pub const STALE_RUNNING_SECONDS: i32 = 30 * 60;
+/// The most runs of each kind one pass reads.
 const RECOVER_LIMIT: i64 = 500;
 
 /// `SecurityCaseFeedEventType`'s kinds a run writes.
@@ -52,13 +61,18 @@ const GREEN_500: &str = "#22c55e";
 const RED_500: &str = "#ef4444";
 const YELLOW_500: &str = "#ffbf53";
 
+/// What a run that its worker left is failed with.
+pub const INTERRUPTED_MESSAGE: &str = "The run stopped without finishing: the worker running it was restarted or timed out. Run the playbook again from the case.";
+const CASE_GONE: &str = "The case this run was started on no longer exists.";
+
 /// Now, as Node writes a date in a run's results.
 pub fn now_text() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Queues `run_id` (`enqueueRun`). Never failing: a run its queue lost is queued again by
-/// [`recover_runs`].
+/// Queues `run_id` (`enqueueRun`): once, never retried, since a run stores where it is and a run
+/// whose worker died is recovered as a whole. Never failing: a run its queue lost is queued again
+/// by [`recover_runs`].
 pub async fn enqueue_run(pool: &PgPool, run_id: Uuid) {
     let mut job = worker_job(
         RUN_PLAYBOOK_JOB,
@@ -66,8 +80,6 @@ pub async fn enqueue_run(pool: &PgPool, run_id: Uuid) {
         Duration::ZERO,
         None,
     );
-    // A run stores where it is, so an attempt that died is not tried again: the run is
-    // recovered as a whole.
     job.max_attempts = 1;
     let what = format!("SecurityPlaybookEngine: could not queue run {run_id}:");
     enqueue(Some(pool), &job, &what).await;
@@ -113,10 +125,6 @@ pub struct Run {
     pub trigger: String,
     /// Who did.
     pub triggered_by: Option<Uuid>,
-    /// The automatic response policy that did.
-    pub policy_id: Option<Uuid>,
-    /// When.
-    pub created_at: Option<DateTime<Utc>>,
     /// Whether it is one step somebody, a policy or OneUptime AI started, and no playbook's.
     pub is_one_step: bool,
 }
@@ -125,15 +133,6 @@ impl Run {
     /// Whether OneUptime AI started it (`isOneUptimeAiRun`).
     pub fn is_ai(&self) -> bool {
         self.trigger == TRIGGER_ONEUPTIME_AI
-    }
-
-    /// Whether what its step acts on is a person's own pick.
-    fn is_persons_own_pick(&self) -> bool {
-        self.is_one_step
-            && !self.is_ai()
-            && self.trigger != TRIGGER_AUTOMATIC_RESPONSE
-            && self.policy_id.is_none()
-            && self.triggered_by.is_some()
     }
 
     async fn record(&self, deps: &ExecutorDeps, entry: Entry<'_>) {
@@ -162,7 +161,7 @@ struct Entry<'a> {
     color: &'a str,
 }
 
-/// Where a run got to: its steps' results, the next one, and whether threat intel matched.
+/// Where a run got to: its steps' results, and whether threat intel matched.
 struct Progress<'a> {
     deps: &'a ExecutorDeps,
     run_id: Uuid,
@@ -207,24 +206,6 @@ struct Ending {
     line: Option<(MarkdownText, Option<MarkdownText>)>,
 }
 
-/// Runs the queued run `run_id` from where it stopped (`executeRun`); nothing when another
-/// worker has it, or it is no longer queued.
-///
-/// # Errors
-///
-/// When its status cannot be read or written. A step that fails ends the run as failed, and says
-/// why on it.
-pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
-    if !move_run(&deps.pool, run_id, RunStatus::Queued, RunStatus::Running).await? {
-        return Ok(());
-    }
-    if let Err(error) = run_steps(deps, run_id).await {
-        tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
-        finish(deps, run_id, None, Ending::failed(error, None)).await?;
-    }
-    Ok(())
-}
-
 impl Ending {
     fn failed(error: String, line: Option<(MarkdownText, Option<MarkdownText>)>) -> Self {
         Self {
@@ -243,6 +224,29 @@ impl Ending {
     }
 }
 
+/// Runs the queued run `run_id` from where it stopped (`executeRun`); nothing when another
+/// worker has it, or it is no longer queued.
+///
+/// # Errors
+///
+/// When its status cannot be read or written. A step that fails ends the run as failed, and says
+/// why on it.
+pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
+    if !move_run(&deps.pool, run_id, RunStatus::Queued, RunStatus::Running).await? {
+        return Ok(());
+    }
+    if let Err(error) = run_steps(deps, run_id).await {
+        tracing::error!("SecurityPlaybookEngine: run {run_id} failed: {error}");
+        let error = if error.is_empty() {
+            "The run stopped on an unexpected error.".to_string()
+        } else {
+            error
+        };
+        finish(deps, run_id, None, Ending::failed(error, None)).await?;
+    }
+    Ok(())
+}
+
 /// Ends a running run, and says so on its case (`finishRun`); nothing when it no longer runs:
 /// somebody cancelled it.
 async fn finish(
@@ -253,12 +257,19 @@ async fn finish(
 ) -> Result<(), String> {
     let finished = sqlx::query(
         r#"UPDATE "SecurityPlaybookRun"
-           SET "status" = $2, "completedAt" = NOW(), "errorMessage" = COALESCE($3, "errorMessage"), "updatedAt" = NOW()
+           SET "status" = $2, "completedAt" = NOW(), "errorMessage" = COALESCE($3, "errorMessage"),
+               "updatedAt" = NOW()
            WHERE "_id" = $1 AND "status" = $4 AND "deletedAt" IS NULL"#,
     )
     .bind(run_id)
     .bind(ending.status.as_str())
-    .bind(ending.error.as_deref().map(clamp_text))
+    .bind(
+        ending
+            .error
+            .as_deref()
+            .filter(|error| !error.is_empty())
+            .map(clamp_text),
+    )
     .bind(RunStatus::Running.as_str())
     .execute(&deps.pool)
     .await
@@ -302,8 +313,8 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         r#"UPDATE "SecurityPlaybookRun" SET "startedAt" = COALESCE("startedAt", NOW())
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "projectId", "securityCaseId", "securityPlaybookId", "playbookName", "trigger",
-               "triggeredByUserId", "securityAutomaticResponsePolicyId", "createdAt", "steps",
-               "stepResults", "currentStepIndex"::bigint AS "next", "threatIntelMatched""#,
+               "triggeredByUserId", "steps", "stepResults", "currentStepIndex"::bigint AS "next",
+               "threatIntelMatched""#,
     )
     .bind(run_id)
     .fetch_optional(&deps.pool)
@@ -327,8 +338,6 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         case_id: id("securityCaseId").ok_or(gone)?,
         playbook_name: text("playbookName").unwrap_or_else(|| "Playbook".to_string()),
         triggered_by: id("triggeredByUserId"),
-        policy_id: id("securityAutomaticResponsePolicyId"),
-        created_at: row.try_get("createdAt").ok().flatten(),
         is_one_step: trigger == TRIGGER_ONEUPTIME_AI
             || is_one_step_run(id("securityPlaybookId"), &steps),
         trigger,
@@ -340,7 +349,8 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
         results: read_results(json("stepResults").as_ref(), &steps),
         threat_intel_matched: row.try_get("threatIntelMatched").ok().flatten() == Some(true),
     };
-    for index in usize::try_from(next.unwrap_or(0)).unwrap_or(0)..steps.len() {
+    for index in usize::try_from(next.unwrap_or(0).max(0)).unwrap_or(0)..steps.len() {
+        // A person's Cancel takes effect between steps.
         if !is_running(&deps.pool, run_id).await? {
             return Ok(());
         }
@@ -349,6 +359,7 @@ async fn run_steps(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
             Next::Stop => return Ok(()),
         }
     }
+    // A one-step run's step said what it did: nothing finished around it.
     let line = (!run.is_one_step).then(|| {
         let count = |status: StepStatus| {
             progress
@@ -381,13 +392,13 @@ async fn take_step(
     index: usize,
     progress: &mut Progress<'_>,
 ) -> Result<Next, String> {
-    let deps = progress.deps;
     let step = &steps[index];
     let name = StepName {
         playbook: &run.playbook_name,
         number: index + 1,
         title: step.action.title(),
     };
+    // A step that waits on an earlier step's result runs only on that result.
     if let Some(why) = why_skipped(index, steps, &progress.results) {
         progress.skip(index, &why).await?;
         return Ok(Next::Step);
@@ -397,74 +408,21 @@ async fn take_step(
         progress.skip(index, why).await?;
         return Ok(Next::Step);
     }
+    // The run's own step: it ends the run here, as done.
     if step.action == PlaybookAction::StopRun {
         stop_run(run, steps.len(), index, step, progress).await?;
         return Ok(Next::Stop);
     }
-    if step.action == PlaybookAction::PageOnCall {
-        let of_page = RunOfPage {
-            trigger: &run.trigger,
-            is_started_by_person: run.triggered_by.is_some(),
-            created_at: run.created_at,
-        };
-        match hold::page_decision(deps, run.project_id, run.case_id, of_page).await {
-            PageDecision::Page => {}
-            PageDecision::Wait => {
-                wait_for_ai(run, name, index, progress).await?;
-                return Ok(Next::Stop);
-            }
-            PageDecision::Skip { is_taken_by_person } => {
-                let ai = ai_name(deps).await;
-                let why = if is_taken_by_person {
-                    format!("Skipped: a person took the case while {ai} responded first, so nobody else was paged.")
-                } else {
-                    format!("Skipped: the case was resolved while {ai} responded first, so nobody had to be paged.")
-                };
-                progress.skip(index, &why).await?;
-                let said = FeedMarkdown::builder().text(&why).build();
-                run.record(deps, step_entry(name, &said, EVENT_PLAYBOOK_STEP))
-                    .await;
-                return Ok(Next::Step);
-            }
-        }
-    }
-    if let (Some(entity_type), None) = (step.action.acts_on(), &progress.results[index].targets) {
-        let case = actions::read_case(deps, run.project_id, run.case_id)
-            .await?
-            .ok_or(CASE_GONE)?;
-        let chosen = targets::select(deps, &case, entity_type).await?;
-        let has_any = chosen.iter().any(Target::is_proposed);
-        let nothing = targets::nothing_to_act_on(entity_type, &chosen);
-        progress.results[index].targets = Some(chosen);
-        if !has_any {
-            progress.skip(index, nothing.as_str()).await?;
-            run.record(deps, step_entry(name, &nothing, EVENT_RESPONSE_ACTION))
-                .await;
-            return Ok(Next::Step);
-        }
-    }
-    let is_approved = progress.results[index].is_approved();
-    let mut waits = step.needs_approval();
-    if step.action == PlaybookAction::BlockAddress && !is_approved {
-        if let Some(proposed) = progress.results[index].targets.take() {
-            let marked = targets::mark_unvouched(deps, run, proposed).await;
-            // An address only an unvouched proxy's word names waits for a person, unless a
-            // person picked it.
-            waits |= !run.is_persons_own_pick()
-                && marked
-                    .iter()
-                    .any(|target| target.is_proposed() && target.unvouched_proxy.is_some());
-            progress.results[index].targets = Some(marked);
-        }
-    }
-    if waits && !is_approved {
+    // Nobody is asked to approve what this server would not do: such a step fails when it runs.
+    if actions::is_taken(step.action)
+        && step.needs_approval()
+        && !progress.results[index].is_approved()
+    {
         wait_for_approval(run, name, index, progress).await?;
         return Ok(Next::Stop);
     }
     run_step(run, step, name, index, progress).await
 }
-
-const CASE_GONE: &str = "The case this run was started on no longer exists.";
 
 fn step_entry<'a>(name: StepName<'_>, summary: &MarkdownText, event_type: &'a str) -> Entry<'a> {
     Entry {
@@ -481,7 +439,8 @@ pub async fn ai_name(deps: &ExecutorDeps) -> String {
     format!("{} AI", product.as_deref().unwrap_or("OneUptime"))
 }
 
-/// Leaves the run waiting for somebody to approve its step, and tells who may.
+/// Leaves the run waiting for somebody to approve its step, and tells who may: the people asked
+/// themselves, and the channels the project's Security Case rules name for approvals.
 async fn wait_for_approval(
     run: &Run,
     name: StepName<'_>,
@@ -521,39 +480,6 @@ async fn wait_for_approval(
     Ok(())
 }
 
-/// Leaves the run waiting while OneUptime AI responds to its case first (`waitForOneUptimeAi`).
-async fn wait_for_ai(
-    run: &Run,
-    name: StepName<'_>,
-    index: usize,
-    progress: &mut Progress<'_>,
-) -> Result<(), String> {
-    let deps = progress.deps;
-    progress.results[index].status = StepStatus::WaitingForOneUptimeAi;
-    progress.save(index).await?;
-    let is_waiting = move_run(
-        &deps.pool,
-        run.id,
-        RunStatus::Running,
-        RunStatus::WaitingForOneUptimeAi,
-    )
-    .await?;
-    if !is_waiting {
-        return Ok(());
-    }
-    let ai = ai_name(deps).await;
-    let summary = FeedMarkdown::builder()
-        .lit("waits while ")
-        .text(&ai)
-        .lit(" responds first. It pages if people are alerted, and is skipped if nobody has to be.")
-        .build();
-    run.record(deps, step_entry(name, &summary, EVENT_PLAYBOOK_STEP))
-        .await;
-    // The hold may have ended while the run was being left waiting.
-    hold::carry_on_waiting_runs(deps, run.project_id, run.case_id).await;
-    Ok(())
-}
-
 /// Ends the run at a Stop step, the steps after it skipped (`stopRun`).
 async fn stop_run(
     run: &Run,
@@ -563,7 +489,7 @@ async fn stop_run(
     progress: &mut Progress<'_>,
 ) -> Result<(), String> {
     let now = now_text();
-    let reason = step.text("reason");
+    let reason = step.text("reason").trim();
     let stopped = &mut progress.results[index];
     stopped.status = StepStatus::Succeeded;
     stopped.started_at = Some(now.clone());
@@ -597,8 +523,9 @@ async fn run_step(
     let case = actions::read_case(deps, run.project_id, run.case_id)
         .await?
         .ok_or(CASE_GONE)?;
+    let started_at = now_text();
     progress.results[index].status = StepStatus::Running;
-    progress.results[index].started_at = Some(now_text());
+    progress.results[index].started_at = Some(started_at);
     progress.save(index).await?;
     let context = StepContext {
         deps,
@@ -606,7 +533,6 @@ async fn run_step(
         step,
         number: index + 1,
         case: &case,
-        targets: progress.results[index].targets.clone(),
     };
     let outcome = actions::execute(&context).await;
     progress.threat_intel_matched |= outcome.threat_intel_matched;
@@ -615,14 +541,24 @@ async fn run_step(
     result.completed_at = Some(now_text());
     result.message = (!outcome.summary.is_empty()).then(|| clamp_text(outcome.summary.as_str()));
     result.error = outcome.error.as_deref().map(clamp_text);
-    if let Some(acted_on) = outcome.targets {
-        result.targets = Some(acted_on);
-    }
     if outcome.found.is_some() {
         result.found = outcome.found;
     }
     progress.save(index + 1).await?;
+    // A step somebody approved: its approval message, in every channel and direct message it was
+    // sent to, says how the step went.
+    if progress.results[index].approval.is_some() {
+        let messaging = std::sync::Arc::clone(&deps.workspace_messaging);
+        let (project_id, run_id) = (run.project_id.to_string(), run.id.to_string());
+        tokio::spawn(async move {
+            messaging
+                .refresh_playbook_approvals(&project_id, &run_id)
+                .await;
+        });
+    }
     let has_failed = outcome.status == StepStatus::Failed;
+    // A step that ran may have done one of the case's Response Plan steps: they are checked at
+    // once.
     if outcome.status != StepStatus::Skipped {
         request_check(
             Some(&deps.pool),
@@ -688,26 +624,28 @@ pub struct Recovered {
     pub ended: u64,
 }
 
-/// Queues again the runs their queue lost, and ends the runs whose worker died: a step half done
-/// is never repeated (`recoverRuns`).
+/// Queues again the runs their queue lost, the one waiting longest first, and fails the runs whose
+/// worker died: a step half done is never repeated (`recoverRuns`).
 ///
 /// # Errors
 ///
 /// When the runs cannot be read or written.
 pub async fn recover_runs(deps: &ExecutorDeps) -> Result<Recovered, String> {
     let mut recovered = Recovered::default();
-    // Taken by this pass alone, and not again before the run is stale again.
+    // Rewriting a lost run moves its `updatedAt`, so the next pass does not queue it once more; a
+    // run claimed meanwhile is left alone.
     let lost: Vec<Uuid> = sqlx::query_scalar(
         r#"UPDATE "SecurityPlaybookRun" SET "updatedAt" = NOW()
-           WHERE "status" = $1 AND "_id" IN (
+           WHERE "status" = $1 AND "deletedAt" IS NULL AND "_id" IN (
                SELECT "_id" FROM "SecurityPlaybookRun"
-               WHERE "status" = $1 AND "deletedAt" IS NULL AND "updatedAt" < NOW() - make_interval(secs => $2)
+               WHERE "status" = $1 AND "deletedAt" IS NULL
+                 AND "updatedAt" < NOW() - make_interval(secs => $2)
                ORDER BY "updatedAt" LIMIT $3
                FOR UPDATE SKIP LOCKED)
            RETURNING "_id""#,
     )
     .bind(RunStatus::Queued.as_str())
-    .bind(f64::from(STALE_QUEUED))
+    .bind(f64::from(STALE_QUEUED_SECONDS))
     .bind(RECOVER_LIMIT)
     .fetch_all(&deps.pool)
     .await
@@ -718,11 +656,12 @@ pub async fn recover_runs(deps: &ExecutorDeps) -> Result<Recovered, String> {
     }
     let left = sqlx::query(
         r#"SELECT "_id", "projectId", "securityCaseId", "playbookName" FROM "SecurityPlaybookRun"
-           WHERE "status" = $1 AND "deletedAt" IS NULL AND "updatedAt" < NOW() - make_interval(secs => $2)
+           WHERE "status" = $1 AND "deletedAt" IS NULL
+             AND "updatedAt" < NOW() - make_interval(secs => $2)
            ORDER BY "updatedAt" LIMIT $3"#,
     )
     .bind(RunStatus::Running.as_str())
-    .bind(f64::from(STALE_RUNNING))
+    .bind(f64::from(STALE_RUNNING_SECONDS))
     .bind(RECOVER_LIMIT)
     .fetch_all(&deps.pool)
     .await
@@ -745,13 +684,10 @@ pub async fn recover_runs(deps: &ExecutorDeps) -> Result<Recovered, String> {
                 playbook_name: name.clone(),
                 trigger: String::new(),
                 triggered_by: None,
-                policy_id: None,
-                created_at: None,
                 is_one_step: false,
             });
-        let why = "The run stopped without finishing: the worker running it was restarted or timed out. Run the playbook again from the case.";
         let ending = Ending::failed(
-            why.to_string(),
+            INTERRUPTED_MESSAGE.to_string(),
             Some((lines::playbook_interrupted(&name), None)),
         );
         finish(deps, run_id, run.as_ref(), ending).await?;

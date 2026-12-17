@@ -1,13 +1,10 @@
 //! The Security product's responses, over what `ou-domain-platform` detects and records: the
-//! playbooks that respond to a case ([`playbook`]), and what each of a case's detections matched
-//! ([`case_matches`]).
+//! playbooks that respond to a case ([`playbook`]), run by the jobs of [`executors`].
 //!
 //! The server registers its jobs ([`register_executors`]) and model hooks
 //! ([`register_model_hooks`]) after `ou-domain-platform`'s.
 
-pub mod case_matches;
 pub mod executors;
-pub mod incidents;
 pub mod playbook;
 
 pub use executors::register_executors;

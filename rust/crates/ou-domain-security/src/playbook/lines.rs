@@ -162,111 +162,11 @@ pub fn approval_requested(step: StepName<'_>, targets: &[String]) -> MarkdownTex
     )
 }
 
-/// `approvalDecidedMarkdown`: who said so is who the line is credited to; `from` says where from
-/// when not the case's page.
-pub fn approval_decided(
-    step: StepName<'_>,
-    is_approved: bool,
-    targets: &[String],
-    left_out: &[String],
-    from: Option<&str>,
-) -> MarkdownText {
-    let from = from.map_or_else(MarkdownText::default, |from| {
-        line(&[", from ", ""], &[text(from)])
-    });
-    let number = step.number.to_string();
-    if !is_approved {
-        return line(
-            &["👎 Rejected step ", " (", ") of playbook **", "**", ", which ends the run."],
-            &[
-                text(&number),
-                text(step.title),
-                text(step.playbook),
-                MarkdownArg::Markdown(&from),
-            ],
-        );
-    }
-    let values = |before: &str, values: &[String]| {
-        if values.is_empty() {
-            MarkdownText::default()
-        } else {
-            line(&[before, ""], &[MarkdownArg::Markdown(&value_list(values))])
-        }
-    };
-    let (targets, left_out) = (
-        values(" for ", targets),
-        values(", leaving out ", left_out),
-    );
-    line(
-        &["👍 Approved step ", " (", ") of playbook **", "**", "", "", "."],
-        &[
-            text(&number),
-            text(step.title),
-            text(step.playbook),
-            MarkdownArg::Markdown(&targets),
-            MarkdownArg::Markdown(&left_out),
-            MarkdownArg::Markdown(&from),
-        ],
-    )
-}
-
-/// `targetUndoneMarkdown`.
-pub fn target_undone(
-    step: StepName<'_>,
-    undo_title: &str,
-    value: &str,
-    detail: &str,
-) -> MarkdownText {
-    let value = FeedMarkdown::code(value);
-    line(
-        &["↩️ ", ": ", " ", ", undoing step ", " (", ") of playbook **", "**."],
-        &[
-            text(undo_title),
-            MarkdownArg::Markdown(&value),
-            text(detail),
-            text(&step.number.to_string()),
-            text(step.title),
-            text(step.playbook),
-        ],
-    )
-}
-
 /// `playbookInterruptedMarkdown`.
 pub fn playbook_interrupted(playbook: &str) -> MarkdownText {
     line(
         &["❌ Playbook **", "** stopped without finishing: the worker running it was restarted or timed out. Run it again from the case."],
         &[text(playbook)],
-    )
-}
-
-/// Who did something to a case, in the words after it (`byActor`).
-fn by_actor(playbook: Option<&str>, ai_name: Option<&str>) -> MarkdownText {
-    match (ai_name, playbook) {
-        (Some(ai_name), _) => line(&[" (by **", "**)"], &[text(ai_name)]),
-        (None, Some(playbook)) => line(&[" (playbook **", "**)"], &[text(playbook)]),
-        (None, None) => MarkdownText::default(),
-    }
-}
-
-/// `incidentDeclaredMarkdown`, on the case.
-pub fn incident_declared(
-    number: &str,
-    url: &str,
-    playbook: Option<&str>,
-    ai_name: Option<&str>,
-) -> MarkdownText {
-    let by = by_actor(playbook, ai_name);
-    line(
-        &["🚨 Declared incident [", "](", ")", "."],
-        &[text(number), text(url), MarkdownArg::Markdown(&by)],
-    )
-}
-
-/// `incidentDeclaredFromCaseMarkdown`, on the incident.
-pub fn incident_declared_from_case(case_number: &str, case_url: &str) -> MarkdownText {
-    line(
-        &["🛡️ Declared from security case [", "](", ")."],
-        &[text(case_number), text(case_url)],
     )
 }
 
@@ -378,25 +278,6 @@ mod tests {
         assert_eq!(
             approval_requested(STEP, &["203.0.113.9".to_string()]).as_str(),
             "⏸️ Playbook **Contain** is waiting for approval to run step 2 (Block the address) on `203.0.113.9`."
-        );
-        assert_eq!(
-            approval_decided(
-                STEP,
-                true,
-                &["a".to_string()],
-                &["b".to_string()],
-                Some("Slack")
-            )
-            .as_str(),
-            "👍 Approved step 2 (Block the address) of playbook **Contain** for `a`, leaving out `b`, from Slack."
-        );
-        assert_eq!(
-            approval_decided(STEP, false, &[], &[], None).as_str(),
-            "👎 Rejected step 2 (Block the address) of playbook **Contain**, which ends the run."
-        );
-        assert_eq!(
-            incident_declared("INC-7", "https://x/7", None, Some("OneUptime AI")).as_str(),
-            "🚨 Declared incident [INC-7](https://x/7) (by **OneUptime AI**)."
         );
         assert_eq!(
             playbook_stopped("Contain", 3, "").as_str(),

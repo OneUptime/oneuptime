@@ -1,6 +1,8 @@
-//! The jobs of the security responses (`Server/Workers/Jobs/Security*`).
+//! The jobs of the security responses (`Workers/Jobs/SecurityPlaybooks`): one playbook run's turn
+//! (`SecurityPlaybooks:RunPlaybook`), and the pass that keeps runs from waiting forever
+//! (`SecurityPlaybooks:RecoverRuns`).
 
-use crate::playbook::engine::{execute_run, recover_runs, RUN_PLAYBOOK_JOB};
+use crate::playbook::engine::{execute_run, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
 use async_trait::async_trait;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -9,7 +11,8 @@ use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
 
-const RECOVER_RUNS_JOB: &str = "SecurityPlaybooks:RecoverRuns";
+/// What a run's job is refused with when it names no run (`runSecurityPlaybook`).
+pub const NO_RUN_MESSAGE: &str = "A valid security playbook run ID is required.";
 
 /// Registers the jobs, over those of the same name registered before.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
@@ -21,17 +24,26 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     }
 }
 
+/// The run a job names: `data.runId` of the queue's envelope, as Node queued it.
+fn run_of(ctx: &WorkerJobContext) -> Result<Uuid, HandlerError> {
+    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+    data.get("runId")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .ok_or_else(|| HandlerError::Failed(NO_RUN_MESSAGE.to_string()))
+}
+
+/// Runs the security responses' jobs.
 #[derive(Debug)]
-struct SecurityResponseExecutor {
+pub struct SecurityResponseExecutor {
     deps: ExecutorDeps,
 }
 
-fn id_in(ctx: &WorkerJobContext, key: &str) -> Result<Uuid, HandlerError> {
-    ctx.payload
-        .get(key)
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or_else(|| HandlerError::Failed(format!("The job names no {key}.")))
+impl SecurityResponseExecutor {
+    /// The jobs, over `deps`.
+    pub fn new(deps: ExecutorDeps) -> Self {
+        Self { deps }
+    }
 }
 
 #[async_trait]
@@ -43,7 +55,7 @@ impl DomainJobExecutor for SecurityResponseExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         match spec.name {
             RUN_PLAYBOOK_JOB => {
-                let run_id = id_in(ctx, "runId")?;
+                let run_id = run_of(ctx)?;
                 execute_run(&self.deps, run_id)
                     .await
                     .map_err(HandlerError::Failed)?;
@@ -59,7 +71,7 @@ impl DomainJobExecutor for SecurityResponseExecutor {
                 Ok(JobExecutionResult {
                     records_processed: recovered.queued + recovered.ended,
                     summary: format!(
-                        "Queued {} playbook run(s) again and ended {} a worker had left",
+                        "Queued {} playbook run(s) again and failed {} a worker had left",
                         recovered.queued, recovered.ended
                     ),
                 })

@@ -213,6 +213,24 @@ mod tests {
     }
 
     #[test]
+    fn every_action_is_the_one_a_playbook_is_saved_with() {
+        let saved = ou_model_hooks::security_playbook::PLAYBOOK_ACTIONS;
+        assert_eq!(saved.len(), PlaybookAction::ALL.len());
+        for known in saved {
+            let action = PlaybookAction::parse(known.action).map(PlaybookAction::definition);
+            assert_eq!(action.map(|action| action.title), Some(known.title));
+            assert_eq!(
+                action.map(|action| action.is_disruptive),
+                Some(known.is_disruptive)
+            );
+            assert_eq!(
+                action.and_then(|action| action.connection_provider),
+                known.connection_provider
+            );
+        }
+    }
+
+    #[test]
     fn what_disrupts_somebody_is_what_contains_and_not_what_undoes_it() {
         let disruptive: Vec<&str> = PlaybookAction::ALL
             .iter()

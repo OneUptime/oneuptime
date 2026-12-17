@@ -1,68 +1,17 @@
-//! Which results of the steps before it a step runs after
-//! (`Types/SecurityPlaybook/SecurityPlaybookStepCondition.ts`).
+//! Whether a step runs after what the steps before it did
+//! (`Types/SecurityPlaybook/SecurityPlaybookStepCondition.ts`,
+//! `evaluateSecurityPlaybookStepCondition`). A playbook is refused on save when a step waits on
+//! anything a run can never have ([`ou_model_hooks::security_playbook_steps`]); a run only reads
+//! the results so far.
 
 use super::action::PlaybookAction;
 use super::result::{StepResult, StepStatus};
 use super::step::Step;
-use ou_model_hooks::js;
-use serde_json::{json, Value};
-
-/// The most results one step waits on.
-pub const MAX_CONDITIONS_PER_STEP: usize = 5;
-const MAX_STEP_ID_LENGTH: usize = 100;
-
-/// A result a step can have (`SecurityPlaybookStepOutcome`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepOutcome {
-    /// It worked.
-    Succeeded,
-    /// It failed, and the run went on.
-    Failed,
-    /// It looked something up, and found it.
-    Found,
-    /// It looked something up, and found nothing.
-    FoundNothing,
-}
-
-impl StepOutcome {
-    const ALL: [Self; 4] = [Self::Succeeded, Self::Failed, Self::Found, Self::FoundNothing];
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeeded => "Succeeded",
-            Self::Failed => "Failed",
-            Self::Found => "Found",
-            Self::FoundNothing => "Found Nothing",
-        }
-    }
-
-    /// Whether a step with `result` had it (`doesStepResultMeetOutcome`).
-    fn is_met_by(self, result: &StepResult) -> bool {
-        match self {
-            Self::Failed => result.status == StepStatus::Failed,
-            Self::Succeeded => result.status == StepStatus::Succeeded,
-            Self::Found | Self::FoundNothing => {
-                result.status == StepStatus::Succeeded
-                    && result.found == Some(self == Self::Found)
-            }
-        }
-    }
-
-    /// What it says of a step of the kind `action` (`describeSecurityPlaybookStepOutcome`).
-    fn describe(self, action: PlaybookAction) -> &'static str {
-        let finds = finds(action);
-        match self {
-            Self::Found => finds.map_or("found something", |(found, _)| found),
-            Self::FoundNothing => finds.map_or("found nothing", |(_, nothing)| nothing),
-            Self::Failed => "failed",
-            Self::Succeeded => "succeeded",
-        }
-    }
-}
+use ou_model_hooks::security_playbook_steps::StepOutcome;
 
 /// What a step that looks something up is said to have found, and not to have
 /// (`FINDS_BY_ACTION`).
-pub fn finds(action: PlaybookAction) -> Option<(&'static str, &'static str)> {
+fn finds(action: PlaybookAction) -> Option<(&'static str, &'static str)> {
     match action {
         PlaybookAction::CheckThreatIntel => {
             Some(("found a known-bad entity", "found nothing known-bad"))
@@ -72,134 +21,31 @@ pub fn finds(action: PlaybookAction) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// The results a step can be waited on for (`getSecurityPlaybookStepOutcomes`).
-pub fn outcomes_of(step: &Step) -> Vec<StepOutcome> {
-    if step.action == PlaybookAction::StopRun {
-        return Vec::new();
-    }
-    let mut outcomes = if finds(step.action).is_some() {
-        vec![StepOutcome::Found, StepOutcome::FoundNothing]
-    } else {
-        vec![StepOutcome::Succeeded]
-    };
-    if step.continue_on_failure {
-        outcomes.push(StepOutcome::Failed);
-    }
-    outcomes
-}
-
-/// One result of one earlier step (`SecurityPlaybookStepCondition`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepCondition {
-    /// The step.
-    pub step_id: String,
-    /// The result.
-    pub outcome: StepOutcome,
-}
-
-impl StepCondition {
-    fn to_json(&self) -> Value {
-        json!({ "stepId": self.step_id, "outcome": self.outcome.as_str() })
-    }
-}
-
-/// The results a step waits on: all of them, or any one (`SecurityPlaybookStepRunIf`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunIf {
-    /// Whether any one of them is enough.
-    pub any: bool,
-    /// The results, at least one and each once.
-    pub conditions: Vec<StepCondition>,
-}
-
-impl RunIf {
-    /// As a step stores it: one result on its own, more as a group
-    /// (`buildSecurityPlaybookStepRunIf`).
-    pub fn to_json(&self) -> Value {
-        match self.conditions.as_slice() {
-            [only] => only.to_json(),
-            conditions => json!({
-                "match": if self.any { "Any" } else { "All" },
-                "conditions": conditions.iter().map(StepCondition::to_json).collect::<Vec<_>>(),
-            }),
+/// Whether a step that ended with `result` had `outcome` (`doesStepResultMeetOutcome`): a step
+/// that never ran to an end - skipped, rejected, still pending - has none.
+fn is_met_by(outcome: StepOutcome, result: &StepResult) -> bool {
+    match outcome {
+        StepOutcome::Failed => result.status == StepStatus::Failed,
+        StepOutcome::Succeeded => result.status == StepStatus::Succeeded,
+        StepOutcome::Found => result.status == StepStatus::Succeeded && result.found == Some(true),
+        StepOutcome::FoundNothing => {
+            result.status == StepStatus::Succeeded && result.found == Some(false)
         }
     }
 }
 
-fn unreadable(label: &str) -> String {
-    format!("{label}: when it runs is not something a playbook can read. Choose again when it runs.")
+/// `outcome` of a step that does `action`, in a few words (`describeSecurityPlaybookStepOutcome`).
+fn describe(outcome: StepOutcome, action: PlaybookAction) -> &'static str {
+    let finds = finds(action);
+    match outcome {
+        StepOutcome::Found => finds.map_or("found something", |(found, _)| found),
+        StepOutcome::FoundNothing => finds.map_or("found nothing", |(_, nothing)| nothing),
+        StepOutcome::Failed => "failed",
+        StepOutcome::Succeeded => "succeeded",
+    }
 }
 
-fn read_one(value: &Value, label: &str) -> Result<Option<StepCondition>, String> {
-    let record = match value {
-        Value::Null => return Ok(None),
-        Value::String(text) if text.is_empty() => return Ok(None),
-        Value::Object(record) => record,
-        _ => return Err(unreadable(label)),
-    };
-    let step_id = js::trim(record.get("stepId").and_then(Value::as_str).unwrap_or_default());
-    let outcome = record.get("outcome");
-    let names_none = outcome.is_none_or(|value| value.is_null() || value == "");
-    if step_id.is_empty() && names_none {
-        return Ok(None);
-    }
-    if step_id.is_empty() || js::length(step_id) > MAX_STEP_ID_LENGTH {
-        return Err(format!("{label}: choose the earlier step it runs after."));
-    }
-    let outcome = StepOutcome::ALL
-        .into_iter()
-        .find(|known| outcome.and_then(Value::as_str) == Some(known.as_str()))
-        .ok_or_else(|| {
-            format!("{label}: choose which result of the earlier step it runs after.")
-        })?;
-    Ok(Some(StepCondition {
-        step_id: step_id.to_string(),
-        outcome,
-    }))
-}
-
-/// When a step runs, as it was sent or stored; none for one that always runs
-/// (`readSecurityPlaybookStepCondition`).
-///
-/// # Errors
-///
-/// What is wrong with it, in Node's words.
-pub fn read_run_if(value: Option<&Value>, label: &str) -> Result<Option<RunIf>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let Some(items) = value.get("conditions") else {
-        let condition = read_one(value, label)?;
-        return Ok(condition.map(|condition| RunIf {
-            any: false,
-            conditions: vec![condition],
-        }));
-    };
-    let items = items.as_array().ok_or_else(|| unreadable(label))?;
-    let any = match value.get("match") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(text)) if text == "All" => false,
-        Some(Value::String(text)) if text == "Any" => true,
-        _ => {
-            return Err(format!("{label}: choose whether it runs after all of the results it waits on, or any one of them."));
-        }
-    };
-    let mut conditions: Vec<StepCondition> = Vec::new();
-    for item in items {
-        if let Some(condition) = read_one(item, label)? {
-            if !conditions.contains(&condition) {
-                conditions.push(condition);
-            }
-        }
-    }
-    if conditions.len() > MAX_CONDITIONS_PER_STEP {
-        return Err(format!(
-            "{label}: a step waits on at most {MAX_CONDITIONS_PER_STEP} results of earlier steps."
-        ));
-    }
-    Ok((!conditions.is_empty()).then_some(RunIf { any, conditions }))
-}
-
+/// Clauses as a sentence lists them: "a", "a and b", "a, b and c" (`joinClauses`).
 fn join(clauses: &[String], word: &str) -> String {
     match clauses {
         [] => String::new(),
@@ -212,12 +58,16 @@ fn join(clauses: &[String], word: &str) -> String {
 /// (`evaluateSecurityPlaybookStepCondition`).
 pub fn why_skipped(index: usize, steps: &[Step], results: &[StepResult]) -> Option<String> {
     let run_if = steps.get(index)?.run_if.as_ref()?;
+    if run_if.conditions.is_empty() {
+        return None;
+    }
     let mut clauses = Vec::new();
     let mut held = 0;
     for condition in &run_if.conditions {
-        let waited_on = steps[..index]
+        let waited_on = steps
             .iter()
-            .position(|step| step.id == condition.step_id);
+            .position(|step| step.id == condition.step_id)
+            .filter(|waited_on| *waited_on < index);
         let Some(waited_on) = waited_on else {
             return Some(
                 if run_if.conditions.len() == 1 {
@@ -230,7 +80,7 @@ pub fn why_skipped(index: usize, steps: &[Step], results: &[StepResult]) -> Opti
         };
         if results
             .get(waited_on)
-            .is_some_and(|result| condition.outcome.is_met_by(result))
+            .is_some_and(|result| is_met_by(condition.outcome, result))
         {
             held += 1;
         }
@@ -239,7 +89,7 @@ pub fn why_skipped(index: usize, steps: &[Step], results: &[StepResult]) -> Opti
             "step {} ({}) {}",
             waited_on + 1,
             action.title(),
-            condition.outcome.describe(action)
+            describe(condition.outcome, action)
         ));
     }
     let holds = if run_if.any {
@@ -253,4 +103,61 @@ pub fn why_skipped(index: usize, steps: &[Step], results: &[StepResult]) -> Opti
             join(&clauses, if run_if.any { "or" } else { "and" })
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playbook::result::pending_results;
+    use crate::playbook::step::parse_steps;
+    use serde_json::json;
+
+    #[test]
+    fn a_step_runs_after_the_results_it_waits_on_and_says_which_when_it_does_not(
+    ) -> Result<(), String> {
+        let steps = parse_steps(Some(&json!([
+            { "id": "intel", "action": "Check Threat Intel" },
+            { "id": "note", "action": "Add Case Note", "config": { "note": "x" }, "continueOnFailure": true },
+            { "id": "tasks", "action": "Add Case Tasks", "config": { "tasks": ["Call"] },
+              "runIf": { "match": "Any", "conditions": [
+                  { "stepId": "intel", "outcome": "Found" },
+                  { "stepId": "note", "outcome": "Failed" },
+              ] } },
+            { "id": "both", "action": "Add Case Tasks", "config": { "tasks": ["Write"] },
+              "runIf": { "conditions": [
+                  { "stepId": "intel", "outcome": "Found Nothing" },
+                  { "stepId": "note", "outcome": "Succeeded" },
+              ] } },
+            { "id": "stop", "action": "Stop Run", "runIf": { "stepId": "intel", "outcome": "Found Nothing" } },
+        ])))?;
+        let mut results = pending_results(&steps);
+        // Nothing ran: nothing that waits on a result runs.
+        assert_eq!(
+            why_skipped(4, &steps, &results).as_deref(),
+            Some("Skipped: it runs only if step 1 (Check entities against threat intel) found nothing known-bad.")
+        );
+        results[0].status = StepStatus::Succeeded;
+        results[0].found = Some(false);
+        results[1].status = StepStatus::Succeeded;
+        assert_eq!(
+            why_skipped(2, &steps, &results).as_deref(),
+            Some("Skipped: it runs only if step 1 (Check entities against threat intel) found a known-bad entity or step 2 (Add a note) failed.")
+        );
+        assert_eq!(why_skipped(3, &steps, &results), None);
+        assert_eq!(why_skipped(4, &steps, &results), None);
+        results[1].status = StepStatus::Failed;
+        assert_eq!(why_skipped(2, &steps, &results), None);
+        assert_eq!(
+            why_skipped(3, &steps, &results).as_deref(),
+            Some("Skipped: it runs only if step 1 (Check entities against threat intel) found nothing known-bad and step 2 (Add a note) succeeded.")
+        );
+        // A step that waits on nothing always runs.
+        assert_eq!(why_skipped(0, &steps, &results), None);
+        // A step a run's copy no longer has before it is never waited on.
+        assert_eq!(
+            why_skipped(1, &steps[2..], &results[2..]).as_deref(),
+            Some("Skipped: a step it runs after is not before it in this run.")
+        );
+        Ok(())
+    }
 }

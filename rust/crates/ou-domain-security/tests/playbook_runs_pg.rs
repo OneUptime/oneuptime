@@ -1,0 +1,1086 @@
+//! Playbook runs on a test PostgreSQL, as the server runs them (#14511): a run is started through
+//! its hooks as the Dashboard starts it, the server's registry runs the job its start queued -
+//! `SecurityPlaybooks:RunPlaybook` - and `SecurityPlaybooks:RecoverRuns`, and each test looks at
+//! what was done: the case's priority, notes, tasks and labels, the run's steps as the Dashboard
+//! reads them, the lines on the case's timeline, the people asked to approve, the approval posted
+//! to the case's channels and the jobs queued - never at what a job reported.
+//!
+//! The project: Ana (Security Admin) starts the runs; Ben (on SOC, a Security Member) may approve
+//! them.
+
+use async_trait::async_trait;
+use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::workspace_messaging::{
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+};
+use ou_db_pg::{
+    find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use ou_domain_platform::security_case_notifications::SECURITY_CASE_NOTIFICATION_JOB;
+use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_security::executors::NO_RUN_MESSAGE;
+use ou_domain_security::playbook::engine::{INTERRUPTED_MESSAGE, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
+use ou_jobs::PgJobQueue;
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const SECRET: &str = "security-playbook-runs-test-secret";
+const STEP_CHECK_JOB: &str = "SecurityCases:CheckResponseStepsNow";
+
+// ---------------------------------------------------------------------------------------
+// Mail that is kept, and approvals posted to channels that are kept
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+struct Mailbox(Mutex<Vec<EmailMessage>>);
+
+#[derive(Debug)]
+struct ToMailbox(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for ToMailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0 .0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for ToMailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(ToMailbox(Arc::clone(&self.0)))
+    }
+}
+
+/// What the runs posted to the case's channels: the approvals, and the runs whose approval
+/// messages were drawn again.
+#[derive(Debug, Default)]
+struct Channels {
+    approvals: Mutex<Vec<PlaybookApproval>>,
+    refreshed: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl WorkspaceMessaging for Channels {
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+    }
+
+    async fn post_message(&self, _message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        Vec::new()
+    }
+
+    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
+
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
+
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
+
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
+
+    async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
+        self.approvals.lock().push(approval.clone());
+        1
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, run_id: &str) {
+        self.refreshed.lock().push(run_id.to_string());
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The project
+// ---------------------------------------------------------------------------------------
+
+struct World {
+    pool: PgPool,
+    service: Arc<PgService>,
+    mailbox: Arc<Mailbox>,
+    channels: Arc<Channels>,
+    deps: ExecutorDeps,
+    project: Uuid,
+    case: Uuid,
+    high: Uuid,
+    soc: Uuid,
+    ana: Uuid,
+    ben: Uuid,
+}
+
+fn email_of(name: &str) -> String {
+    format!("{}@acme.example.com", name.to_lowercase())
+}
+
+async fn team(pool: &PgPool, project: Uuid, name: &str, permission: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(name)
+    .bind(format!("team-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "projectId", "teamId", "permission", "scope", "isBlockPermission", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, 'All', FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(id)
+    .bind(permission)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A member of `team`, with the verified address their notifications go to.
+async fn person(pool: &PgPool, project: Uuid, team: Uuid, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    let email = email_of(name.split(' ').next().unwrap_or(name));
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "isEmailVerified", "timezone", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, 'Europe/Berlin', NOW(), NOW(), 1)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(&email)
+    .bind(format!("usr-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified", "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, 'verified', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(id)
+    .bind(&email)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn priority(pool: &PgPool, project: Uuid, name: &str, flag: &str, order: i16) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    let sql = format!(
+        r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "{flag}", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, '#ef4444', TRUE, $5, NOW(), NOW())"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(name.to_lowercase())
+        .bind(order)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+async fn status(pool: &PgPool, project: Uuid, name: &str, flag: &str, order: i16) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    let sql = format!(
+        r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "{flag}", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, '#3b82f6', TRUE, $5, NOW(), NOW())"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(name.to_lowercase())
+        .bind(order)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+/// The server's own mail settings, as an install that sends email has them.
+async fn mail_server(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
+                   'security@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET
+               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn world(pool: &PgPool) -> TestResult<World> {
+    mail_server(pool).await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityCaseNumberPrefix", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, 'SEC-', NOW(), NOW())"#,
+    )
+    .bind(project)
+    .bind(format!("acme-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    priority(pool, project, "Critical", "isCriticalPriority", 1).await?;
+    let high = priority(pool, project, "High", "isHighPriority", 2).await?;
+    let medium = priority(pool, project, "Medium", "isMediumPriority", 3).await?;
+    priority(pool, project, "Low", "isLowPriority", 4).await?;
+    let new_status = status(pool, project, "New", "isNewStatus", 1).await?;
+    status(pool, project, "Investigating", "isAcknowledgedStatus", 2).await?;
+    status(pool, project, "Closed", "isClosedStatus", 3).await?;
+    let security = team(pool, project, "Security", "SecurityAdmin").await?;
+    let soc = team(pool, project, "SOC", "SecurityMember").await?;
+    let ana = person(pool, project, security, "Ana Lee").await?;
+    let ben = person(pool, project, soc, "Ben Ito").await?;
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    ou_domain_security::register_model_hooks(&mut hooks, Some(pool.clone()))?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let mailbox = Arc::new(Mailbox::default());
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(&mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    ));
+    let channels = Arc::new(Channels::default());
+    let workspace: Arc<dyn WorkspaceMessaging> = channels.clone();
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(EnvSource::from_pairs([
+        ("HOST", "oneuptime.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+    ]))
+    .with_mail_service(mail)
+    .with_workspace_messaging(workspace);
+
+    // The case, opened by OneUptime through its hooks.
+    let mut record: PgRow = Map::new();
+    for (key, value) in [
+        ("projectId", json!(project)),
+        ("title", json!("Odd *sign-ins* on db-1")),
+        ("source", json!("Manual")),
+        ("securityCasePriorityId", json!(medium)),
+        ("securityCaseStatusId", json!(new_status)),
+    ] {
+        record.insert(key.to_string(), value);
+    }
+    let created = service
+        .create(
+            find_table("SecurityCase").ok_or("SecurityCase")?,
+            record,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let case = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .ok_or("the case has an id")?;
+    let world = World {
+        pool: pool.clone(),
+        service,
+        mailbox,
+        channels,
+        deps,
+        project,
+        case,
+        high,
+        soc,
+        ana,
+        ben,
+    };
+    // What opening the case queued is not what these tests look at.
+    world.queued("").await?;
+    Ok(world)
+}
+
+impl World {
+    /// What `user` may do in the project, as the server reads it for them.
+    async fn props(&self, user: Uuid) -> TestResult<InteractionProps> {
+        Ok(
+            props_of_person_in_project(&self.pool, &user.to_string(), &self.project.to_string())
+                .await?,
+        )
+    }
+
+    /// A playbook of `steps`, as the Dashboard saved it.
+    async fn playbook(&self, name: &str, steps: Value) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "SecurityPlaybook" ("_id", "version", "projectId", "name", "slug", "steps",
+                   "trigger", "isEnabled", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, 'Manual', TRUE, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(name)
+        .bind(format!("playbook-{}", id.simple()))
+        .bind(steps)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Ana runs `playbook` on the case from its page, as the Dashboard does.
+    async fn start(&self, playbook: Uuid) -> Result<Uuid, DbError> {
+        let props = self
+            .props(self.ana)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        let mut record: PgRow = Map::new();
+        record.insert("projectId".into(), json!(self.project));
+        record.insert("securityCaseId".into(), json!(self.case));
+        record.insert("securityPlaybookId".into(), json!(playbook));
+        let table = find_table("SecurityPlaybookRun")
+            .ok_or_else(|| DbError::Database("SecurityPlaybookRun".to_string()))?;
+        let created = self.service.create(table, record, &props, Vec::new()).await?;
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::try_parse(id).ok())
+            .ok_or_else(|| DbError::Database("the run has no id".to_string()))
+    }
+
+    /// The jobs named `name` (every job for `""`) queued since the last look: their whole
+    /// payload, as the worker hands it to a job. The queue is emptied.
+    async fn queued(&self, name: &str) -> TestResult<Vec<Value>> {
+        let rows: Vec<Value> =
+            sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" ORDER BY "id""#)
+                .fetch_all(&self.pool)
+                .await?;
+        sqlx::query(r#"DELETE FROM "ou_jobs""#)
+            .execute(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|payload| name.is_empty() || payload["jobName"] == name)
+            .collect())
+    }
+
+    /// Runs `job` with `payload` as the server's registry resolves it.
+    async fn run(&self, job: &str, payload: Value) -> Result<JobExecutionResult, HandlerError> {
+        let mut registry = DomainExecutorRegistry::ported_only();
+        ou_workers::register_executors(&mut registry, &self.deps);
+        ou_domain_platform::register_executors(&mut registry, &self.deps);
+        ou_domain_security::register_executors(&mut registry, &self.deps);
+        let spec = find_job_spec(job, false)
+            .ok_or_else(|| HandlerError::Failed(format!("{job} is in the catalog")))?;
+        assert!(registry.runs(spec), "{job} runs on the server");
+        let ctx = WorkerJobContext::new(job, spec.queue, payload, JobDeadline::none());
+        registry.resolve(spec).execute(spec, &ctx).await
+    }
+
+    /// Runs every playbook run queued since the last look, as the worker does; how many.
+    async fn run_queued(&self) -> TestResult<usize> {
+        let jobs = self.queued(RUN_PLAYBOOK_JOB).await?;
+        for payload in &jobs {
+            self.run(RUN_PLAYBOOK_JOB, payload.clone()).await?;
+        }
+        Ok(jobs.len())
+    }
+
+    /// The run as the Dashboard reads it: its status, where it is, its steps' results and why it
+    /// failed.
+    async fn run_row(&self, run: Uuid) -> TestResult<(String, i32, Value, Option<String>)> {
+        Ok(sqlx::query_as(
+            r#"SELECT "status", "currentStepIndex", "stepResults", "errorMessage"
+               FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// The statuses of the run's steps, in order.
+    async fn step_statuses(&self, run: Uuid) -> TestResult<Vec<String>> {
+        let (_, _, results, _) = self.run_row(run).await?;
+        Ok(results
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|result| result["status"].as_str().unwrap_or_default().to_string())
+            .collect())
+    }
+
+    /// The case's timeline lines of `kind`, oldest first.
+    async fn lines(&self, kind: &str) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "SecurityCaseFeed"
+               WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = $2
+               ORDER BY "createdAt", "_id""#,
+        )
+        .bind(self.case)
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn notes(&self) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "note" FROM "SecurityCaseNote" WHERE "securityCaseId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt", "_id""#,
+        )
+        .bind(self.case)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn tasks(&self) -> TestResult<Vec<(String, Option<Uuid>)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "title", "assignedToUserId" FROM "SecurityCaseTask"
+               WHERE "securityCaseId" = $1 AND "deletedAt" IS NULL ORDER BY "title""#,
+        )
+        .bind(self.case)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn label(&self, name: &str) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, '#000000', NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(name)
+        .bind(format!("label-{}", id.simple()))
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Approves the step the run waits at as Ben, as `SecurityPlaybookRunDecision.decide` does on
+    /// PostgreSQL: the step's approval written, the step pending, the run queued again.
+    async fn approve(&self, run: Uuid) -> TestResult {
+        let (_, index, mut results, _) = self.run_row(run).await?;
+        let step = results
+            .get_mut(usize::try_from(index)?)
+            .ok_or("the step waiting")?;
+        step["status"] = json!("Pending");
+        step["approval"] = json!({
+            "decision": "Approved",
+            "decidedByUserId": self.ben.to_string(),
+            "decidedAt": "2026-12-17T10:00:00.000Z",
+        });
+        sqlx::query(
+            r#"UPDATE "SecurityPlaybookRun" SET "status" = 'Queued', "stepResults" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "status" = 'Waiting for Approval'"#,
+        )
+        .bind(run)
+        .bind(&results)
+        .execute(&self.pool)
+        .await?;
+        let mut job = ou_jobs::EnqueueJob::new(
+            "Worker",
+            json!({
+                "jobName": RUN_PLAYBOOK_JOB,
+                "isScheduledRun": false,
+                "dueAt": "2026-12-17T10:00:00.000Z",
+                "data": { "projectId": self.project.to_string(), "runId": run.to_string() },
+            }),
+        );
+        job.idempotency_key = Some(format!("security-playbook-run-{run}"));
+        PgJobQueue::new(self.pool.clone()).enqueue(&job).await?;
+        Ok(())
+    }
+}
+
+fn step(id: &str, action: &str, config: Value) -> Value {
+    json!({ "id": id, "action": action, "config": config })
+}
+
+// ---------------------------------------------------------------------------------------
+// A run's steps
+// ---------------------------------------------------------------------------------------
+
+/// A run started from the case is queued; its job takes the steps in order - each changes the
+/// case as it says, through the case's own records - records what each did, and ends the run as
+/// done, on the case's timeline. The same job delivered twice runs the run once.
+#[tokio::test]
+async fn a_run_takes_its_steps_in_order_and_records_what_each_did() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let urgent = w.label("Urgent").await?;
+    let playbook = w
+        .playbook(
+            "Triage",
+            json!([
+                step("priority", "Set Case Priority", json!({ "priorityId": w.high })),
+                step("note", "Add Case Note", json!({ "note": "Look at {{case.title}} ({{case.priority}})." })),
+                step("tasks", "Add Case Tasks", json!({ "tasks": ["Check the host", "Reset the password"], "assigneeUserId": w.ben })),
+                step("labels", "Add Case Labels", json!({ "labelIds": [urgent] })),
+                step("assign", "Assign Case", json!({ "teamId": w.soc })),
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+
+    // Started, queued, and nothing done yet.
+    let jobs = w.queued(RUN_PLAYBOOK_JOB).await?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["data"]["runId"], json!(run.to_string()));
+    let (status, index, results, _) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index), ("Queued", 0));
+    assert_eq!(results.as_array().map(Vec::len), Some(5));
+    assert_eq!(
+        w.lines("PlaybookRun").await?,
+        ["▶️ Started playbook **Triage** by hand."]
+    );
+    let started_by: (String, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "trigger", "triggeredByUserId" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(started_by, ("Manual".to_string(), Some(w.ana)));
+
+    w.run(RUN_PLAYBOOK_JOB, jobs[0].clone()).await?;
+
+    let (status, index, results, error) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index, error), ("Succeeded", 5, None));
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"; 5]);
+    for result in results.as_array().into_iter().flatten() {
+        assert!(result["startedAt"].is_string() && result["completedAt"].is_string());
+    }
+    assert_eq!(results[0]["message"], json!("Set the priority to **High**."));
+    assert_eq!(
+        results[2]["message"],
+        json!("Added 2 tasks for **Ben Ito**.")
+    );
+    let case: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "securityCasePriorityId", "assignedToTeamId" FROM "SecurityCase" WHERE "_id" = $1"#,
+    )
+    .bind(w.case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(case, (Some(w.high), Some(w.soc)));
+    // The note names the case as it was when the step ran, its title kept as text.
+    assert_eq!(
+        w.notes().await?,
+        ["Look at Odd \\*sign-ins\\* on db-1 (High)."]
+    );
+    assert_eq!(
+        w.tasks().await?,
+        [
+            ("Check the host".to_string(), Some(w.ben)),
+            ("Reset the password".to_string(), Some(w.ben)),
+        ]
+    );
+    let labelled: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityCaseLabel" WHERE "securityCaseId" = $1 AND "labelId" = $2"#,
+    )
+    .bind(w.case)
+    .bind(urgent)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(labelled, 1);
+    // A change of the case says itself; the labels step's line is the run's.
+    assert_eq!(w.lines("PriorityChanged").await?.len(), 1);
+    assert_eq!(
+        w.lines("PlaybookStep").await?,
+        ["⚙️ **Triage**, step 4 (Add labels): Added the labels **Urgent**."]
+    );
+    assert_eq!(
+        w.lines("PlaybookRun").await?,
+        [
+            "▶️ Started playbook **Triage** by hand.",
+            "🏁 Playbook **Triage** finished: 5 steps ran.",
+        ]
+    );
+    let counted: (i32, bool) = sqlx::query_as(
+        r#"SELECT "runCount", "lastRunAt" IS NOT NULL FROM "SecurityPlaybook" WHERE "_id" = $1"#,
+    )
+    .bind(playbook)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(counted, (1, true));
+    // The steps it took asked for the case's Response Plan steps to be checked.
+    assert!(!w.queued(STEP_CHECK_JOB).await?.is_empty());
+
+    // The same job, delivered again, finds the run done and does nothing.
+    w.run(RUN_PLAYBOOK_JOB, jobs[0].clone()).await?;
+    assert_eq!(w.notes().await?.len(), 1);
+    assert_eq!(w.lines("PlaybookRun").await?.len(), 2);
+    // A job that names no run is refused, as Node refused it.
+    let refused = w
+        .run(RUN_PLAYBOOK_JOB, json!({ "jobName": RUN_PLAYBOOK_JOB, "data": {} }))
+        .await;
+    assert!(matches!(refused, Err(HandlerError::Failed(ref why)) if why == NO_RUN_MESSAGE));
+    Ok(())
+}
+
+/// A playbook runs on a case once at a time, a person may only cancel a run, and a cancelled run
+/// is stopped where it is - its queued job does nothing.
+#[tokio::test]
+async fn a_run_is_started_once_at_a_time_and_can_only_be_cancelled() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let playbook = w
+        .playbook(
+            "Notes",
+            json!([step("note", "Add Case Note", json!({ "note": "Hello" }))]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    let again = w.start(playbook).await;
+    assert!(
+        matches!(again, Err(DbError::BadData(ref why)) if why == "This playbook is already running on this case. Wait for it to finish, or cancel it first.")
+    );
+    let empty = w.playbook("Empty", json!([])).await?;
+    assert!(
+        matches!(w.start(empty).await, Err(DbError::BadData(ref why)) if why == "This playbook has no steps yet. Add a step before running it.")
+    );
+
+    let table = find_table("SecurityPlaybookRun").ok_or("SecurityPlaybookRun")?;
+    let props = w.props(w.ana).await?;
+    let mut succeed = Map::new();
+    succeed.insert("status".into(), json!("Succeeded"));
+    let refused = w
+        .service
+        .update_one_by_id(table, run, succeed, None, &props)
+        .await;
+    assert!(
+        matches!(refused, Err(DbError::BadData(ref why)) if why == "A run can only be cancelled. Approve or reject a step waiting for approval from its case.")
+    );
+    let mut cancel = Map::new();
+    cancel.insert("status".into(), json!("Cancelled"));
+    w.service
+        .update_one_by_id(table, run, cancel.clone(), None, &props)
+        .await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, _, _, _) = w.run_row(run).await?;
+    assert_eq!(status, "Cancelled");
+    assert!(w.notes().await?.is_empty());
+    assert_eq!(
+        w.lines("PlaybookRun").await?,
+        [
+            "▶️ Started playbook **Notes** by hand.",
+            "⏹️ Cancelled playbook **Notes**.",
+        ]
+    );
+    let completed: bool = sqlx::query_scalar(
+        r#"SELECT "completedAt" IS NOT NULL FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await?;
+    assert!(completed);
+    let twice = w
+        .service
+        .update_one_by_id(table, run, cancel, None, &props)
+        .await;
+    assert!(matches!(twice, Err(DbError::BadData(ref why)) if why == "This run has already finished."));
+    // Finished, the playbook can run on the case again.
+    w.start(playbook).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Approvals
+// ---------------------------------------------------------------------------------------
+
+/// A step that needs approval stops the run before it does anything: the run waits, the case
+/// says so, the people who may approve it are asked and the approval is posted to the case's
+/// channels. Approved, the run carries on from that step, never taking a step again.
+#[tokio::test]
+async fn a_step_that_needs_approval_holds_the_run_until_it_is_approved() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let mut contain = step("contain", "Add Case Tasks", json!({ "tasks": ["Isolate db-1"] }));
+    contain["requiresApproval"] = json!(true);
+    let playbook = w
+        .playbook(
+            "Contain",
+            json!([
+                step("before", "Add Case Note", json!({ "note": "Before" })),
+                contain,
+                step("after", "Add Case Note", json!({ "note": "After" })),
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    let (status, index, _, _) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index), ("Waiting for Approval", 1));
+    assert_eq!(
+        w.step_statuses(run).await?,
+        ["Succeeded", "Waiting for Approval", "Pending"]
+    );
+    // Nothing of the step that waits was done.
+    assert_eq!(w.notes().await?, ["Before"]);
+    assert!(w.tasks().await?.is_empty());
+    assert_eq!(
+        w.lines("ApprovalRequested").await?,
+        ["⏸️ Playbook **Contain** is waiting for approval to run step 2 (Add tasks)."]
+    );
+
+    // Whoever may approve it is asked: Ben, never Ana, whose run it is.
+    let notices = w.queued(SECURITY_CASE_NOTIFICATION_JOB).await?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["data"]["kind"], json!("ApprovalRequested"));
+    assert_eq!(notices[0]["data"]["runId"], json!(run.to_string()));
+    w.run(SECURITY_CASE_NOTIFICATION_JOB, notices[0]["data"].clone())
+        .await?;
+    let mail: Vec<String> = w.mailbox.0.lock().iter().map(|m| m.to.clone()).collect();
+    assert_eq!(mail, [email_of("ben")]);
+    assert_eq!(
+        w.lines("Notification").await?,
+        ["🔔 Asked 1 person to approve step 2 (Add tasks) of playbook **Contain**."]
+    );
+    // ...and the approval, with its buttons, goes to the case's channels.
+    assert_eq!(
+        *w.channels.approvals.lock(),
+        [PlaybookApproval {
+            project_id: w.project.to_string(),
+            run_id: run.to_string(),
+            step_index: 1,
+        }]
+    );
+
+    // Ben approves; the run carries on from the step that waited.
+    w.approve(run).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, index, results, _) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index), ("Succeeded", 3));
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"; 3]);
+    assert_eq!(results[1]["approval"]["decision"], json!("Approved"));
+    assert_eq!(w.notes().await?, ["Before", "After"]);
+    assert_eq!(w.tasks().await?, [("Isolate db-1".to_string(), None)]);
+    // Every copy of the approval message says how the step went: drawn again in the background.
+    for _ in 0..100 {
+        if !w.channels.refreshed.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*w.channels.refreshed.lock(), [run.to_string()]);
+    assert_eq!(
+        w.lines("PlaybookRun").await?,
+        [
+            "▶️ Started playbook **Contain** by hand.",
+            "🏁 Playbook **Contain** finished: 3 steps ran.",
+        ]
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Failures, conditions and the Stop step
+// ---------------------------------------------------------------------------------------
+
+/// A step that fails and carries on lets the run go on, and the steps after it that wait on its
+/// result run or are skipped, saying which result they waited on; a Stop step ends the run there.
+#[tokio::test]
+async fn a_failed_step_carries_on_when_it_says_so_and_later_steps_wait_on_its_result() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let mut raise = step(
+        "raise",
+        "Set Case Priority",
+        json!({ "priorityId": Uuid::new_v4() }),
+    );
+    raise["continueOnFailure"] = json!(true);
+    let mut if_failed = step("failed", "Add Case Note", json!({ "note": "It failed" }));
+    if_failed["runIf"] = json!({ "stepId": "raise", "outcome": "Failed" });
+    let mut if_succeeded = step("succeeded", "Add Case Note", json!({ "note": "It worked" }));
+    if_succeeded["runIf"] = json!({ "stepId": "raise", "outcome": "Succeeded" });
+    let mut intel_only = step("intel", "Add Case Note", json!({ "note": "Known bad" }));
+    intel_only["onlyIfThreatIntelMatched"] = json!(true);
+    let mut stop = step("stop", "Stop Run", json!({ "reason": "Nothing more to do." }));
+    stop["runIf"] = json!({ "stepId": "failed", "outcome": "Succeeded" });
+    let playbook = w
+        .playbook(
+            "Branches",
+            json!([
+                raise,
+                if_failed,
+                if_succeeded,
+                intel_only,
+                stop,
+                step("never", "Add Case Note", json!({ "note": "Never" })),
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    let (status, index, results, error) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index, error), ("Succeeded", 6, None));
+    assert_eq!(
+        w.step_statuses(run).await?,
+        ["Failed", "Succeeded", "Skipped", "Skipped", "Succeeded", "Skipped"]
+    );
+    assert_eq!(
+        results[0]["error"],
+        json!("The priority this step sets is no longer one of the project's. Pick another on the playbook.")
+    );
+    assert_eq!(
+        results[2]["message"],
+        json!("Skipped: it runs only if step 1 (Set the priority) succeeded.")
+    );
+    assert_eq!(
+        results[3]["message"],
+        json!("Skipped: no entity of the case matched threat intel earlier in this run.")
+    );
+    assert_eq!(results[4]["message"], json!("Nothing more to do."));
+    assert_eq!(
+        results[5]["message"],
+        json!("Skipped: the run stopped at step 5.")
+    );
+    assert_eq!(w.notes().await?, ["It failed"]);
+    assert_eq!(
+        w.lines("PlaybookRun").await?,
+        [
+            "▶️ Started playbook **Branches** by hand.",
+            "🏁 Playbook **Branches** stopped at step 5: Nothing more to do.",
+        ]
+    );
+    Ok(())
+}
+
+/// A step that fails and does not carry on ends the run as failed, saying which step and why,
+/// and nothing after it runs. A step this server does not take fails so - before anybody is asked
+/// to approve it - and never says it did what it did not.
+#[tokio::test]
+async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_so() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let playbook = w
+        .playbook(
+            "Block",
+            json!([
+                step("note", "Add Case Note", json!({ "note": "Blocking" })),
+                step("block", "Block Address", json!({ "blockAction": "Block", "duration": "OneDay" })),
+                step("after", "Add Case Note", json!({ "note": "Blocked" })),
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    let not_taken = "This OneUptime server does not take the step \"Block the address\" yet (https://github.com/OneUptime/oneuptime/issues/14511). Nothing was done.";
+    let (status, index, results, error) = w.run_row(run).await?;
+    assert_eq!(status, "Failed");
+    assert_eq!(index, 2);
+    assert_eq!(
+        error.as_deref(),
+        Some(format!("Step 2 (Block the address) failed: {not_taken}").as_str())
+    );
+    assert_eq!(
+        w.step_statuses(run).await?,
+        ["Succeeded", "Failed", "Pending"]
+    );
+    assert_eq!(results[1]["error"], json!(not_taken));
+    assert_eq!(w.notes().await?, ["Blocking"]);
+    // Nobody was asked to approve a block this server would not make.
+    assert!(w.lines("ApprovalRequested").await?.is_empty());
+    assert!(w.queued(SECURITY_CASE_NOTIFICATION_JOB).await?.is_empty());
+    let failed: (String, Option<String>, String) = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown", "displayColor" FROM "SecurityCaseFeed"
+           WHERE "securityCaseId" = $1 AND "securityCaseFeedEventType" = 'PlaybookRun'
+             AND "feedInfoInMarkdown" LIKE '❌%'"#,
+    )
+    .bind(w.case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        failed.0,
+        "❌ Playbook **Block** stopped: step 2 (Block the address) failed."
+    );
+    assert!(failed.1.is_some_and(|details| details.contains("does not take the step")));
+    assert_eq!(failed.2, "#ef4444");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The recovery pass
+// ---------------------------------------------------------------------------------------
+
+/// Every minute: a queued run whose job was lost is queued again, once; a run that said nothing
+/// for half an hour while Running lost its worker and is failed, saying why, on its case; the
+/// rest are left as they are.
+#[tokio::test]
+async fn the_recovery_pass_queues_lost_runs_again_and_fails_the_ones_a_worker_left() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let mut runs = Vec::new();
+    for name in ["Lost", "Just queued", "Left", "Busy", "Waiting"] {
+        let playbook = w
+            .playbook(
+                name,
+                json!([step("note", "Add Case Note", json!({ "note": name }))]),
+            )
+            .await?;
+        runs.push(w.start(playbook).await?);
+    }
+    w.queued("").await?;
+    for (run, status, minutes_ago) in [
+        (runs[0], "Queued", 3),
+        (runs[1], "Queued", 1),
+        (runs[2], "Running", 31),
+        (runs[3], "Running", 10),
+        (runs[4], "Waiting for Approval", 120),
+    ] {
+        sqlx::query(
+            r#"UPDATE "SecurityPlaybookRun" SET "status" = $2, "updatedAt" = NOW() - make_interval(mins => $3)
+               WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .bind(status)
+        .bind(minutes_ago)
+        .execute(&pool)
+        .await?;
+    }
+
+    w.run(RECOVER_RUNS_JOB, json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true }))
+        .await?;
+
+    // The lost run is queued again, and not once more by the next pass.
+    let jobs = w.queued(RUN_PLAYBOOK_JOB).await?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["data"]["runId"], json!(runs[0].to_string()));
+    w.run(RECOVER_RUNS_JOB, json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true }))
+        .await?;
+    assert!(w.queued(RUN_PLAYBOOK_JOB).await?.is_empty());
+
+    let mut statuses = Vec::new();
+    for run in &runs {
+        statuses.push(w.run_row(*run).await?.0);
+    }
+    assert_eq!(
+        statuses,
+        ["Queued", "Queued", "Failed", "Running", "Waiting for Approval"]
+    );
+    let (_, _, _, error) = w.run_row(runs[2]).await?;
+    assert_eq!(error.as_deref(), Some(INTERRUPTED_MESSAGE));
+    let completed: bool = sqlx::query_scalar(
+        r#"SELECT "completedAt" IS NOT NULL FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+    )
+    .bind(runs[2])
+    .fetch_one(&pool)
+    .await?;
+    assert!(completed);
+    let interrupted: Vec<String> = w
+        .lines("PlaybookRun")
+        .await?
+        .into_iter()
+        .filter(|line| line.starts_with('❌'))
+        .collect();
+    assert_eq!(
+        interrupted,
+        ["❌ Playbook **Left** stopped without finishing: the worker running it was restarted or timed out. Run it again from the case."]
+    );
+
+    // The run queued again runs.
+    w.run(RUN_PLAYBOOK_JOB, jobs[0].clone()).await?;
+    assert_eq!(w.run_row(runs[0]).await?.0, "Succeeded");
+    assert_eq!(w.notes().await?, ["Lost"]);
+    Ok(())
+}
