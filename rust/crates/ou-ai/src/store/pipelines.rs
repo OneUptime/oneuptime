@@ -2,9 +2,9 @@
 //! (`ou_ai::pipelines`), matching Node's PostgreSQL tables:
 //! `"AIConversation"`, `"AIConversationMessage"`, `"AIRun"`, `"AIRunEvent"`,
 //! `"AutoRemediationSuggestion"`, `"AutoRemediationDecision"`,
-//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"ExternalMcpServer"`,
-//! `"SecurityCase"`, `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`,
-//! `"LlmProvider"`, and `"AIAgent"`.
+//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"SecurityCase"`,
+//! `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`, `"LlmProvider"`, and
+//! `"AIAgent"`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::code_fix::run_outcome::CodeTaskOutcomeRead;
 use crate::pipelines::{
-    CodeFixTaskRecord, ConfidenceSignal, ExternalMcpServerEntry, GlobalLlmEntry,
-    InvestigationRecord, InvestigationTldr, RemediationHandoff, SecurityCaseAiRecord,
+    CodeFixTaskRecord, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationTldr,
+    RemediationHandoff, SecurityCaseAiRecord,
 };
 
 /// Truncates `value` to at most `max_chars` Unicode scalar values so writes respect
@@ -879,25 +879,6 @@ pub struct SecurityCaseAiActionRecord {
     pub done_at: Option<DateTime<Utc>>,
 }
 
-// ============================================================================
-// External MCP Servers (`ExternalMcpServer`)
-// ============================================================================
-
-/// Input to persist discovered tools for an `"ExternalMcpServer"`.
-#[derive(Debug, Clone)]
-pub struct UpsertExternalMcpServerInput {
-    /// Optional existing server UUID (updates in place when set; creates new row when `None`).
-    pub id: Option<String>,
-    /// Project UUID (required when inserting a new row on PostgreSQL).
-    pub project_id: Option<String>,
-    /// Display name (`varchar(100)`).
-    pub name: String,
-    /// Remote MCP endpoint URL.
-    pub url: String,
-    /// Discovered read-only tool names.
-    pub discovered_tools: Vec<String>,
-}
-
 /// Which registry a code-fix worker credential matched (`CodeFixAgentAuth.ts`).
 ///
 /// Consumers writing `AIAgentTaskPullRequest.aiAgentId` MUST only populate the
@@ -1676,28 +1657,14 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         project_id: Option<&str>,
     ) -> Result<Vec<GlobalLlmEntry>, DbError>;
 
-    // --- External MCP Servers ---
-
-    /// Persists discovered tools for an `"ExternalMcpServer"` (creating or updating the row).
-    async fn upsert_external_mcp_server(
-        &self,
-        input: UpsertExternalMcpServerInput,
-    ) -> Result<ExternalMcpServerEntry, DbError>;
-
-    /// Fetches an `"ExternalMcpServer"` entry by ID.
-    async fn get_external_mcp_server(
-        &self,
-        server_id: &str,
-    ) -> Result<Option<ExternalMcpServerEntry>, DbError>;
-
-    /// Lists `"ExternalMcpServer"` entries for a project.
-    async fn list_external_mcp_servers(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExternalMcpServerEntry>, DbError>;
-
     /// Returns the underlying PostgreSQL pool if this store is Postgres-backed.
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
+    /// The model service the store reads records through as a person (Node's services with
+    /// the caller's props), if it holds one.
+    fn pg_service(&self) -> Option<std::sync::Arc<ou_db_pg::PgService>> {
         None
     }
 

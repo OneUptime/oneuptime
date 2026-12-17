@@ -35,7 +35,10 @@
 pub mod agentic;
 pub mod ai_context;
 pub mod api;
+pub mod ask_ai;
+pub mod ask_ai_ratings;
 pub mod billing;
+pub mod closed_loop;
 pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
@@ -43,12 +46,16 @@ pub mod code_webhooks;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod external_mcp;
 pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
 pub mod import_query;
+pub mod insight_scan;
 pub mod insights_api;
 pub mod investigation;
+pub mod investigation_card;
+pub mod investigation_report;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;
@@ -67,6 +74,7 @@ pub mod telemetry;
 pub mod telemetry_ai;
 pub mod tokens;
 pub mod toolbox;
+pub mod unified_approval;
 pub mod usage;
 
 use axum::http::StatusCode;
@@ -179,10 +187,10 @@ pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
-    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
-    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
-    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    ConfidenceLevel, ConfidenceSignal, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
+    InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
+    LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
@@ -208,7 +216,7 @@ pub use store::{
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     InMemoryAiPipelinesStore, PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    SecurityCaseEvidenceRecord, UpsertConversationInput,
 };
 pub use telemetry::{
     build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,

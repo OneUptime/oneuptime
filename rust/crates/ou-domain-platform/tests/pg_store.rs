@@ -2536,3 +2536,151 @@ async fn pg_short_links() -> TestResult {
     drop(database);
     Ok(())
 }
+
+/// A custom domain opens its status page, dashboard or form only while the project's domain it
+/// is under is verified (`StatusPageService.resolveCustomDomainOrNull`, and the dashboard's and
+/// form's reads by host): under a domain renamed, or never proved, it opens nothing, and the
+/// page under the verified domain is the one that opens, however new the other row is.
+#[tokio::test]
+async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let project = Uuid::new_v4();
+    testing::ensure_project(&pool, project).await?;
+    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default());
+
+    let domain = |name: &'static str, verified: bool| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug", "isVerified",
+                       "domainVerificationText", "version", "createdByActorType", "createdAt",
+                       "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, 1, 'System', now(), now())"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(format!("domain-{}", id.simple()))
+            .bind(verified)
+            .bind(format!("oneuptime-verification-{}", id.simple()))
+            .execute(&pool)
+            .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id)
+        }
+    };
+    let proved = domain("acme.test", true).await?;
+    let unproved = domain("globex.test", false).await?;
+
+    // Two pages on one host: the older under the verified domain, the newer under the other.
+    let page = |name: &'static str, domain: Uuid, host: &'static str, age: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version",
+                       "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, 1, now(), now())"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(format!("page-{}", id.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId",
+                       "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
+                       "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, 'status', $5, $7, true, 1, 'System',
+                       now() - $6::interval, now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(domain)
+            .bind(id)
+            .bind(host)
+            .bind(age)
+            .bind(format!("cname-{}", Uuid::new_v4().simple()))
+            .execute(&pool)
+            .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id.to_string())
+        }
+    };
+    let ours = page("Ours", proved, "status.acme.test", "1 hour").await?;
+    page("Theirs", unproved, "status.acme.test", "0 seconds").await?;
+    page("Unproved", unproved, "status.globex.test", "0 seconds").await?;
+    let found = store.find_status_page("status.acme.test").await?;
+    assert_eq!(found.map(|page| page.id), Some(ours));
+    assert_eq!(store.find_status_page("status.globex.test").await?, None);
+
+    for (domain, host, opens) in [
+        (proved, "dashboards.acme.test", true),
+        (unproved, "dashboards.globex.test", false),
+    ] {
+        let dashboard = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug", "dashboardViewConfig",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Edge', $3, $4, 1, 'System', now(), now())"#,
+        )
+        .bind(dashboard)
+        .bind(project)
+        .bind(format!("dashboard-{}", dashboard.simple()))
+        .bind(json!({ "_type": "DashboardViewConfig", "components": [], "heightInDashboardUnits": 60 }))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DashboardDomain" ("_id", "projectId", "domainId", "dashboardId",
+                   "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'dashboards', $5, $6, true, 1, 'System', now(),
+                   now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(domain)
+        .bind(dashboard)
+        .bind(host)
+        .bind(format!("cname-{}", Uuid::new_v4().simple()))
+        .execute(&pool)
+        .await?;
+        let found = store.find_dashboard(host).await?.map(|found| found.id);
+        assert_eq!(found, opens.then(|| dashboard.to_string()), "{host}");
+
+        let form = Uuid::new_v4();
+        let form_host = host.replace("dashboards", "forms");
+        sqlx::query(
+            r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Intake', $3, 1, 'System', now(), now())"#,
+        )
+        .bind(form)
+        .bind(project)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "FormDomain" ("_id", "projectId", "domainId", "formId", "subdomain",
+                   "fullDomain", "cnameVerificationToken", "isCnameVerified", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'forms', $5, $6, true, 1, 'System', now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(domain)
+        .bind(form)
+        .bind(&form_host)
+        .bind(format!("cname-{}", Uuid::new_v4().simple()))
+        .execute(&pool)
+        .await?;
+        let found = store
+            .find_form_by_custom_domain(&form_host)
+            .await?
+            .map(|found| found.id);
+        assert_eq!(found, opens.then(|| form.to_string()), "{form_host}");
+    }
+    Ok(())
+}
