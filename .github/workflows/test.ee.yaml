@@ -203,6 +203,17 @@ jobs:
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
         working-directory: packages/Common
         run: node node_modules/.bin/jest Tests/Types/PermissionDescriptions.test.ts --forceExit
+      # Common's check that the files the list of settings makes are what it
+      # makes now (npm run generate-settings) reads which settings the code
+      # reads, ee/Rust's included. The Common Test job deletes ee/ first, and
+      # reads what that code reads from a list generate-settings wrote
+      # (Scripts/Settings/Config/ReadByEnterprise.txt), so only this run holds
+      # that list, and the files made from it, to the code. It only reads
+      # files.
+      - name: Run Common's check of the settings files with ee/ present
+        if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}
+        working-directory: packages/Common
+        run: node node_modules/.bin/jest Tests/Scripts/Settings/SettingFiles.test.ts Tests/Scripts/Settings/ReadByCode.test.ts --forceExit
       - name: Install ee
         id: install-ee
         if: ${{ !cancelled() && steps.install-common.outcome == 'success' && steps.install-app.outcome == 'success' }}

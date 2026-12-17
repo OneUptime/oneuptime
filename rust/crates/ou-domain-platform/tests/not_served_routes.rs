@@ -1244,50 +1244,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `ScheduledMaintenanceAPI`'s route.
-#[tokio::test]
-async fn the_maintenance_route_refuses_as_node_then_as_not_served() -> TestResult {
-    let (state, _) = common::platform();
-    let router = common::router(state);
-    let who = callers();
-
-    let routes = vec![Route::post(format!(
-        "/api/scheduled-maintenance/generate-note-from-ai/{}",
-        Uuid::new_v4()
-    ))
-    .answers(
-        not_served("Drafting a note with OneUptime AI is not served by this OneUptime server yet."),
-        sign_in_required(),
-        thrown(
-            StatusCode::BAD_REQUEST,
-            "You do not have permission to generate notes for this scheduled maintenance.",
-        ),
-        not_served("Drafting a note with OneUptime AI is not served by this OneUptime server yet."),
-    )];
-    assert_routes(&router, &who, &routes).await?;
-
-    let project = leak(who.project.clone());
-    // Whoever may write a note may have one drafted; a master admin too.
-    let note_writer = member_headers(
-        leak(Uuid::new_v4().to_string()),
-        project,
-        "CreateScheduledMaintenancePublicNote",
-    );
-    let generate = format!(
-        "/api/scheduled-maintenance/generate-note-from-ai/{}",
-        Uuid::new_v4()
-    );
-    for headers in [note_writer, master_admin_session(project)?] {
-        assert_eq!(
-            ask(&router, Method::POST, &generate, &headers, None).await?,
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet."
-            )
-        );
-    }
-    Ok(())
-}
-
 /// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
 /// test sends, `WorkspaceAskToConnectAPI`'s ask and `WorkspaceUserGroupAPI`.
 #[tokio::test]

@@ -25,7 +25,6 @@ use crate::state::{
 };
 use crate::status_page_content;
 use crate::status_page_subscribers;
-use crate::unserved::{refusing, Check, Unserved};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
     custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
@@ -35,7 +34,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put, MethodFilter};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::extract_cookie_value;
@@ -424,10 +423,9 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(status_page_form_follow_up_stop),
         )
         // -- ScheduledMaintenanceAPI & Companions --
-        .route(
-            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
-            refusing(MethodFilter::POST, &GENERATE_NOTE_FROM_AI),
-        )
+        // (`/scheduled-maintenance/generate-note-from-ai/:id`, which drafts a note with
+        // OneUptime AI, is served by `ou-domain-incidents` with the other "Generate with AI"
+        // routes.)
         .route(
             "/scheduled-maintenance/public-note-reach",
             post(maintenance_public_note_reach),
@@ -4623,27 +4621,3 @@ fn extract_string_array(body: &Value, key: &str) -> Vec<String> {
         })
         .unwrap_or_default()
 }
-
-// ============================================================================
-// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
-// ============================================================================
-
-/// `ScheduledMaintenanceAPI`'s `/generate-note-from-ai/:scheduledMaintenanceId`.
-static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::ScheduledMaintenance),
-        Check::TenantScoped,
-        Check::HoldsAnyOf(
-            &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "EditProjectScheduledMaintenance",
-                "CreateScheduledMaintenanceInternalNote",
-                "CreateScheduledMaintenancePublicNote",
-            ],
-            "You do not have permission to generate notes for this scheduled maintenance.",
-        ),
-    ],
-    "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-);
