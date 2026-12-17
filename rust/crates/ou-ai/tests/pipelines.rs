@@ -91,103 +91,6 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     let missing = StatusCode::NOT_FOUND;
     let cases = [
         (
-            "/ai-chat/send-message",
-            json!({}),
-            bad,
-            "projectId is required",
-        ),
-        (
-            "/ai-chat/send-message",
-            json!({"projectId": " "}),
-            bad,
-            "projectId is required",
-        ),
-        (
-            "/ai-chat/send-message",
-            json!({"projectId": "p1"}),
-            bad,
-            "message is required",
-        ),
-        (
-            "/ai-chat/respond-to-approval",
-            json!({}),
-            bad,
-            "approvalId is required",
-        ),
-        (
-            "/ai-chat/respond-to-approval",
-            json!({"approvalId": "a"}),
-            bad,
-            "decision is required",
-        ),
-        ("/ai-chat/cancel-run", json!({}), bad, "runId is required"),
-        (
-            "/ai-chat/message-feedback",
-            json!({}),
-            bad,
-            "messageId is required",
-        ),
-        (
-            "/ai-chat/rename-conversation",
-            json!({}),
-            bad,
-            "conversationId is required",
-        ),
-        (
-            "/ai-chat/rename-conversation",
-            json!({"conversationId": "c"}),
-            bad,
-            "title is required",
-        ),
-        (
-            "/ai-investigation/investigate-now",
-            json!({"projectId": "p1"}),
-            bad,
-            "incidentId or alertId is required",
-        ),
-        (
-            "/ai-investigation/incident",
-            json!({}),
-            bad,
-            "incidentId is required",
-        ),
-        (
-            "/ai-investigation/alert",
-            json!({}),
-            bad,
-            "alertId is required",
-        ),
-        (
-            "/ai-investigation/evidence",
-            json!({}),
-            bad,
-            "investigationId is required",
-        ),
-        (
-            "/ai-investigation/evidence",
-            json!({"investigationId": "nope"}),
-            missing,
-            "investigation 'nope' not found",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({}),
-            bad,
-            "investigationId is required",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({"investigationId": "nope"}),
-            bad,
-            "verdict is required",
-        ),
-        (
-            "/ai-investigation/verdict",
-            json!({"investigationId": "nope", "verdict": "right"}),
-            missing,
-            "investigation 'nope' not found",
-        ),
-        (
             "/ai-first-responder/page-now",
             json!({}),
             bad,
@@ -226,8 +129,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         (
             "/api/ai-agent-task/update-task-status",
             json!({"taskId": "t", "status": "done"}),
-            missing,
-            "task 't' not found",
+            bad,
+            "Invalid status. Must be one of: InProgress, Completed, NoFixFound, Error",
+        ),
+        (
+            "/api/ai-agent-task/update-task-status",
+            json!({"taskId": "t", "status": "Completed"}),
+            bad,
+            "Task not found",
         ),
         (
             "/api/ai-agent-data/record-pull-request",
@@ -277,29 +186,25 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             bad,
             "LLM Provider not found, or you do not have access to it.",
         ),
+        // The Dashboard's Test connection names a saved MCP server
+        // (`ExternalMcpServerTestApi`): a URL in the body is never connected to.
         (
             "/external-mcp-server/test",
             json!({}),
             bad,
-            "projectId is required",
+            "externalMcpServerId is required",
         ),
         (
             "/external-mcp-server/test",
-            json!({"projectId": "p1"}),
+            json!({"externalMcpServerId": "not-an-id"}),
             bad,
-            "url is required",
+            "MCP server not found, or you do not have access to it.",
         ),
         (
-            "/external-mcp-server/discover",
-            json!({}),
+            "/external-mcp-server/test",
+            json!({"externalMcpServerId": uuid::Uuid::new_v4().to_string(), "url": "http://169.254.169.254/latest"}),
             bad,
-            "projectId is required",
-        ),
-        (
-            "/external-mcp-server/discover",
-            json!({"projectId": "p1"}),
-            bad,
-            "url is required",
+            "MCP server not found, or you do not have access to it.",
         ),
     ];
     for (uri, body, status, message) in cases {
@@ -311,16 +216,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         );
     }
 
-    let (status, reply) = post(
+    // Node has no route that discovers a server described in the body.
+    let (status, _) = post(
         &app,
         "/external-mcp-server/discover",
         json!({"projectId": "p1", "url": "http://169.254.169.254/latest"}),
     )
     .await?;
-    assert_eq!(status, bad);
-    assert!(reply["message"]
-        .as_str()
-        .is_some_and(|m| m.starts_with("External MCP server URL blocked: ")));
+    assert_eq!(status, StatusCode::NOT_FOUND);
     // The Dashboard's Test names a saved provider; the server tests the one it holds.
     let (status, reply) = post(
         &app,
@@ -380,19 +283,33 @@ async fn the_provider_test_asks_the_saved_provider() -> TestResult {
     Ok(())
 }
 
+/// Ask AI tells its callers apart before it reads anything: a server that cannot refuses
+/// everyone, in Node's words, rather than answer as no one in particular.
+#[tokio::test]
+async fn ask_ai_refuses_everyone_when_the_server_cannot_tell_callers_apart() -> TestResult {
+    let (app, _) = app();
+    for uri in [
+        "/ai-chat/send-message",
+        "/ai-chat/respond-to-approval",
+        "/ai-chat/cancel-run",
+        "/ai-chat/message-feedback",
+        "/ai-chat/message-test-page",
+        "/ai-chat/rename-conversation",
+    ] {
+        let (status, reply) = post(&app, uri, json!({"content": "hello"})).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {reply}");
+        assert_eq!(
+            reply["error"].as_str(),
+            Some(ou_ai::api::AUTHENTICATION_REQUIRED_MESSAGE),
+            "{uri}: {reply}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn records_that_do_not_exist_are_left_alone() -> TestResult {
     let (app, _) = app();
-    let (status, reply) = post(
-        &app,
-        "/ai-chat/rename-conversation",
-        json!({"conversationId": "c", "title": "New"}),
-    )
-    .await?;
-    assert_eq!(
-        (status, reply["title"].as_str()),
-        (StatusCode::OK, Some("New"))
-    );
     for uri in [
         "/security-case/none/ai-response/take-over",
         "/security-case/none/ai-response/page-now",

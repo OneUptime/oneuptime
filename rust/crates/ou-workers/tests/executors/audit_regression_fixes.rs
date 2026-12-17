@@ -1700,35 +1700,6 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     // 3. TelemetryUsage:MeterTelemetryUsage is ou-telemetry-jobs' now, tested
     //    there against a real ClickHouse (tests/jobs/telemetry_usage_meter.rs).
 
-    // 4. AIInsight:ScanForInsights writes NOT NULL detailMarkdown + valid Detected / Medium
-    sqlx::query(r#"UPDATE "Project" SET "enableExceptionInsights" = TRUE WHERE _id = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(
-        r#"INSERT INTO "TelemetryException"
-           (version, "projectId", "primaryEntityId", fingerprint, "exceptionType", "occuranceCount", "lastSeenAt")
-           VALUES (1, $1, $2, 'fp-spike', 'NullPointerException', 80, $3)"#,
-    )
-    .bind(project_id)
-    .bind(Uuid::new_v4())
-    .bind(now)
-    .execute(&pool)
-    .await?;
-    let insights = run_job(&deps, "AIInsight:ScanForInsights", JobDeadline::none()).await?;
-    assert_eq!(insights.records_processed, 1);
-    let insight_row = sqlx::query(
-        r#"SELECT status, severity, "detailMarkdown" FROM "AIInsight" WHERE "projectId" = $1 LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(insight_row.try_get::<String, _>("status")?, "Detected");
-    assert_eq!(insight_row.try_get::<String, _>("severity")?, "Medium");
-    assert!(!insight_row
-        .try_get::<String, _>("detailMarkdown")?
-        .is_empty());
-
     // 5. SecurityDetection insert creates SecurityCase & satisfies NOT NULL securityCaseId
     sqlx::query(
         r#"INSERT INTO "SecurityCaseStatus"

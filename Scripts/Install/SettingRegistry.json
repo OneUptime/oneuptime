@@ -960,7 +960,6 @@
     {"name":"DATABASE_SERVER_MIN_CALLS","why":"OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).","lastShippedIn":"18.7.0"},
     {"name":"DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS","why":"Nothing in this release of OneUptime reads it.","shipped":["1000"],"listed":true},
     {"name":"DATABASE_STATEMENT_TIMEOUT_MS","why":"Nothing in this release of OneUptime reads it.","shipped":["30000"],"listed":true},
-    {"name":"DATASTORE_BOOT_WAIT_TIMEOUT_MS","why":"Nothing in this release of OneUptime reads it.","listed":true},
     {"name":"DISABLE_TELEMETRY_FOR_TEST_SERVER","why":"The test server sends no telemetry of its own, so there is nothing to turn off.","lastShippedIn":"18.7.0","helm":["testServer.disableTelemetryCollection"],"shipped":["true","false"]},
     {"name":"ENABLE_PROFILING_FOR_TEST_SERVER","why":"The test server has no profiler, so there is nothing to turn on.","lastShippedIn":"18.7.0","helm":["testServer.enableProfiling"],"shipped":["false"]},
     {"name":"ERROR_STACK_TRACE_LIMIT","why":"OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.","lastShippedIn":"18.7.0"},
