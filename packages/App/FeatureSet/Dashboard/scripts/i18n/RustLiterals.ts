@@ -20,9 +20,43 @@
  * opens a lifetime or a label (`'a`, `'static`, `'outer:`).
  */
 
-const IDENTIFIER_START: RegExp = /[A-Za-z_]/;
+// The characters the reading turns on, as character codes: it reads a whole server's code.
+const DOUBLE_QUOTE: number = 0x22;
+const SINGLE_QUOTE: number = 0x27;
+const SLASH: number = 0x2f;
+const ASTERISK: number = 0x2a;
+const BACKSLASH: number = 0x5c;
+const LINE_FEED: number = 0x0a;
+const CARRIAGE_RETURN: number = 0x0d;
+const SPACE: number = 0x20;
+const TAB: number = 0x09;
+const UNDERSCORE: number = 0x5f;
 
-const IDENTIFIER_PART: RegExp = /[A-Za-z0-9_]/;
+// A letter or "_", which a name starts with.
+const isNameStart: (code: number) => boolean = (code: number): boolean => {
+  return (
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    code === UNDERSCORE
+  );
+};
+
+// A letter, a digit or "_", which a name goes on with.
+const isNamePart: (code: number) => boolean = (code: number): boolean => {
+  return isNameStart(code) || (code >= 0x30 && code <= 0x39);
+};
+
+// What a backslash at the end of a line drops after the line break.
+const isContinuationWhitespace: (code: number) => boolean = (
+  code: number,
+): boolean => {
+  return (
+    code === SPACE ||
+    code === TAB ||
+    code === LINE_FEED ||
+    code === CARRIAGE_RETURN
+  );
+};
 
 // The prefixes a string may have: byte, C and raw, and raw byte and raw C.
 const STRING_PREFIXES: ReadonlySet<string> = new Set<string>([
@@ -38,9 +72,6 @@ const RAW_STRING_PREFIXES: ReadonlySet<string> = new Set<string>([
   "br",
   "cr",
 ]);
-
-// What a backslash at the end of a line drops after the line break.
-const CONTINUATION_WHITESPACE: RegExp = /[ \t\n\r]/;
 
 const HEX_DIGITS: RegExp = /^[0-9a-fA-F]+$/;
 
@@ -70,18 +101,21 @@ const readQuotedString: (source: string, start: number) => ReadString = (
 ): ReadString => {
   let text: string = "";
   let index: number = start + 1;
+  // Where the run of plain characters the text has not taken yet starts.
+  let runStart: number = index;
 
   while (index < source.length) {
-    const character: string = source.charAt(index);
+    const code: number = source.charCodeAt(index);
 
-    if (character === '"') {
-      return { text: text, end: index + 1 };
-    }
-
-    if (character !== "\\") {
-      text += character;
+    if (code !== DOUBLE_QUOTE && code !== BACKSLASH) {
       index++;
       continue;
+    }
+
+    text += source.slice(runStart, index);
+
+    if (code === DOUBLE_QUOTE) {
+      return { text: text, end: index + 1 };
     }
 
     const escaped: string = source.charAt(index + 1);
@@ -92,25 +126,20 @@ const readQuotedString: (source: string, start: number) => ReadString = (
 
       while (
         index < source.length &&
-        CONTINUATION_WHITESPACE.test(source.charAt(index))
+        isContinuationWhitespace(source.charCodeAt(index))
       ) {
         index++;
       }
-
-      continue;
-    }
-
-    if (escaped === "x") {
-      const hex: string = source.slice(index + 2, index + 4);
-
-      if (hex.length === 2 && HEX_DIGITS.test(hex)) {
-        text += String.fromCharCode(parseInt(hex, 16));
-        index += 4;
-        continue;
-      }
-    }
-
-    if (escaped === "u" && source[index + 2] === "{") {
+    } else if (
+      escaped === "x" &&
+      index + 4 <= source.length &&
+      HEX_DIGITS.test(source.slice(index + 2, index + 4))
+    ) {
+      text += String.fromCharCode(
+        parseInt(source.slice(index + 2, index + 4), 16),
+      );
+      index += 4;
+    } else if (escaped === "u" && source[index + 2] === "{") {
       const close: number = source.indexOf("}", index + 3);
       const hex: string =
         close === -1 ? "" : source.slice(index + 3, close).replace(/_/g, "");
@@ -123,17 +152,21 @@ const readQuotedString: (source: string, start: number) => ReadString = (
         }
 
         index = close + 1;
-        continue;
+      } else {
+        text += escaped;
+        index += 2;
       }
+    } else {
+      text += Object.prototype.hasOwnProperty.call(SIMPLE_ESCAPES, escaped)
+        ? SIMPLE_ESCAPES[escaped]
+        : escaped;
+      index += 2;
     }
 
-    text += Object.prototype.hasOwnProperty.call(SIMPLE_ESCAPES, escaped)
-      ? SIMPLE_ESCAPES[escaped]
-      : escaped;
-    index += 2;
+    runStart = index;
   }
 
-  return { text: text, end: source.length };
+  return { text: text + source.slice(runStart), end: source.length };
 };
 
 /*
@@ -237,28 +270,28 @@ export const getRustLiterals: (source: string) => Array<string> = (
   let index: number = 0;
 
   while (index < source.length) {
-    const character: string = source.charAt(index);
-    const next: string = source.charAt(index + 1);
+    const code: number = source.charCodeAt(index);
 
-    if (character === "/" && next === "/") {
+    if (code === SLASH && source.charCodeAt(index + 1) === SLASH) {
       const end: number = source.indexOf("\n", index);
       index = end === -1 ? source.length : end;
-    } else if (character === "/" && next === "*") {
+    } else if (code === SLASH && source.charCodeAt(index + 1) === ASTERISK) {
       index = skipBlockComment(source, index);
-    } else if (character === '"') {
+    } else if (code === DOUBLE_QUOTE) {
       const read: ReadString = readQuotedString(source, index);
       literals.push(read.text);
       index = read.end;
-    } else if (character === "'") {
+    } else if (code === SINGLE_QUOTE) {
       index = skipCharacterOrLifetime(source, index);
-    } else if (IDENTIFIER_START.test(character)) {
+    } else if (isNameStart(code)) {
       let end: number = index + 1;
 
-      while (end < source.length && IDENTIFIER_PART.test(source.charAt(end))) {
+      while (end < source.length && isNamePart(source.charCodeAt(end))) {
         end++;
       }
 
-      const name: string = source.slice(index, end);
+      // Only a name of one or two letters can be a string's prefix.
+      const name: string = end - index <= 2 ? source.slice(index, end) : "";
       const raw: ReadString | null =
         RAW_STRING_PREFIXES.has(name) &&
         (source[end] === '"' || source[end] === "#")
