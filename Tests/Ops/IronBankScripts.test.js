@@ -275,9 +275,10 @@ describe("PinRelease.js", () => {
 
   /*
    * The Dockerfile sets the release's start command again, so a release whose
-   * own start command runs another file cannot be pinned: the images run the
-   * JavaScript their build compiles (Index.js), which a release built before
-   * then does not have (it started Index.ts through ts-node).
+   * own start command runs another file cannot be pinned: the App's, the
+   * Probe's and the Runner's Dockerfiles start the Rust binaries, which a
+   * release whose images are Node.js ones does not have (it starts Index.js,
+   * or Index.ts through ts-node before that).
    */
   describe("the release's start command", () => {
     const HEAP =
