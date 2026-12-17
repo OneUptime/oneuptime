@@ -24,7 +24,8 @@ use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, WalConfig};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::auth::{
-    BudgetRefusalKind, BudgetScope, BudgetSignal, QueueShedder, RpmDecision, HEADER_ONEUPTIME_TOKEN,
+    BudgetCharge, BudgetRefusalKind, BudgetScope, BudgetSignal, ChargedScope, QueueShedder,
+    RpmDecision, HEADER_ONEUPTIME_TOKEN,
 };
 use ou_telemetry::billing_admission::{
     shared_generation_key, shared_verdict_key, PgBillingProjectAdmission,
@@ -329,11 +330,23 @@ async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -
     assert_eq!(proj_refusal.kind, BudgetRefusalKind::DailyBudgetExhausted);
     assert_eq!(proj_refusal.scope, BudgetScope::ProjectSignal);
 
-    // 3. Reconcile negative delta (-900) brings project back under 1024 B so it admits again.
-    assert!(
-        gate.reconcile(&day.id, &[("project", &pid, "logs", None)], -900, now)
-            .await
-    );
+    // 3. A batch counted at 1,000 B as it arrived and stored in 100 B is settled to it, which
+    //    brings the project back under 1024 B, so it admits again.
+    gate.settle_charge_at(
+        &BudgetCharge {
+            day_id: day.id.clone(),
+            counted_bytes: 1_000,
+            scopes: vec![ChargedScope {
+                scope: "project",
+                scope_id: pid.clone(),
+                signal_slug: "logs".to_string(),
+                warning_bytes: None,
+            }],
+        },
+        100,
+        now,
+    )
+    .await;
     assert!(gate
         .admit_at(&pid, &kid2, BudgetSignal::Logs, 100, now)
         .await
