@@ -38,6 +38,8 @@ pub mod clickhouse_health;
 pub mod clock;
 pub mod clock_skew;
 pub mod custom_domain_allowed;
+pub mod datastore_failure;
+mod datastore_ping;
 pub mod fleet_processes;
 pub mod health_actions;
 pub mod health_catalogue;
