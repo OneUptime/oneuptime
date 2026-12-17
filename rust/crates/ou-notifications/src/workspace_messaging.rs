@@ -3582,13 +3582,14 @@ pub fn compute_next_summary_send_at(
         .and_then(|m| m.get("intervalCount").and_then(Value::as_i64))
         .unwrap_or(1)
         .max(1);
-    match interval_type.as_str() {
-        "minute" | "minutes" => now + ChronoDuration::minutes(count),
-        "hour" | "hours" => now + ChronoDuration::hours(count),
-        "week" | "weeks" => now + ChronoDuration::weeks(count),
-        "month" | "months" => now + ChronoDuration::days(30 * count),
-        _ => now + ChronoDuration::days(count),
-    }
+    let interval = match interval_type.as_str() {
+        "minute" | "minutes" => ChronoDuration::try_minutes(count),
+        "hour" | "hours" => ChronoDuration::try_hours(count),
+        "week" | "weeks" => ChronoDuration::try_weeks(count),
+        "month" | "months" => ChronoDuration::try_days(count.saturating_mul(30)),
+        _ => ChronoDuration::try_days(count),
+    };
+    ou_tz::later(now, interval)
 }
 
 /// Sends one `WorkspaceNotificationSummary` to its configured channels FIRST and only
@@ -3646,7 +3647,7 @@ pub async fn send_workspace_notification_summary(
         .ok()
         .flatten();
 
-    let since = Utc::now() - ChronoDuration::days(i64::from(days));
+    let since = ou_tz::earlier(Utc::now(), ChronoDuration::try_days(i64::from(days)));
     let incident_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
     )

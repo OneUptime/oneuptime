@@ -69,9 +69,10 @@ impl RecurringInterval {
         }
         let total = u64::from(index).saturating_mul(u64::from(self.count));
         match self.unit {
-            RecurrenceIntervalUnit::Hour => {
-                start + Duration::hours(i64::try_from(total).unwrap_or(i64::MAX / 3600))
-            }
+            RecurrenceIntervalUnit::Hour => ou_tz::later(
+                start,
+                i64::try_from(total).ok().and_then(Duration::try_hours),
+            ),
             RecurrenceIntervalUnit::Day => {
                 let wall = start.with_timezone(&tz).naive_local();
                 let next_date = wall
@@ -114,9 +115,9 @@ impl RecurringInterval {
     pub fn subtract_from(self, target: DateTime<Utc>) -> DateTime<Utc> {
         let n = i64::from(self.count);
         match self.unit {
-            RecurrenceIntervalUnit::Hour => target - Duration::hours(n),
-            RecurrenceIntervalUnit::Day => target - Duration::days(n),
-            RecurrenceIntervalUnit::Week => target - Duration::days(n.saturating_mul(7)),
+            RecurrenceIntervalUnit::Hour => ou_tz::earlier(target, Duration::try_hours(n)),
+            RecurrenceIntervalUnit::Day => ou_tz::earlier(target, Duration::try_days(n)),
+            RecurrenceIntervalUnit::Week => ou_tz::earlier(target, Duration::try_weeks(n)),
             RecurrenceIntervalUnit::Month => {
                 let naive = target.naive_utc();
                 let date = naive
@@ -434,6 +435,28 @@ mod tests {
         // 7 days before (June 3) is in the past; 1 day before (June 9 12:00) is earlier than 2 hours before (June 10 10:00).
         let next = next_subscriber_notification_before_event(starts, Some(&raw), now);
         assert_eq!(next, Some(utc("2026-06-09T12:00:00Z")?));
+        Ok(())
+    }
+
+    #[test]
+    fn an_interval_of_any_count_makes_a_time() -> Result<(), Box<dyn std::error::Error>> {
+        let at = utc("2026-12-17T10:00:00Z")?;
+        for unit in [
+            RecurrenceIntervalUnit::Hour,
+            RecurrenceIntervalUnit::Day,
+            RecurrenceIntervalUnit::Week,
+            RecurrenceIntervalUnit::Month,
+            RecurrenceIntervalUnit::Year,
+        ] {
+            let interval = RecurringInterval {
+                unit,
+                count: u32::MAX,
+            };
+            assert!(interval.subtract_from(at) <= at, "{unit:?}");
+            for index in [1, u32::MAX] {
+                assert!(interval.occurrence(at, index, Tz::UTC) >= at, "{unit:?}");
+            }
+        }
         Ok(())
     }
 }

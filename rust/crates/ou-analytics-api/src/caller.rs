@@ -21,7 +21,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::extract::{FromRef, FromRequestParts, Query};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Request};
+use axum::http::{HeaderMap, HeaderValue, Request};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_schema_ir::ChTableDescriptor;
@@ -212,6 +212,17 @@ pub struct RequestCaller {
 }
 
 impl RequestCaller {
+    /// Whoever `headers` tell apart, as a request that carried them would be.
+    pub(crate) fn of_headers(headers: HeaderMap, state: &AnalyticsApiState) -> Self {
+        let (mut request, ()) = Request::new(()).into_parts();
+        request.headers = headers;
+        Self {
+            request,
+            callers: Arc::clone(&state.callers),
+            pg_pool: state.pg_pool().cloned(),
+        }
+    }
+
     /// Who sent the request, with `body` (its JSON body, which can name the
     /// project), and what of `table` they may reach for `op`.
     pub async fn caller_for(
