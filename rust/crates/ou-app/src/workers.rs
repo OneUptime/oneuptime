@@ -20,6 +20,7 @@
 //! as long as the process lives.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_core::network_parity::{
     process_auto_import_rules, process_queued_discovery_imports,
@@ -46,6 +47,7 @@ use ou_domain_core::network_parity::{
 };
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
     CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
@@ -390,6 +392,13 @@ pub async fn start_with_auth(
         pool: pool.clone(),
         project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
         server_products: server_products.clone(),
+        drafter: Arc::new(PostmortemDrafter::new(
+            pool.clone(),
+            composition.database.service(),
+            Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            crate::keys::encryption_secret(env),
+        )),
+        is_drafting: Arc::default(),
     });
     for job in AI_RUN_QUEUE_JOBS {
         executors.register_job(job, Arc::clone(&run_queue));
@@ -1095,12 +1104,39 @@ const AI_RUN_QUEUE_JOBS: [&str; 4] = [
 /// ones expire, runs whose server or Runner went silent are tried again or ended, and the
 /// records that waited - for an AI rule's wait, or for the project's daily limit - are
 /// investigated after the checks a new one gets (`ou_ai::run_queue`,
-/// `ou_ai::investigation_start`).
+/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
+/// written beside it.
 #[derive(Debug)]
 struct AiRunQueueExecutor {
     pool: PgPool,
     project_llm: Arc<dyn ProjectLlm>,
     server_products: ServerProducts,
+    drafter: Arc<PostmortemDrafter>,
+    /// Whether this server is writing drafts now.
+    is_drafting: Arc<AtomicBool>,
+}
+
+impl AiRunQueueExecutor {
+    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
+    /// model: one batch at a time on this server, and each draft by one server.
+    async fn write_postmortem_drafts(&self) {
+        let is_off = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::Incidents)
+            .await
+            .is_some();
+        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let drafter = Arc::clone(&self.drafter);
+        let is_drafting = Arc::clone(&self.is_drafting);
+        tokio::spawn(async move {
+            if let Err(error) = drafter.write_wanted().await {
+                tracing::error!("AI: could not write the postmortem drafts: {error}");
+            }
+            is_drafting.store(false, Ordering::SeqCst);
+        });
+    }
 }
 
 #[async_trait]
@@ -1131,7 +1167,10 @@ impl DomainJobExecutor for AiRunQueueExecutor {
                     .await
                     .map(|settled| settled + code_fixes)
             }
-            "AIChat:ProcessQueuedInvestigations" => ou_ai::process_queued_runs(&self.pool).await,
+            "AIChat:ProcessQueuedInvestigations" => {
+                self.write_postmortem_drafts().await;
+                ou_ai::process_queued_runs(&self.pool).await
+            }
             "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
             "AIChat:InvestigateAfterDailyLimitReset" => {
                 ou_ai::catch_up_after_daily_limit(&starter).await

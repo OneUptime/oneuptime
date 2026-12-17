@@ -206,25 +206,38 @@ pub struct RuleConditions {
     pub description_pattern: Option<String>,
 }
 
-/// The SQL that reads a rule's [`RuleConditions`] from `AutoRemediationRule r`, with
-/// `severities` the join table and column of the rule's entity.
-fn conditions_sql(entity: RuleEntity) -> String {
-    let severity = match entity {
-        RuleEntity::Incident => {
-            r#"SELECT "incidentSeverityId" FROM "AutoRemediationRuleIncidentSeverity""#
-        }
-        RuleEntity::Alert => r#"SELECT "alertSeverityId" FROM "AutoRemediationRuleAlertSeverity""#,
+/// A table of rules about incidents or alerts: its name, which its join tables' names start
+/// with, and the column they name a rule by.
+#[derive(Debug, Clone, Copy)]
+struct RuleTable {
+    name: &'static str,
+    id: &'static str,
+}
+
+const AI_RULES: RuleTable = RuleTable {
+    name: "AutoRemediationRule",
+    id: "autoRemediationRuleId",
+};
+const POSTMORTEM_RULES: RuleTable = RuleTable {
+    name: "AIPostmortemRule",
+    id: "aiPostmortemRuleId",
+};
+
+/// The SQL that reads the [`RuleConditions`] of a rule `r` of `table` about `entity`.
+fn conditions_sql(table: RuleTable, entity: RuleEntity) -> String {
+    let RuleTable { name, id } = table;
+    let (severity_table, severity) = match entity {
+        RuleEntity::Incident => ("IncidentSeverity", "incidentSeverityId"),
+        RuleEntity::Alert => ("AlertSeverity", "alertSeverityId"),
     };
     format!(
         r#"r."criteria", r."titlePattern", r."descriptionPattern",
-           ARRAY(SELECT "monitorId" FROM "AutoRemediationRuleMonitor"
-                  WHERE "autoRemediationRuleId" = r."_id") AS "monitorIds",
-           ARRAY({severity}
-                  WHERE "autoRemediationRuleId" = r."_id") AS "severityIds",
-           ARRAY(SELECT "labelId" FROM "AutoRemediationRuleLabel"
-                  WHERE "autoRemediationRuleId" = r."_id") AS "labelIds",
-           ARRAY(SELECT "labelId" FROM "AutoRemediationRuleMonitorLabel"
-                  WHERE "autoRemediationRuleId" = r."_id") AS "monitorLabelIds""#
+           ARRAY(SELECT "monitorId" FROM "{name}Monitor" WHERE "{id}" = r."_id") AS "monitorIds",
+           ARRAY(SELECT "{severity}" FROM "{name}{severity_table}"
+                  WHERE "{id}" = r."_id") AS "severityIds",
+           ARRAY(SELECT "labelId" FROM "{name}Label" WHERE "{id}" = r."_id") AS "labelIds",
+           ARRAY(SELECT "labelId" FROM "{name}MonitorLabel"
+                  WHERE "{id}" = r."_id") AS "monitorLabelIds""#
     )
 }
 
@@ -237,7 +250,7 @@ impl RuleConditions {
     ) -> Result<Option<Self>, sqlx::Error> {
         let sql = format!(
             r#"SELECT {} FROM "AutoRemediationRule" r WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#,
-            conditions_sql(entity)
+            conditions_sql(AI_RULES, entity)
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(rule_id)
@@ -625,6 +638,60 @@ fn text_matches(operator: &str, text: &str, expected: &str) -> bool {
     }
 }
 
+/// What the project's postmortem rules say of a resolved incident (`PostmortemDraftPlan`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostmortemPlan {
+    /// The name of the rule that matched; `None` with no rule set up.
+    pub rule_name: Option<String>,
+    /// The LLM provider the rule picks.
+    pub llm_provider_id: Option<Uuid>,
+    /// The postmortem templates the rule names.
+    pub template_ids: Vec<Uuid>,
+}
+
+/// The postmortem drafted for the incident (`PostmortemRules.getIncidentDraftPlan`): what the
+/// first rule that matches it says, in the order people put them, or the project's defaults
+/// with no rule set up. `None` when no rule matches it, or it is gone.
+pub async fn postmortem_plan(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Result<Option<PostmortemPlan>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT r."name", r."llmProviderId",
+                  ARRAY(SELECT "incidentPostmortemTemplateId"
+                          FROM "AIPostmortemRuleIncidentPostmortemTemplate"
+                         WHERE "aiPostmortemRuleId" = r."_id") AS "templateIds",
+                  {}
+             FROM "AIPostmortemRule" r
+            WHERE r."projectId" = $1 AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
+            ORDER BY r."order" ASC, r."createdAt" ASC, r."_id" ASC"#,
+        conditions_sql(POSTMORTEM_RULES, RuleEntity::Incident)
+    );
+    let rules = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+    let Some(incident) =
+        RuleSubject::load(pool, project_id, RuleEntity::Incident, incident_id).await?
+    else {
+        return Ok(None);
+    };
+    if rules.is_empty() {
+        return Ok(Some(PostmortemPlan::default()));
+    }
+    for rule in &rules {
+        if RuleConditions::of_row(rule)?.matches(&incident) {
+            return Ok(Some(PostmortemPlan {
+                rule_name: Some(rule.try_get("name")?),
+                llm_provider_id: rule.try_get("llmProviderId")?,
+                template_ids: rule.try_get("templateIds")?,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// The service a problem of its telemetry was found in, as the rules of the Exceptions, Logs,
 /// Metrics, Traces and Profiles products match on it. A problem of no known service matches
 /// only rules without conditions.
@@ -833,7 +900,7 @@ pub async fn investigation_rules(
               AND r."deletedAt" IS NULL
             ORDER BY r."createdAt" DESC, r."_id" ASC
             LIMIT $3"#,
-        conditions_sql(entity)
+        conditions_sql(AI_RULES, entity)
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
