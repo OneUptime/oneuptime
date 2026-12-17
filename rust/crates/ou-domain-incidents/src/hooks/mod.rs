@@ -15,6 +15,7 @@ mod incident_roles;
 mod incident_templates;
 mod incidents;
 mod lifecycle;
+mod moved_together;
 mod oncall;
 mod paging;
 mod postmortem_hooks;
@@ -57,8 +58,9 @@ pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
-use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
+use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{js, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -101,9 +103,9 @@ pub struct IncidentsHookDeps {
     pub dashboard_url: DashboardUrl,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
-    /// What the hooks invite people to a record's channels and set their topic through (Node's
-    /// `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills it with the
-    /// workspace engine; until then it does nothing, and says so.
+    /// What the hooks post in a record's channels, invite people to them and set their topic
+    /// through (Node's `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills
+    /// it with the workspace engine; until then it does nothing, and says so.
     pub workspace_messaging: WorkspaceMessagingRelay,
     /// The project's AI service, once the server hands it over. A new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
@@ -138,7 +140,18 @@ impl IncidentsHookDeps {
         }
     }
 
-    /// These deps, inviting and setting topics through `workspace_messaging`.
+    /// What the hooks write records' feeds with. Their entries are written as Node wrote them,
+    /// and posted nowhere yet: the record channels of #14853 post them once they open the
+    /// channels (the registers say so until then), so no hook posts through the engine that
+    /// opens none.
+    fn feeds(&self) -> RecordFeeds {
+        RecordFeeds::new(
+            self.dashboard_url.clone(),
+            Arc::new(NotPortedWorkspaceMessaging),
+        )
+    }
+
+    /// These deps, posting, inviting and setting topics through `workspace_messaging`.
     #[must_use]
     pub fn with_workspace_messaging(
         mut self,
