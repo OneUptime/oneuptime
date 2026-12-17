@@ -1781,7 +1781,7 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
 
 /// The OneUptime GitHub App this server is on GitHub as, when it is configured with one.
-fn github_app(env: &EnvSource) -> Option<ou_ai::GitHubApp> {
+pub(crate) fn github_app(env: &EnvSource) -> Option<ou_ai::GitHubApp> {
     ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),
         env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),

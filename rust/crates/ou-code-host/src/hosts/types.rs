@@ -159,6 +159,32 @@ pub struct CodeHostPullRequestDetails {
     pub is_from_fork: bool,
 }
 
+/// A file a pull request changes (`CodeHostChangedFile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeHostChangedFile {
+    /// Its name.
+    pub filename: String,
+    /// The name it had before the pull request renamed it.
+    pub previous_filename: Option<String>,
+    /// `added`, `removed`, `modified` or `renamed`.
+    pub status: String,
+    /// Lines it adds.
+    pub additions: u64,
+    /// Lines it removes.
+    pub deletions: u64,
+    /// Its hunks, from the first `@@` on: none for a binary file, or one the server left out.
+    pub patch: Option<String>,
+}
+
+/// The files a pull request changes, as far as they were asked for (`CodeHostChangedFiles`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostChangedFiles {
+    /// The files.
+    pub files: Vec<CodeHostChangedFile>,
+    /// Whether it changes more.
+    pub has_more: bool,
+}
+
 /// A comment as the server answers one it wrote (`CodeHostComment`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeHostComment {

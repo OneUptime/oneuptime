@@ -116,7 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea; Node also started a repair of failing CI, kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
     partial(
         "AIAgent:UpdateConnectionStatus",

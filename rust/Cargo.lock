@@ -2240,6 +2240,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
  "ou-runbook",

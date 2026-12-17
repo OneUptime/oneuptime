@@ -21,11 +21,14 @@ use crate::connections::{
     CONNECTION_TABLE,
 };
 use crate::hosts::address::trim_trailing_slashes;
+use crate::hosts::failing_ci::HostFailingCi;
 use crate::hosts::forgejo::ForgejoApi;
 use crate::hosts::gitlab::GitLabApi;
 use crate::hosts::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
 use crate::hosts::smart_http::GitSmartHttp;
-use crate::hosts::types::{CodeHostBranchNames, MAX_BRANCH_NAMES};
+use crate::hosts::types::{
+    CodeHostBranchNames, CodeHostChangedFiles, CodeHostPullRequestDetails, MAX_BRANCH_NAMES,
+};
 use crate::kind::CodeRepositoryType;
 use crate::{object, table, uuid_of};
 
@@ -286,6 +289,64 @@ impl CodeHostConnectionApi {
             (None, None) => Err(not_read()),
         };
         self.settle(paths).await
+    }
+
+    /// The pull (or merge) request `number`, as a command on it is carried out.
+    pub async fn pull_request(
+        &mut self,
+        number: i64,
+    ) -> Result<CodeHostPullRequestDetails, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.get_merge_request(&self.gitlab_project, number).await,
+            (None, Some(forgejo)) => {
+                forgejo
+                    .get_pull_request(&self.owner, &self.name, number)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The files the pull (or merge) request `number` changes, as far as `max_files`.
+    pub async fn pull_request_files(
+        &mut self,
+        number: i64,
+        max_files: usize,
+    ) -> Result<CodeHostChangedFiles, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .merge_request_files(&self.gitlab_project, number, max_files)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .pull_request_files(&self.owner, &self.name, number, max_files)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// What the failing CI of the pull (or merge) request `number`, whose branch is
+    /// `head_ref_name`, said.
+    pub async fn failing_ci(
+        &mut self,
+        number: i64,
+        head_ref_name: &str,
+    ) -> Result<HostFailingCi, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => gitlab.failing_pipeline(&self.gitlab_project, number).await,
+            (None, Some(forgejo)) => {
+                forgejo
+                    .failing_statuses(&self.owner, &self.name, head_ref_name)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
     }
 
     /// Settles what one call to the server answered on the connection: a refused token
