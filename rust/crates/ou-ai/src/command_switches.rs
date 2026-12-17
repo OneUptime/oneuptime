@@ -8,7 +8,7 @@
 //!   reads: it reads what it may fix, whatever the investigation switch says.
 
 use ou_model_hooks::resource_ai_access::AiResourceType;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
 /// Where an AI command of a fix comes from (`RunnerJobOrigin.AiRemediation`).
@@ -27,8 +27,7 @@ pub(crate) enum Switch {
 }
 
 /// A cluster's or a resource's AI settings as they are now.
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AiSettings {
     name: Option<String>,
     is_ai_investigation_enabled: bool,
@@ -88,12 +87,21 @@ async fn settings_of(
         r#"SELECT "name", "isAiInvestigationEnabled", "aiRemediationMode" FROM "{table}"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
     );
-    sqlx::query_as(AssertSqlSafe(sql))
+    let read = |e: sqlx::Error| format!("failed to read what OneUptime AI may do there: {e}");
+    let Some(row) = sqlx::query(AssertSqlSafe(sql))
         .bind(id)
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| format!("failed to read what OneUptime AI may do there: {e}"))
+        .map_err(read)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(AiSettings {
+        name: row.try_get("name").map_err(read)?,
+        is_ai_investigation_enabled: row.try_get("isAiInvestigationEnabled").map_err(read)?,
+        ai_remediation_mode: row.try_get("aiRemediationMode").map_err(read)?,
+    }))
 }
 
 /// Refuses a kubectl command the cluster's AI settings do not let AI run now.
