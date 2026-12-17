@@ -33,7 +33,7 @@ mod filter;
 mod fix_runs;
 pub(crate) mod gate;
 mod present;
-mod pull_requests;
+pub(crate) mod pull_requests;
 pub mod readiness;
 mod reads;
 mod routes;

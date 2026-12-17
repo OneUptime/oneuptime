@@ -148,20 +148,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Handles stuck chat and investigation runs, but allows three attempts, never requeues remediation and security runs, and hands nothing to remediation.",
     ),
-    not_run(
+    partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
+        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, and triaged, ranked and correlated what it filed.",
     ),
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "AuditLogExport:ExportAuditLogs",
-        14512,
-        "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
     ),
     partial(
         "AutoRemediation:SettleStrandedSuggestions",
@@ -183,16 +178,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",
     ),
-    partial(
-        "Cloud:EvaluateCloudBudgets",
-        14581,
-        "Checks budgets of every account, one account and filter rules, an app platform's environment and app included; a budget of a cost group, which Node counted, is left unchecked and named in the run's summary.",
-    ),
-    not_run(
-        "Cloud:MakeCloudCostGroups",
-        14468,
-        "Built cost groups from the costs read; nothing here builds them.",
-    ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
         14468,
@@ -200,8 +185,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:SendCloudCostReports",
-        14597,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
+        14598,
+        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
     ),
     partial(
         "CloudConnection:Read",
@@ -394,16 +379,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
     ),
     partial(
-        "EnterpriseLicense:SendCustomerLicenseEmails",
-        14512,
-        "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
-    ),
-    partial(
-        "EnterpriseLicense:SendLicenseNotificationEmails",
-        14512,
-        "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
-    ),
-    partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
@@ -423,20 +398,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    partial(
-        "Kubernetes:CleanupStaleResources",
-        14440,
-        "Archives stale resources, but does not mark the inventory changed, so compliance is not scored again.",
-    ),
     not_run(
         "Kubernetes:RefreshComplianceSummaries",
         14503,
         "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
     ),
-    not_run(
+    partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
-        "Worked out each LLM cost budget's daily spend from the LLM telemetry in its scope and posted budget metrics; the job here counted OneUptime's own AI calls instead.",
+        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
     ),
     partial(
         "LlmObservability:PullConnection",
@@ -476,7 +446,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "MicrosoftTeams:SyncReactionNotes",
         14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
+        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",

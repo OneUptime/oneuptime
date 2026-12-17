@@ -53,13 +53,18 @@ fn refusal<T>(result: Result<T, DbError>) -> String {
 
 impl Project {
     async fn new(pool: PgPool) -> TestResult<Self> {
-        let [id, case, ana, bo] = [(); 4].map(|()| Uuid::new_v4());
+        let [id, case, ana, bo, team] = [(); 5].map(|()| Uuid::new_v4());
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES ('{id}', 'Records', 'records-{s}', 1, 'System', NOW(), NOW());
                INSERT INTO "User" ("_id", "version", "email", "name", "slug", "createdAt", "updatedAt")
                VALUES ('{ana}', 1, 'ana-{s}@example.com', 'Ana', 'ana-{s}', NOW(), NOW()),
                       ('{bo}', 1, 'bo-{s}@example.com', 'Bo', 'bo-{s}', NOW(), NOW());
+               INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ('{team}', '{id}', 'Security', 'security-{s}', NOW(), NOW(), 1);
+               INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+               VALUES (gen_random_uuid(), '{id}', '{team}', '{ana}', TRUE, NOW(), NOW(), 1),
+                      (gen_random_uuid(), '{id}', '{team}', '{bo}', TRUE, NOW(), NOW(), 1);
                INSERT INTO "SecurityCaseStatus" ("_id", "projectId", "name", "slug", "color", "order", "isNewStatus", "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES (gen_random_uuid(), '{id}', 'New', 'new-{s}', '#ef4444', 1, true, 1, 'System', NOW(), NOW());
                INSERT INTO "SecurityCasePriority" ("_id", "projectId", "name", "slug", "color", "order", "isMediumPriority", "version", "createdByActorType", "createdAt", "updatedAt")
