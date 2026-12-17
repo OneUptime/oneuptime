@@ -100,7 +100,7 @@ use ou_workers::{
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -2411,6 +2411,7 @@ fn register_wave4_executors(
 
 /// The video call jobs: the sign-ins kept alive, and the incidents' calls' transcripts got and
 /// taken back ([`CallTranscripts`]).
+#[derive(Debug)]
 struct VideoCallJobExecutor {
     pool: PgPool,
     env: EnvSource,
