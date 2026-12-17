@@ -950,16 +950,14 @@ async fn a_permission_goes_with_the_last_of_its_labels(world: &World) -> TestRes
     )
     .await?;
     let owner = person(world, &[allow("ProjectOwner")]).await?;
-    for limited_to in [labels(&[l1]), labels(&[l1, l2])] {
-        let permission = if limited_to.as_array().is_some_and(|all| all.len() == 1) {
-            "ReadProjectIncident"
-        } else {
-            "ReadAlert"
-        };
+    for (permission, limited_to) in [
+        ("ReadProjectIncident", labels(&[l1])),
+        ("ReadAlert", labels(&[l1, l2])),
+    ] {
         let given = give(
             world,
             &owner,
-            json!({"permission": permission, "apiKeyId": world.key, "labels": limited_to, "scope": "Labels"}),
+            json!({"permission": permission, "apiKeyId": world.key, "labels": limited_to}),
         )
         .await?;
         assert_eq!(given.status, StatusCode::OK, "{}", given.body);
