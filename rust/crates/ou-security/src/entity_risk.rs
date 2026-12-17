@@ -571,7 +571,8 @@ pub fn parse_iso8601_ms(input: &str) -> Option<i64> {
         let (tz_h, tz_m) = if let Some((h, m)) = tz.split_once(':') {
             (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
         } else if tz.len() == 4 {
-            (tz[0..2].parse::<i64>().ok()?, tz[2..4].parse::<i64>().ok()?)
+            let (hours, minutes) = tz.split_at_checked(2)?;
+            (hours.parse::<i64>().ok()?, minutes.parse::<i64>().ok()?)
         } else {
             return None;
         };
@@ -702,5 +703,22 @@ mod tests {
         assert_eq!(first.len(), 1);
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].hits, 1);
+    }
+
+    #[test]
+    fn a_time_with_other_letters_in_it_is_no_time() {
+        for text in [
+            "2026-06-10T12:00:00+1é2",
+            "2026-06-10T12:00:00+é12",
+            "2026-06-10T1é:00:00Z",
+            "２０２６-06-10T12:00:00Z",
+            "2026-06-10T12:00:0é",
+        ] {
+            assert_eq!(parse_iso8601_ms(text), None, "{text}");
+        }
+        assert_eq!(
+            parse_iso8601_ms("2026-06-10T12:00:00+0130"),
+            parse_iso8601_ms("2026-06-10T10:30:00Z")
+        );
     }
 }

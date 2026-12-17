@@ -64,9 +64,9 @@ impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
         ou_ee::marketplace::ResolvedMarketplacePurchase,
         ou_ee::marketplace::MarketplaceTokenRefusal,
     > {
-        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
-            external_subscription_id: token.to_string(),
-        })
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase::new(
+            token.to_string(),
+        ))
     }
 }
 

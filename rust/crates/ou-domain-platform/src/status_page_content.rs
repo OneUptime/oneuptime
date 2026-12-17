@@ -901,10 +901,16 @@ async fn page_row(
         .ok_or_else(|| PlatformError::BadData("Status Page not found".to_string()))
 }
 
+/// The longest history a status page reads, in days: a hundred years, so a number typed for "all of
+/// it" stays a date.
+pub(crate) const MAX_HISTORY_IN_DAYS: i32 = 36_500;
+
 /// `getStatusPageHistoryInDays`.
 fn history_in_days(configured: Option<&Value>) -> i64 {
     match configured.and_then(Value::as_f64) {
-        Some(days) if days.is_finite() && days >= 1.0 => days.floor() as i64,
+        Some(days) if days.is_finite() && days >= 1.0 => {
+            (days.floor() as i64).min(i64::from(MAX_HISTORY_IN_DAYS))
+        }
         _ => DEFAULT_HISTORY_IN_DAYS,
     }
 }

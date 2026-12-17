@@ -54,9 +54,7 @@ impl MarketplacePurchaseResolver for ThreePurchases {
             _ => token
                 .strip_prefix("buyer-")
                 .and_then(|n| n.parse::<u32>().ok())
-                .map(|n| ResolvedMarketplacePurchase {
-                    external_subscription_id: format!("purchase-{}", n % 3),
-                })
+                .map(|n| ResolvedMarketplacePurchase::new(format!("purchase-{}", n % 3)))
                 .ok_or(MarketplaceTokenRefusal::Failed),
         }
     }
