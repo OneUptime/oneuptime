@@ -33,7 +33,7 @@ async fn a_builds_symbols_are_checked_and_kept_one_way() -> TestResult {
         },
     );
     let table = ou_db_pg::find_table("TelemetryDsym").ok_or("the table")?;
-    let symbols = encode_apple_symbols([(0x10, "main"), (0x40, "crash")], 0x100);
+    let symbols = encode_apple_symbols(0x100, [(0x10, "main"), (0x40, "crash")]);
     let whole = json!({
         "projectId": project,
         "debugId": "8f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f",
