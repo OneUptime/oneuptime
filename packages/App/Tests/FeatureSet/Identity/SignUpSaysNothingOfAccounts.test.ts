@@ -10,6 +10,7 @@ import { IdentityRateLimitBucket } from "Common/Server/Middleware/IdentityRateLi
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import User from "Common/Models/DatabaseModels/User";
 import {
+  BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE,
   DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
   SIGN_UP_TURNED_OFF_MESSAGE,
 } from "Common/Types/Accounts/SignInMessages";
@@ -72,6 +73,7 @@ const mockRouter: MockIdentityRouter = createMockIdentityRouter();
 
 let mockBillingEnabled: boolean = true;
 let mockSignUpTurnedOff: boolean = false;
+let mockBlockedEmailDomains: string = "";
 let mockCanSendEmail: boolean = true;
 let mockAwaitingFirstAccount: boolean = false;
 
@@ -267,6 +269,9 @@ jest.mock("Common/Server/DatabaseConfig", () => {
     default: {
       shouldDisableSignup: (): Promise<boolean> => {
         return Promise.resolve(mockSignUpTurnedOff);
+      },
+      getBlockedEmailDomains: (): Promise<string> => {
+        return Promise.resolve(mockBlockedEmailDomains);
       },
       getHost: (): Promise<unknown> => {
         const hostname: typeof import("Common/Types/API/Hostname") =
@@ -650,6 +655,7 @@ beforeEach(() => {
 
   mockBillingEnabled = true;
   mockSignUpTurnedOff = false;
+  mockBlockedEmailDomains = "";
   mockCanSendEmail = true;
   mockAwaitingFirstAccount = false;
 
@@ -1102,6 +1108,86 @@ describe("POST /signup - an address at a disposable email service", () => {
 
     expect(answer.status).toBe("answered");
     expect(answer.emailVerificationRequired).toBe(true);
+    expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * No server makes an account at an email domain its master admin blocked
+ * (Settings > Authentication, Common/Server/Utils/EmailDomainBlocklist): on
+ * OneUptime Cloud and a self-hosted server alike, refused for every address
+ * at the domain before the address is read.
+ */
+describe("POST /signup - an address at a domain the master admin blocked", () => {
+  const BLOCKED_ADDRESS: string = "someone@blocked-mail.test";
+  const REGISTRATION_TOKEN: string = "66666666-6666-4666-8666-666666666666";
+
+  it.each([
+    { billingEnabled: true, server: "OneUptime Cloud" },
+    { billingEnabled: false, server: "self-hosted" },
+  ])(
+    "is refused alike whoever has the address, before the address is read ($server)",
+    async ({ billingEnabled }: { billingEnabled: boolean }) => {
+      mockBillingEnabled = billingEnabled;
+      mockBlockedEmailDomains = "junk-inbox.test\nblocked-mail.test";
+
+      const refusals: Array<Seen> = [];
+
+      for (const kind of ADDRESS_KINDS) {
+        jest.clearAllMocks();
+        addressIs(kind);
+
+        refusals.push(seen(await signUp({ address: BLOCKED_ADDRESS })));
+
+        expect(userFindOneBy).not.toHaveBeenCalled();
+        expect(assertMaySend).not.toHaveBeenCalled();
+      }
+
+      expect(refusals[0]!.status).toBe("refused");
+      expect(refusals[0]!.name).toBe("BadDataException");
+      expect(refusals[0]!.message).toBe(BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE);
+
+      for (const each of refusals) {
+        expect(each).toEqual(refusals[0]);
+      }
+
+      expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+      expect(createEmailVerificationToken).not.toHaveBeenCalled();
+      expect(sendMail).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a subdomain of a blocked domain, in any case", async () => {
+    mockBlockedEmailDomains = "blocked-mail.test";
+
+    expect(
+      seen(await signUp({ address: "Someone@Mail.BLOCKED-MAIL.test" })).message,
+    ).toBe(BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE);
+  });
+
+  it("spends no invitation's token", async () => {
+    mockBlockedEmailDomains = "blocked-mail.test";
+    addressIs("invitation");
+    consumeRegistrationToken.mockResolvedValue(true);
+
+    const answer: Seen = seen(
+      await signUp({
+        address: BLOCKED_ADDRESS,
+        miscDataProps: { registrationToken: REGISTRATION_TOKEN },
+      }),
+    );
+
+    expect(answer.message).toBe(BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE);
+    expect(consumeRegistrationToken).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("answers every other address as before", async () => {
+    mockBlockedEmailDomains = "blocked-mail.test";
+
+    const answer: Seen = seen(await signUp({ address: "river@example.com" }));
+
+    expect(answer.status).toBe("answered");
     expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
   });
 });

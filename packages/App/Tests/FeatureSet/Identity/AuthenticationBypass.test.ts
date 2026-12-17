@@ -208,6 +208,9 @@ jest.mock("Common/Server/DatabaseConfig", () => {
       shouldDisableSignup: (): Promise<boolean> => {
         return Promise.resolve(false);
       },
+      getBlockedEmailDomains: (): Promise<string> => {
+        return Promise.resolve("");
+      },
       getHost: (): Promise<unknown> => {
         return Promise.resolve({
           toString: (): string => {

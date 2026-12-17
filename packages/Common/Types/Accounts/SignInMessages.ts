@@ -88,3 +88,12 @@ export const SIGN_UP_TURNED_OFF_MESSAGE: string =
  */
 export const DISPOSABLE_EMAIL_SIGN_UP_MESSAGE: string =
   "OneUptime does not accept email addresses from disposable or temporary email services. Use your work or personal email address instead.";
+
+/*
+ * What an address at a domain a master admin blocked (Settings >
+ * Authentication, Common/Server/Utils/EmailDomainBlocklist) is told where an
+ * address at a disposable email service is: the same for every address at
+ * the domain, whether one has an account or not.
+ */
+export const BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE: string =
+  "Sign-ups with email addresses at this domain are not allowed on this server. Use a different email address.";

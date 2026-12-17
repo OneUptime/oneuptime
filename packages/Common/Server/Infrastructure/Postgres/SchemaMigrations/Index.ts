@@ -1386,6 +1386,7 @@ import { AddAlertEpisodeFlappingIndex1809349010000 } from "./1809349010000-AddAl
 import { AddAgentlessHostCollection1809350000000 } from "./1809350000000-AddAgentlessHostCollection";
 import { AddAgentlessHostCollectionIndexesAndKeys1809350010000 } from "./1809350010000-AddAgentlessHostCollectionIndexesAndKeys";
 import { OptimizeAlertAndIncidentCountIndexes1809351000000 } from "./1809351000000-OptimizeAlertAndIncidentCountIndexes";
+import { AddGlobalConfigBlockedEmailDomains1809351500000 } from "./1809351500000-AddGlobalConfigBlockedEmailDomains";
 
 export default [
   InitialMigration,
@@ -2776,4 +2777,5 @@ export default [
   AddAgentlessHostCollection1809350000000,
   AddAgentlessHostCollectionIndexesAndKeys1809350010000,
   OptimizeAlertAndIncidentCountIndexes1809351000000,
+  AddGlobalConfigBlockedEmailDomains1809351500000,
 ];

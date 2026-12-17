@@ -32,8 +32,7 @@ import logger, {
 } from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import SsoRequiredSignIn from "Common/Server/Utils/SsoRequiredSignIn";
-import DisposableEmailDomain from "Common/Server/Utils/DisposableEmailDomain";
-import { DISPOSABLE_EMAIL_SIGN_UP_MESSAGE } from "Common/Types/Accounts/SignInMessages";
+import EmailDomainBlocklist from "Common/Server/Utils/EmailDomainBlocklist";
 import RequestOriginUtil from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
 import {
   SessionSignInAgain,
@@ -365,15 +364,19 @@ const findOrCreateUser: (
 
   /*
    * OneUptime Cloud makes no account at a disposable email service
-   * (DisposableEmailDomain): a Google or Microsoft account can be made for
-   * any address, a disposable one too.
+   * (DisposableEmailDomain), and no server makes one at a domain its master
+   * admin blocked (EmailDomainBlocklist): a Google or Microsoft account can
+   * be made for any address, a disposable one too.
    */
-  if (DisposableEmailDomain.isRefusedForAccount(account.email)) {
+  const accountRefusal: string | null =
+    await EmailDomainBlocklist.getAccountRefusal(account.email);
+
+  if (accountRefusal) {
     renderMessage(
       req,
       res,
       "Use a different email address.",
-      DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+      accountRefusal,
       isMobile,
     );
     return null;

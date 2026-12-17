@@ -280,6 +280,9 @@ jest.mock("Common/Server/DatabaseConfig", () => {
       shouldDisableSignup: (): Promise<boolean> => {
         return Promise.resolve(false);
       },
+      getBlockedEmailDomains: (): Promise<string> => {
+        return Promise.resolve("");
+      },
       getHost: (): Promise<unknown> => {
         const hostname: typeof import("Common/Types/API/Hostname") =
           jest.requireActual("Common/Types/API/Hostname");

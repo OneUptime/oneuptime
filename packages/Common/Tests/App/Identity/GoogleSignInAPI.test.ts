@@ -15,7 +15,10 @@ import AuthenticationEmail from "../../../../App/FeatureSet/Identity/Utils/Authe
 import GoogleSignInRouter from "../../../../App/FeatureSet/Identity/API/GoogleSignIn";
 import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "../../../Types/SSO/SignInMethods";
 import { getFirstAdminProviderSignInMessage } from "../../../Types/Accounts/FirstAdminSetup";
-import { DISPOSABLE_EMAIL_SIGN_UP_MESSAGE } from "../../../Types/Accounts/SignInMessages";
+import {
+  BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE,
+  DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+} from "../../../Types/Accounts/SignInMessages";
 import { setTestBillingEnabled } from "../../Server/Enterprise/TestBillingFlag";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import { SignInMethod } from "../../../Types/UserSession/SessionSignIn";
@@ -156,7 +159,10 @@ jest.mock("../../../Server/Utils/SsoRequiredSignIn", () => {
 jest.mock("../../../Server/DatabaseConfig", () => {
   return {
     __esModule: true,
-    default: { shouldDisableSignup: jest.fn() },
+    default: {
+      shouldDisableSignup: jest.fn(),
+      getBlockedEmailDomains: jest.fn(),
+    },
   };
 });
 
@@ -714,6 +720,29 @@ describe("GET /google/callback", () => {
 
     expect(renderedTitle()).toBe("Use a different email address.");
     expect(renderedMessage()).toBe(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE);
+    expect(UserService.createByEmail).not.toHaveBeenCalled();
+    expect(UserSessionService.createSession).not.toHaveBeenCalled();
+  });
+
+  /*
+   * No server makes an account at an email domain its master admin blocked
+   * (Server/Utils/EmailDomainBlocklist), a self-hosted one too.
+   */
+  it("creates no one at a domain the master admin blocked, and says to use another address", async () => {
+    setTestBillingEnabled(false);
+    mocked(DatabaseConfig.getBlockedEmailDomains).mockResolvedValueOnce(
+      "blocked-mail.test",
+    );
+    completeSignIn.mockResolvedValue({
+      ...IDENTITY,
+      email: new Email("someone@blocked-mail.test"),
+    });
+    mocked(UserService.findOneBy).mockResolvedValue(null);
+
+    await runCallback();
+
+    expect(renderedTitle()).toBe("Use a different email address.");
+    expect(renderedMessage()).toBe(BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE);
     expect(UserService.createByEmail).not.toHaveBeenCalled();
     expect(UserSessionService.createSession).not.toHaveBeenCalled();
   });
