@@ -438,7 +438,10 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
     let app = App::new()?;
     let password = password();
     let secret = generate_totp_secret();
-    let account = app.store.upsert_user(user(ADA, &password)?).await?;
+    // An account that must have a second step and has none yet.
+    let mut account = user(ADA, &password)?;
+    account.enable_two_factor_auth = true;
+    let account = app.store.upsert_user(account).await?;
     app.store
         .save_totp_authenticator(TotpAuthenticatorRecord {
             id: TOKEN.to_string(),
@@ -471,13 +474,13 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
 }
 
 /// A security key, as the browser hands what it answers to the page.
-struct SecurityKey {
+pub struct SecurityKey {
     key: EcdsaKeyPair,
     id: Vec<u8>,
 }
 
 impl SecurityKey {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let alg = &ECDSA_P256_SHA256_ASN1_SIGNING;
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &SystemRandom::new()).map_err(|_| "key")?;
         let key = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).map_err(|_| "key")?;
@@ -512,7 +515,7 @@ impl SecurityKey {
 
     /// `WebAuthn.register`'s answer to options holding `challenge`, as the
     /// browser posts it: a `none` attestation, as the options ask for.
-    fn register(&self, challenge: &str) -> Value {
+    pub fn register(&self, challenge: &str) -> Value {
         let id = URL_SAFE_NO_PAD.encode(&self.id);
         let client_data = json!({
             "type": "webauthn.create",
@@ -581,7 +584,10 @@ impl SecurityKey {
 async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -> TestResult {
     let app = App::new()?;
     let password = password();
-    app.store.upsert_user(user(ADA, &password)?).await?;
+    // An account that must have a second step and has none yet.
+    let mut account = user(ADA, &password)?;
+    account.enable_two_factor_auth = true;
+    app.store.upsert_user(account).await?;
     let key = SecurityKey::new()?;
     // The accounts app's second steps: the sign-in form's values
     // (`User.toJSON`, as Node writes it) and the key's answer.

@@ -391,29 +391,6 @@ pub async fn is_managed_by_projects_once_in(
     Ok(true)
 }
 
-/// Whether `user`'s existing and invited projects are non-empty and ALL require
-/// SSO-managed sign-in (`SsoManagedSignIn.assertMayChangeLocalSignInFor`, #13904).
-pub async fn is_managed_by_projects_for_user(
-    store: &dyn IdentityStore,
-    user: &UserRecord,
-) -> Result<bool, AuthError> {
-    if user.is_master_admin || store.get_global_settings().await?.is_sso_required {
-        return Ok(false);
-    }
-    let mut projects = store.user_projects(&user.id).await?;
-    let invitations = store.find_pending_invitations(&user.email).await?;
-    projects.extend(invitations.into_iter().map(|i| i.project_id));
-    if projects.is_empty() {
-        return Ok(false);
-    }
-    for project in &projects {
-        if !store.manages_sign_in_with_sso(project).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// Mints a registration token stored in `EmailVerificationToken` for 7 days
 /// (`UserRegistrationToken.generateRegistrationToken`, #13904).
 pub async fn mint_registration_token(

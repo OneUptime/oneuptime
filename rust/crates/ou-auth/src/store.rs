@@ -1132,27 +1132,27 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         Ok(0)
     }
 
-    /// Whether `user_id`'s sign-in is managed by SSO — either server-wide `requireSsoForLogin`
-    /// or because every accepted project they belong to has both `requireSsoForLogin` and
-    /// `manageSignInWithSso` enabled (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5).
-    /// Master admins are never managed by SSO.
-    async fn is_user_managed_by_sso(
-        &self,
-        user_id: &str,
-        is_master_admin: bool,
-    ) -> Result<bool, AuthError> {
-        if is_master_admin {
+    /// Whether single sign-on manages `user`'s sign-in, so their password,
+    /// passkeys and two-factor authentication are their identity provider's
+    /// (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5): never a
+    /// master admin's; everybody else's while the server requires single
+    /// sign-on; otherwise while they have a project and every one they are in
+    /// or invited to requires it and manages sign-in with it.
+    async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
+        if user.is_master_admin {
             return Ok(false);
         }
         if self.get_global_settings().await?.is_sso_required {
             return Ok(true);
         }
-        let projects = self.user_projects(user_id).await?;
+        let mut projects = self.user_projects(&user.id).await?;
+        let invitations = self.find_pending_invitations(&user.email).await?;
+        projects.extend(invitations.into_iter().map(|i| i.project_id));
         if projects.is_empty() {
             return Ok(false);
         }
-        for project_id in projects {
-            if !self.manages_sign_in_with_sso(&project_id).await? {
+        for project in &projects {
+            if !self.manages_sign_in_with_sso(project).await? {
                 return Ok(false);
             }
         }

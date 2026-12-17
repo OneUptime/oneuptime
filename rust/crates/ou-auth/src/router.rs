@@ -99,6 +99,7 @@ use crate::saml::{
     SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
     SAML_STATUS_SUCCESS,
 };
+use crate::second_step;
 use crate::server_sending::{
     NoSeatLimit, SeatLimitChecker, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
     SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE,
@@ -1288,6 +1289,19 @@ async fn requires_two_factor(
     })
 }
 
+/// Refuses setting up a first second step at sign-in to anyone but the holder
+/// of an account that must have one and has none
+/// ([`second_step::assert_may_enrol`]). Every enrolment asks it first, at
+/// each of its requests: a password, or a sign-in link, must never be enough
+/// to put a second step of its holder's choosing on an account.
+async fn assert_may_enrol_second_step(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    let is_required = requires_two_factor(state, user).await?;
+    second_step::assert_may_enrol(state.store.as_ref(), user, is_required).await
+}
+
 /// The account's unverified authenticator app, or a new one it is asked to
 /// enrol (`getOrCreatePendingTotpEnrolment`).
 async fn pending_totp_enrolment(
@@ -1396,6 +1410,9 @@ async fn second_step_answer(
     let keys = state.store.list_webauthn_credentials(&user.id).await?;
     let authenticators = state.store.list_totp_authenticators(&user.id).await?;
     if keys.is_empty() && !authenticators.iter().any(|a| a.is_verified) {
+        // Not while single sign-on manages the person's sign-in: they are told
+        // to sign in with it, before anything is made for them.
+        second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
         let pending = pending_totp_enrolment(state, user, authenticators).await?;
         let mut misc = json!({
             "twoFactorEnrolmentRequired": true,
@@ -1668,17 +1685,7 @@ async fn handle_signup(
                     "This user is blocked. Please contact support.".to_string(),
                 ));
             }
-            if invitation_sso_sign_in::is_managed_by_projects_for_user(
-                state.store.as_ref(),
-                &unclaimed,
-            )
-            .await?
-            {
-                return Err(AuthError::BadData(
-                    "Your organization manages sign-in with single sign-on (SSO), so this account cannot use a password. Sign in with SSO instead."
-                        .to_string(),
-                ));
-            }
+            second_step::assert_may_change_local_sign_in(state.store.as_ref(), &unclaimed).await?;
             let salt = PasswordHash::generate_salt();
             unclaimed.password_hash =
                 PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
@@ -2334,11 +2341,7 @@ async fn handle_forgot_password(
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
         return Ok(empty_success());
     };
-    if state
-        .store
-        .is_user_managed_by_sso(&user.id, user.is_master_admin)
-        .await?
-    {
+    if state.store.is_user_managed_by_sso(&user).await? {
         return Ok(empty_success());
     }
     let (lifetime, page, kind, subject) = if user.password_hash.is_empty() {
@@ -3079,6 +3082,7 @@ async fn handle_verify_totp_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data, &client).await?;
+    assert_may_enrol_second_step(&state, &user).await?;
     let named = CredentialGuard::assert_present(
         field_str(data, "twoFactorAuthId"),
         "Two factor auth id",
@@ -3234,8 +3238,14 @@ async fn handle_security_key_enrolment_options(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let user = verify_primary_credentials(&state, data, &client).await?;
-    let existing = state.store.list_webauthn_credentials(&user.id).await?;
+    assert_may_enrol_second_step(&state, &user).await?;
     let is_passkey = data.get("mobileHandOff").and_then(Value::as_bool) == Some(true);
+    if is_passkey && !state.config.protocol.is_https() {
+        return Err(AuthError::BadData(
+            second_step::PASSKEY_NEEDS_HTTPS_MESSAGE.to_string(),
+        ));
+    }
+    let existing = state.store.list_webauthn_credentials(&user.id).await?;
     let (options, _chal) = generate_registration_options(
         state.challenges.as_ref(),
         &state.rp,
@@ -3304,6 +3314,7 @@ async fn handle_verify_security_key_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data, &client).await?;
+    assert_may_enrol_second_step(&state, &user).await?;
     let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
     let (cred_id, cose_bytes, counter, is_passkey) =
@@ -3321,11 +3332,21 @@ async fn handle_verify_security_key_enrolment(
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose_bytes),
             counter,
             is_passkey,
-            name: field_str(data, "name")
-                .unwrap_or("Security Key")
-                .to_string(),
+            // Nobody types a name while signing in: the profile lists it by
+            // Node's, which its person can change there.
+            name: if is_passkey {
+                second_step::SIGN_IN_PASSKEY_NAME.to_string()
+            } else {
+                second_step::SIGN_IN_SECURITY_KEY_NAME.to_string()
+            },
             transports: payload.transports,
         })
+        .await?;
+    // An app the first step offered and nobody finished is dead weight now,
+    // holding a secret nobody uses.
+    state
+        .store
+        .delete_unverified_totp_authenticators(&user.id)
         .await?;
 
     let display = backup_codes_if_none(&state, &user.id).await?;
@@ -8562,16 +8583,7 @@ async fn assert_session_reauthenticated(
     user: &UserRecord,
     session: &UserSessionRecord,
 ) -> Result<(), AuthError> {
-    let settings = state.store.get_global_settings().await?;
-    let sso_managed = (settings.is_sso_required && !user.is_master_admin)
-        || invitation_sso_sign_in::is_managed_by_projects_for_user(state.store.as_ref(), user)
-            .await?;
-    if sso_managed {
-        return Err(AuthError::BadData(
-            "Your organization manages sign-in with single sign-on (SSO), so you cannot add a security key or passkey."
-                .to_string(),
-        ));
-    }
+    second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await?;
     let now = Utc::now();
     if let Some(reauth_at) = session.reauthenticated_at {
         if now - reauth_at <= ChronoDuration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES) {
