@@ -577,25 +577,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "AIAgentTaskPullRequest",
-        when: &[When::Update, When::Delete, When::Read],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Showed, changed or deleted an AI pull request only for people who may see the AI run that opened it, or the private incident or alert behind it.",
-    },
-    NotPortedHook {
         table: "AIRun",
-        when: &[When::Create, When::Read],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused runs while AI is off, linked the incidents and alerts a run names, numbered code-fix tasks, and showed people only code-fix runs or their own, never those of private incidents.",
-    },
-    NotPortedHook {
-        table: "ApiKeyPermission",
-        when: &[When::Create, When::Update, When::Delete],
+        when: &[When::Create],
         gap: Gap::Partial,
         issue: 14521,
-        missing: "Refused grants the person does not hold themselves, permissions API keys may never have and allow and block label clashes, locked role-copied rows, and refreshed the key's permissions at once.",
+        missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
         table: "CloudAccount",
@@ -641,17 +627,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "DataAsset",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Required the freshness column to be one of the table's columns, and applied the project's label and owner rules to newly found tables.",
-    },
-    NotPortedHook {
-        table: "DataIssueReport",
         when: &[When::Create],
-        gap: Gap::NotRun,
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Marked a report caught first when an alert was already open on the table or on a table directly upstream.",
+        missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
     },
     NotPortedHook {
         table: "DataPipeline",
@@ -661,39 +640,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Assigned a new pipeline's owners from the project's data pipeline owner rules.",
     },
     NotPortedHook {
-        table: "DataProduct",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the freshness promise, filled defaults, made a badge token, and deleted the product's monitor and SLO with it.",
-    },
-    NotPortedHook {
-        table: "DataSecurityComplianceSetting",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Validated resource, framework, requirement, object, note and a future expiry, refused duplicates and other projects' resources, recorded who turned it off and queued the compliance summary.",
-    },
-    NotPortedHook {
-        table: "DataSecurityCustomDataType",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked a custom data type's name, category, sensitivity, keywords and pattern (it must compile, run in linear time and not match empty), then queued a scan.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
-    },
-    NotPortedHook {
-        table: "DataStoreFinding",
-        when: &[When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Refused automatic writes marking a finding not sensitive, and on a person's review set the reason, confidence and decision time and queued re-evaluation and scan tuning.",
     },
     NotPortedHook {
         table: "DetectionRuleException",

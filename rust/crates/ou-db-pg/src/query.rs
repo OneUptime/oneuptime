@@ -819,6 +819,9 @@ pub enum ScopePredicate {
     /// A rule about the private incidents, alerts and episodes the rows are or name: who reads
     /// them and what a write reaches (`record_privacy`).
     PrivateRecord(crate::record_privacy::PrivateRecordCondition),
+    /// A rule about OneUptime AI's runs the rows are, or name, or carry records for: who reads
+    /// them (`ai_run_privacy`).
+    AiRun(crate::ai_run_privacy::AiRunCondition),
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
@@ -1022,6 +1025,7 @@ impl ScopePredicate {
                 ))
             }
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
+            Self::AiRun(condition) => condition.compile(alias, binder),
             Self::Or(items) => {
                 if items.is_empty() {
                     return Ok("FALSE".to_string());

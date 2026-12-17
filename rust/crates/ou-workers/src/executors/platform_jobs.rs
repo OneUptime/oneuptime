@@ -10,18 +10,30 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
 use ou_i18n::to_reader_language;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
+use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::sending_health::run_real_server_credentials_checks;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::telegram_polling::run_telegram_polling;
+use ou_notifications::telegram_updates::{
+    CacheRateLimitStore, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+    DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
+};
 use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
+use ou_notifications::workspace_app_health::{
+    check_microsoft_teams_app as check_teams_app, MicrosoftTeamsAppCheckRun,
+    MicrosoftTeamsAppSettings,
+};
+use ou_notifications::TelegramClient;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -29,9 +41,7 @@ const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const WEEK_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-const TELEGRAM_OFFSET_KEY: &str = "telegram-poll-updates-offset";
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
 const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
@@ -871,8 +881,8 @@ pub async fn instance_check_in(
 // 2. Certificates & Custom Domains (17 Jobs)
 // ============================================================================
 
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`) &
-/// `InstanceHealth:EvaluateServedCertificate`: checks `PROVISION_SSL`,
+/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
+/// server registers no ordering of its own: checks `PROVISION_SSL`,
 /// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
 pub async fn check_primary_host_certificate(
     deps: &ExecutorDeps,
@@ -2662,9 +2672,13 @@ pub async fn send_workspace_notification_summaries(
     Ok(sent)
 }
 
-/// `MicrosoftTeams:CheckApp`: verifies configured Microsoft Teams Bot credentials
-/// via `MicrosoftTeamsClient::get_bot_access_token` (cadence-gated) and stores
-/// health status in `"GlobalConfig"."microsoftTeamsAppHealth"`.
+/// `MicrosoftTeams:CheckApp` (#12944): the server's own check of the
+/// Microsoft Teams app it runs with, so an expired client secret shows in
+/// OneUptime Health within a day even when no project posts to Teams. Runs
+/// every hour; a check is made once a day, and once an hour while Microsoft
+/// Entra ID refuses the app or the check could not ask
+/// ([`ou_notifications::workspace_app_health::check_microsoft_teams_app`]).
+/// Counts one for a check made.
 pub async fn check_microsoft_teams_app(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -2672,36 +2686,15 @@ pub async fn check_microsoft_teams_app(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(app_id) = deps.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID") else {
-        return Ok(0);
-    };
-    let Some(app_secret) = deps.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET") else {
-        return Ok(0);
-    };
-    let tenant = deps
-        .env
-        .get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID")
-        .unwrap_or_else(|| "botframework.com".to_string());
-
-    let client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-    let ok = client
-        .get_bot_access_token(&app_id, &app_secret, &tenant)
+    let settings =
+        MicrosoftTeamsAppSettings::from_lookup(|name| deps.env.get(name).map(str::to_string));
+    let run = check_teams_app(&deps.pool, &settings, None, Utc::now)
         .await
-        .is_ok();
-    let health = json!({
-        "checkedAt": Utc::now().to_rfc3339(),
-        "status": if ok { "ok" } else { "error" },
-    });
-    let _ = sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "microsoftTeamsAppHealth" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .bind(&health)
-    .execute(&deps.pool)
-    .await;
-    Ok(1)
+        .map_err(failed)?;
+    Ok(u64::from(matches!(
+        run,
+        MicrosoftTeamsAppCheckRun::Checked(_)
+    )))
 }
 
 /// `MicrosoftTeams:SyncReactionNotes`: advances reaction-sync cursor for active
@@ -2757,9 +2750,14 @@ pub async fn check_expo_push_receipts(
     Ok(summary.checked as u64)
 }
 
-/// `Telegram:PollUpdates`: when `GlobalConfig.telegramPollForUpdates` is true
-/// and a bot token is configured, polls Telegram `getUpdates` with persisted
-/// offset and links `/start <verificationCode>` accounts into `"UserTelegram"`.
+/// `Telegram:PollUpdates`: while "Poll Telegram for Messages" is on
+/// (`GlobalConfig.telegramPollForUpdates`) and a bot is configured, fetches
+/// the messages people send the bot with one long-poll `getUpdates`, under
+/// the polling lock, and handles each as the webhook does - a `/start <code>`
+/// links the chat to its notification method, for a member of the project,
+/// once, with the method's default rules and a reply - then confirms them
+/// ([`ou_notifications::telegram_polling::run_telegram_polling`]). Counts the
+/// messages handled.
 pub async fn poll_telegram_updates(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -2767,99 +2765,28 @@ pub async fn poll_telegram_updates(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cfg: Option<(Option<bool>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "telegramPollForUpdates", "telegramBotToken"
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
+    let store = PgNotificationDataStore::new(deps.pool.clone(), Arc::clone(&deps.service));
+    let rate_limit = VerificationCodeRateLimit::new(
+        Arc::new(CacheRateLimitStore::from_cache(Arc::clone(&deps.cache))),
+        VerificationCodeRateLimitConfig::from_env(&deps.env),
+    );
+    let expiry_minutes = deps.env.parse_int(
+        "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
+        DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
+        Some(1),
+        None,
+        &mut Vec::new(),
+    );
+    let result = run_telegram_polling(
+        &Semaphore::from_backend(deps.valkey.as_deref()),
+        &TelegramClient::default(),
+        &store,
+        Some(&rate_limit),
+        expiry_minutes,
     )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(&deps.pool)
     .await
     .map_err(failed)?;
-
-    let Some((Some(true), Some(raw_token))) = cfg else {
-        return Ok(0);
-    };
-    let secret = deps.env.encryption_secret().unwrap_or_default();
-    let prev = deps.env.previous_encryption_secret();
-    let token = if raw_token.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
-        ou_crypto::decrypt_with_rotation(&raw_token, &secret, prev.as_deref()).unwrap_or(raw_token)
-    } else {
-        raw_token
-    };
-    if token.trim().is_empty() {
-        return Ok(0);
-    }
-
-    let offset: i64 = deps
-        .cache
-        .get(TELEGRAM_OFFSET_KEY)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0);
-
-    let url = format!(
-        "https://api.telegram.org/bot{}/getUpdates?offset={offset}&timeout=1",
-        token.trim()
-    );
-    let Ok(client) = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .timeout(Duration::from_secs(5))
-        .build()
-    else {
-        return Ok(0);
-    };
-    let Ok(resp) = client.get(&url).send().await else {
-        return Ok(0);
-    };
-    let Ok(body) = resp.json::<Value>().await else {
-        return Ok(0);
-    };
-    let Some(updates) = body.get("result").and_then(Value::as_array) else {
-        return Ok(0);
-    };
-
-    let mut max_id = offset;
-    let mut processed = 0u64;
-    for upd in updates {
-        let uid = upd.get("update_id").and_then(Value::as_i64).unwrap_or(0);
-        if uid >= max_id {
-            max_id = uid + 1;
-        }
-        let msg = upd.get("message");
-        let text = msg
-            .and_then(|m| m.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let chat_id = msg
-            .and_then(|m| m.get("chat"))
-            .and_then(|c| c.get("id"))
-            .and_then(Value::as_i64);
-        if let (Some(code), Some(cid)) = (text.strip_prefix("/start ").map(str::trim), chat_id) {
-            if !code.is_empty() {
-                let _ = sqlx::query(
-                    r#"UPDATE "UserTelegram"
-                       SET "telegramChatId" = $2, "isVerified" = TRUE, "updatedAt" = NOW()
-                       WHERE "verificationCode" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(code)
-                .bind(cid.to_string())
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-        processed += 1;
-    }
-
-    if max_id > offset {
-        let _ = deps
-            .cache
-            .set(TELEGRAM_OFFSET_KEY, max_id.to_string(), WEEK_TTL)
-            .await;
-    }
-    Ok(processed)
+    Ok(result.handled_updates)
 }
 
 /// `VideoCall:DeleteTranscriptsOfRemovedSignIns`: scrubs transcripts & AI

@@ -2,9 +2,16 @@
 //! announcements, notification-rule severity backfill, and weekly on-call readiness digests
 //! (`#14414` Finding 7, `#14417` Finding 1, `#14397` Finding 4).
 
-use crate::schedule_math::{LayerInput, ScheduleResolution, UserOverrideRecord};
-use crate::state::{DomainError, OnCallStore, OnCallTimeLogRecord};
+use crate::escalation::schedule_layer_inputs;
+use crate::policy_runs::schedule_handoff::{
+    single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
+};
+use crate::schedule_math::{
+    is_turn_pausing, is_turn_resuming, roster_turn_key, ScheduleResolution, UserOverrideRecord,
+};
+use crate::state::DomainError;
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::redis_semaphore::LockRequest;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -26,362 +33,310 @@ pub const BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES: &str =
 /// Job name for sending project owners a weekly summary of unreachable responders.
 pub const WEEKLY_READINESS_DIGEST: &str = "OnCallDutyPolicy:WeeklyReadinessDigest";
 
-const SCHEDULE_BATCH_LIMIT: i64 = 200;
 const SHIFT_REMINDER_BATCH_LIMIT: i64 = 200;
 const STALE_REMINDER_CLAIM_MINUTES: i64 = 10;
 
-/// Recomputes one `OnCallDutyPolicySchedule`'s full roster snapshot at `now`, persists all
-/// roster columns (`currentUserIdOnRoster`, `nextUserIdOnRoster`, `rosterStartAt`,
-/// `rosterHandoffAt`, `rosterNextStartAt`, `rosterNextHandoffAt`, `rosterTurnKey`,
-/// `rosterOffHoursUntil`, clearing `rosterRefreshDueAt`), reconciles `OnCallDutyPolicyTimeLog`
-/// rows when the active responder changes (`#14397` Finding 4), and sends handoff emails when
-/// `notify_handoff` is true (`#14417` Finding 1).
-pub async fn refresh_one_schedule_roster(
+/// What one roster refresh did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RosterRefresh {
+    /// The schedule is gone.
+    Missing,
+    /// The same people, the same times, the same turn: nobody to tell, nothing written.
+    Unchanged,
+    /// Its people were told, and the new roster stored.
+    Changed,
+}
+
+/// The roster `schedule_id` stores, or `None` when the schedule is gone.
+async fn read_stored_roster(
     pool: &PgPool,
-    oncall_store: &dyn OnCallStore,
-    schedule_id: &str,
-    now: DateTime<Utc>,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
-    notify_handoff: bool,
-) -> Result<bool, DomainError> {
-    let Some(schedule) = oncall_store.get_schedule(schedule_id).await? else {
-        return Ok(false);
+    schedule_id: Uuid,
+) -> Result<Option<StoredRoster>, DomainError> {
+    let row = sqlx::query(
+        r#"SELECT "currentUserIdOnRoster", "rosterHandoffAt", "nextUserIdOnRoster",
+                  "rosterNextHandoffAt", "rosterStartAt", "rosterNextStartAt",
+                  "rosterTurnKey", "rosterOffHoursUntil"
+           FROM "OnCallDutyPolicySchedule"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(schedule_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(None);
     };
-    let prev_current: Option<String> = schedule.current_user_id_on_roster.clone();
-    let prev_next: Option<String> = schedule.next_user_id_on_roster.clone();
+    Ok(Some(StoredRoster {
+        current_user_id: row.try_get("currentUserIdOnRoster").map_err(db_err)?,
+        handoff_at: row.try_get("rosterHandoffAt").map_err(db_err)?,
+        next_user_id: row.try_get("nextUserIdOnRoster").map_err(db_err)?,
+        next_handoff_at: row.try_get("rosterNextHandoffAt").map_err(db_err)?,
+        start_at: row.try_get("rosterStartAt").map_err(db_err)?,
+        next_start_at: row.try_get("rosterNextStartAt").map_err(db_err)?,
+        turn_key: row.try_get("rosterTurnKey").map_err(db_err)?,
+        off_hours_until: row.try_get("rosterOffHoursUntil").map_err(db_err)?,
+    }))
+}
 
-    let mut layer_inputs = Vec::with_capacity(schedule.layers.len());
-    for layer in &schedule.layers {
-        let mut users = layer.layer_users.clone();
-        users.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
-        let user_ids: Vec<String> = users.into_iter().map(|u| u.user_id).collect();
-        let holidays = if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
-            oncall_store
-                .get_holiday_calendar(cal_id)
-                .await?
-                .filter(|c| c.project_id.eq_ignore_ascii_case(&schedule.project_id))
-                .map(|c| c.holidays)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let mut config = layer.config.clone();
-        if config.timezone.is_none() {
-            config.timezone = schedule.timezone.clone();
+/// Stores `roster` on `schedule_id`, as Node's refresh writes it (without hooks). A layer
+/// change waiting on `rosterRefreshDueAt` is left waiting: `TellLayerChanges` tells it.
+async fn store_roster(
+    pool: &PgPool,
+    schedule_id: Uuid,
+    roster: &StoredRoster,
+) -> Result<(), DomainError> {
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "currentUserIdOnRoster" = $2,
+               "rosterHandoffAt" = $3,
+               "nextUserIdOnRoster" = $4,
+               "rosterNextHandoffAt" = $5,
+               "rosterStartAt" = $6,
+               "rosterNextStartAt" = $7,
+               "rosterTurnKey" = $8,
+               "rosterOffHoursUntil" = $9,
+               "version" = "version" + 1,
+               "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(schedule_id)
+    .bind(roster.current_user_id)
+    .bind(roster.handoff_at)
+    .bind(roster.next_user_id)
+    .bind(roster.next_handoff_at)
+    .bind(roster.start_at)
+    .bind(roster.next_start_at)
+    .bind(
+        roster
+            .turn_key
+            .as_deref()
+            .map(|key| key.chars().take(500).collect::<String>()),
+    )
+    .bind(roster.off_hours_until)
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Works out who is on call in `schedule_id` now and next, and when, and tells the people of
+/// a change before it stores it (Node's
+/// `OnCallDutyPolicyScheduleService.refreshCurrentUserIdAndHandoffTimeInSchedule`):
+///
+/// - a schedule attached to exactly one policy is worked out with that policy's own
+///   overrides too, as its pages are;
+/// - the turn of active hours the roster is in is kept between the turn's windows, so a
+///   person is told once for a turn, not at each of its windows;
+/// - the same roster is nobody's news, and is not written again;
+/// - a changed one tells its people through their notification settings, once for each
+///   policy that pages the schedule, and keeps each rule's time logs
+///   ([`tell_schedule_handoff`]); only then is it stored, so a failed send is sent again
+///   on the next run rather than never.
+///
+/// One refresh of a schedule at a time, across processes (Node's per-schedule
+/// `Semaphore.lock`, on the same Valkey key): a second waits, then finds the roster stored
+/// and nothing to tell, so nobody is paged twice for one change. When the lock cannot be
+/// had within 15 seconds, it goes on without it, as Node does.
+pub async fn refresh_one_schedule_roster(
+    deps: &HandoffDeps<'_>,
+    schedule_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<RosterRefresh, DomainError> {
+    let lock = match deps
+        .locks
+        .lock(LockRequest {
+            lock_timeout: Some(std::time::Duration::from_secs(60)),
+            acquire_timeout: Some(std::time::Duration::from_secs(15)),
+            retry_interval: Some(std::time::Duration::from_millis(200)),
+            acquire_attempts_limit: Some(100),
+            ..LockRequest::new(
+                "OnCallDutyPolicyScheduleService.refreshRoster",
+                schedule_id.to_string(),
+            )
+        })
+        .await
+    {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            tracing::debug!(schedule_id = %schedule_id, error = %err, "Proceeding with roster refresh without a per-schedule lock (could not acquire)");
+            None
         }
-        layer_inputs.push(LayerInput {
-            layer_id: layer.id.clone(),
-            priority: layer.order,
-            config,
-            users: user_ids,
-            holidays,
-        });
+    };
+    let refreshed = refresh_locked_schedule_roster(deps, schedule_id, now).await;
+    if let Some(lock) = lock {
+        if let Err(err) = deps.locks.release(&lock).await {
+            tracing::error!(schedule_id = %schedule_id, error = %err, "Could not release a schedule's roster refresh lock");
+        }
     }
+    refreshed
+}
 
-    let active_overrides: Vec<UserOverrideRecord> = oncall_store
+async fn refresh_locked_schedule_roster(
+    deps: &HandoffDeps<'_>,
+    schedule_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<RosterRefresh, DomainError> {
+    let Some(schedule) = deps
+        .oncall_store
+        .get_schedule(&schedule_id.to_string())
+        .await?
+    else {
+        return Ok(RosterRefresh::Missing);
+    };
+    let Some(previous) = read_stored_roster(deps.pool, schedule_id).await? else {
+        return Ok(RosterRefresh::Missing);
+    };
+    let policy_id = single_attached_policy_id(deps.pool, schedule_id)
+        .await?
+        .map(|id| id.to_string());
+    let layers = schedule_layer_inputs(deps.oncall_store, &schedule).await?;
+    let overrides: Vec<UserOverrideRecord> = deps
+        .oncall_store
         .list_overrides(&schedule.project_id)
         .await?
         .into_iter()
         .map(|o| o.record)
         .collect();
-
     let snapshot = ScheduleResolution::roster_snapshot(
-        &layer_inputs,
-        &active_overrides,
-        None,
+        &layers,
+        &overrides,
+        policy_id.as_deref(),
         schedule.covers_only_active_hours,
         now,
     );
 
-    oncall_store
-        .refresh_schedule_roster_snapshot(&schedule.id, &snapshot, false)
-        .await?;
-
-    // Reconcile OnCallDutyPolicyTimeLog whenever the on-call responder changes (#14397 Finding 4).
-    if prev_current != snapshot.current_user_id {
-        // Somebody else is on call now: the Slack user groups and Microsoft
-        // Teams tags that follow this schedule take them, at the user group
-        // job's next minute (Node's `requestSyncForSchedules`).
-        if let Ok(id) = Uuid::parse_str(&schedule.id) {
-            ou_notifications::workspace_user_groups::request_sync_for_schedules(pool, &[id]).await;
-        }
-        if let Some(ref outgoing_uid) = prev_current {
-            close_open_schedule_time_logs(
-                pool,
-                &schedule.project_id,
-                &schedule.id,
-                outgoing_uid,
-                now,
-            )
-            .await;
-        }
-        if let Some(ref incoming_uid) = snapshot.current_user_id {
-            open_schedule_time_log(
-                oncall_store,
-                pool,
-                &schedule.project_id,
-                &schedule.id,
-                incoming_uid,
-                now,
-            )
-            .await;
-        }
-
-        if notify_handoff {
-            if let Some(mail) = mail_service {
-                let schedule_url = format!(
-                    "{}/dashboard/{}/on-call-duty/schedules/{}",
-                    public_base_url.trim_end_matches('/'),
-                    schedule.project_id,
-                    schedule.id
-                );
-                if let Some(ref incoming_uid) = snapshot.current_user_id {
-                    send_roster_change_email(
-                        pool,
-                        mail,
-                        &schedule.project_id,
-                        incoming_uid,
-                        "When user is on-call",
-                        &format!("You are now on-call for {}", schedule.name),
-                        &format!(
-                            "Your on-call shift on schedule \"{}\" has started.",
-                            schedule.name
-                        ),
-                        &schedule_url,
-                    )
-                    .await;
-                }
-                if let Some(ref outgoing_uid) = prev_current {
-                    send_roster_change_email(
-                        pool,
-                        mail,
-                        &schedule.project_id,
-                        outgoing_uid,
-                        "When user is no longer active on-call",
-                        &format!("Your on-call shift for {} has ended", schedule.name),
-                        &format!(
-                            "You are no longer the active responder on schedule \"{}\".",
-                            schedule.name
-                        ),
-                        &schedule_url,
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
-    if notify_handoff && prev_next != snapshot.next_user_id {
-        if let (Some(mail), Some(ref next_uid)) = (mail_service, &snapshot.next_user_id) {
-            let schedule_url = format!(
-                "{}/dashboard/{}/on-call-duty/schedules/{}",
-                public_base_url.trim_end_matches('/'),
-                schedule.project_id,
-                schedule.id
-            );
-            send_roster_change_email(
-                pool,
-                mail,
-                &schedule.project_id,
-                next_uid,
-                "When user is next on-call",
-                &format!("You are next on-call for {}", schedule.name),
-                &format!(
-                    "You are scheduled next on-call for schedule \"{}\".",
-                    schedule.name
-                ),
-                &schedule_url,
-            )
-            .await;
-        }
-    }
-
-    Ok(true)
-}
-
-async fn close_open_schedule_time_logs(
-    pool: &PgPool,
-    project_id: &str,
-    schedule_id: &str,
-    user_id: &str,
-    now: DateTime<Utc>,
-) {
-    let (Ok(proj_uuid), Ok(sched_uuid), Ok(user_uuid)) = (
-        Uuid::parse_str(project_id),
-        Uuid::parse_str(schedule_id),
-        Uuid::parse_str(user_id),
-    ) else {
-        return;
+    let previous_user = previous.current_user_id.map(|id| id.to_string());
+    let current_turn = snapshot.roster_turn_key.as_deref();
+    let next_turn = snapshot.next_turn_key.as_deref();
+    let turn = HandoffTurn {
+        is_resuming: is_turn_resuming(
+            previous_user.as_deref(),
+            previous.turn_key.as_deref(),
+            current_turn,
+        ),
+        is_pausing: is_turn_pausing(
+            previous_user.as_deref(),
+            previous.turn_key.as_deref(),
+            current_turn,
+            next_turn,
+        ),
+        current_turn_ends_at: snapshot.current_turn_ends_at,
+        next_turn_ends_at: snapshot.next_turn_ends_at,
     };
-    if let Err(err) = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyTimeLog"
-           SET "endsAt" = $4,
-               "updatedAt" = NOW()
-           WHERE "projectId" = $1
-             AND "onCallDutyPolicyScheduleId" = $2
-             AND "userId" = $3
-             AND "endsAt" IS NULL
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(proj_uuid)
-    .bind(sched_uuid)
-    .bind(user_uuid)
-    .bind(now)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            schedule_id = %sched_uuid,
-            user_id = %user_uuid,
-            error = %err,
-            "Failed closing OnCallDutyPolicyTimeLog on roster handoff"
-        );
-    }
-}
-
-async fn open_schedule_time_log(
-    oncall_store: &dyn OnCallStore,
-    pool: &PgPool,
-    project_id: &str,
-    schedule_id: &str,
-    user_id: &str,
-    now: DateTime<Utc>,
-) {
-    let (Ok(proj_uuid), Ok(sched_uuid), Ok(user_uuid)) = (
-        Uuid::parse_str(project_id),
-        Uuid::parse_str(schedule_id),
-        Uuid::parse_str(user_id),
-    ) else {
-        return;
+    let new = StoredRoster {
+        current_user_id: snapshot
+            .current_user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok()),
+        handoff_at: snapshot.roster_handoff_at,
+        next_user_id: snapshot
+            .next_user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok()),
+        next_handoff_at: snapshot.roster_next_handoff_at,
+        start_at: snapshot.roster_start_at,
+        next_start_at: snapshot.roster_next_start_at,
+        turn_key: roster_turn_key(previous.turn_key.as_deref(), current_turn, next_turn),
+        off_hours_until: snapshot.roster_off_hours_until,
     };
-    let already_open: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1 FROM "OnCallDutyPolicyTimeLog"
-               WHERE "projectId" = $1
-                 AND "onCallDutyPolicyScheduleId" = $2
-                 AND "userId" = $3
-                 AND "endsAt" IS NULL
-                 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(proj_uuid)
-    .bind(sched_uuid)
-    .bind(user_uuid)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false);
-    if already_open {
-        return;
+    if previous.is_same(&new) {
+        return Ok(RosterRefresh::Unchanged);
     }
-
-    let policy_id: Option<String> = sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT "onCallDutyPolicyId"
-           FROM "OnCallDutyPolicyEscalationRuleSchedule"
-           WHERE "projectId" = $1
-             AND "onCallDutyPolicyScheduleId" = $2
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC
-           LIMIT 1"#,
-    )
-    .bind(proj_uuid)
-    .bind(sched_uuid)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .map(|u| u.to_string());
-
-    let _ = oncall_store
-        .upsert_time_log(OnCallTimeLogRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: project_id.to_string(),
-            on_call_duty_policy_id: policy_id,
-            user_id: user_id.to_string(),
-            starts_at: now,
-            ends_at: None,
-        })
+    tell_schedule_handoff(deps, schedule_id, &previous, &new, &turn, now).await?;
+    store_roster(deps.pool, schedule_id, &new).await?;
+    // Somebody else is on call now: the Slack user groups and Microsoft Teams
+    // tags that follow this schedule take them, at the user group job's next
+    // minute (Node's `requestSyncForSchedules`, once the new roster is saved).
+    if previous.current_user_id != new.current_user_id {
+        ou_notifications::workspace_user_groups::request_sync_for_schedules(
+            deps.pool,
+            &[schedule_id],
+        )
         .await;
-    // Also record schedule attribution on the new row in PostgreSQL when schedule_id is valid.
-    if let Err(err) = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyTimeLog"
-           SET "onCallDutyPolicyScheduleId" = $4
-           WHERE "projectId" = $1
-             AND "userId" = $2
-             AND "startsAt" = $3
-             AND "onCallDutyPolicyScheduleId" IS NULL
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(proj_uuid)
-    .bind(user_uuid)
-    .bind(now)
-    .bind(sched_uuid)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            schedule_id = %sched_uuid,
-            user_id = %user_uuid,
-            error = %err,
-            "Failed attributing OnCallDutyPolicyTimeLog to schedule"
-        );
     }
+    Ok(RosterRefresh::Changed)
 }
 
-/// Runs `OnCallDutySchedule:RefreshHandoffTime` across every schedule due for recomputation
-/// (`rosterHandoffAt <= now`, `rosterNextStartAt <= now`, `rosterRefreshDueAt <= now`, or
-/// uninitialized `currentUserIdOnRoster IS NULL`).
+/// How many schedules one read of [`run_refresh_handoff_time`] takes (Node's `BATCH_SIZE`).
+const HANDOFF_BATCH_SIZE: i64 = 500;
+
+/// Schedules whose hand-off is due (Node's first predicate).
+const DUE_HANDOFF: &str = r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
+   WHERE "deletedAt" IS NULL AND "rosterHandoffAt" <= $1
+     AND ($2::uuid IS NULL OR "_id" > $2)
+   ORDER BY "_id" ASC LIMIT $3"#;
+
+/// Schedules with nobody on call whose next shift is due (Node's second predicate).
+const DUE_NEXT_START: &str = r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
+   WHERE "deletedAt" IS NULL AND "rosterNextStartAt" <= $1 AND "rosterHandoffAt" IS NULL
+     AND ($2::uuid IS NULL OR "_id" > $2)
+   ORDER BY "_id" ASC LIMIT $3"#;
+
+/// Schedules with no roster at all - except one whose layer change waits on
+/// `rosterRefreshDueAt`, which `TellLayerChanges` tells (Node's third predicate).
+const NO_ROSTER: &str = r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
+   WHERE "deletedAt" IS NULL AND "currentUserIdOnRoster" IS NULL
+     AND "rosterHandoffAt" IS NULL AND "rosterNextStartAt" IS NULL
+     AND "rosterRefreshDueAt" IS NULL
+     AND ($1::uuid IS NULL OR "_id" > $1)
+   ORDER BY "_id" ASC LIMIT $2"#;
+
+/// Runs `OnCallDutySchedule:RefreshHandoffTime` (Node's job of that name): every schedule
+/// whose hand-off is due, whose next shift is due with nobody on call, or that has no
+/// roster yet, read in bounded batches by id so a large install neither reads them all at
+/// once nor misses those past a limit, each refreshed once a run
+/// ([`refresh_one_schedule_roster`]). Returns how many it looked at.
 pub async fn run_refresh_handoff_time(
-    pool: &PgPool,
-    oncall_store: &dyn OnCallStore,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
+    deps: &HandoffDeps<'_>,
     now: DateTime<Utc>,
     has_passed: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<u64, DomainError> {
-    if has_passed() {
-        return Ok(0);
-    }
-    let due_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id"
-           FROM "OnCallDutyPolicySchedule"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 "rosterHandoffAt" <= $1
-                 OR "rosterNextStartAt" <= $1
-                 OR "rosterRefreshDueAt" <= $1
-                 OR ("rosterHandoffAt" IS NULL AND "rosterNextStartAt" IS NULL)
-             )
-           ORDER BY COALESCE("rosterHandoffAt", "rosterNextStartAt", "updatedAt") ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(SCHEDULE_BATCH_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let mut refreshed = 0u64;
-    for schedule_id in due_ids {
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    let mut processed = 0u64;
+    for predicate in [DUE_HANDOFF, DUE_NEXT_START, NO_ROSTER] {
         if has_passed() {
             break;
         }
-        if refresh_one_schedule_roster(
-            pool,
-            oncall_store,
-            &schedule_id.to_string(),
-            now,
-            mail_service,
-            public_base_url,
-            true,
-        )
-        .await
-        .unwrap_or(false)
-        {
-            refreshed = refreshed.saturating_add(1);
+        let mut after: Option<Uuid> = None;
+        while !has_passed() {
+            let batch: Vec<Uuid> = if predicate == NO_ROSTER {
+                sqlx::query_scalar(predicate)
+                    .bind(after)
+                    .bind(HANDOFF_BATCH_SIZE)
+                    .fetch_all(deps.pool)
+                    .await
+            } else {
+                sqlx::query_scalar(predicate)
+                    .bind(now)
+                    .bind(after)
+                    .bind(HANDOFF_BATCH_SIZE)
+                    .fetch_all(deps.pool)
+                    .await
+            }
+            .map_err(db_err)?;
+            for schedule_id in &batch {
+                if has_passed() {
+                    break;
+                }
+                if !seen.insert(*schedule_id) {
+                    continue;
+                }
+                processed = processed.saturating_add(1);
+                if let Err(err) = refresh_one_schedule_roster(deps, *schedule_id, now).await {
+                    tracing::error!(
+                        schedule_id = %schedule_id,
+                        error = %err,
+                        "Error refreshing current user and handoff time for schedule"
+                    );
+                }
+            }
+            if i64::try_from(batch.len()).unwrap_or(i64::MAX) < HANDOFF_BATCH_SIZE {
+                break;
+            }
+            after = batch.last().copied();
         }
     }
-    Ok(refreshed)
+    Ok(processed)
 }
 
 /// Runs `OnCallDutySchedule:SendShiftReminders`: finds upcoming shifts matching each user's
@@ -563,55 +518,62 @@ pub async fn run_send_shift_reminders(
     Ok(sent_count)
 }
 
-/// Runs `OnCallDutySchedule:TellLayerChanges`: processes schedules whose `rosterRefreshDueAt`
-/// quiet period has elapsed, refreshes their roster snapshots, and notifies affected responders.
+/// At most how many waiting layer changes one run tells (Node's
+/// `ScheduleLayerChanges.MAX_CHANGES_PER_RUN`).
+const LAYER_CHANGES_PER_RUN: i64 = 100;
+
+/// Runs `OnCallDutySchedule:TellLayerChanges` (Node's `ScheduleLayerChanges.tellDueChanges`):
+/// each schedule whose layers were changed through the API and have been quiet since
+/// (`rosterRefreshDueAt`) has its roster worked out once, telling the people of the change
+/// as a hand-off does ([`refresh_one_schedule_roster`], best-effort), and its change is let
+/// go - unless its layers were written again meanwhile, which waits for its own quiet period.
 pub async fn run_tell_layer_changes(
-    pool: &PgPool,
-    oncall_store: &dyn OnCallStore,
-    mail_service: Option<&Arc<MailService>>,
-    public_base_url: &str,
+    deps: &HandoffDeps<'_>,
     now: DateTime<Utc>,
     has_passed: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<u64, DomainError> {
     if has_passed() {
         return Ok(0);
     }
-    let due_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id"
+    let due: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT "_id", "rosterRefreshDueAt"
            FROM "OnCallDutyPolicySchedule"
            WHERE "deletedAt" IS NULL
-             AND "rosterRefreshDueAt" IS NOT NULL
              AND "rosterRefreshDueAt" <= $1
            ORDER BY "rosterRefreshDueAt" ASC
            LIMIT $2"#,
     )
     .bind(now)
-    .bind(SCHEDULE_BATCH_LIMIT)
-    .fetch_all(pool)
+    .bind(LAYER_CHANGES_PER_RUN)
+    .fetch_all(deps.pool)
     .await
     .map_err(db_err)?;
 
-    let mut handled = 0u64;
-    for schedule_id in due_ids {
+    let mut told = 0u64;
+    for (schedule_id, due_at) in due {
         if has_passed() {
             break;
         }
-        if refresh_one_schedule_roster(
-            pool,
-            oncall_store,
-            &schedule_id.to_string(),
-            now,
-            mail_service,
-            public_base_url,
-            true,
-        )
-        .await
-        .unwrap_or(false)
-        {
-            handled = handled.saturating_add(1);
+        if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
+            tracing::error!(
+                schedule_id = %schedule_id,
+                error = %err,
+                "Error refreshing the roster of an on-call schedule after a change to its layers (best-effort)"
+            );
         }
+        // Let go only of the change as read: a write since has moved it.
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NULL
+               WHERE "_id" = $1 AND "rosterRefreshDueAt" = $2"#,
+        )
+        .bind(schedule_id)
+        .bind(due_at)
+        .execute(deps.pool)
+        .await
+        .map_err(db_err)?;
+        told = told.saturating_add(1);
     }
-    Ok(handled)
+    Ok(told)
 }
 
 /// Copies existing responder notification rule ladders onto any active `IncidentSeverity` or
@@ -1027,61 +989,6 @@ pub async fn run_weekly_readiness_digest(
     }
 
     Ok(emails_sent)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn send_roster_change_email(
-    pool: &PgPool,
-    mail: &Arc<MailService>,
-    project_id: &str,
-    user_id: &str,
-    setting_event_type: &str,
-    subject: &str,
-    sentence: &str,
-    schedule_url: &str,
-) {
-    let (Ok(proj_uuid), Ok(user_uuid)) = (Uuid::parse_str(project_id), Uuid::parse_str(user_id))
-    else {
-        return;
-    };
-    // Respect UserNotificationSetting if the user configured it (default true if no row).
-    let wants_email: Option<bool> = sqlx::query_scalar(
-        r#"SELECT "alertByEmail"
-           FROM "UserNotificationSetting"
-           WHERE "projectId" = $1
-             AND "userId" = $2
-             AND "eventType" = $3
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(proj_uuid)
-    .bind(user_uuid)
-    .bind(setting_event_type)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    if wants_email == Some(false) {
-        return;
-    }
-
-    let Some(email) = lookup_user_notification_email(pool, proj_uuid, user_uuid).await else {
-        return;
-    };
-    let html = format!(
-        "<p>{}</p><p><a href=\"{}\">Open schedule in OneUptime</a></p>",
-        escape_html(sentence),
-        escape_html(schedule_url),
-    );
-    let _ = send_simple_email(
-        mail,
-        &email,
-        subject,
-        &html,
-        Some(project_id),
-        Some(user_id),
-    )
-    .await;
 }
 
 async fn lookup_user_notification_email(
